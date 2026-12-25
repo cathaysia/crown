@@ -92,7 +92,7 @@ fn rfc5297_vectors() {
             aads.iter().map(|a| hex_to_bytes(a)).collect();
         let aads: alloc::vec::Vec<&[u8]> = aads.iter().map(|a| a.as_slice()).collect();
 
-        let mut siv = AesSiv::new(&key).unwrap();
+        let siv = AesSiv::new(&key).unwrap();
 
         let mut buf = pt.clone();
         let out_tag = siv.seal_in_place(&mut buf, &aads).unwrap();
@@ -109,7 +109,7 @@ fn rfc5297_vectors() {
 #[test]
 fn empty_and_single_block() {
     let key = hex_to_bytes("fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
-    let mut siv = AesSiv::new(&key).unwrap();
+    let siv = AesSiv::new(&key).unwrap();
 
     let mut empty: [u8; 0] = [];
     let tag = siv.seal_in_place(&mut empty, &[]).unwrap();
@@ -127,7 +127,7 @@ fn empty_and_single_block() {
 fn rejects_bad_tag() {
     let key = hex_to_bytes("fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
     let aad = [0x10u8, 0x11, 0x12];
-    let mut siv = AesSiv::new(&key).unwrap();
+    let siv = AesSiv::new(&key).unwrap();
 
     let mut buf = b"hello world".to_vec();
     let tag = siv.seal_in_place(&mut buf, &[&aad]).unwrap();

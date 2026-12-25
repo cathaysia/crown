@@ -160,7 +160,7 @@ fn bench_aead_variants(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(size as u64));
         let data = vec![0u8; size];
         group.bench_function("crown_seal_1024", |b| {
-            let mut siv = crown::aead::siv::AesSiv::new(&key256).unwrap();
+            let siv = crown::aead::siv::AesSiv::new(&key256).unwrap();
             let mut buf = data.clone();
             b.iter(|| {
                 let tag = siv.seal_in_place(&mut buf, &[]).unwrap();

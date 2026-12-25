@@ -16,7 +16,7 @@ use crate::{
     modes::BlockMode,
 };
 
-pub trait Padding {
+pub trait Padding: Send + Sync {
     /// pad a block
     fn pad(&self, block: &mut [u8], pos: usize);
     /// unpad a block

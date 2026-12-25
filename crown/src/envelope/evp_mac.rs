@@ -10,7 +10,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
-trait MacInner {
+trait MacInner: Send + Sync {
     fn write(&mut self, data: &[u8]);
     fn sum(&mut self) -> Vec<u8>;
 }
