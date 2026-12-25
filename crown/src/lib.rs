@@ -119,8 +119,6 @@ pub mod core;
 #[cfg(feature = "alloc")]
 pub mod crmf;
 
-pub mod cuda;
-
 #[cfg(feature = "alloc")]
 pub mod drbg;
 pub mod error;

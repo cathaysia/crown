@@ -1,6 +1,4 @@
 pub mod xor;
-#[cfg(feature = "cuda")]
-pub mod xor_gpu;
 
 /// constant_time_eq returns true if the two slices, x and y, have equal contents
 /// and false otherwise. The time taken is a function of the length of the slices and

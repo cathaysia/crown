@@ -14,9 +14,6 @@
 mod block;
 use block::block;
 
-#[cfg(feature = "cuda")]
-pub mod cuda;
-
 use bytes::BufMut;
 #[cfg(feature = "marshal")]
 use crown_derive::Marshal;
