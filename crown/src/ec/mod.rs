@@ -5,6 +5,8 @@
 
 use crate::bn::{Bn, Montgomery};
 use crate::error::{CryptoError, CryptoResult};
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+use zeroize::Zeroize;
 
 #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
 pub mod nistz256;
@@ -35,6 +37,8 @@ pub struct Curve {
     /// Curve coefficient `a` in Montgomery form (a = -3 for the NIST curves).
     /// For P-521 (`fast_field`) it holds the plain value instead.
     a_mont: Bn,
+    /// Field-domain one (`R mod p` for Montgomery curves, plain `1` for P-521).
+    one_m: Fe,
     /// P-521's prime is 2^521 - 1: field products fold by shifts, and the
     /// Jacobian layer runs in the plain (non-Montgomery) domain.
     fast_field: bool,
@@ -127,9 +131,11 @@ pub fn curve(id: CurveId) -> Curve {
                  6409",
                 ),
             );
-            // Fast field: plain-domain shifted folding, so `a` stays plain.
+            // Fast field: plain-domain shifted folding, so `a` and `1` stay plain.
             c.fast_field = true;
             c.a_mont = c.a.clone();
+            c.one_m = fe_zero();
+            c.one_m[0] = 1;
             c
         }
     }
@@ -141,9 +147,11 @@ impl Curve {
     pub fn from_parts(p: Bn, a: Bn, b: Bn, gx: Bn, gy: Bn, n: Bn) -> Curve {
         let mont = Montgomery::new(&p).expect("curve prime is odd");
         let a_mont = mont.to_mont(&a);
+        let one_m = fe_from_bn(&mont.to_mont(&Bn::one()), p.limbs.len());
         Curve {
             mont,
             a_mont,
+            one_m,
             p,
             a,
             b,
@@ -183,12 +191,34 @@ struct Jac {
     z: Fe,
 }
 
+impl Zeroize for Jac {
+    fn zeroize(&mut self) {
+        self.x.zeroize();
+        self.y.zeroize();
+        self.z.zeroize();
+    }
+}
+
 fn fe_zero() -> Fe {
     [0u64; FE_LIMBS]
 }
 
-fn fe_is_zero(v: &Fe, s: usize) -> bool {
-    v[..s].iter().all(|&x| x == 0)
+/// Constant-time check for `v == 0` over the active `s` limbs.
+fn fe_is_zero(v: &Fe, s: usize) -> Choice {
+    let mut acc = 0u64;
+    for &limb in &v[..s] {
+        acc |= limb;
+    }
+    acc.ct_eq(&0u64)
+}
+
+/// Constant-time select: returns `b` when `choice` is true, `a` otherwise.
+fn fe_ct_select(a: &Fe, b: &Fe, choice: Choice) -> Fe {
+    let mut out = fe_zero();
+    for i in 0..FE_LIMBS {
+        out[i] = u64::conditional_select(&a[i], &b[i], choice);
+    }
+    out
 }
 
 fn fe_from_bn(v: &Bn, s: usize) -> Fe {
@@ -223,40 +253,24 @@ fn fe_to_mont(v: &Bn, c: &Curve) -> Fe {
 
 /// Field-domain one (R mod p, or plain 1 for the fast field).
 fn fe_one_m(c: &Curve) -> Fe {
-    if c.fast_field {
-        let mut one = fe_zero();
-        one[0] = 1;
-        one
-    } else {
-        fe_to_mont(&Bn::one(), c)
-    }
+    c.one_m
 }
 
-/// Reduce a raw `(s + 1)`-word CIOS result (value < 2p) into `out` (< p).
+/// Reduce a raw `(s + 1)`-word value (< 2p) into `out` (< p) in constant time.
 fn fe_finish(raw: &[u64], out: &mut Fe, p: &Fe, s: usize) {
-    // raw >= p? Equality counts (raw == p must reduce to zero).
-    let mut ge = raw[s] != 0;
-    if !ge {
-        ge = true;
-        for j in (0..s).rev() {
-            if raw[j] != p[j] {
-                ge = raw[j] > p[j];
-                break;
-            }
-        }
+    let mut diff = fe_zero();
+    let mut borrow = 0u64;
+    for j in 0..s {
+        let (d, b1) = raw[j].overflowing_sub(p[j]);
+        let (d, b2) = d.overflowing_sub(borrow);
+        borrow = (b1 as u64) | (b2 as u64);
+        diff[j] = d;
     }
-    if ge {
-        let mut borrow = 0u64;
-        for j in 0..s {
-            let (d, b1) = raw[j].overflowing_sub(p[j]);
-            let (d, b2) = d.overflowing_sub(borrow);
-            borrow = (b1 as u64) | (b2 as u64);
-            out[j] = d;
-        }
-        out[s] = 0;
-    } else {
-        *out = fe_zero();
-        out[..s].copy_from_slice(&raw[..s]);
+    // raw >= p iff the high word is non-zero or subtracting p produced no borrow.
+    let ge = (!raw[s].ct_eq(&0u64)) | borrow.ct_eq(&0u64);
+    *out = fe_zero();
+    for j in 0..s {
+        out[j] = u64::conditional_select(&raw[j], &diff[j], ge);
     }
 }
 
@@ -272,13 +286,37 @@ fn fe_mul(a: &Fe, b: &Fe, out: &mut Fe, c: &Curve, scratch: &mut [u64; 2 * FE_LI
     }
 }
 
+/// Constant-time modular inversion `z^(p - 2) mod p` in the active field
+/// domain (Montgomery form for generic curves, plain domain for P-521).
+///
+/// Exponentiates by the public prime constant `p - 2` using constant-time
+/// `fe_mul`. Returns zero when `z` is zero.
+fn fe_inv(z: &Fe, c: &Curve) -> Fe {
+    let exp = c.p.sub(&Bn::from_u64(2)).expect("curve prime >= 3");
+    let mut scratch = [0u64; 2 * FE_LIMBS + 1];
+    let mut acc = fe_one_m(c);
+    let mut tmp = fe_zero();
+    for i in (0..exp.bit_len()).rev() {
+        fe_mul(&acc, &acc, &mut tmp, c, &mut scratch);
+        acc = tmp;
+        if exp.bit(i) {
+            fe_mul(&acc, z, &mut tmp, c, &mut scratch);
+            acc = tmp;
+        }
+    }
+    scratch.zeroize();
+    tmp.zeroize();
+    acc
+}
+
 /// P-521 field multiply, plain domain: `p = 2^521 - 1` folds every product
 /// past 521 bits straight back onto the low end (`2^521 ≡ 1`), replacing
-/// the generic CIOS reduction.
+/// the generic CIOS reduction with a fixed-iteration constant-time fold.
 fn p521_fe_mul(a: &Fe, b: &Fe, out: &mut Fe) {
-    debug_assert!(a[9] == 0 && b[9] == 0);
-    // Row-wise schoolbook into u64 limbs with u128 accumulators; the
-    // operands are below 2^521, so the product fits in 17 limbs.
+    debug_assert!(a[8] <= 0x1ff && a[9] == 0 && b[8] <= 0x1ff && b[9] == 0);
+    // Row-wise schoolbook into 18 limbs with u128 accumulators.
+    // Before row `i`, `v[i + 9..]` is all zero and `carry < 2^64`, so the
+    // row carry lands directly in `v[i + 9]` with no propagation loop.
     let mut v = [0u64; 18];
     for i in 0..9 {
         let ai = a[i] as u128;
@@ -288,49 +326,61 @@ fn p521_fe_mul(a: &Fe, b: &Fe, out: &mut Fe) {
             v[i + j] = cur as u64;
             carry = cur >> 64;
         }
-        let mut k = i + 9;
-        while carry > 0 {
-            let cur = v[k] as u128 + carry;
-            v[k] = cur as u64;
-            carry = cur >> 64;
-            k += 1;
-        }
+        v[i + 9] = carry as u64;
     }
 
-    // Fold with 2^521 = 1: split at bit 521 (8 limbs + 9 bits) and add the
-    // halves back together until nothing extends past bit 521.
-    loop {
-        if v[9..18].iter().all(|&x| x == 0) && v[8] <= 0x1ff {
-            break;
-        }
-        // H = value >> 521 (9 limbs are enough for the first fold; later
-        // folds see far less).
-        let mut h = [0u64; 9];
-        for i in 0..9 {
-            let lo = if 8 + i < 18 { v[8 + i] >> 9 } else { 0 };
-            let hi = if 9 + i < 18 { v[9 + i] << 55 } else { 0 };
-            h[i] = lo | hi;
-        }
-        // L = value & (2^521 - 1).
-        v[8] &= 0x1ff;
-        for lane in v[9..18].iter_mut() {
-            *lane = 0;
-        }
-        let mut c: u64 = 0;
-        for i in 0..9 {
-            let (s1, o1) = v[i].overflowing_add(h[i]);
-            let (s2, o2) = s1.overflowing_add(c);
-            v[i] = s2;
-            c = (o1 as u64) | (o2 as u64);
-        }
-        v[9] = c;
+    // Split P = a * b (< 2^1042) at bit 521: P = L + H * 2^521 with L, H < 2^521.
+    let mut h = [0u64; 9];
+    for i in 0..9 {
+        h[i] = (v[8 + i] >> 9) | (v[9 + i] << 55);
     }
+    let mut t = [0u64; 9];
+    t[..8].copy_from_slice(&v[..8]);
+    t[8] = v[8] & 0x1ff;
 
-    // Value is now in [0, p]; only p itself (all ones) needs reducing.
-    let is_p = v[8] == 0x1ff && v[..8].iter().all(|&x| x == u64::MAX);
+    // Fold 1: T1 = L + H < 2^522 (t[8] <= 0x3ff, no carry out of limb 8).
+    let mut carry = 0u64;
+    for i in 0..9 {
+        let (s1, o1) = t[i].overflowing_add(h[i]);
+        let (s2, o2) = s1.overflowing_add(carry);
+        t[i] = s2;
+        carry = (o1 as u64) | (o2 as u64);
+    }
+    debug_assert_eq!(carry, 0);
+
+    // Fold 2: fold bits >= 521 (at most 1) back into limb 0 -> T2 <= 2^521.
+    let mut carry = t[8] >> 9;
+    t[8] &= 0x1ff;
+    for limb in t.iter_mut() {
+        let (s, o) = limb.overflowing_add(carry);
+        *limb = s;
+        carry = o as u64;
+    }
+    debug_assert_eq!(carry, 0);
+
+    // Fold 3: fold any carry past bit 521 -> T3 in [0, 2^521 - 1] = [0, p].
+    let mut carry = t[8] >> 9;
+    t[8] &= 0x1ff;
+    for limb in t.iter_mut() {
+        let (s, o) = limb.overflowing_add(carry);
+        *limb = s;
+        carry = o as u64;
+    }
+    debug_assert_eq!(carry, 0);
+
+    // Constant-time reduction of p = 2^521 - 1 (all ones) to 0.
+    let is_p = t[8].ct_eq(&0x1ff)
+        & t[0].ct_eq(&u64::MAX)
+        & t[1].ct_eq(&u64::MAX)
+        & t[2].ct_eq(&u64::MAX)
+        & t[3].ct_eq(&u64::MAX)
+        & t[4].ct_eq(&u64::MAX)
+        & t[5].ct_eq(&u64::MAX)
+        & t[6].ct_eq(&u64::MAX)
+        & t[7].ct_eq(&u64::MAX);
     *out = fe_zero();
-    if !is_p {
-        out[..9].copy_from_slice(&v[..9]);
+    for i in 0..9 {
+        out[i] = u64::conditional_select(&t[i], &0u64, is_p);
     }
 }
 
@@ -419,22 +469,13 @@ impl Point {
         }
     }
 
-    /// Jacobian (Montgomery form) -> affine (plain values mod `p`).
+    /// Jacobian (field domain) -> affine (plain values mod `p`).
     fn from_jac(j: &Jac, c: &Curve) -> Point {
         let s = c.p.limbs.len();
-        if fe_is_zero(&j.z, s) {
-            return Point::infinity();
-        }
-        // z is z*R: invert the plain z and re-enter Montgomery form. The
-        // fast field keeps values plain, so no conversions happen.
-        let z_plain = if c.fast_field {
-            fe_to_bn(&j.z, s)
-        } else {
-            c.mont.from_mont(&fe_to_bn(&j.z, s))
-        };
-        let zinv = z_plain.mod_inverse(&c.p).expect("Z invertible");
-        let zinv = fe_to_mont(&zinv, c);
+        let is_inf = fe_is_zero(&j.z, s);
         let mut scratch = [0u64; 2 * FE_LIMBS + 1];
+
+        let mut zinv = fe_inv(&j.z, c);
         let mut zinv2 = fe_zero();
         fe_mul(&zinv, &zinv, &mut zinv2, c, &mut scratch);
         let mut zinv3 = fe_zero();
@@ -443,20 +484,36 @@ impl Point {
         fe_mul(&j.x, &zinv2, &mut x, c, &mut scratch);
         let mut y = fe_zero();
         fe_mul(&j.y, &zinv3, &mut y, c, &mut scratch);
-        // Back to plain Bn coordinates; identity for the fast field.
-        let (xb, yb) = if c.fast_field {
-            (fe_to_bn(&x, s), fe_to_bn(&y, s))
+
+        // Leave Montgomery form in constant time; fast-field coordinates are already plain.
+        let (mut x_plain, mut y_plain) = if c.fast_field {
+            (x, y)
         } else {
-            (
-                c.mont.from_mont(&fe_to_bn(&x, s)),
-                c.mont.from_mont(&fe_to_bn(&y, s)),
-            )
+            let mut one = fe_zero();
+            one[0] = 1;
+            let mut xp = fe_zero();
+            let mut yp = fe_zero();
+            fe_mul(&x, &one, &mut xp, c, &mut scratch);
+            fe_mul(&y, &one, &mut yp, c, &mut scratch);
+            (xp, yp)
         };
-        Point {
-            x: xb,
-            y: yb,
-            infinity: false,
-        }
+
+        let pt = Point {
+            x: fe_to_bn(&x_plain, s),
+            y: fe_to_bn(&y_plain, s),
+            infinity: bool::from(is_inf),
+        };
+
+        scratch.zeroize();
+        zinv.zeroize();
+        zinv2.zeroize();
+        zinv3.zeroize();
+        x.zeroize();
+        y.zeroize();
+        x_plain.zeroize();
+        y_plain.zeroize();
+
+        pt
     }
 
     /// Check `y^2 = x^3 + a x + b (mod p)` in Montgomery form.
@@ -488,7 +545,7 @@ impl Point {
 
     /// Point addition on curve `c`.
     pub fn add_with(&self, c: &Curve, o: &Point) -> Point {
-        Point::from_jac(&jac_add(&self.to_jac(c), &o.to_jac(c), c), c)
+        Point::from_jac(&jac_add_ct(&self.to_jac(c), &o.to_jac(c), c), c)
     }
 
     /// Scalar multiplication `k * self` on curve `c`.
@@ -505,47 +562,61 @@ impl Point {
         self.mul_with_soft(c, k)
     }
 
-    /// Portable scalar multiplication `k * self` on curve `c` (4-bit fixed
-    /// window, MSB first).
+    /// Constant-time portable scalar multiplication `k * self` on curve `c`
+    /// (4-bit fixed window over the public curve order bit length, MSB first).
     pub(crate) fn mul_with_soft(&self, c: &Curve, k: &Bn) -> Point {
-        let kmod = k.modulus(&c.n);
-        if kmod.is_zero() || self.infinity {
-            return Point::infinity();
-        }
-        let bits = kmod.bit_len();
-        let self_jac = self.to_jac(c);
+        let bits = c.n.bit_len();
+        assert!(
+            bits <= FE_LIMBS * 64,
+            "ec: curve order exceeds fixed scalar width"
+        );
 
-        // table[i] = i * self in Jacobian coordinates.
-        let mut table = alloc::vec![self_jac; 16];
-        for i in 2..16 {
-            table[i] = jac_add(&table[i - 1], &self_jac, c);
+        let mut kmod = k.modulus(&c.n);
+        let mut k_limbs = [0u64; FE_LIMBS];
+        for (dst, &src) in k_limbs.iter_mut().zip(kmod.limbs.iter()) {
+            *dst = src;
+        }
+        kmod.zeroize();
+
+        let mut self_jac = self.to_jac(c);
+        let inf = jac_infinity(c);
+        // table[i] = i * self for i in 0..16, with table[0] = infinity.
+        let mut table = [inf; 16];
+        table[1] = self_jac;
+        for idx in 2..16 {
+            table[idx] = jac_add_ct(&table[idx - 1], &self_jac, c);
         }
 
-        let one_m = fe_one_m(c);
-        let mut acc = Jac {
-            x: one_m,
-            y: one_m,
-            z: fe_zero(),
-        };
+        let mut acc = inf;
+        let mut selected = inf;
         let mut i = bits;
         while i > 0 {
-            // consume a 4-bit window
             let w = 4usize.min(i);
             for _ in 0..w {
-                acc = jac_dbl(&acc, c);
+                acc = jac_dbl_ct(&acc, c);
             }
             let mut nib = 0u8;
             for kk in 0..w {
-                if kmod.bit(i - w + kk) {
-                    nib |= 1 << kk;
-                }
+                let bit_idx = i - w + kk;
+                let bit = ((k_limbs[bit_idx / 64] >> (bit_idx % 64)) & 1) as u8;
+                nib |= bit << kk;
             }
-            if nib != 0 {
-                acc = jac_add(&acc, &table[nib as usize], c);
+            selected = inf;
+            for (idx, entry) in table.iter().enumerate() {
+                let eq = (idx as u8).ct_eq(&nib);
+                selected = jac_ct_select(&selected, entry, eq);
             }
+            acc = jac_add_ct(&acc, &selected, c);
             i -= w;
         }
-        Point::from_jac(&acc, c)
+
+        let res = Point::from_jac(&acc, c);
+        k_limbs.zeroize();
+        self_jac.zeroize();
+        table.zeroize();
+        acc.zeroize();
+        selected.zeroize();
+        res
     }
 
     /// Point addition. P-256 (kept for compatibility).
@@ -612,24 +683,35 @@ impl Point {
     }
 }
 
-fn jac_is_inf(j: &Jac, c: &Curve) -> bool {
+fn jac_infinity(c: &Curve) -> Jac {
+    let one_m = fe_one_m(c);
+    Jac {
+        x: one_m,
+        y: one_m,
+        z: fe_zero(),
+    }
+}
+
+fn jac_is_inf(j: &Jac, c: &Curve) -> Choice {
     fe_is_zero(&j.z, c.p.limbs.len())
 }
 
-/// Generic Jacobian point doubling (`dbl-2001-b`). All coordinates are in
-/// Montgomery form; the small constants are applied with additions.
-fn jac_dbl(a: &Jac, c: &Curve) -> Jac {
+/// Constant-time select: returns `b` when `choice` is true, `a` otherwise.
+fn jac_ct_select(a: &Jac, b: &Jac, choice: Choice) -> Jac {
+    Jac {
+        x: fe_ct_select(&a.x, &b.x, choice),
+        y: fe_ct_select(&a.y, &b.y, choice),
+        z: fe_ct_select(&a.z, &b.z, choice),
+    }
+}
+
+/// Constant-time Jacobian point doubling (`dbl-2001-b`). All coordinates are
+/// in the active field domain; small constants are applied with additions.
+fn jac_dbl_ct(a: &Jac, c: &Curve) -> Jac {
     let s = c.p.limbs.len();
     let p = p_limbs(c);
     let mut scratch = [0u64; 2 * FE_LIMBS + 1];
-    if jac_is_inf(a, c) || fe_is_zero(&a.y, s) {
-        let one_m = fe_one_m(c);
-        return Jac {
-            x: one_m,
-            y: one_m,
-            z: fe_zero(),
-        };
-    }
+
     // A = X^2, B = Y^2, C = B^2
     let mut xx = fe_zero();
     fe_mul(&a.x, &a.x, &mut xx, c, &mut scratch);
@@ -646,7 +728,7 @@ fn jac_dbl(a: &Jac, c: &Curve) -> Jac {
     fe_add(&xyy, &xyy, &mut xyy2, &p, s);
     let mut s_v = fe_zero();
     fe_add(&xyy2, &xyy2, &mut s_v, &p, s);
-    // M = 3*XX + a*Z^4
+    // M = 3*XX + a*Z^4 (`c.a` is a public curve parameter).
     let mut m2 = fe_zero();
     fe_add(&xx, &xx, &mut m2, &p, s);
     let mut m3 = fe_zero();
@@ -689,24 +771,26 @@ fn jac_dbl(a: &Jac, c: &Curve) -> Jac {
     fe_add(&a.y, &a.y, &mut y2, &p, s);
     let mut z3 = fe_zero();
     fe_mul(&y2, &a.z, &mut z3, c, &mut scratch);
-    Jac {
+
+    let doubled = Jac {
         x: x3,
         y: y3,
         z: z3,
-    }
+    };
+    let inf = jac_infinity(c);
+    let is_inf = jac_is_inf(a, c) | fe_is_zero(&a.y, s);
+    jac_ct_select(&doubled, &inf, is_inf)
 }
 
-/// Generic Jacobian point addition (`add-2007-bl`).
-fn jac_add(a: &Jac, b: &Jac, c: &Curve) -> Jac {
+/// Constant-time complete Jacobian point addition (`add-2007-bl`).
+///
+/// Handles all exceptional cases (`a == ∞`, `b == ∞`, `a == b`, `a == -b`)
+/// without secret-dependent branches or early returns.
+fn jac_add_ct(a: &Jac, b: &Jac, c: &Curve) -> Jac {
     let s = c.p.limbs.len();
     let p = p_limbs(c);
     let mut scratch = [0u64; 2 * FE_LIMBS + 1];
-    if jac_is_inf(a, c) {
-        return *b;
-    }
-    if jac_is_inf(b, c) {
-        return *a;
-    }
+
     let mut z1z1 = fe_zero();
     fe_mul(&a.z, &a.z, &mut z1z1, c, &mut scratch);
     let mut z2z2 = fe_zero();
@@ -727,17 +811,7 @@ fn jac_add(a: &Jac, b: &Jac, c: &Curve) -> Jac {
     fe_sub(&u2, &u1, &mut h, &p, s);
     let mut r = fe_zero();
     fe_sub(&s2, &s1, &mut r, &p, s);
-    if fe_is_zero(&h, s) {
-        if fe_is_zero(&r, s) {
-            return jac_dbl(a, c);
-        }
-        let one_m = fe_one_m(c);
-        return Jac {
-            x: one_m,
-            y: one_m,
-            z: fe_zero(),
-        };
-    }
+
     let mut h2 = fe_zero();
     fe_mul(&h, &h, &mut h2, c, &mut scratch);
     let mut h3 = fe_zero();
@@ -767,11 +841,26 @@ fn jac_add(a: &Jac, b: &Jac, c: &Curve) -> Jac {
     fe_mul(&a.z, &b.z, &mut z1z2, c, &mut scratch);
     let mut z3 = fe_zero();
     fe_mul(&z1z2, &h, &mut z3, c, &mut scratch);
-    Jac {
+
+    let gen_res = Jac {
         x: x3b,
         y: y3,
         z: z3,
-    }
+    };
+    let dbl_res = jac_dbl_ct(a, c);
+    let inf = jac_infinity(c);
+
+    let a_inf = jac_is_inf(a, c);
+    let b_inf = jac_is_inf(b, c);
+    let h_zero = fe_is_zero(&h, s);
+    let r_zero = fe_is_zero(&r, s);
+
+    let mut res = gen_res;
+    res = jac_ct_select(&res, &inf, h_zero & !r_zero);
+    res = jac_ct_select(&res, &dbl_res, h_zero & r_zero);
+    res = jac_ct_select(&res, a, b_inf);
+    res = jac_ct_select(&res, b, a_inf);
+    res
 }
 
 /// Curve generator as an affine [`Point`].
@@ -998,5 +1087,888 @@ mod tests {
         assert!(!pub_i.is_infinity());
         assert_eq!(coord_padded(&pub_i.x, 66), coord_padded(&gix, 66), "gix");
         assert_eq!(coord_padded(&pub_i.y, 66), coord_padded(&giy, 66), "giy");
+    }
+
+    fn negate_point(c: &Curve, pt: &Point) -> Point {
+        if pt.infinity || pt.y.is_zero() {
+            return pt.clone();
+        }
+        Point {
+            x: pt.x.clone(),
+            y: c.p.sub(&pt.y).expect("y < p"),
+            infinity: false,
+        }
+    }
+
+    fn assert_points_eq(c: &Curve, actual: &Point, expected: &Point, ctx: &str) {
+        assert_eq!(
+            actual.infinity, expected.infinity,
+            "{ctx}: infinity mismatch"
+        );
+        if expected.infinity {
+            assert!(actual.x.is_zero(), "{ctx}: infinity must have x == 0");
+            assert!(actual.y.is_zero(), "{ctx}: infinity must have y == 0");
+        } else {
+            let fb = field_bytes(c);
+            assert_eq!(
+                coord_padded(&actual.x, fb),
+                coord_padded(&expected.x, fb),
+                "{ctx}: x mismatch"
+            );
+            assert_eq!(
+                coord_padded(&actual.y, fb),
+                coord_padded(&expected.y, fb),
+                "{ctx}: y mismatch"
+            );
+        }
+    }
+
+    fn all_standard_curves() -> [(&'static str, Curve); 4] {
+        [
+            ("P-256", curve(CurveId::P256)),
+            ("P-384", curve(CurveId::P384)),
+            ("P-521", curve(CurveId::P521)),
+            ("SM2", crate::sm2::sm2_curve()),
+        ]
+    }
+
+    #[test]
+    fn fe_ct_primitives() {
+        let zero = fe_zero();
+        assert!(bool::from(fe_is_zero(&zero, 4)));
+        assert!(bool::from(fe_is_zero(&zero, 9)));
+
+        // Non-zero in LSB and MSB of every active limb (both s = 4 and s = 9).
+        for s_len in [4usize, 9] {
+            for limb in 0..s_len {
+                for bit in [1u64, 1u64 << 63] {
+                    let mut v = fe_zero();
+                    v[limb] = bit;
+                    assert!(!bool::from(fe_is_zero(&v, s_len)));
+                }
+            }
+        }
+        // Limbs at or above `s` are ignored by `fe_is_zero(..., s)`.
+        let mut high_only = fe_zero();
+        high_only[4] = 1;
+        assert!(bool::from(fe_is_zero(&high_only, 4)));
+
+        // `fe_ct_select` selects `a` on false and `b` on true across all limbs.
+        let a: Fe = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        let b: Fe = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+        assert_eq!(fe_ct_select(&a, &b, Choice::from(0)), a);
+        assert_eq!(fe_ct_select(&a, &b, Choice::from(1)), b);
+
+        // `fe_finish` boundary cases on P-256 (full 256-bit prime, s = 4).
+        let c = p256();
+        let s = c.p.limbs.len();
+        let p = p_limbs(&c);
+        let p_minus_1 = fe_from_bn(&c.p.sub(&Bn::one()).unwrap(), s);
+        let p_minus_2 = fe_from_bn(&c.p.sub(&Bn::from_u64(2)).unwrap(), s);
+        let one = fe_from_bn(&Bn::one(), s);
+        let two = fe_from_bn(&Bn::from_u64(2), s);
+
+        // Pre-fill `out` with dirty sentinel to verify `fe_finish` clears limbs >= s.
+        let mut out = [u64::MAX; FE_LIMBS];
+        let raw_zero = [0u64; 5];
+        fe_finish(&raw_zero, &mut out, &p, s);
+        assert_eq!(out, fe_zero());
+
+        // raw = p - 1 -> p - 1
+        let mut raw_pm1 = [0u64; 5];
+        raw_pm1[..s].copy_from_slice(&p_minus_1[..s]);
+        out = [u64::MAX; FE_LIMBS];
+        fe_finish(&raw_pm1, &mut out, &p, s);
+        assert_eq!(out, p_minus_1);
+
+        // raw = p -> 0
+        let mut raw_p = [0u64; 5];
+        raw_p[..s].copy_from_slice(&p[..s]);
+        out = [u64::MAX; FE_LIMBS];
+        fe_finish(&raw_p, &mut out, &p, s);
+        assert_eq!(out, fe_zero());
+
+        // raw = p + 1 -> 1
+        let p_plus_1 = c.p.add(&Bn::one());
+        let mut raw_pp1 = [0u64; 5];
+        for (i, &w) in p_plus_1.limbs.iter().enumerate() {
+            raw_pp1[i] = w;
+        }
+        out = [u64::MAX; FE_LIMBS];
+        fe_finish(&raw_pp1, &mut out, &p, s);
+        assert_eq!(out, one);
+
+        // raw = 2p - 1 (high carry word raw[4] == 1) -> p - 1
+        let two_p_minus_1 = c.p.add(&c.p).sub(&Bn::one()).unwrap();
+        let mut raw_2pm1 = [0u64; 5];
+        for (i, &w) in two_p_minus_1.limbs.iter().enumerate() {
+            raw_2pm1[i] = w;
+        }
+        assert_eq!(raw_2pm1[4], 1, "2p - 1 must set high word on P-256");
+        out = [u64::MAX; FE_LIMBS];
+        fe_finish(&raw_2pm1, &mut out, &p, s);
+        assert_eq!(out, p_minus_1);
+
+        // raw = 2^256 (raw[4] == 1, low words 0) -> 2^256 - p
+        let raw_r = [0, 0, 0, 0, 1];
+        let mut two_256 = Bn::zero();
+        two_256.set_bit(256);
+        let expect_r_minus_p = fe_from_bn(&two_256.sub(&c.p).unwrap(), s);
+        out = [u64::MAX; FE_LIMBS];
+        fe_finish(&raw_r, &mut out, &p, s);
+        assert_eq!(out, expect_r_minus_p);
+
+        // Full-width prime `fe_add` / `fe_sub` carry and borrow boundaries (sum[s] == 1).
+        out = [u64::MAX; FE_LIMBS];
+        fe_add(&p_minus_1, &p_minus_1, &mut out, &p, s);
+        assert_eq!(out, p_minus_2, "P-256: (p - 1) + (p - 1) == p - 2");
+        fe_add(&p_minus_1, &one, &mut out, &p, s);
+        assert_eq!(out, fe_zero(), "P-256: (p - 1) + 1 == 0");
+        fe_sub(&fe_zero(), &one, &mut out, &p, s);
+        assert_eq!(out, p_minus_1, "P-256: 0 - 1 == p - 1");
+        fe_sub(&one, &two, &mut out, &p, s);
+        assert_eq!(out, p_minus_1, "P-256: 1 - 2 == p - 1");
+        fe_sub(&p_minus_1, &fe_zero(), &mut out, &p, s);
+        assert_eq!(out, p_minus_1, "P-256: (p - 1) - 0 == p - 1");
+    }
+
+    #[test]
+    fn p521_boundary_field_arithmetic() {
+        let c = curve(CurveId::P521);
+        let s = c.p.limbs.len();
+        assert_eq!(s, 9);
+        let p = p_limbs(&c);
+        let zero = fe_zero();
+        let one = fe_from_bn(&Bn::one(), s);
+        let two = fe_from_bn(&Bn::from_u64(2), s);
+        let p_minus_1 = fe_from_bn(&c.p.sub(&Bn::one()).unwrap(), s);
+        let p_minus_2 = fe_from_bn(&c.p.sub(&Bn::from_u64(2)).unwrap(), s);
+
+        let mut out = fe_zero();
+
+        // (p - 1) * (p - 1) mod p == 1
+        p521_fe_mul(&p_minus_1, &p_minus_1, &mut out);
+        assert_eq!(out, one, "(p - 1) * (p - 1) must equal 1");
+
+        // (p - 1) + 1 == 0
+        fe_add(&p_minus_1, &one, &mut out, &p, s);
+        assert_eq!(out, zero, "(p - 1) + 1 must equal 0");
+
+        // 0 - 1 == p - 1
+        fe_sub(&zero, &one, &mut out, &p, s);
+        assert_eq!(out, p_minus_1, "0 - 1 must equal p - 1");
+
+        // (p - 1) * 2 == p - 2
+        p521_fe_mul(&p_minus_1, &two, &mut out);
+        assert_eq!(out, p_minus_2, "(p - 1) * 2 must equal p - 2");
+
+        // (p - 1) + (p - 1) == p - 2
+        fe_add(&p_minus_1, &p_minus_1, &mut out, &p, s);
+        assert_eq!(out, p_minus_2, "(p - 1) + (p - 1) must equal p - 2");
+
+        // (p - 1) * (p - 2) == 2
+        p521_fe_mul(&p_minus_1, &p_minus_2, &mut out);
+        assert_eq!(out, two, "(p - 1) * (p - 2) must equal 2");
+
+        // 2^520 * 2 == 2^521 ≡ 1 (mod 2^521 - 1)
+        let mut bit_520 = fe_zero();
+        bit_520[8] = 0x100;
+        p521_fe_mul(&bit_520, &two, &mut out);
+        assert_eq!(out, one, "2^520 * 2 must fold to 1");
+
+        // Fold 2 full 8-limb carry ripple:
+        // (p - 1) * (p - 2^512) has T1 = L + H = 2^521 + (2^512 - 1),
+        // rippling carry = 1 across limbs 0..=7 into limb 8 -> 2^512.
+        let mut bit_512 = fe_zero();
+        bit_512[8] = 1;
+        let mut p_minus_2_512 = p;
+        p_minus_2_512[8] -= 1;
+        p521_fe_mul(&p_minus_1, &p_minus_2_512, &mut out);
+        assert_eq!(
+            out, bit_512,
+            "(p - 1) * (p - 2^512) must ripple carry to 2^512"
+        );
+
+        // 0 * (p - 1) == 0 and (p - 1) * 0 == 0
+        p521_fe_mul(&zero, &p_minus_1, &mut out);
+        assert_eq!(out, zero);
+        p521_fe_mul(&p_minus_1, &zero, &mut out);
+        assert_eq!(out, zero);
+
+        // Direct p * 1 and p * p exercise constant-time `is_p` reduction to 0.
+        p521_fe_mul(&p, &one, &mut out);
+        assert_eq!(out, zero, "p * 1 must reduce to 0");
+        p521_fe_mul(&p, &p, &mut out);
+        assert_eq!(out, zero, "p * p must reduce to 0");
+
+        // Cross-check full multi-limb product against Bn::modmul and guard-limb clearing.
+        let gx_fe = fe_from_bn(&c.gx, s);
+        let gy_fe = fe_from_bn(&c.gy, s);
+        out = [u64::MAX; FE_LIMBS];
+        p521_fe_mul(&gx_fe, &gy_fe, &mut out);
+        assert_eq!(out[9], 0, "p521_fe_mul must clear guard limb");
+        assert_eq!(
+            fe_to_bn(&out, s),
+            c.gx.modmul(&c.gy, &c.p),
+            "p521_fe_mul(gx, gy) must match Bn::modmul"
+        );
+
+        // Constant-time inversion on P-521 plain domain, including general multi-limb element.
+        assert_eq!(fe_inv(&zero, &c), zero, "0^-1 maps to 0");
+        assert_eq!(fe_inv(&p_minus_1, &c), p_minus_1, "(-1)^-1 == -1");
+        let inv2 = fe_inv(&two, &c);
+        assert_eq!(inv2, bit_520, "2^-1 mod (2^521 - 1) == 2^520");
+        let inv_gx = fe_inv(&gx_fe, &c);
+        assert_eq!(inv_gx[9], 0, "fe_inv must zero guard limb");
+        assert_eq!(
+            fe_to_bn(&inv_gx, s),
+            c.gx.mod_inverse(&c.p).unwrap(),
+            "P-521 fe_inv(gx) must match Bn::mod_inverse"
+        );
+        p521_fe_mul(&inv_gx, &gx_fe, &mut out);
+        assert_eq!(out, one, "gx * gx^-1 == 1");
+    }
+
+    #[test]
+    fn fe_inv_montgomery_curves() {
+        for (name, c) in [
+            ("P-256", curve(CurveId::P256)),
+            ("P-384", curve(CurveId::P384)),
+            ("SM2", crate::sm2::sm2_curve()),
+        ] {
+            let s = c.p.limbs.len();
+            let one_m = fe_one_m(&c);
+            let mut scratch = [0u64; 2 * FE_LIMBS + 1];
+            let mut prod = fe_zero();
+
+            assert_eq!(fe_inv(&fe_zero(), &c), fe_zero(), "{name}: inv(0)");
+
+            let samples = [
+                Bn::one(),
+                Bn::from_u64(2),
+                c.p.sub(&Bn::one()).unwrap(),
+                c.gx.clone(),
+            ];
+            for val in &samples {
+                let z_m = fe_to_mont(val, &c);
+                let inv_m = fe_inv(&z_m, &c);
+                assert!(
+                    inv_m[s..].iter().all(|&w| w == 0),
+                    "{name}: fe_inv must zero upper guard limbs"
+                );
+                let inv_bn = fe_to_bn(&inv_m, s);
+                assert!(inv_bn.lt(&c.p), "{name}: fe_inv result must be < p");
+                assert_eq!(
+                    c.mont.from_mont(&inv_bn),
+                    val.mod_inverse(&c.p).unwrap(),
+                    "{name}: fe_inv must match Bn::mod_inverse"
+                );
+                fe_mul(&z_m, &inv_m, &mut prod, &c, &mut scratch);
+                assert_eq!(prod, one_m, "{name}: z * z^-1 must equal Montgomery 1");
+            }
+        }
+    }
+
+    #[test]
+    fn exceptional_point_additions_all_curves() {
+        for (name, c) in all_standard_curves() {
+            let s = c.p.limbs.len();
+            let p = p_limbs(&c);
+            let one_m = fe_one_m(&c);
+            let g = generator(&c);
+            let neg_g = negate_point(&c, &g);
+            let inf = Point::infinity();
+            let g2_dbl = Point::from_jac(&jac_dbl_ct(&g.to_jac(&c), &c), &c);
+
+            assert!(
+                !g2_dbl.is_infinity() && g2_dbl.is_on_curve(&c),
+                "{name}: 2G must be finite and on curve"
+            );
+            assert_ne!(g2_dbl, g, "{name}: 2G must differ from G");
+            // Independently verify 2G via general (non-doubling) addition: 2G + (-G) == G.
+            assert_points_eq(
+                &c,
+                &g2_dbl.add_with(&c, &neg_g),
+                &g,
+                &alloc::format!("{name}: 2G + (-G) == G"),
+            );
+
+            // Affine exceptional cases via `add_with`.
+            assert_points_eq(
+                &c,
+                &g.add_with(&c, &g),
+                &g2_dbl,
+                &alloc::format!("{name}: P + P"),
+            );
+            assert_points_eq(
+                &c,
+                &g.add_with(&c, &neg_g),
+                &inf,
+                &alloc::format!("{name}: P + (-P)"),
+            );
+            assert_points_eq(
+                &c,
+                &g.add_with(&c, &inf),
+                &g,
+                &alloc::format!("{name}: P + inf"),
+            );
+            assert_points_eq(
+                &c,
+                &inf.add_with(&c, &g),
+                &g,
+                &alloc::format!("{name}: inf + P"),
+            );
+            assert_points_eq(
+                &c,
+                &inf.add_with(&c, &inf),
+                &inf,
+                &alloc::format!("{name}: inf + inf"),
+            );
+
+            // Projective (Z != 1) exceptional cases via `jac_add_ct` / `jac_dbl_ct`.
+            let j_inf = jac_infinity(&c);
+            let j_g = g.to_jac(&c);
+            let j_2g_a = jac_dbl_ct(&j_g, &c);
+            assert!(
+                bool::from(jac_is_inf(&jac_dbl_ct(&j_inf, &c), &c)),
+                "{name}: dbl(inf)"
+            );
+            // Non-zero (X, Y) with Z == 0 must decode to canonical zeroed infinity.
+            assert_points_eq(
+                &c,
+                &Point::from_jac(
+                    &Jac {
+                        x: j_g.x,
+                        y: j_g.y,
+                        z: fe_zero(),
+                    },
+                    &c,
+                ),
+                &inf,
+                &alloc::format!("{name}: from_jac(X, Y, 0) == canonical inf"),
+            );
+
+            // Build 3G and 4G via general (h != 0) additions as an independent reference,
+            // and build a second projective 2G = 3G + (-G) with a distinct non-trivial Z.
+            let j_3g = jac_add_ct(&j_2g_a, &j_g, &c);
+            let p_4g_ref = Point::from_jac(&jac_add_ct(&j_3g, &j_g, &c), &c);
+            assert!(
+                !p_4g_ref.is_infinity() && p_4g_ref.is_on_curve(&c),
+                "{name}: 4G must be finite and on curve"
+            );
+            let j_2g_diff_z = jac_add_ct(&j_3g, &neg_g.to_jac(&c), &c);
+            assert_ne!(j_2g_a.z, one_m, "{name}: j_2g_a must have Z != 1");
+            assert_ne!(j_2g_diff_z.z, one_m, "{name}: j_2g_diff_z must have Z != 1");
+            assert_ne!(
+                j_2g_a.z, j_2g_diff_z.z,
+                "{name}: distinct Z required for projective equality test"
+            );
+
+            // Distinct-Z doubling through `jac_add_ct(2G_a, 2G_diff_z) == 4G`.
+            let j_4g_add = jac_add_ct(&j_2g_a, &j_2g_diff_z, &c);
+            let j_4g_dbl = jac_dbl_ct(&j_2g_a, &c);
+            assert_points_eq(
+                &c,
+                &Point::from_jac(&j_4g_add, &c),
+                &p_4g_ref,
+                &alloc::format!("{name}: projective distinct-Z 2G + 2G == 4G"),
+            );
+            assert_points_eq(
+                &c,
+                &Point::from_jac(&j_4g_dbl, &c),
+                &p_4g_ref,
+                &alloc::format!("{name}: projective dbl(2G) == 4G"),
+            );
+
+            // Distinct-Z inverse addition: (X, Y, Z1) + (X', -Y', Z2) == inf.
+            let mut neg_y = fe_zero();
+            fe_sub(&fe_zero(), &j_2g_diff_z.y, &mut neg_y, &p, s);
+            let neg_j_2g_diff_z = Jac {
+                x: j_2g_diff_z.x,
+                y: neg_y,
+                z: j_2g_diff_z.z,
+            };
+            let cancel = jac_add_ct(&j_2g_a, &neg_j_2g_diff_z, &c);
+            assert!(
+                bool::from(jac_is_inf(&cancel, &c)),
+                "{name}: projective distinct-Z 2G + (-2G) must be infinity"
+            );
+            assert_points_eq(
+                &c,
+                &Point::from_jac(&cancel, &c),
+                &inf,
+                &alloc::format!("{name}: from_jac(cancel) == canonical inf"),
+            );
+
+            // `jac_ct_select` selects exact Jacobian limbs on 0/1, including infinity.
+            let sel0 = jac_ct_select(&j_g, &j_2g_a, Choice::from(0));
+            let sel1 = jac_ct_select(&j_g, &j_2g_a, Choice::from(1));
+            assert_eq!(
+                (sel0.x, sel0.y, sel0.z),
+                (j_g.x, j_g.y, j_g.z),
+                "{name}: jac_ct_select(0)"
+            );
+            assert_eq!(
+                (sel1.x, sel1.y, sel1.z),
+                (j_2g_a.x, j_2g_a.y, j_2g_a.z),
+                "{name}: jac_ct_select(1)"
+            );
+            let sel_inf = jac_ct_select(&j_2g_a, &j_inf, Choice::from(1));
+            assert_eq!(
+                (sel_inf.x, sel_inf.y, sel_inf.z),
+                (j_inf.x, j_inf.y, j_inf.z),
+                "{name}: jac_ct_select(inf)"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_curve_a_zero_and_order_two_point() {
+        // secp256k1 (a = 0, b = 7) via `Curve::from_parts`.
+        let secp256k1 = Curve::from_parts(
+            test_hex("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F"),
+            Bn::zero(),
+            Bn::from_u64(7),
+            test_hex("79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798"),
+            test_hex("483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8"),
+            test_hex("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141"),
+        );
+        let g = generator(&secp256k1);
+        let expect_2g = Point {
+            x: test_hex("C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5"),
+            y: test_hex("1AE168FEA63DC339A3C58419466CEAEEF7F632653266D0E1236431A950CFE52A"),
+            infinity: false,
+        };
+        assert!(g.is_on_curve(&secp256k1));
+        assert_points_eq(
+            &secp256k1,
+            &g.mul_with_soft(&secp256k1, &Bn::from_u64(2)),
+            &expect_2g,
+            "secp256k1: 2G matches published vector",
+        );
+        assert_points_eq(
+            &secp256k1,
+            &g.add_with(&secp256k1, &g),
+            &expect_2g,
+            "secp256k1: G + G matches published 2G",
+        );
+        let nm1 = secp256k1.n.sub(&Bn::one()).unwrap();
+        assert_points_eq(
+            &secp256k1,
+            &g.mul_with_soft(&secp256k1, &nm1),
+            &negate_point(&secp256k1, &g),
+            "secp256k1: (n - 1)G == -G",
+        );
+        assert_points_eq(
+            &secp256k1,
+            &g.mul_with_soft(&secp256k1, &secp256k1.n),
+            &Point::infinity(),
+            "secp256k1: n*G == inf",
+        );
+
+        // Small curve y^2 = x^3 + x (mod 23) has group order n = 24,
+        // order-4 point P = (1, 5), and order-2 point T = 2P = (0, 0) with Y == 0.
+        // Using the full curve order n = 24 ensures k = 2..=5 are not reduced mod n
+        // before exercising table entries and doubling through Y == 0.
+        let small = Curve::from_parts(
+            Bn::from_u64(23),
+            Bn::one(),
+            Bn::zero(),
+            Bn::from_u64(1),
+            Bn::from_u64(5),
+            Bn::from_u64(24),
+        );
+        let p4 = generator(&small);
+        let t = Point {
+            x: Bn::zero(),
+            y: Bn::zero(),
+            infinity: false,
+        };
+        let inf = Point::infinity();
+        assert!(p4.is_on_curve(&small) && t.is_on_curve(&small));
+
+        // 2P == T = (0, 0) with non-trivial Z != 1; doubling it exercises Y == 0, Z != 1.
+        let j_2p = jac_dbl_ct(&p4.to_jac(&small), &small);
+        assert_ne!(j_2p.z, fe_one_m(&small), "2P must have non-trivial Z");
+        assert_points_eq(
+            &small,
+            &Point::from_jac(&j_2p, &small),
+            &t,
+            "order-4: 2P == T",
+        );
+        assert_points_eq(
+            &small,
+            &Point::from_jac(&jac_dbl_ct(&j_2p, &small), &small),
+            &inf,
+            "order-2 projective dbl(2P) == inf",
+        );
+
+        // Affine Y == 0 doubling and table[2]/table[3] selection in mul_with_soft.
+        assert_points_eq(
+            &small,
+            &t.add_with(&small, &t),
+            &inf,
+            "order-2: T + T == inf",
+        );
+        assert_points_eq(
+            &small,
+            &t.mul_with_soft(&small, &Bn::from_u64(2)),
+            &inf,
+            "order-2: 2T == inf",
+        );
+        assert_points_eq(
+            &small,
+            &t.mul_with_soft(&small, &Bn::from_u64(3)),
+            &t,
+            "order-2: 3T == T",
+        );
+
+        // Order-4 scalar multiplication through intermediate Y == 0 point 2P.
+        assert_points_eq(
+            &small,
+            &p4.mul_with_soft(&small, &Bn::from_u64(2)),
+            &t,
+            "order-4: 2P == T",
+        );
+        assert_points_eq(
+            &small,
+            &p4.mul_with_soft(&small, &Bn::from_u64(3)),
+            &negate_point(&small, &p4),
+            "order-4: 3P == -P",
+        );
+        assert_points_eq(
+            &small,
+            &p4.mul_with_soft(&small, &Bn::from_u64(4)),
+            &inf,
+            "order-4: 4P == inf",
+        );
+        assert_points_eq(
+            &small,
+            &p4.mul_with_soft(&small, &Bn::from_u64(5)),
+            &p4,
+            "order-4: 5P == P",
+        );
+    }
+
+    #[test]
+    fn edge_scalars_all_curves() {
+        for (name, c) in all_standard_curves() {
+            let g = generator(&c);
+            let inf = Point::infinity();
+            let neg_g = negate_point(&c, &g);
+
+            // Build reference small multiples 0..=31 via repeated addition so every
+            // 4-bit table entry (0..=15) is tested, including nibble 15 on P-521's
+            // 1-bit-offset windows (30 = 15<<1, 31 = (15<<1)|1).
+            let mut mults = alloc::vec![inf.clone()];
+            for _ in 1..=31 {
+                let next = mults.last().unwrap().add_with(&c, &g);
+                mults.push(next);
+            }
+
+            for k in 0u64..=31 {
+                let got = g.mul_with_soft(&c, &Bn::from_u64(k));
+                assert_points_eq(
+                    &c,
+                    &got,
+                    &mults[k as usize],
+                    &alloc::format!("{name}: {k}*G"),
+                );
+            }
+
+            // Boundary scalars around curve order n.
+            let n_minus_1 = c.n.sub(&Bn::one()).unwrap();
+            let n_plus_1 = c.n.add(&Bn::one());
+            let two_n_plus_5 = c.n.add(&c.n).add(&Bn::from_u64(5));
+
+            assert_points_eq(
+                &c,
+                &g.mul_with_soft(&c, &n_minus_1),
+                &neg_g,
+                &alloc::format!("{name}: (n - 1)*G == -G"),
+            );
+            assert_points_eq(
+                &c,
+                &g.mul_with_soft(&c, &c.n),
+                &inf,
+                &alloc::format!("{name}: n*G == inf"),
+            );
+            assert_points_eq(
+                &c,
+                &g.mul_with_soft(&c, &n_plus_1),
+                &g,
+                &alloc::format!("{name}: (n + 1)*G == G"),
+            );
+            assert_points_eq(
+                &c,
+                &g.mul_with_soft(&c, &two_n_plus_5),
+                &mults[5],
+                &alloc::format!("{name}: (2n + 5)*G == 5G"),
+            );
+
+            // Small scalar with huge leading-zero gap vs full-width complement (n - k).
+            let small = Bn::from_u64(0x1_0001);
+            let full = c.n.sub(&small).unwrap();
+            let p_small = g.mul_with_soft(&c, &small);
+            let p_full = g.mul_with_soft(&c, &full);
+            assert!(!p_small.is_infinity() && !p_full.is_infinity());
+            assert_points_eq(
+                &c,
+                &p_full,
+                &negate_point(&c, &p_small),
+                &alloc::format!("{name}: (n - 0x10001)*G == -(0x10001*G)"),
+            );
+            assert_points_eq(
+                &c,
+                &p_small.add_with(&c, &p_full),
+                &inf,
+                &alloc::format!("{name}: 0x10001*G + (n - 0x10001)*G == inf"),
+            );
+
+            // High-bit-only scalar (all trailing windows zero) vs repeated doubling and complement.
+            let top_bit = c.n.bit_len() - 1;
+            let mut high_bit = Bn::zero();
+            high_bit.set_bit(top_bit);
+            let high_comp = c.n.sub(&high_bit).unwrap();
+            let p_hi = g.mul_with_soft(&c, &high_bit);
+            let p_hi_comp = g.mul_with_soft(&c, &high_comp);
+
+            let mut expect_hi_jac = g.to_jac(&c);
+            for _ in 0..top_bit {
+                expect_hi_jac = jac_dbl_ct(&expect_hi_jac, &c);
+            }
+            let expect_hi = Point::from_jac(&expect_hi_jac, &c);
+            assert!(!expect_hi.is_infinity() && expect_hi.is_on_curve(&c));
+
+            assert_points_eq(
+                &c,
+                &p_hi,
+                &expect_hi,
+                &alloc::format!("{name}: 2^(bits-1)*G matches repeated doubling"),
+            );
+            assert_points_eq(
+                &c,
+                &p_hi_comp,
+                &negate_point(&c, &expect_hi),
+                &alloc::format!("{name}: (n - 2^(bits-1))*G == -2^(bits-1)*G"),
+            );
+            assert_points_eq(
+                &c,
+                &p_hi.add_with(&c, &p_hi_comp),
+                &inf,
+                &alloc::format!("{name}: 2^(bits-1)*G + (n - 2^(bits-1))*G == inf"),
+            );
+
+            // k * infinity == canonical infinity for edge scalars.
+            for k in [&Bn::zero(), &Bn::one(), &Bn::from_u64(15), &n_minus_1, &c.n] {
+                assert_points_eq(
+                    &c,
+                    &inf.mul_with_soft(&c, k),
+                    &inf,
+                    &alloc::format!("{name}: k * inf == inf"),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn known_vectors_soft_all_curves() {
+        // P-256: RFC 5903 §8.1
+        {
+            let c = curve(CurveId::P256);
+            let g = generator(&c);
+            let i = test_hex("C88F01F510D9AC3F70A292DAA2316DE544E9AAB8AFE84049C62A9C57862D1433");
+            let r = test_hex("C6EF9C5D78AE012A011164ACB397CE2088685D8F06BF9BE0B283AB46476BEE53");
+            let expect_i = Point {
+                x: test_hex("DAD0B65394221CF9B051E1FECA5787D098DFE637FC90B9EF945D0C3772581180"),
+                y: test_hex("5271A0461CDB8252D61F1C456FA3E59AB1F45B33ACCF5F58389E0577B8990BB3"),
+                infinity: false,
+            };
+            let expect_r = Point {
+                x: test_hex("D12DFB5289C8D4F81208B70270398C342296970A0BCCB74C736FC7554494BF63"),
+                y: test_hex("56FBF3CA366CC23E8157854C13C58D6AAC23F046ADA30F8353E74F33039872AB"),
+                infinity: false,
+            };
+            let expect_girx =
+                test_hex("D6840F6B42F6EDAFD13116E0E12565202FEF8E9ECE7DCE03812464D04B9442DE");
+
+            let pub_i = g.mul_with_soft(&c, &i);
+            let pub_r = g.mul_with_soft(&c, &r);
+            assert_points_eq(&c, &pub_i, &expect_i, "RFC 5903 P-256 i*G");
+            assert_points_eq(&c, &pub_r, &expect_r, "RFC 5903 P-256 r*G");
+
+            let shared = pub_r.mul_with_soft(&c, &i);
+            assert!(!shared.is_infinity());
+            assert_eq!(coord32(&shared.x), coord32(&expect_girx), "P-256 shared x");
+        }
+
+        // P-384: RFC 5903 §8.2 (generator and non-generator scalar multiplication)
+        {
+            let c = curve(CurveId::P384);
+            let g = generator(&c);
+            let i = test_hex(
+                "099F3C70 34D4A2C6 99884D73 A375A67F 7624EF7C 6B3C0F16 0647B674 14DCE655
+                 E35B5380 41E649EE 3FAEF896 783AB194",
+            );
+            let r = test_hex(
+                "41CB0779 B4BDB85D 47846725 FBEC3C94 30FAB46C C8DC5060 855CC9BD A0AA2942
+                 E0308312 916B8ED2 960E4BD5 5A7448FC",
+            );
+            let expect_i = Point {
+                x: test_hex(
+                    "667842D7 D180AC2C DE6F74F3 7551F557 55C7645C 20EF73E3 1634FE72 B4C55EE6
+                     DE3AC808 ACB4BDB4 C88732AE E95F41AA",
+                ),
+                y: test_hex(
+                    "9482ED1F C0EEB9CA FC498462 5CCFC23F 65032149 E0E144AD A0241815 35A0F38E
+                     EB9FCFF3 C2C947DA E69B4C63 4573A81C",
+                ),
+                infinity: false,
+            };
+            let expect_girx = test_hex(
+                "11187331 C279962D 93D60424 3FD592CB 9D0A926F 422E4718 7521287E 7156C5C4
+                 D6031355 69B9E9D0 9CF5D4A2 70F59746",
+            );
+            assert_points_eq(
+                &c,
+                &g.mul_with_soft(&c, &i),
+                &expect_i,
+                "RFC 5903 P-384 i*G",
+            );
+            let pub_r = g.mul_with_soft(&c, &r);
+            let shared = pub_r.mul_with_soft(&c, &i);
+            assert!(!shared.is_infinity());
+            assert_eq!(
+                coord_padded(&shared.x, 48),
+                coord_padded(&expect_girx, 48),
+                "RFC 5903 P-384 shared x"
+            );
+        }
+
+        // P-521: RFC 5903 §8.3 (generator and non-generator scalar multiplication)
+        {
+            let c = curve(CurveId::P521);
+            let g = generator(&c);
+            let i = test_hex(
+                "0037ADE9 319A89F4 DABDB3EF 411AACCC A5123C61 ACAB57B5 393DCE47 608172A0
+                 95AA85A3 0FE1C295 2C6771D9 37BA9777 F5957B26 39BAB072 462F68C2 7A57382D
+                 4A52",
+            );
+            let r = test_hex(
+                "0145BA99 A847AF43 793FDD0E 872E7CDF A16BE30F DC780F97 BCCC3F07 8380201E
+                 9C677D60 0B343757 A3BDBF2A 3163E4C2 F869CCA7 458AA4A4 EFFC311F 5CB15168
+                 5EB9",
+            );
+            let expect_i = Point {
+                x: test_hex(
+                    "0015417E 84DBF28C 0AD3C278 713349DC 7DF153C8 97A1891B D98BAB43 57C9ECBE
+                     E1E3BF42 E00B8E38 0AEAE57C 2D107564 94188594 2AF5A7F4 601723C4 195D176C
+                     ED3E",
+                ),
+                y: test_hex(
+                    "017CAE20 B6641D2E EB695786 D8C94614 6239D099 E18E1D5A 514C739D 7CB4A10A
+                     D8A78801 5AC405D7 799DC75E 7B7D5B6C F2261A6A 7F150743 8BF01BEB 6CA3926F
+                     9582",
+                ),
+                infinity: false,
+            };
+            let expect_girx = test_hex(
+                "01144C7D 79AE6956 BC8EDB8E 7C787C45 21CB086F A64407F9 7894E5E6 B2D79B04
+                 D1427E73 CA4BAA24 0A347868 59810C06 B3C715A3 A8CC3151 F2BEE417 996D19F3
+                 DDEA",
+            );
+            assert_points_eq(
+                &c,
+                &g.mul_with_soft(&c, &i),
+                &expect_i,
+                "RFC 5903 P-521 i*G",
+            );
+            let pub_r = g.mul_with_soft(&c, &r);
+            let shared = pub_r.mul_with_soft(&c, &i);
+            assert!(!shared.is_infinity());
+            assert_eq!(
+                coord_padded(&shared.x, 66),
+                coord_padded(&expect_girx, 66),
+                "RFC 5903 P-521 shared x"
+            );
+        }
+
+        // SM2: GM/T 0003.5 public key vector
+        {
+            let c = crate::sm2::sm2_curve();
+            let g = generator(&c);
+            let d = test_hex("3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8");
+            let expect = Point {
+                x: test_hex("09F9DF311E5421A150DD7D161E4BC5C672179FAD1833FC076BB08FF356F35020"),
+                y: test_hex("CCEA490CE26775A52DC6EA718CC1AA600AED05FBF35E084A6632F6072DA9AD13"),
+                infinity: false,
+            };
+            assert_points_eq(&c, &g.mul_with_soft(&c, &d), &expect, "GM/T 0003.5 SM2 d*G");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "ec: curve order exceeds fixed scalar width")]
+    fn mul_with_soft_rejects_oversized_curve_order() {
+        let mut c = p256();
+        let mut big_n = Bn::zero();
+        big_n.set_bit(FE_LIMBS * 64);
+        c.n = big_n;
+        let _ = generator(&c).mul_with_soft(&c, &Bn::one());
+    }
+
+    #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+    #[test]
+    fn p256_soft_matches_dispatch_and_nistz256() {
+        let c = p256();
+        assert!(
+            nistz256::driver::is_p256(&c),
+            "P-256 must dispatch to nistz256"
+        );
+        let g = generator(&c);
+        let inf = Point::infinity();
+        let n_minus_1 = c.n.sub(&Bn::one()).unwrap();
+        let n_plus_1 = c.n.add(&Bn::one());
+        let rfc_i = test_hex("C88F01F510D9AC3F70A292DAA2316DE544E9AAB8AFE84049C62A9C57862D1433");
+        let rfc_r = test_hex("C6EF9C5D78AE012A011164ACB397CE2088685D8F06BF9BE0B283AB46476BEE53");
+        let q = Point {
+            x: test_hex("DAD0B65394221CF9B051E1FECA5787D098DFE637FC90B9EF945D0C3772581180"),
+            y: test_hex("5271A0461CDB8252D61F1C456FA3E59AB1F45B33ACCF5F58389E0577B8990BB3"),
+            infinity: false,
+        };
+
+        let scalars = [
+            Bn::zero(),
+            Bn::one(),
+            Bn::from_u64(2),
+            Bn::from_u64(15),
+            Bn::from_u64(16),
+            Bn::from_u64(17),
+            n_minus_1,
+            c.n.clone(),
+            n_plus_1,
+            rfc_i,
+            rfc_r,
+        ];
+
+        for k in &scalars {
+            let soft_base = g.mul_with_soft(&c, k);
+            let disp_base = mul_base(&c, k);
+            let disp_mul = g.mul_with(&c, k);
+            let asm_base = nistz256::driver::mul_base(k, &c.n).unwrap();
+            assert_points_eq(&c, &soft_base, &asm_base, "P-256 soft vs nistz256 mul_base");
+            assert_points_eq(&c, &disp_base, &asm_base, "P-256 mul_base vs nistz256");
+            assert_points_eq(&c, &disp_mul, &asm_base, "P-256 mul_with vs nistz256");
+
+            let soft_q = q.mul_with_soft(&c, k);
+            let disp_q = q.mul_with(&c, k);
+            let asm_q = nistz256::driver::mul(&q, k, &c.n).unwrap();
+            assert_points_eq(&c, &soft_q, &asm_q, "P-256 soft vs nistz256 mul(Q)");
+            assert_points_eq(&c, &disp_q, &asm_q, "P-256 mul_with(Q) vs nistz256");
+
+            let soft_inf = inf.mul_with_soft(&c, k);
+            let asm_inf = nistz256::driver::mul(&inf, k, &c.n).unwrap();
+            assert_points_eq(&c, &soft_inf, &asm_inf, "P-256 soft vs nistz256 mul(inf)");
+        }
     }
 }
