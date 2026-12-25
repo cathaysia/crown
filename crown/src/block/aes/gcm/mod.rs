@@ -25,6 +25,8 @@ pub struct Gcm<const NONCE_SIZE: usize = 12, const TAG_SIZE: usize = 16> {
 pub const GCM_BLOCK_SIZE: usize = 16;
 pub const GCM_TAG_SIZE: usize = 16;
 pub const GCM_MINIMUM_TAG_SIZE: usize = 12; // NIST SP 800-38D recommends tags with 12 or more bytes.
+/// NIST SP 800-38D §5.2.1.1 maximum plaintext/ciphertext length: (2^32 - 2) * 16 bytes.
+const GCM_MAX_PLAINTEXT_LEN: u64 = ((1u64 << 32) - 2) * GCM_BLOCK_SIZE as u64;
 
 impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> Gcm<NONCE_SIZE, TAG_SIZE> {
     const _NONCE_ASSERT: () = assert!(NONCE_SIZE != 0);
@@ -52,12 +54,15 @@ impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> Gcm<NONCE_SIZE, TAG_SIZE> {
     ) -> CryptoResult<[u8; GCM_TAG_SIZE]> {
         if nonce.len() != NONCE_SIZE {
             return Err(CryptoError::InvalidNonceSize {
-                expected: "NONCE_SIZE",
+                expected: "configured nonce size",
                 actual: nonce.len(),
             });
         }
 
-        if inout.len() as u64 > (1u64 << 32) - 2 * GCM_BLOCK_SIZE as u64 {
+        let Ok(len) = u64::try_from(inout.len()) else {
+            return Err(CryptoError::MessageTooLarge);
+        };
+        if len > GCM_MAX_PLAINTEXT_LEN {
             return Err(CryptoError::MessageTooLarge);
         }
 
@@ -98,12 +103,22 @@ impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SIZE> for Gcm<NONC
     ) -> CryptoResult<()> {
         if nonce.len() != NONCE_SIZE {
             return Err(CryptoError::InvalidNonceSize {
-                expected: stringify!(N),
+                expected: "configured nonce size",
                 actual: nonce.len(),
             });
         }
 
-        if inout.len() as u64 > (1u64 << 32) - 2 * GCM_BLOCK_SIZE as u64 + TAG_SIZE as u64 {
+        if tag.len() != TAG_SIZE {
+            return Err(CryptoError::InvalidTagSize {
+                expected: "configured tag size",
+                actual: tag.len(),
+            });
+        }
+
+        let Ok(len) = u64::try_from(inout.len()) else {
+            return Err(CryptoError::AuthenticationFailed);
+        };
+        if len > GCM_MAX_PLAINTEXT_LEN {
             return Err(CryptoError::AuthenticationFailed);
         }
 
@@ -117,6 +132,82 @@ impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SIZE> for Gcm<NONC
                 inout.fill(0);
                 Err(err)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_plaintext_len_matches_sp800_38d() {
+        assert_eq!(GCM_MAX_PLAINTEXT_LEN, (1u64 << 36) - 32);
+    }
+
+    #[test]
+    fn rejects_invalid_nonce_and_tag_sizes() {
+        let gcm = Gcm::<12, 16>::new(Aes::new(&[0u8; 16]).unwrap()).unwrap();
+        let nonce = [0u8; 12];
+        let mut buf = *b"hello aes-gcm!";
+        let tag = gcm
+            .seal_in_place_separate_tag(&mut buf, &nonce, &[])
+            .unwrap();
+
+        // Wrong nonce sizes emit clear descriptions (never literal "N").
+        let bad_seal = gcm.seal_in_place_separate_tag(&mut buf, &[0u8; 11], &[]);
+        assert_eq!(
+            bad_seal,
+            Err(CryptoError::InvalidNonceSize {
+                expected: "configured nonce size",
+                actual: 11,
+            })
+        );
+        let bad_open_nonce = gcm.open_in_place_separate_tag(&mut buf, &tag, &[0u8; 13], &[]);
+        assert_eq!(
+            bad_open_nonce,
+            Err(CryptoError::InvalidNonceSize {
+                expected: "configured nonce size",
+                actual: 13,
+            })
+        );
+
+        // Short tag rejected cleanly.
+        assert_eq!(
+            gcm.open_in_place_separate_tag(&mut buf, &tag[..15], &nonce, &[]),
+            Err(CryptoError::InvalidTagSize {
+                expected: "configured tag size",
+                actual: 15,
+            })
+        );
+
+        // Overlong tag rejected cleanly instead of silently ignoring trailing bytes.
+        let mut overlong_tag = [0u8; 17];
+        overlong_tag[..16].copy_from_slice(&tag);
+        assert_eq!(
+            gcm.open_in_place_separate_tag(&mut buf, &overlong_tag, &nonce, &[]),
+            Err(CryptoError::InvalidTagSize {
+                expected: "configured tag size",
+                actual: 17,
+            })
+        );
+
+        // Valid open still succeeds.
+        gcm.open_in_place_separate_tag(&mut buf, &tag, &nonce, &[])
+            .unwrap();
+        assert_eq!(&buf, b"hello aes-gcm!");
+    }
+
+    #[test]
+    fn open_in_place_rejects_short_buffer() {
+        let gcm = Gcm::<12, 16>::new(Aes::new(&[0u8; 16]).unwrap()).unwrap();
+        let nonce = [0u8; 12];
+        for len in 0..16 {
+            let mut buf = alloc::vec![0u8; len];
+            assert_eq!(
+                gcm.open_in_place(&mut buf, &nonce, &[]),
+                Err(CryptoError::AuthenticationFailed)
+            );
         }
     }
 }

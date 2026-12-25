@@ -24,6 +24,7 @@ use crate::rng::Rng;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 /// Default user identity used for ZA in the GM/T sample vectors.
 pub const DEFAULT_ID: &[u8] = b"1234567812345678";
 
@@ -84,32 +85,34 @@ fn digest_e(za: &[u8; 32], msg: &[u8]) -> Bn {
 }
 
 /// Sample `k` in `[1, n-1]`.
-pub(crate) fn sample_k(n: &Bn, rng: &mut impl Rng) -> Bn {
-    let mut buf = [0u8; 32];
+pub(crate) fn sample_k(n: &Bn, rng: &mut impl Rng) -> CryptoResult<Bn> {
+    let mut buf = Zeroizing::new([0u8; 32]);
     for _ in 0..128 {
-        rng.fill_bytes(&mut buf);
-        let k = Bn::from_be_bytes(&buf);
+        rng.fill_bytes(&mut *buf);
+        let k = Bn::from_be_bytes(&*buf);
         if !k.is_zero() && k.lt(n) {
-            return k;
+            return Ok(k);
         }
     }
-    Bn::one()
+    Err(CryptoError::StrError("sm2: failed to sample nonce"))
 }
 
 /// SM2 signature: `sign(d, msg, id, rng) -> (r, s)`.
 pub fn sign(d: &Bn, msg: &[u8], id: &[u8], rng: &mut impl Rng) -> CryptoResult<(Bn, Bn)> {
     let c = sm2_curve();
     let n = &c.n;
-    let d = d.modulus(n);
+    let d = Zeroizing::new(d.modulus(n));
     if d.is_zero() {
         return Err(CryptoError::StrError("sm2: private key out of range"));
     }
     let pub_key = crate::ec::mul_base(&c, &d);
     let za = compute_za(id, &pub_key);
     let e = digest_e(&za, msg);
+    let one_plus_d = Zeroizing::new(d.add(&Bn::one()).modulus(n));
+    let inv = Zeroizing::new(one_plus_d.mod_inverse(n)?);
 
     for _ in 0..128 {
-        let k = sample_k(n, rng);
+        let k = Zeroizing::new(sample_k(n, rng)?);
         let kg = crate::ec::mul_base(&c, &k);
         if kg.is_infinity() {
             continue;
@@ -125,15 +128,13 @@ pub fn sign(d: &Bn, msg: &[u8], id: &[u8], rng: &mut impl Rng) -> CryptoResult<(
             continue;
         }
         // s = (1+d)^-1 * (k - r d) mod n
-        let one_plus_d = d.add(&Bn::one()).modulus(n);
-        let inv = one_plus_d.mod_inverse(n)?;
-        let rd = r.modmul(&d, n);
+        let rd = Zeroizing::new(r.modmul(&d, n));
         // k - r d (mod n)
-        let k_minus_rd = if k.lt(&rd) {
+        let k_minus_rd = Zeroizing::new(if k.lt(&rd) {
             n.sub(&rd.sub(&k)?)?
         } else {
             k.sub(&rd)?
-        };
+        });
         let s = inv.modmul(&k_minus_rd, n);
         if s.is_zero() {
             continue;
@@ -267,5 +268,32 @@ mod tests {
         let expect =
             hex_to_bytes("B2E14C5C79C6DF5B85F4FE7ED8DB7A262B9DA7E07CCB0EA9F4747B8CCDA8A4F3");
         assert_eq!(&za[..], &expect[..], "ZA");
+    }
+
+    struct ConstRng(u8);
+    impl Rng for ConstRng {
+        fn fill_bytes(&mut self, out: &mut [u8]) {
+            out.fill(self.0);
+        }
+    }
+
+    #[test]
+    fn broken_rng_returns_error_on_sign_and_encrypt() {
+        let c = sm2_curve();
+        let d = bn_hex("3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8");
+        let msg = b"broken rng must fail";
+
+        assert!(sign_default_id(&d, msg, &mut ConstRng(0x00)).is_err());
+        assert!(sign_default_id(&d, msg, &mut ConstRng(0xff)).is_err());
+
+        #[cfg(feature = "alloc")]
+        {
+            let pub_key = crate::ec::mul_base(&c, &d);
+            assert!(crypt::encrypt_raw_sm2_curve(&pub_key, msg, &mut ConstRng(0x00)).is_err());
+            assert!(crypt::encrypt_raw_sm2_curve(&pub_key, msg, &mut ConstRng(0xff)).is_err());
+            assert!(crypt::encrypt_sm2_curve(&pub_key, msg, &mut ConstRng(0x00)).is_err());
+            assert!(crypt::encrypt_sm2_curve(&pub_key, msg, &mut ConstRng(0xff)).is_err());
+        }
+        let _ = c;
     }
 }

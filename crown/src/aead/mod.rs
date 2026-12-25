@@ -23,7 +23,7 @@ pub mod ocb3;
 #[cfg(feature = "alloc")]
 pub mod siv;
 
-use crate::error::CryptoResult;
+use crate::error::{CryptoError, CryptoResult};
 
 pub trait AeadUser {
     /// nonce_size returns the size of the nonce that must be passed to Seal
@@ -92,9 +92,72 @@ pub trait Aead<const N: usize>: AeadUser {
         nonce: &[u8],
         additional_data: &[u8],
     ) -> CryptoResult<&'a mut [u8]> {
+        if inout.len() < N {
+            return Err(CryptoError::AuthenticationFailed);
+        }
         let pos = inout.len() - N;
         let (inout, tag) = inout.split_at_mut(pos);
         self.open_in_place_separate_tag(inout, tag, nonce, additional_data)?;
         Ok(inout)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct DummyAead;
+
+    impl AeadUser for DummyAead {
+        fn nonce_size(&self) -> usize {
+            12
+        }
+
+        fn tag_size(&self) -> usize {
+            16
+        }
+    }
+
+    impl Aead<16> for DummyAead {
+        fn seal_in_place_separate_tag(
+            &self,
+            _inout: &mut [u8],
+            _nonce: &[u8],
+            _additional_data: &[u8],
+        ) -> CryptoResult<[u8; 16]> {
+            Ok([0xAAu8; 16])
+        }
+
+        fn open_in_place_separate_tag(
+            &self,
+            _inout: &mut [u8],
+            tag: &[u8],
+            _nonce: &[u8],
+            _additional_data: &[u8],
+        ) -> CryptoResult<()> {
+            if tag == [0xAAu8; 16] {
+                Ok(())
+            } else {
+                Err(CryptoError::AuthenticationFailed)
+            }
+        }
+    }
+
+    #[test]
+    fn open_in_place_rejects_buffer_shorter_than_tag_size() {
+        let aead = DummyAead;
+        let nonce = [0u8; 12];
+        for len in 0..16 {
+            let mut buf = alloc::vec![0xAAu8; len];
+            assert_eq!(
+                aead.open_in_place(&mut buf, &nonce, &[]),
+                Err(CryptoError::AuthenticationFailed)
+            );
+        }
+
+        // Exact tag-size buffer (empty ciphertext + 16-byte tag) succeeds.
+        let mut exact = [0xAAu8; 16];
+        let pt = aead.open_in_place(&mut exact, &nonce, &[]).unwrap();
+        assert!(pt.is_empty());
     }
 }

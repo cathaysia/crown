@@ -24,6 +24,8 @@ const GCM_BLOCK_SIZE: usize = 16;
 const GCM_STANDARD_NONCE_SIZE: usize = 12;
 const GCM_TAG_SIZE: usize = 16;
 const GCM_MINIMUM_TAG_SIZE: usize = 12; // NIST SP 800-38D recommends tags with 12 or more bytes.
+/// NIST SP 800-38D §5.2.1.1 maximum plaintext/ciphertext length: (2^32 - 2) * 16 bytes.
+const GCM_MAX_PLAINTEXT_LEN: u64 = ((1u64 << 32) - 2) * GCM_BLOCK_SIZE as u64;
 
 // GcmAble trait for types that can be converted to GCM mode
 pub trait Gcm {
@@ -124,14 +126,15 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SI
     ) -> CryptoResult<[u8; TAG_SIZE]> {
         if nonce.len() != self.nonce_size() {
             return Err(CryptoError::InvalidNonceSize {
-                expected: stringify!(N),
+                expected: "configured nonce size",
                 actual: nonce.len(),
             });
         }
 
-        if u64::try_from(inout.len()).unwrap()
-            > ((1u64 << 32) - 2) * u64::try_from(GCM_BLOCK_SIZE).unwrap()
-        {
+        let Ok(len) = u64::try_from(inout.len()) else {
+            return Err(CryptoError::MessageTooLarge);
+        };
+        if len > GCM_MAX_PLAINTEXT_LEN {
             return Err(CryptoError::MessageTooLarge);
         }
 
@@ -172,22 +175,22 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SI
     ) -> CryptoResult<()> {
         if nonce.len() != self.nonce_size() {
             return Err(CryptoError::InvalidNonceSize {
-                expected: stringify!(N),
+                expected: "configured nonce size",
                 actual: nonce.len(),
             });
         }
 
-        if tag.len() < TAG_SIZE {
+        if tag.len() != TAG_SIZE {
             return Err(CryptoError::InvalidTagSize {
-                expected: stringify!(T),
+                expected: "configured tag size",
                 actual: tag.len(),
             });
         }
 
-        if u64::try_from(inout.len()).unwrap()
-            > ((1u64 << 32) - 2) * u64::try_from(GCM_BLOCK_SIZE).unwrap()
-                + u64::try_from(NONCE_SIZE).unwrap()
-        {
+        let Ok(len) = u64::try_from(inout.len()) else {
+            return Err(CryptoError::MessageTooLarge);
+        };
+        if len > GCM_MAX_PLAINTEXT_LEN {
             return Err(CryptoError::MessageTooLarge);
         }
 
@@ -210,11 +213,9 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SI
         Self::gcm_auth(&mut expected_tag, &mut h, &tag_mask, inout, additional_data);
 
         // Verify tag
-        if !constant_time_eq(&expected_tag[..TAG_SIZE], &tag[..TAG_SIZE]) {
+        if !constant_time_eq(&expected_tag[..TAG_SIZE], tag) {
             // Clear output in case of tag mismatch
-            for byte in inout.iter_mut() {
-                *byte = 0;
-            }
+            inout.fill(0);
             return Err(CryptoError::AuthenticationFailed);
         }
 
