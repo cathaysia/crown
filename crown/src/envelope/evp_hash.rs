@@ -33,7 +33,7 @@ macro_rules! impl_hash_methods {
     };
 }
 
-trait EvpHashInner: CoreWrite + CoreRead + HashUser {
+trait EvpHashInner: CoreWrite + CoreRead + HashUser + Send + Sync {
     fn sum(&mut self) -> Vec<u8>;
 }
 
@@ -42,7 +42,7 @@ pub struct EvpHash(Box<dyn EvpHashInner>);
 impl EvpHash {
     fn new_impl<T, const N: usize>(h: T) -> Self
     where
-        T: Hash<N> + 'static,
+        T: Hash<N> + Send + Sync + 'static,
     {
         struct Wrapper<T, const N: usize> {
             hasher: T,
@@ -108,7 +108,7 @@ impl EvpHash {
 
         impl<T, const N: usize> EvpHashInner for Wrapper<T, N>
         where
-            T: Hash<N>,
+            T: Hash<N> + Send + Sync,
         {
             fn sum(&mut self) -> Vec<u8> {
                 self.hasher.sum().to_vec()
@@ -124,7 +124,7 @@ impl EvpHash {
 
     fn new_impl_variant<T>(h: T) -> Self
     where
-        T: CoreWrite + CoreRead + HashUser + 'static,
+        T: CoreWrite + CoreRead + HashUser + Send + Sync + 'static,
     {
         struct VariantWrapper<T>(T);
 
@@ -169,7 +169,7 @@ impl EvpHash {
 
         impl<T> EvpHashInner for VariantWrapper<T>
         where
-            T: CoreWrite + CoreRead + HashUser,
+            T: CoreWrite + CoreRead + HashUser + Send + Sync,
         {
             fn sum(&mut self) -> Vec<u8> {
                 let len = self.size();

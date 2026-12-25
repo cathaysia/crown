@@ -52,7 +52,7 @@ use crate::{
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-trait ErasedAeadInner {
+trait ErasedAeadInner: Send + Sync {
     fn tag_size(&self) -> usize;
     fn nonce_size(&self) -> usize;
 
@@ -158,12 +158,12 @@ impl EvpAeadCipher {
         special: [chacha20_poly1305, xchacha20_poly1305, aes_gcm_siv, ascon_aead128, aes_siv],
     );
 
-    fn new_impl<const N: usize>(aead: impl Aead<N> + 'static) -> Self {
+    fn new_impl<const N: usize>(aead: impl Aead<N> + Send + Sync + 'static) -> Self {
         struct Wrapper<T, const N: usize>(T);
 
         impl<const N: usize, T> ErasedAeadInner for Wrapper<T, N>
         where
-            T: Aead<N> + 'static,
+            T: Aead<N> + Send + Sync + 'static,
         {
             fn nonce_size(&self) -> usize {
                 self.0.nonce_size()
@@ -199,10 +199,7 @@ impl EvpAeadCipher {
     }
 
     fn new_siv_impl(siv: AesSiv) -> Self {
-        use alloc::rc::Rc;
-        use core::cell::RefCell;
-
-        struct SivWrapper(Rc<RefCell<AesSiv>>);
+        struct SivWrapper(AesSiv);
 
         impl ErasedAeadInner for SivWrapper {
             fn nonce_size(&self) -> usize {
@@ -221,14 +218,17 @@ impl EvpAeadCipher {
                 nonce: &[u8],
                 additional_data: &[u8],
             ) -> CryptoResult<()> {
-                let mut aads: Vec<&[u8]> = Vec::new();
+                let mut aads = [&[][..]; 2];
+                let mut n = 0;
                 if !nonce.is_empty() {
-                    aads.push(nonce);
+                    aads[n] = nonce;
+                    n += 1;
                 }
                 if !additional_data.is_empty() {
-                    aads.push(additional_data);
+                    aads[n] = additional_data;
+                    n += 1;
                 }
-                self.0.borrow_mut().open_in_place(inout, tag, &aads)
+                self.0.open_in_place(inout, tag, &aads[..n])
             }
 
             fn seal_in_place_separate_tag(
@@ -237,19 +237,22 @@ impl EvpAeadCipher {
                 nonce: &[u8],
                 additional_data: &[u8],
             ) -> CryptoResult<Vec<u8>> {
-                let mut aads: Vec<&[u8]> = Vec::new();
+                let mut aads = [&[][..]; 2];
+                let mut n = 0;
                 if !nonce.is_empty() {
-                    aads.push(nonce);
+                    aads[n] = nonce;
+                    n += 1;
                 }
                 if !additional_data.is_empty() {
-                    aads.push(additional_data);
+                    aads[n] = additional_data;
+                    n += 1;
                 }
-                let tag = self.0.borrow_mut().seal_in_place(inout, &aads)?;
+                let tag = self.0.seal_in_place(inout, &aads[..n])?;
                 Ok(tag.to_vec())
             }
         }
 
-        Self(Box::new(SivWrapper(Rc::new(RefCell::new(siv)))))
+        Self(Box::new(SivWrapper(siv)))
     }
 
     pub fn nonce_size(&self) -> usize {

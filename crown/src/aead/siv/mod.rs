@@ -66,17 +66,13 @@ impl AesSiv {
     }
 
     /// Run CMAC-K1 over the concatenation of `parts` from a fresh state.
-    fn cmac(&mut self, parts: &[&[u8]]) -> [u8; BLOCK_SIZE] {
-        self.mac.reset();
-        for part in parts {
-            self.mac.write(part);
-        }
-        self.mac.sum()
+    fn cmac(&self, parts: &[&[u8]]) -> [u8; BLOCK_SIZE] {
+        self.mac.compute_parts(parts)
     }
 
     /// S2V over the associated data and the (already CTR-processed on open)
     /// plaintext; returns the synthetic IV. Mirrors `siv128_do_s2v_p`.
-    fn s2v(&mut self, aads: &[&[u8]], data: &[u8]) -> [u8; BLOCK_SIZE] {
+    fn s2v(&self, aads: &[&[u8]], data: &[u8]) -> [u8; BLOCK_SIZE] {
         let mut d = self.cmac(&[&[0u8; BLOCK_SIZE]]);
 
         for ad in aads {
@@ -122,7 +118,7 @@ impl AesSiv {
     /// Encrypt `inout` in place and return the 16-byte tag (the SIV). Each
     /// entry of `aads` becomes one S2V associated data item, in order.
     pub fn seal_in_place(
-        &mut self,
+        &self,
         inout: &mut [u8],
         aads: &[&[u8]],
     ) -> CryptoResult<[u8; BLOCK_SIZE]> {
@@ -133,12 +129,7 @@ impl AesSiv {
 
     /// Decrypt and verify `inout` in place against `tag`. On authentication
     /// failure the buffer is cleared, mirroring OpenSSL's cleanse on error.
-    pub fn open_in_place(
-        &mut self,
-        inout: &mut [u8],
-        tag: &[u8],
-        aads: &[&[u8]],
-    ) -> CryptoResult<()> {
+    pub fn open_in_place(&self, inout: &mut [u8], tag: &[u8], aads: &[&[u8]]) -> CryptoResult<()> {
         if tag.len() != BLOCK_SIZE {
             return Err(CryptoError::InvalidTagSize {
                 expected: "16",
@@ -186,15 +177,27 @@ mod zeroize_tests {
 
     #[test]
     fn aes_siv_zeroize_clears_subkeys() {
-        let mut siv = AesSiv::new(&[0x33u8; 32]).unwrap();
-        let _ = siv.cmac(&[b"0123456789abcdefprobe"]);
-        assert!(!siv.k2.is_zeroized());
-        assert!(!siv.mac.is_state_zeroized());
-        assert!(!siv.mac.cipher_ref().is_zeroized());
+        for key_len in [32usize, 48, 64] {
+            let key: alloc::vec::Vec<u8> = (0..key_len)
+                .map(|i| (i as u8).wrapping_mul(37).wrapping_add(0x11))
+                .collect();
+            let mut siv = AesSiv::new(&key).unwrap();
 
-        siv.zeroize_secrets();
-        assert!(siv.k2.is_zeroized());
-        assert!(siv.mac.is_state_zeroized());
-        assert!(siv.mac.cipher_ref().is_zeroized());
+            let mut buf = *b"0123456789abcdefprobe";
+            let pt = buf;
+            let tag = siv.seal_in_place(&mut buf, &[b"aad"]).unwrap();
+            assert_ne!(buf, pt);
+            siv.open_in_place(&mut buf, &tag, &[b"aad"]).unwrap();
+            assert_eq!(buf, pt);
+
+            assert!(!siv.k2.is_zeroized());
+            assert!(!siv.mac.is_state_zeroized());
+            assert!(!siv.mac.cipher_ref().is_zeroized());
+
+            siv.zeroize_secrets();
+            assert!(siv.k2.is_zeroized());
+            assert!(siv.mac.is_state_zeroized());
+            assert!(siv.mac.cipher_ref().is_zeroized());
+        }
     }
 }

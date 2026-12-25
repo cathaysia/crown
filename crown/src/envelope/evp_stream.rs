@@ -56,7 +56,7 @@ use crate::stream::sosemanuk::Sosemanuk;
 use crate::{error::CryptoResult, stream::StreamCipher};
 use alloc::boxed::Box;
 
-trait EvpStreamInner {
+trait EvpStreamInner: Send + Sync {
     fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()>;
     fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()>;
 }
@@ -94,7 +94,10 @@ macro_rules! impl_legacy_feedback_cipher {
         $(
             paste::paste! {
                 pub fn [<new_ $basic:lower _cfb>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-                    Self::new_cfb_mode($basic::new(key)?, $basic::new(key)?, iv)
+                    Self::new_cfb_mode(
+                        $basic::new(key)?.to_cfb_encryptor(iv)?,
+                        $basic::new(key)?.to_cfb_decryptor(iv)?,
+                    )
                 }
 
                 pub fn [<new_ $basic:lower _ofb>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
@@ -105,7 +108,10 @@ macro_rules! impl_legacy_feedback_cipher {
         $(
             paste::paste! {
                 pub fn [<new_ $rc:lower _cfb>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                    Self::new_cfb_mode($rc::new(key, rounds)?, $rc::new(key, rounds)?, iv)
+                    Self::new_cfb_mode(
+                        $rc::new(key, rounds)?.to_cfb_encryptor(iv)?,
+                        $rc::new(key, rounds)?.to_cfb_decryptor(iv)?,
+                    )
                 }
 
                 pub fn [<new_ $rc:lower _ofb>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
@@ -130,12 +136,12 @@ impl EvpStreamCipher {
         Self::new_impl(Chacha20::new(key, iv)?)
     }
 
-    fn new_impl(stream_cipher: impl StreamCipher + 'static) -> CryptoResult<Self> {
+    fn new_impl(stream_cipher: impl StreamCipher + Send + Sync + 'static) -> CryptoResult<Self> {
         struct Wrapper<T>(T);
 
         impl<T> EvpStreamInner for Wrapper<T>
         where
-            T: StreamCipher + 'static,
+            T: StreamCipher + Send + Sync + 'static,
         {
             fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
                 self.0.xor_key_stream(inout)
@@ -189,18 +195,18 @@ impl EvpStreamCipher {
         Self::new_impl(cipher)
     }
 
-    fn new_cfb_mode<T: Cfb>(cipher: T, decyrpter: T, iv: &[u8]) -> CryptoResult<Self> {
-        let encryptoer = cipher.to_cfb_encryptor(iv)?;
-        let decryptoer = decyrpter.to_cfb_decryptor(iv)?;
-
+    fn new_cfb_mode(
+        encryptoer: impl StreamCipher + Send + Sync + 'static,
+        decryptoer: impl StreamCipher + Send + Sync + 'static,
+    ) -> CryptoResult<Self> {
         struct Wrapper<A, B> {
             encryptoer: A,
             decryptoer: B,
         }
         impl<A, B> EvpStreamInner for Wrapper<A, B>
         where
-            A: StreamCipher + 'static,
-            B: StreamCipher + 'static,
+            A: StreamCipher + Send + Sync + 'static,
+            B: StreamCipher + Send + Sync + 'static,
         {
             fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
                 self.encryptoer.xor_key_stream(inout)

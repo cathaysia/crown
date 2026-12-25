@@ -26,6 +26,7 @@ use crate::block::skipjack::Skipjack;
 use crate::block::sm4::Sm4;
 use crate::block::BlockCipher;
 use crate::modes::cbc::{CbcDecryptor, CbcEncryptor};
+use crate::modes::BlockMode;
 use crate::{block::aes::Aes, block::camellia::Camellia, block::twofish::Twofish, padding::Pkcs7};
 #[cfg(feature = "legacy")]
 use crate::{
@@ -50,6 +51,17 @@ pub struct EvpBlockCipher {
     padding: Box<dyn Padding>,
 }
 
+macro_rules! cbc_from_ciphers {
+    ($enc:expr, $dec:expr, $iv:expr) => {{
+        let enc = $enc;
+        let dec = $dec;
+        if $iv.len() != enc.block_size() {
+            return Err(CryptoError::InvalidIvSize($iv.len()));
+        }
+        Self::new_impl(enc.to_cbc_enc($iv), dec.to_cbc_dec($iv), Box::new(Pkcs7))
+    }};
+}
+
 macro_rules! impl_newer {
     (
         basic: [$($name:ident),* $(,)?],
@@ -58,14 +70,14 @@ macro_rules! impl_newer {
         $(
             paste::paste! {
                 pub fn [<new_ $name:lower _cbc>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-                    Self::new_impl($name::new(key)?, $name::new(key)?, iv, Box::new(Pkcs7))
+                    cbc_from_ciphers!($name::new(key)?, $name::new(key)?, iv)
                 }
             }
         )*
         $(
             paste::paste! {
                  pub fn [<new_ $rc:lower _cbc>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                    Self::new_impl($rc::new(key, rounds)?, $rc::new(key, rounds)?, iv, Box::new(Pkcs7))
+                    cbc_from_ciphers!($rc::new(key, rounds)?, $rc::new(key, rounds)?, iv)
                 }
             }
         )*
@@ -78,17 +90,13 @@ impl EvpBlockCipher {
         rounds: [Camellia]
     );
 
-    fn new_impl<D: BlockCipher>(
-        enc: impl CbcEncryptor<D> + BlockCipher + 'static,
-        dec: impl CbcDecryptor<D> + 'static,
-        iv: &[u8],
+    fn new_impl(
+        enc: impl BlockMode + Send + Sync + 'static,
+        dec: impl BlockMode + Send + Sync + 'static,
         padding: Box<dyn Padding>,
     ) -> CryptoResult<Self> {
-        if iv.len() != enc.block_size() {
-            return Err(CryptoError::InvalidIvSize(iv.len()));
-        }
         Ok(EvpBlockCipher {
-            cipher: ErasedBlockMode::new_cbc(enc, dec, iv),
+            cipher: ErasedBlockMode::new_cbc(enc, dec),
             padding,
         })
     }
@@ -183,38 +191,34 @@ impl EvpBlockCipher {
     );
 
     pub fn new_safer_k64_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        Self::new_impl(
+        cbc_from_ciphers!(
             Safer::new_k64(key, rounds)?,
             Safer::new_k64(key, rounds)?,
-            iv,
-            Box::new(Pkcs7),
+            iv
         )
     }
 
     pub fn new_safer_sk64_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        Self::new_impl(
+        cbc_from_ciphers!(
             Safer::new_sk64(key, rounds)?,
             Safer::new_sk64(key, rounds)?,
-            iv,
-            Box::new(Pkcs7),
+            iv
         )
     }
 
     pub fn new_safer_k128_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        Self::new_impl(
+        cbc_from_ciphers!(
             Safer::new_k128(key, rounds)?,
             Safer::new_k128(key, rounds)?,
-            iv,
-            Box::new(Pkcs7),
+            iv
         )
     }
 
     pub fn new_safer_sk128_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        Self::new_impl(
+        cbc_from_ciphers!(
             Safer::new_sk128(key, rounds)?,
             Safer::new_sk128(key, rounds)?,
-            iv,
-            Box::new(Pkcs7),
+            iv
         )
     }
 
@@ -234,6 +238,6 @@ impl EvpBlockCipher {
         dk.copy_from_slice(&key[16..24]);
         let enc = Desx::new(&k1, &k2, &dk)?;
         let dec = Desx::new(&k1, &k2, &dk)?;
-        Self::new_impl(enc, dec, iv, Box::new(Pkcs7))
+        cbc_from_ciphers!(enc, dec, iv)
     }
 }

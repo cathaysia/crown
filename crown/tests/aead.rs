@@ -179,7 +179,7 @@ fn test_wycheproof_siv() {
                     aads.push(nonce);
                 }
 
-                let Ok(mut siv) = AesSiv::new(&key) else {
+                let Ok(siv) = AesSiv::new(&key) else {
                     // Unsupported key size for this vector.
                     continue;
                 };

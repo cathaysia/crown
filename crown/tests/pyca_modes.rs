@@ -93,7 +93,7 @@ fn test_pyca_siv() {
             .filter_map(|n| v.field(&[*n]))
             .collect();
 
-        let mut siv = AesSiv::new(key).unwrap();
+        let siv = AesSiv::new(key).unwrap();
 
         let mut buf = pt.to_vec();
         let computed = siv.seal_in_place(&mut buf, &aads).unwrap();

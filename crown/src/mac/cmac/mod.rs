@@ -130,39 +130,91 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         }
     }
 
-    /// Write adds more data to the running message authentication code.
-    ///
-    /// It must not be called after the first call of Sum or Verify.
-    pub fn write(&mut self, mut p: &[u8]) {
-        if self.finalized {
-            panic!("cmac: write to MAC after Sum or Verify");
-        }
+    fn absorb_slice(
+        cipher: &T,
+        mac: &mut [u8; BLOCK_SIZE],
+        buf: &mut [u8; BLOCK_SIZE],
+        pos: &mut usize,
+        mut p: &[u8],
+    ) {
         if p.is_empty() {
             return;
         }
 
         // Flush the pending block; it is complete only if more data follows.
-        if self.pos == BLOCK_SIZE {
-            Self::xor(&mut self.mac, &self.buf);
-            self.cipher.encrypt_block(&mut self.mac);
-            self.pos = 0;
+        if *pos == BLOCK_SIZE {
+            Self::xor(mac, buf);
+            cipher.encrypt_block(mac);
+            *pos = 0;
         }
-        let n = core::cmp::min(p.len(), BLOCK_SIZE - self.pos);
-        self.buf[self.pos..self.pos + n].copy_from_slice(&p[..n]);
-        self.pos += n;
+        let n = core::cmp::min(p.len(), BLOCK_SIZE - *pos);
+        buf[*pos..*pos + n].copy_from_slice(&p[..n]);
+        *pos += n;
         p = &p[n..];
 
         while !p.is_empty() {
             // `buf` is a full block and more data follows: it is no longer the
             // last block, so absorb it.
-            Self::xor(&mut self.mac, &self.buf);
-            self.cipher.encrypt_block(&mut self.mac);
+            Self::xor(mac, buf);
+            cipher.encrypt_block(mac);
 
             let n = core::cmp::min(p.len(), BLOCK_SIZE);
-            self.buf[..n].copy_from_slice(&p[..n]);
-            self.pos = n;
+            buf[..n].copy_from_slice(&p[..n]);
+            *pos = n;
             p = &p[n..];
         }
+    }
+
+    fn finalize_block(
+        cipher: &T,
+        k1: &[u8; BLOCK_SIZE],
+        k2: &[u8; BLOCK_SIZE],
+        mac: &mut [u8; BLOCK_SIZE],
+        buf: &[u8; BLOCK_SIZE],
+        pos: usize,
+    ) {
+        // Last-block mask: complete block uses K1, a padded one uses K2.
+        let mut last = *buf;
+        if pos == BLOCK_SIZE {
+            Self::xor(&mut last, k1);
+        } else {
+            // The buffer tail is stale from a previous fill; the ISO padding
+            // replaces it entirely with 0x80 0x00... .
+            last[pos..].fill(0);
+            last[pos] ^= 0x80;
+            Self::xor(&mut last, k2);
+        }
+        Self::xor(mac, &last);
+        last.zeroize();
+        cipher.encrypt_block(mac);
+    }
+
+    /// Compute CMAC over the concatenation of `parts` without mutating
+    /// streaming state.
+    #[cfg(any(feature = "alloc", test))]
+    pub(crate) fn compute_parts(&self, parts: &[&[u8]]) -> [u8; BLOCK_SIZE] {
+        let mut mac = [0u8; BLOCK_SIZE];
+        let mut buf = [0u8; BLOCK_SIZE];
+        let mut pos = 0usize;
+
+        for &part in parts {
+            Self::absorb_slice(&self.cipher, &mut mac, &mut buf, &mut pos, part);
+        }
+        Self::finalize_block(&self.cipher, &self.k1, &self.k2, &mut mac, &buf, pos);
+        buf.zeroize();
+        let out = mac;
+        mac.zeroize();
+        out
+    }
+
+    /// Write adds more data to the running message authentication code.
+    ///
+    /// It must not be called after the first call of Sum or Verify.
+    pub fn write(&mut self, p: &[u8]) {
+        if self.finalized {
+            panic!("cmac: write to MAC after Sum or Verify");
+        }
+        Self::absorb_slice(&self.cipher, &mut self.mac, &mut self.buf, &mut self.pos, p);
     }
 
     /// Sum computes the authenticator of all data written to the message
@@ -173,20 +225,14 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         }
         self.finalized = true;
 
-        // Last-block mask: complete block uses K1, a padded one uses K2.
-        let mut last = self.buf;
-        if self.pos == BLOCK_SIZE {
-            Self::xor(&mut last, &self.k1);
-        } else {
-            // The buffer tail is stale from a previous fill; the ISO padding
-            // replaces it entirely with 0x80 0x00... .
-            last[self.pos..].fill(0);
-            last[self.pos] ^= 0x80;
-            Self::xor(&mut last, &self.k2);
-        }
-        Self::xor(&mut self.mac, &last);
-        last.zeroize();
-        self.cipher.encrypt_block(&mut self.mac);
+        Self::finalize_block(
+            &self.cipher,
+            &self.k1,
+            &self.k2,
+            &mut self.mac,
+            &self.buf,
+            self.pos,
+        );
         self.mac
     }
 
@@ -251,5 +297,174 @@ mod zeroize_tests {
 
         fin.zeroize_secrets();
         assert!(fin.is_state_zeroized());
+    }
+}
+
+#[cfg(test)]
+mod compute_parts_tests {
+    use super::*;
+    use crate::block::aes::Aes;
+
+    #[test]
+    fn compute_parts_matches_streaming_aes128() {
+        let key = [
+            0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf,
+            0x4f, 0x3c,
+        ];
+        let mut streaming = Cmac::<Aes, 16>::new(Aes::new(&key).unwrap()).unwrap();
+        let stateless = Cmac::<Aes, 16>::new(Aes::new(&key).unwrap()).unwrap();
+
+        // RFC 4493 AES-128 CMAC known-answer vectors across multi-part splits.
+        const M16: [u8; 16] = [
+            0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93,
+            0x17, 0x2a,
+        ];
+        const M40: [u8; 40] = [
+            0x6b, 0xc1, 0xbe, 0xe2, 0x2e, 0x40, 0x9f, 0x96, 0xe9, 0x3d, 0x7e, 0x11, 0x73, 0x93,
+            0x17, 0x2a, 0xae, 0x2d, 0x8a, 0x57, 0x1e, 0x03, 0xac, 0x9c, 0x9e, 0xb7, 0x6f, 0xac,
+            0x45, 0xaf, 0x8e, 0x51, 0x30, 0xc8, 0x1c, 0x46, 0xa3, 0x5c, 0xe4, 0x11,
+        ];
+        const RFC4493_EMPTY_TAG: [u8; 16] = [
+            0xbb, 0x1d, 0x69, 0x29, 0xe9, 0x59, 0x37, 0x28, 0x7f, 0xa3, 0x7d, 0x12, 0x9b, 0x75,
+            0x67, 0x46,
+        ];
+        const RFC4493_M16_TAG: [u8; 16] = [
+            0x07, 0x0a, 0x16, 0xb4, 0x6b, 0x4d, 0x41, 0x44, 0xf7, 0x9b, 0xdd, 0x9d, 0xd0, 0x4a,
+            0x28, 0x7c,
+        ];
+        const RFC4493_M40_TAG: [u8; 16] = [
+            0xdf, 0xa6, 0x67, 0x47, 0xde, 0x9a, 0xe6, 0x30, 0x30, 0xca, 0x32, 0x61, 0x14, 0x97,
+            0xc8, 0x27,
+        ];
+
+        assert_eq!(stateless.compute_parts(&[]), RFC4493_EMPTY_TAG);
+        assert_eq!(stateless.compute_parts(&[b"", b""]), RFC4493_EMPTY_TAG);
+        assert_eq!(
+            stateless.compute_parts(&[&M16[..5], b"", &M16[5..16], b""]),
+            RFC4493_M16_TAG
+        );
+        assert_eq!(
+            stateless.compute_parts(&[&M40[..16], b"", &M40[16..23], &M40[23..40]]),
+            RFC4493_M40_TAG
+        );
+
+        let data: [u8; 48] = core::array::from_fn(|i| (i as u8).wrapping_mul(17).wrapping_add(3));
+
+        // Compare multi-part splits against a single contiguous write to test
+        // chunking invariance across empty slices, exact blocks, and block boundaries.
+        let part_cases: &[&[&[u8]]] = &[
+            &[],
+            &[b""],
+            &[b"", b"", b""],
+            &[&data[..1]],
+            &[b"", &data[..1], b""],
+            &[&data[..15]],
+            &[&data[..16]],
+            &[&data[..16], b""],
+            &[b"", &data[..16]],
+            &[&data[..16], &data[16..17]],
+            &[&data[..10], &data[10..20], &data[20..32]],
+            &[&data[..7], &data[7..16], &data[16..23], &data[23..40]],
+            &[
+                &data[..1],
+                &data[1..2],
+                &data[2..16],
+                &data[16..31],
+                &data[31..32],
+                &data[32..48],
+            ],
+            &[&data[..32], b"", &data[32..35]],
+        ];
+
+        for parts in part_cases {
+            let mut concat = [0u8; 48];
+            let mut total = 0;
+            for part in *parts {
+                concat[total..total + part.len()].copy_from_slice(part);
+                total += part.len();
+            }
+            streaming.reset();
+            streaming.write(&concat[..total]);
+            let expected = streaming.sum();
+            assert_eq!(stateless.compute_parts(parts), expected);
+        }
+
+        // Single-byte slices across 0..=35 bytes.
+        for len in 0..=35 {
+            streaming.reset();
+            streaming.write(&data[..len]);
+            let expected = streaming.sum();
+
+            let mut byte_slices = [&[][..]; 35];
+            for i in 0..len {
+                byte_slices[i] = &data[i..i + 1];
+            }
+            assert_eq!(stateless.compute_parts(&byte_slices[..len]), expected);
+        }
+
+        // compute_parts must ignore and not disturb an in-progress or finalized
+        // streaming MAC.
+        let expected_33 = stateless.compute_parts(&[&data[..33]]);
+        streaming.reset();
+        streaming.write(&data[..11]);
+        let during_stream = streaming.compute_parts(&[&data[..16], &data[16..33]]);
+        assert_eq!(during_stream, expected_33);
+
+        streaming.write(&data[11..29]);
+        let stream_after = streaming.sum();
+        assert_eq!(stream_after, stateless.compute_parts(&[&data[..29]]));
+
+        let after_finalize = streaming.compute_parts(&[&data[..16], &data[16..33]]);
+        assert_eq!(after_finalize, expected_33);
+    }
+
+    #[cfg(feature = "legacy")]
+    #[test]
+    fn compute_parts_matches_streaming_triple_des() {
+        use crate::block::des::TripleDes;
+
+        let key = [
+            0x89, 0xbc, 0xd9, 0x52, 0xa8, 0xc8, 0xab, 0x37, 0x1a, 0xf4, 0x8a, 0xc7, 0xd0, 0x70,
+            0x85, 0xd5, 0xef, 0xf7, 0x02, 0xe6, 0xd6, 0x2c, 0xdc, 0x23,
+        ];
+        // OpenSSL evpmac_cmac_des.txt known-answer vector split across 8-byte boundaries.
+        const KAT_MSG: [u8; 32] = [
+            0xfa, 0x62, 0x0c, 0x1b, 0xbe, 0x97, 0x31, 0x9e, 0x9a, 0x0c, 0xf0, 0x49, 0x21, 0x21,
+            0xf7, 0xa2, 0x0e, 0xb0, 0x8a, 0x6a, 0x70, 0x9d, 0xcb, 0xd0, 0x0a, 0xaf, 0x38, 0xe4,
+            0xf9, 0x9e, 0x75, 0x4e,
+        ];
+        const KAT_TAG: [u8; 8] = [0x8f, 0x49, 0xa1, 0xb7, 0xd6, 0xaa, 0x22, 0x58];
+
+        let mut streaming = Cmac::<TripleDes, 8>::new(TripleDes::new(&key).unwrap()).unwrap();
+        let stateless = Cmac::<TripleDes, 8>::new(TripleDes::new(&key).unwrap()).unwrap();
+
+        assert_eq!(
+            stateless.compute_parts(&[&KAT_MSG[..5], b"", &KAT_MSG[5..16], &KAT_MSG[16..32]]),
+            KAT_TAG
+        );
+
+        let data: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(31).wrapping_add(5));
+        let part_cases: &[&[&[u8]]] = &[
+            &[],
+            &[b""],
+            &[&data[..1]],
+            &[&data[..8]],
+            &[&data[..8], b""],
+            &[&data[..8], &data[8..9]],
+            &[&data[..5], &data[5..11], &data[11..16]],
+            &[&data[..3], &data[3..17], &data[17..32]],
+        ];
+
+        for parts in part_cases {
+            let mut concat = [0u8; 32];
+            let mut total = 0;
+            for part in *parts {
+                concat[total..total + part.len()].copy_from_slice(part);
+                total += part.len();
+            }
+            streaming.reset();
+            streaming.write(&concat[..total]);
+            assert_eq!(stateless.compute_parts(parts), streaming.sum());
+        }
     }
 }
