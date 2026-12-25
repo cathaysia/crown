@@ -1,5 +1,5 @@
-//! TLS `AES-CBC-HMAC-SHA1` / `AES-CBC-HMAC-SHA256` AEADs (the stitched
-//! `aesni_cbc_sha{1,256}_enc` ciphers, `e_aes_cbc_hmac_sha{1,256}.c`).
+//! TLS `AES-CBC-HMAC-SHA1` / `AES-CBC-HMAC-SHA256` AEADs
+//! (matching OpenSSL `e_aes_cbc_hmac_sha{1,256}.c`).
 //!
 //! These are record-protocol constructions, not generic AEADs: the tag is
 //! carried inside the CBC-encrypted region and the "nonce" is the explicit
@@ -19,13 +19,9 @@
 //! * Padding is TLS-style: `pad` bytes all equal to `pad - 1`, sized so the
 //!   body is a multiple of 16 bytes.
 //!
-//! The bulk of `seal` runs through the stitched `aesni_cbc_sha1_enc` /
-//! `aesni_cbc_sha256_enc` asm on x86_64 when AES-NI is available (the
-//! byte-for-byte call pattern of `aesni_cbc_hmac_sha1_cipher`); every other
-//! configuration uses the portable software path. The software `open`
-//! verifies padding and MAC in constant time but — like OpenSSL's
-//! non-stitched reference path — the HMAC computation itself runs over the
-//! recovered payload length.
+//! Both `seal` and `open` use the portable pure-Rust software path. `open`
+//! verifies padding and MAC in constant time, matching OpenSSL's non-stitched
+//! reference path.
 //!
 //! Golden vectors were generated against the system OpenSSL EVP interface
 //! (see `vectors.rs`).
@@ -382,9 +378,6 @@ pub struct CbcHmacSha256 {
 struct CbcHmacCore {
     kind: Kind,
     aes: Aes,
-    /// AES key bytes, kept for the x86_64 stitched dispatch.
-    #[cfg_attr(not(all(feature = "asm", target_arch = "x86_64")), allow(dead_code))]
-    key: Vec<u8>,
     fixed_iv: [u8; 16],
     hmac: Hmac,
 }
@@ -403,7 +396,6 @@ impl CbcHmacCore {
         Ok(Self {
             kind,
             aes: Aes::new(key)?,
-            key: key.to_vec(),
             fixed_iv,
             hmac: Hmac::new(kind, mac_key),
         })
@@ -450,106 +442,9 @@ impl CbcHmacCore {
             *b = pad_val;
         }
 
-        // x86_64: run the bulk through the stitched asm when available.
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
-        if let Some(stitched) = self.seal_stitched(header, payload, explicit_iv, &inp) {
-            return Ok(stitched);
-        }
-
         // CBC-encrypt the whole body from the fixed IV.
         self.cbc_encrypt(&mut out, &self.fixed_iv);
         Ok(out)
-    }
-
-    /// x86_64 stitched dispatch: run the bulk of the record through
-    /// `aesni_cbc_sha{1,256}_enc`, mirroring the call pattern of
-    /// `aesni_cbc_hmac_sha1_cipher`. Returns `None` when the runtime or
-    /// compile-time preconditions are not met (the caller then uses the
-    /// portable path).
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
-    fn seal_stitched(
-        &self,
-        header: &[u8; TLS_AAD_LEN],
-        payload: &[u8],
-        explicit_iv: Option<&[u8; 16]>,
-        inp: &[u8],
-    ) -> Option<Vec<u8>> {
-        if !crate::block::aes::aesni::supported() {
-            return None;
-        }
-        // `aesni_cbc_sha1_enc` falls back to its SSSE3 body, but the SHA-256
-        // stitch traps when the CPU has no XOP/AVX/AVX2/SHA-NI body.
-        if matches!(self.kind, Kind::Sha256) && !crate::aead::aesni_sha256::supported() {
-            return None;
-        }
-        let mac_len = self.kind.out();
-        let has_iv = explicit_iv.is_some();
-        let iv_off = if has_iv { 16 } else { 0 };
-        let plen = inp.len();
-
-        // AAD first; the payload is then fed in 64-byte chunks that the
-        // stitch overlaps with the CBC encryption.
-        let mut md = Sha::from_state(self.kind, self.hmac.head, 64);
-        md.update(&self.mac_aad(header, payload.len()));
-        let sha_off = 64 - md.num;
-        if plen <= sha_off + iv_off {
-            return None;
-        }
-        let blocks = (plen - sha_off - iv_off) / 64;
-        if blocks == 0 {
-            return None;
-        }
-        md.update(&inp[iv_off..iv_off + sha_off]);
-        let hash_start = iv_off + sha_off;
-
-        let pad = ((payload.len() + mac_len + 16) & !15) - payload.len();
-        let body_len = plen + pad;
-        let pad_val = (pad - mac_len - 1) as u8;
-        let aes_off = blocks * 64;
-
-        let mut out = vec![0u8; body_len];
-        let mut iv = self.fixed_iv;
-        let key = crate::block::aes::aesni::set_encrypt_key(&self.key);
-        match self.kind {
-            Kind::Sha1 => {
-                let mut st5 = [0u32; 5];
-                st5.copy_from_slice(&md.state[..5]);
-                crate::aead::aesni_sha1::cbc_sha1_enc(
-                    &inp[..aes_off],
-                    &inp[hash_start..hash_start + aes_off],
-                    &mut out[..aes_off],
-                    &key,
-                    &mut iv,
-                    &mut st5,
-                );
-                md.state[..5].copy_from_slice(&st5);
-            }
-            Kind::Sha256 => {
-                crate::aead::aesni_sha256::cbc_sha256_enc(
-                    &inp[..aes_off],
-                    &inp[hash_start..hash_start + aes_off],
-                    &mut out[..aes_off],
-                    &key,
-                    &mut iv,
-                    &mut md.state,
-                );
-            }
-        }
-        md.total += aes_off as u64;
-        md.update(&inp[hash_start + aes_off..]);
-
-        let inner = md.finalize();
-        let mut outer = Sha::from_state(self.kind, self.hmac.tail, 64);
-        outer.update(&inner);
-        let mac = outer.finalize();
-
-        out[aes_off..plen].copy_from_slice(&inp[aes_off..]);
-        out[plen..plen + mac_len].copy_from_slice(&mac);
-        for b in out[plen + mac_len..].iter_mut() {
-            *b = pad_val;
-        }
-        crate::block::aes::aesni::cbc_encrypt(&mut out[aes_off..], &key, &mut iv, true);
-        Some(out)
     }
 
     /// Open a record body produced by [`CbcHmacCore::seal`]; returns the

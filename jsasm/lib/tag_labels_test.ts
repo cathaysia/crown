@@ -262,7 +262,7 @@ Deno.test('generated_output_is_deterministic_and_fresh', async () => {
   // Use distinct query strings on the file:// URL so Deno's ES module cache
   // evaluates each representative generator twice from scratch.
   const samples = [
-    'hash/md5/block/x86_64.ts',
+    'hash/sha256/block/x86_64.ts',
     'block/aes/gcm/aarch64.ts',
     'block/aes/gcm/riscv64_zbc.ts',
   ];

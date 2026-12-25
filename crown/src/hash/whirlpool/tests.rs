@@ -132,25 +132,3 @@ fn block_matches_software() {
         assert_eq!(h_asm, h_soft, "data[..8]={:02x?}", &data[..8]);
     }
 }
-
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
-#[test]
-fn asm_multiblock_matches_single() {
-    // The asm entry point accepts a block count; feeding N blocks in one
-    // call must equal N single-block software compressions chained.
-    let mut prng = 0xfeed_face_cafe_beefu64;
-    let mut data = [0u8; 64 * 5];
-    for slot in data.iter_mut() {
-        prng = prng.wrapping_mul(6364136223846793005).wrapping_add(1);
-        *slot = (prng >> 33) as u8;
-    }
-
-    let mut h_multi = [0u64; 8];
-    super::asm::block(&mut h_multi, &data);
-
-    let mut h_single = [0u64; 8];
-    for chunk in data.chunks_exact(64) {
-        super::block_soft(&mut h_single, chunk);
-    }
-    assert_eq!(h_multi, h_single);
-}

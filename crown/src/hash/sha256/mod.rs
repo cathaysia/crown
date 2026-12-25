@@ -21,7 +21,6 @@ mod tests;
 
 mod block;
 mod generic;
-pub mod mb;
 
 // The size of a SHA-256 checksum in bytes.
 const SIZE: usize = 32;
