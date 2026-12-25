@@ -5,6 +5,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 use crate::core::{CoreRead, CoreWrite};
 use crate::error::{CryptoError, CryptoResult};
@@ -31,6 +32,12 @@ fn shake256_xof(parts: &[&[u8]], out: &mut [u8]) {
     h.read_exact(out).expect("shake read");
 }
 
+fn zeroize_polys(polys: &mut [Poly]) {
+    for poly in polys {
+        poly.coeff.zeroize();
+    }
+}
+
 /// Fully expanded private key material used by sign/verify internals.
 pub(crate) struct ExpandedPriv {
     pub rho: [u8; RHO_BYTES],
@@ -39,6 +46,15 @@ pub(crate) struct ExpandedPriv {
     pub s1: Vec<Poly>,
     pub s2: Vec<Poly>,
     pub t0: Vec<Poly>,
+}
+
+impl Drop for ExpandedPriv {
+    fn drop(&mut self) {
+        self.k_seed.zeroize();
+        zeroize_polys(&mut self.s1);
+        zeroize_polys(&mut self.s2);
+        zeroize_polys(&mut self.t0);
+    }
 }
 
 /// Fully expanded public key material.
@@ -62,20 +78,27 @@ pub(crate) fn keygen_internal(
     // (rho, priv_seed, K) = SHAKE256(augmented, 32 + 64 + 32)
     let mut expanded = [0u8; RHO_BYTES + PRIV_SEED_BYTES + K_BYTES];
     shake256_xof(&[&augmented], &mut expanded);
+    augmented.zeroize();
     let mut rho = [0u8; RHO_BYTES];
     rho.copy_from_slice(&expanded[..RHO_BYTES]);
     let mut priv_seed = [0u8; PRIV_SEED_BYTES];
     priv_seed.copy_from_slice(&expanded[RHO_BYTES..RHO_BYTES + PRIV_SEED_BYTES]);
     let mut k_seed = [0u8; K_BYTES];
     k_seed.copy_from_slice(&expanded[RHO_BYTES + PRIV_SEED_BYTES..]);
+    expanded.zeroize();
 
-    let (s1, s2) = expand_s(&priv_seed, p.eta, p.l, p.k);
-    let (t1, t0) = public_from_private(p, &rho, &s1, &s2);
+    let (mut s1, mut s2) = expand_s(&priv_seed, p.eta, p.l, p.k);
+    priv_seed.zeroize();
+    let (t1, mut t0) = public_from_private(p, &rho, &s1, &s2);
 
     let pk = pk_encode(&rho, &t1);
     let mut tr = [0u8; TR_BYTES];
     shake256_xof(&[&pk], &mut tr);
     let sk = sk_encode(&rho, &k_seed, &tr, &s1, &s2, &t0, p.eta);
+    k_seed.zeroize();
+    zeroize_polys(&mut s1);
+    zeroize_polys(&mut s2);
+    zeroize_polys(&mut t0);
     Ok((pk, sk))
 }
 
@@ -92,6 +115,7 @@ pub(crate) fn public_from_private(
         ntt(&mut poly.coeff);
     }
     let t = mat_vec_mul(&a_ntt, &s1_ntt, p.k, p.l);
+    zeroize_polys(&mut s1_ntt);
     let mut t = t;
     for poly in &mut t {
         ntt_inverse(&mut poly.coeff);
@@ -219,6 +243,22 @@ pub(crate) fn sign_internal(
         mu
     };
 
+    struct SignSecrets {
+        rho_prime: [u8; RHO_PRIME_BYTES],
+        s1_ntt: Vec<Poly>,
+        s2_ntt: Vec<Poly>,
+        t0_ntt: Vec<Poly>,
+    }
+
+    impl Drop for SignSecrets {
+        fn drop(&mut self) {
+            self.rho_prime.zeroize();
+            zeroize_polys(&mut self.s1_ntt);
+            zeroize_polys(&mut self.s2_ntt);
+            zeroize_polys(&mut self.t0_ntt);
+        }
+    }
+
     // ρ' = SHAKE256(K || rnd || μ, 64)
     let mut rho_prime = [0u8; RHO_PRIME_BYTES];
     shake256_xof(&[&priv_exp.k_seed, rnd, &mu], &mut rho_prime);
@@ -236,6 +276,12 @@ pub(crate) fn sign_internal(
     for poly in &mut t0_ntt {
         ntt(&mut poly.coeff);
     }
+    let secrets = SignSecrets {
+        rho_prime,
+        s1_ntt,
+        s2_ntt,
+        t0_ntt,
+    };
 
     // κ counts consumed mask polynomials; must stay below 2^16.
     let mut kappa: u32 = 0;
@@ -243,7 +289,7 @@ pub(crate) fn sign_internal(
         if kappa as usize + l > 65536 {
             return Err(CryptoError::StrError("ml-dsa signing failed"));
         }
-        let y = expand_mask_vector(&rho_prime, kappa, gamma1, l);
+        let mut y = expand_mask_vector(&secrets.rho_prime, kappa, gamma1, l);
         let mut y_ntt = y.clone();
         for poly in &mut y_ntt {
             ntt(&mut poly.coeff);
@@ -251,6 +297,7 @@ pub(crate) fn sign_internal(
 
         // w = A·y ; w1 = HighBits(w)
         let mut w = mat_vec_mul(&a_ntt, &y_ntt, k, l);
+        zeroize_polys(&mut y_ntt);
         for poly in &mut w {
             ntt_inverse(&mut poly.coeff);
         }
@@ -269,11 +316,11 @@ pub(crate) fn sign_internal(
         let mut cs1 = vec![Poly::zero(); l];
         let mut cs2 = vec![Poly::zero(); k];
         for i in 0..l {
-            ntt_mult(&s1_ntt[i].coeff, &c_ntt.coeff, &mut cs1[i].coeff);
+            ntt_mult(&secrets.s1_ntt[i].coeff, &c_ntt.coeff, &mut cs1[i].coeff);
             ntt_inverse(&mut cs1[i].coeff);
         }
         for i in 0..k {
-            ntt_mult(&s2_ntt[i].coeff, &c_ntt.coeff, &mut cs2[i].coeff);
+            ntt_mult(&secrets.s2_ntt[i].coeff, &c_ntt.coeff, &mut cs2[i].coeff);
             ntt_inverse(&mut cs2[i].coeff);
         }
 
@@ -282,17 +329,24 @@ pub(crate) fn sign_internal(
         for i in 0..l {
             poly_add(&y[i], &cs1[i], &mut z[i]);
         }
+        zeroize_polys(&mut y);
+        zeroize_polys(&mut cs1);
 
         // r0 = LowBits(w - cs2)
-        let mut r0 = vec![Poly::zero(); k];
+        let mut r0_raw = vec![Poly::zero(); k];
         for i in 0..k {
-            poly_sub(&w[i], &cs2[i], &mut r0[i]);
+            poly_sub(&w[i], &cs2[i], &mut r0_raw[i]);
         }
-        let r0 = vec_low_bits(&r0, gamma2);
+        let mut r0 = vec_low_bits(&r0_raw, gamma2);
+        zeroize_polys(&mut r0_raw);
 
         let z_max = vec_max_mod(&z);
         let r0_max = vec_max_signed(&r0);
+        zeroize_polys(&mut r0);
         if z_max >= gamma1 - p.beta || r0_max >= gamma2 - p.beta {
+            zeroize_polys(&mut cs2);
+            zeroize_polys(&mut w);
+            zeroize_polys(&mut z);
             kappa += l as u32;
             continue;
         }
@@ -300,7 +354,7 @@ pub(crate) fn sign_internal(
         // ct0 = NTT^-1(NTT(t0) ∘ c)
         let mut ct0 = vec![Poly::zero(); k];
         for i in 0..k {
-            ntt_mult(&t0_ntt[i].coeff, &c_ntt.coeff, &mut ct0[i].coeff);
+            ntt_mult(&secrets.t0_ntt[i].coeff, &c_ntt.coeff, &mut ct0[i].coeff);
             ntt_inverse(&mut ct0[i].coeff);
         }
         // hint = MakeHint(-ct0, w - cs2) as implemented via (ct0, cs2, w)
@@ -311,10 +365,14 @@ pub(crate) fn sign_internal(
                     make_hint(ct0[i].coeff[j], cs2[i].coeff[j], gamma2, w[i].coeff[j]);
             }
         }
+        zeroize_polys(&mut cs2);
+        zeroize_polys(&mut w);
 
         let ct0_max = vec_max_mod(&ct0);
+        zeroize_polys(&mut ct0);
         let h_ones = vec_count_ones(&hint);
         if ct0_max >= gamma2 || h_ones > p.omega as usize {
+            zeroize_polys(&mut z);
             kappa += l as u32;
             continue;
         }

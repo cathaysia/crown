@@ -10,6 +10,7 @@ use crate::utils::subtle::constant_time_eq;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 /// Tag length in bytes.
 pub const TAG_SIZE: usize = 16;
 /// Nonce length in bytes.
@@ -114,6 +115,10 @@ pub struct AsconAead128 {
 }
 
 impl AsconAead128 {
+    fn zeroize_secrets(&mut self) {
+        self.key.zeroize();
+    }
+
     /// Create an Ascon-AEAD128 instance from a 16-byte key.
     pub fn new(key: &[u8; 16]) -> Self {
         Self { key: *key }
@@ -135,6 +140,7 @@ impl AsconAead128 {
             be64(&buf[24..32]),
             be64(&buf[32..40]),
         ];
+        buf.zeroize();
         ascon_permutation(&mut s, 12);
         // XOR key into S[3], S[4]
         s[3] ^= be64(&self.key[0..8]);
@@ -175,7 +181,7 @@ impl AsconAead128 {
             // Still absorb one padding block.
             s[0] ^= 0x8000_0000_0000_0000;
         } else {
-            let pp = pad(pt);
+            let mut pp = pad(pt);
             let nblocks = pp.len() / RATE;
             for (bi, chunk) in pp.as_chunks::<RATE>().0.iter().enumerate() {
                 let pblk = be64(chunk);
@@ -195,8 +201,11 @@ impl AsconAead128 {
                     // no permutation after the last block
                 }
             }
+            pp.zeroize();
         }
-        self.finalize(&mut s)
+        let tag = self.finalize(&mut s);
+        s.zeroize();
+        tag
     }
 
     fn decrypt_impl(&self, nonce: &[u8], aad: &[u8], ct: &mut [u8]) -> [u8; 16] {
@@ -238,7 +247,16 @@ impl AsconAead128 {
         if !ct.is_empty() {
             ct.copy_from_slice(&pt);
         }
-        self.finalize(&mut s)
+        pt.zeroize();
+        let tag = self.finalize(&mut s);
+        s.zeroize();
+        tag
+    }
+}
+
+impl Drop for AsconAead128 {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -364,5 +382,13 @@ mod tests {
         assert!(c
             .open_in_place_separate_tag(&mut pt, &tag, &nonce, &[])
             .is_err());
+    }
+
+    #[test]
+    fn ascon_zeroize_clears_key() {
+        let mut c = AsconAead128::new(&[0xaau8; 16]);
+        assert_ne!(c.key, [0u8; 16]);
+        c.zeroize_secrets();
+        assert_eq!(c.key, [0u8; 16]);
     }
 }

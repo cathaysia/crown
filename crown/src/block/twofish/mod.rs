@@ -26,6 +26,7 @@ use crate::{
     block::{BlockCipher, BlockCipherMarker},
     error::{CryptoError, CryptoResult},
 };
+use zeroize::Zeroize;
 
 const MDS_POLYNOMIAL: u32 = 0x169; // x^8 + x^6 + x^5 + x^3 + 1, see [TWOFISH] 4.2
 const RS_POLYNOMIAL: u32 = 0x14d; // x^8 + x^6 + x^3 + x^2 + 1, see [TWOFISH] 4.3
@@ -43,6 +44,14 @@ impl Ocb3Marker for Twofish {}
 impl Twofish {
     /// BlockSize is the constant block size of Twofish.
     const BLOCK_SIZE: usize = 16;
+
+    fn zeroize_secrets(&mut self) {
+        for table in &mut self.sbox {
+            table.zeroize();
+        }
+        self.k.zeroize();
+    }
+
     /// NewCipher creates and returns a Cipher.
     /// The key argument should be the Twofish key, 16, 24 or 32 bytes.
     pub fn new(key: &[u8]) -> CryptoResult<Twofish> {
@@ -174,7 +183,15 @@ impl Twofish {
             }
         }
 
+        s.zeroize();
+
         Ok(c)
+    }
+}
+
+impl Drop for Twofish {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -484,4 +501,18 @@ fn h(input: &[u8], key: &[u8], offset: usize) -> u32 {
         mds_mult ^= mds_column_mult(y_val, i);
     }
     mds_mult
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn twofish_zeroize_clears_sbox_and_subkeys() {
+        let mut cipher = Twofish::new(&[0x55u8; 16]).unwrap();
+        assert_ne!(cipher.k, [0u32; 40]);
+        cipher.zeroize_secrets();
+        assert_eq!(cipher.k, [0u32; 40]);
+        assert_eq!(cipher.sbox, [[0u32; 256]; 4]);
+    }
 }

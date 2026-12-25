@@ -8,6 +8,7 @@ use crate::hash::Hash;
 use crate::mac::hmac::HMAC;
 
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 const SHA256_LEN: usize = 32;
 /// SP 800-90A seedlen for SHA-256 Hash_DRBG = 440 bits.
 const HASH_SEED_LEN: usize = 55;
@@ -26,21 +27,27 @@ fn hmac_drbg_update(provided: &[u8], k: &mut [u8], v: &mut [u8]) {
     buf.extend_from_slice(v);
     buf.push(0x00);
     buf.extend_from_slice(provided);
-    let nk = hmac_sha256(k, &buf);
+    let mut nk = hmac_sha256(k, &buf);
+    buf.zeroize();
     k.copy_from_slice(&nk);
+    nk.zeroize();
     // V = HMAC(K, V)
-    let nv = hmac_sha256(k, v);
+    let mut nv = hmac_sha256(k, v);
     v.copy_from_slice(&nv);
+    nv.zeroize();
 
     if !provided.is_empty() {
         let mut buf = Vec::with_capacity(v.len() + 1 + provided.len());
         buf.extend_from_slice(v);
         buf.push(0x01);
         buf.extend_from_slice(provided);
-        let nk = hmac_sha256(k, &buf);
+        let mut nk = hmac_sha256(k, &buf);
+        buf.zeroize();
         k.copy_from_slice(&nk);
-        let nv = hmac_sha256(k, v);
+        nk.zeroize();
+        let mut nv = hmac_sha256(k, v);
         v.copy_from_slice(&nv);
+        nv.zeroize();
     }
 }
 
@@ -52,6 +59,12 @@ pub struct HmacDrbg {
 }
 
 impl HmacDrbg {
+    fn zeroize_state(&mut self) {
+        self.k.zeroize();
+        self.v.zeroize();
+        self.reseed_counter.zeroize();
+    }
+
     /// Instantiate with entropy || nonce || personalization as seed material.
     pub fn new(entropy: &[u8], nonce: &[u8], personalization: &[u8]) -> Self {
         let mut seed = Vec::with_capacity(entropy.len() + nonce.len() + personalization.len());
@@ -62,6 +75,7 @@ impl HmacDrbg {
         let mut k = [0u8; SHA256_LEN];
         let mut v = [0x01u8; SHA256_LEN];
         hmac_drbg_update(&seed, &mut k, &mut v);
+        seed.zeroize();
         HmacDrbg {
             k,
             v,
@@ -75,6 +89,7 @@ impl HmacDrbg {
         seed.extend_from_slice(entropy);
         seed.extend_from_slice(additional);
         hmac_drbg_update(&seed, &mut self.k, &mut self.v);
+        seed.zeroize();
         self.reseed_counter = 1;
     }
 
@@ -89,8 +104,9 @@ impl HmacDrbg {
 
         let mut offset = 0;
         while offset < out.len() {
-            let nv = hmac_sha256(&self.k, &self.v);
+            let mut nv = hmac_sha256(&self.k, &self.v);
             self.v.copy_from_slice(&nv);
+            nv.zeroize();
             let n = core::cmp::min(SHA256_LEN, out.len() - offset);
             out[offset..offset + n].copy_from_slice(&self.v[..n]);
             offset += n;
@@ -100,6 +116,12 @@ impl HmacDrbg {
         hmac_drbg_update(additional, &mut self.k, &mut self.v);
         self.reseed_counter += 1;
         Ok(())
+    }
+}
+
+impl Drop for HmacDrbg {
+    fn drop(&mut self) {
+        self.zeroize_state();
     }
 }
 
@@ -113,11 +135,14 @@ fn hash_df(input: &[u8], out: &mut [u8]) {
         buf.push(counter);
         buf.extend_from_slice(&bits.to_be_bytes());
         buf.extend_from_slice(input);
-        let h = sum256(&buf);
+        let mut h = sum256(&buf);
+        buf.zeroize();
         temp.extend_from_slice(&h);
+        h.zeroize();
         counter = counter.wrapping_add(1);
     }
     out.copy_from_slice(&temp[..out.len()]);
+    temp.zeroize();
 }
 
 /// Hashgen (SP 800-90A §10.3.3), SHA-256.
@@ -125,8 +150,9 @@ fn hashgen(requested: usize, v: &[u8; HASH_SEED_LEN]) -> Vec<u8> {
     let mut data = *v;
     let mut temp = Vec::new();
     while temp.len() < requested {
-        let h = sum256(&data);
+        let mut h = sum256(&data);
         temp.extend_from_slice(&h);
+        h.zeroize();
         // data = (data + 1) mod 2^seedlen
         for i in (0..HASH_SEED_LEN).rev() {
             data[i] = data[i].wrapping_add(1);
@@ -135,6 +161,7 @@ fn hashgen(requested: usize, v: &[u8; HASH_SEED_LEN]) -> Vec<u8> {
             }
         }
     }
+    data.zeroize();
     temp.truncate(requested);
     temp
 }
@@ -159,6 +186,12 @@ pub struct HashDrbg {
 }
 
 impl HashDrbg {
+    fn zeroize_state(&mut self) {
+        self.v.zeroize();
+        self.c.zeroize();
+        self.reseed_counter.zeroize();
+    }
+
     /// Instantiate with entropy || nonce || personalization as seed material.
     pub fn new(entropy: &[u8], nonce: &[u8], personalization: &[u8]) -> Self {
         let mut seed = Vec::with_capacity(entropy.len() + nonce.len() + personalization.len());
@@ -168,6 +201,7 @@ impl HashDrbg {
 
         let mut v = [0u8; HASH_SEED_LEN];
         hash_df(&seed, &mut v);
+        seed.zeroize();
 
         // C = Hash_df(0x00 || V)
         let mut c_in = Vec::with_capacity(1 + HASH_SEED_LEN);
@@ -175,6 +209,7 @@ impl HashDrbg {
         c_in.extend_from_slice(&v);
         let mut c = [0u8; HASH_SEED_LEN];
         hash_df(&c_in, &mut c);
+        c_in.zeroize();
         HashDrbg {
             v,
             c,
@@ -192,12 +227,15 @@ impl HashDrbg {
         v_in.push(0x01);
         v_in.extend_from_slice(&self.v);
         v_in.extend_from_slice(&seed);
+        seed.zeroize();
         hash_df(&v_in, &mut self.v);
+        v_in.zeroize();
 
         let mut c_in = Vec::with_capacity(1 + HASH_SEED_LEN);
         c_in.push(0x00);
         c_in.extend_from_slice(&self.v);
         hash_df(&c_in, &mut self.c);
+        c_in.zeroize();
         self.reseed_counter = 1;
     }
 
@@ -212,29 +250,41 @@ impl HashDrbg {
             v_in.extend_from_slice(&self.v);
             v_in.extend_from_slice(additional);
             hash_df(&v_in, &mut self.v);
+            v_in.zeroize();
         }
 
-        let temp = hashgen(out.len(), &self.v);
+        let mut temp = hashgen(out.len(), &self.v);
         out.copy_from_slice(&temp);
+        temp.zeroize();
 
         // H = Hash(0x03 || V)
         let mut h_in = Vec::with_capacity(1 + HASH_SEED_LEN);
         h_in.push(0x03);
         h_in.extend_from_slice(&self.v);
-        let h = sum256(&h_in);
+        let mut h = sum256(&h_in);
+        h_in.zeroize();
 
         // V = (V + H + C + reseed_counter) mod 2^seedlen
         let mut h_seeded = [0u8; HASH_SEED_LEN];
         h_seeded[HASH_SEED_LEN - 32..].copy_from_slice(&h);
+        h.zeroize();
         add_assign(&mut self.v, &h_seeded);
+        h_seeded.zeroize();
         add_assign(&mut self.v, &self.c);
         let mut ctr = [0u8; HASH_SEED_LEN];
         let bc = self.reseed_counter.to_be_bytes();
         ctr[HASH_SEED_LEN - 8..].copy_from_slice(&bc);
         add_assign(&mut self.v, &ctr);
+        ctr.zeroize();
 
         self.reseed_counter += 1;
         Ok(())
+    }
+}
+
+impl Drop for HashDrbg {
+    fn drop(&mut self) {
+        self.zeroize_state();
     }
 }
 
@@ -346,5 +396,35 @@ mod tests {
         a.generate(&mut oa, b"").unwrap();
         b.generate(&mut ob, b"add").unwrap();
         assert_ne!(oa, ob);
+    }
+
+    #[test]
+    fn hmac_drbg_zeroizes_state() {
+        let mut drbg = HmacDrbg::new(&[0x42u8; 32], &[0x24u8; 16], b"pers");
+        let mut out = [0u8; 32];
+        drbg.generate(&mut out, b"add").unwrap();
+        assert_ne!(drbg.k, [0u8; SHA256_LEN]);
+        assert_ne!(drbg.v, [0u8; SHA256_LEN]);
+        assert_ne!(drbg.reseed_counter, 0);
+
+        drbg.zeroize_state();
+        assert_eq!(drbg.k, [0u8; SHA256_LEN]);
+        assert_eq!(drbg.v, [0u8; SHA256_LEN]);
+        assert_eq!(drbg.reseed_counter, 0);
+    }
+
+    #[test]
+    fn hash_drbg_zeroizes_state() {
+        let mut drbg = HashDrbg::new(&[0x42u8; 32], &[0x24u8; 16], b"pers");
+        let mut out = [0u8; 32];
+        drbg.generate(&mut out, b"add").unwrap();
+        assert_ne!(drbg.v, [0u8; HASH_SEED_LEN]);
+        assert_ne!(drbg.c, [0u8; HASH_SEED_LEN]);
+        assert_ne!(drbg.reseed_counter, 0);
+
+        drbg.zeroize_state();
+        assert_eq!(drbg.v, [0u8; HASH_SEED_LEN]);
+        assert_eq!(drbg.c, [0u8; HASH_SEED_LEN]);
+        assert_eq!(drbg.reseed_counter, 0);
     }
 }

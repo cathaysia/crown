@@ -17,6 +17,7 @@ mod tests;
 
 use crate::aead::{Aead, AeadUser};
 use crate::error::{CryptoError, CryptoResult};
+use zeroize::Zeroize;
 
 // ChaCha20-Poly1305 AEAD implementation
 pub struct ChaCha20Poly1305 {
@@ -27,6 +28,10 @@ impl ChaCha20Poly1305 {
     pub const KEY_SIZE: usize = 32;
     pub const NONCE_SIZE: usize = 12;
     pub const OVERHEAD: usize = 16;
+
+    fn zeroize_secrets(&mut self) {
+        self.key.zeroize();
+    }
 
     // New returns a ChaCha20-Poly1305 AEAD that uses the given 256-bit key
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
@@ -97,6 +102,12 @@ impl ChaCha20Poly1305 {
     }
 }
 
+impl Drop for ChaCha20Poly1305 {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl AeadUser for ChaCha20Poly1305 {
     fn nonce_size(&self) -> usize {
         Self::NONCE_SIZE
@@ -144,5 +155,18 @@ impl Aead<16> for ChaCha20Poly1305 {
         }
 
         self.open_impl(inout, tag, nonce, additional_data)
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn chacha20poly1305_zeroize_clears_key() {
+        let mut aead = ChaCha20Poly1305::new(&[0x88u8; 32]).unwrap();
+        assert_ne!(aead.key, [0u8; 32]);
+        aead.zeroize_secrets();
+        assert_eq!(aead.key, [0u8; 32]);
     }
 }

@@ -66,6 +66,7 @@ use crate::{
     block::BlockCipher,
     error::{CryptoError, CryptoResult},
 };
+use zeroize::Zeroize;
 
 const AES128_KEY_SIZE: usize = 16;
 const AES192_KEY_SIZE: usize = 24;
@@ -109,6 +110,19 @@ impl CfbMarker for Aes {}
 
 impl Aes {
     pub const BLOCK_SIZE: usize = 16;
+
+    pub(crate) fn zeroize_secrets(&mut self) {
+        self.block.zeroize_secrets();
+        #[cfg(any(
+            all(feature = "asm", target_arch = "x86_64"),
+            crown_aarch64_asm,
+            crown_riscv64_asm
+        ))]
+        {
+            self.enc_key.zeroize();
+            self.dec_key.zeroize();
+        }
+    }
 
     /// creates and returns a new [cipher.Block].
     /// The key argument should be the AES key,
@@ -340,6 +354,12 @@ impl Aes {
     }
 }
 
+impl Drop for Aes {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl BlockCipher for Aes {
     fn block_size(&self) -> usize {
         Self::BLOCK_SIZE
@@ -485,5 +505,47 @@ impl BlockExpanded {
 
     pub fn round_keys_size(&self) -> usize {
         (self.rounds + 1) * (128 / 32)
+    }
+
+    pub(crate) fn zeroize_secrets(&mut self) {
+        self.rounds.zeroize();
+        for row in &mut self.skey {
+            row.zeroize();
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "unstable"))]
+        {
+            self.enc.zeroize();
+            self.dec.zeroize();
+        }
+    }
+}
+
+impl Drop for BlockExpanded {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn aes_zeroize_clears_key_schedule() {
+        let mut cipher = Aes::new(&[0x5au8; 16]).unwrap();
+        cipher.zeroize_secrets();
+        assert_eq!(cipher.block.rounds, 0);
+        assert_eq!(cipher.block.skey, [[0u32; 8]; 15]);
+        #[cfg(any(
+            all(feature = "asm", target_arch = "x86_64"),
+            crown_aarch64_asm,
+            crown_riscv64_asm
+        ))]
+        {
+            assert_eq!(cipher.enc_key.rd_key, [0u32; 60]);
+            assert_eq!(cipher.enc_key.rounds, 0);
+            assert_eq!(cipher.dec_key.rd_key, [0u32; 60]);
+            assert_eq!(cipher.dec_key.rounds, 0);
+        }
     }
 }

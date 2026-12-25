@@ -9,6 +9,7 @@ use crate::{
     block::{BlockCipher, BlockCipherMarker},
     error::{CryptoError, CryptoResult},
 };
+use zeroize::Zeroize;
 
 mod feistel;
 use feistel::F;
@@ -24,6 +25,13 @@ pub struct Camellia {
 }
 
 impl Camellia {
+    fn zeroize_secrets(&mut self) {
+        self.kw.zeroize();
+        self.k.zeroize();
+        self.kl.zeroize();
+        self.rounds.zeroize();
+    }
+
     pub fn new(key: &[u8], num_rounds: Option<usize>) -> CryptoResult<Self> {
         let mut s = Self {
             kw: [0; 4],
@@ -35,6 +43,12 @@ impl Camellia {
         s.init(key, num_rounds.unwrap_or(0))?;
 
         Ok(s)
+    }
+}
+
+impl Drop for Camellia {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -272,6 +286,12 @@ impl Camellia {
             self.kw[3] = (&T[40..]).get_u64();
         }
 
+        T.zeroize();
+        kA.zeroize();
+        kB.zeroize();
+        kR.zeroize();
+        kL.zeroize();
+
         Ok(())
     }
 
@@ -433,5 +453,21 @@ impl Camellia {
         inout.put_u64(R);
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn camellia_zeroize_clears_round_keys() {
+        let mut cipher = Camellia::new(&[0x33u8; 16], None).unwrap();
+        assert_ne!(cipher.k, [0u64; 24]);
+        cipher.zeroize_secrets();
+        assert_eq!(cipher.kw, [0u64; 4]);
+        assert_eq!(cipher.k, [0u64; 24]);
+        assert_eq!(cipher.kl, [0u64; 6]);
+        assert_eq!(cipher.rounds, 0);
     }
 }

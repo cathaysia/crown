@@ -13,3 +13,10 @@ pub struct AesKey {
     pub rd_key: [u32; 60],
     pub rounds: u32,
 }
+
+impl zeroize::Zeroize for AesKey {
+    fn zeroize(&mut self) {
+        self.rd_key.zeroize();
+        self.rounds.zeroize();
+    }
+}

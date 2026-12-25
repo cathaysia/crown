@@ -3,6 +3,7 @@
 use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier};
@@ -385,7 +386,28 @@ impl core::fmt::Debug for PrivateKey {
     }
 }
 
+impl Drop for PrivateKey {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl PrivateKey {
+    fn zeroize_secrets(&mut self) {
+        match self {
+            PrivateKey::Ec { scalar, .. } => scalar.zeroize(),
+            PrivateKey::Sm2(scalar) => scalar.zeroize(),
+            PrivateKey::Ed25519(k) | PrivateKey::X25519(k) => k.zeroize(),
+            PrivateKey::Ed448(k) => k.zeroize(),
+            PrivateKey::X448(k) => k.zeroize(),
+            // RsaPrivateKey, DsaKeyPair, MlDsaPrivateKey, and SlhDsaPrivateKey
+            // zeroize their own secret material in their own Drop impls.
+            PrivateKey::Rsa(_) | PrivateKey::MlDsa(_) | PrivateKey::SlhDsa(_) => {}
+            #[cfg(feature = "legacy")]
+            PrivateKey::Dsa(_) => {}
+        }
+    }
+
     /// Derive the matching public key.
     pub fn public_key(&self) -> CryptoResult<PublicKey> {
         match self {
@@ -504,11 +526,21 @@ impl core::fmt::Debug for PrivateKeyInfo {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PrivateKeyInfo")
             .field("algorithm", &self.algorithm.oid)
-            .finish()
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for PrivateKeyInfo {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
 impl PrivateKeyInfo {
+    fn zeroize_secrets(&mut self) {
+        self.private_key.zeroize();
+    }
+
     /// Parse DER `PrivateKeyInfo`.
     pub fn parse(der: &[u8]) -> CryptoResult<Self> {
         let mut reader = Reader::new(der);
@@ -566,8 +598,8 @@ impl PrivateKeyInfo {
     pub fn decode(&self) -> CryptoResult<PrivateKey> {
         let oid = &self.algorithm.oid;
         if oid.matches(oid::OID_RSA_ENCRYPTION) {
-            let rsa = crate::rsa::der::parse_rsa_private_key(&self.private_key)?;
-            return Ok(PrivateKey::Rsa(RsaPrivateKey::from_components(
+            let mut rsa = crate::rsa::der::parse_rsa_private_key(&self.private_key)?;
+            let res = RsaPrivateKey::from_components(
                 &rsa.0,
                 &rsa.1,
                 &rsa.2,
@@ -576,7 +608,14 @@ impl PrivateKeyInfo {
                 Some(&rsa.5),
                 Some(&rsa.6),
                 Some(&rsa.7),
-            )?));
+            );
+            rsa.2.zeroize();
+            rsa.3.zeroize();
+            rsa.4.zeroize();
+            rsa.5.zeroize();
+            rsa.6.zeroize();
+            rsa.7.zeroize();
+            return Ok(PrivateKey::Rsa(res?));
         }
         if oid.matches(oid::OID_EC_PUBLIC_KEY) || oid.matches(oid::OID_SM2) {
             let (curve_oid, scalar) = parse_ec_private_key(&self.private_key, &self.algorithm)?;
@@ -690,7 +729,9 @@ pub fn encode_ec_private_key(
     let curve = ec_curve_from_oid(curve_oid)?;
     let width = ec::field_bytes(&curve);
     let mut content = der::integer(&[1]);
-    content.extend_from_slice(&der::octet_string(&scalar.to_be_bytes_padded(width)?));
+    let mut scalar_bytes = scalar.to_be_bytes_padded(width)?;
+    content.extend_from_slice(&der::octet_string(&scalar_bytes));
+    scalar_bytes.zeroize();
     content.extend_from_slice(&der::explicit(
         0,
         &der::oid(&ObjectIdentifier::new(curve_oid).expect("static oid")),
@@ -781,8 +822,10 @@ pub(crate) fn parse_dsa_params(der: &[u8]) -> CryptoResult<DsaParams> {
 /// wrapper `SEQUENCE { OCTET STRING seed, OCTET STRING expanded-key }`.
 fn decode_ml_dsa_private_key(variant: MlDsaVariant, bytes: &[u8]) -> CryptoResult<MlDsaPrivateKey> {
     if bytes.len() == 32 {
-        let seed: [u8; 32] = bytes.try_into().expect("length checked");
-        return Ok(ml_dsa::keygen(variant, &seed)?.1);
+        let mut seed: [u8; 32] = bytes.try_into().expect("length checked");
+        let res = ml_dsa::keygen(variant, &seed);
+        seed.zeroize();
+        return Ok(res?.1);
     }
     if bytes.len() == crate::ml_dsa::private_key_size(variant) {
         return MlDsaPrivateKey::from_bytes(variant, bytes);
@@ -791,8 +834,10 @@ fn decode_ml_dsa_private_key(variant: MlDsaVariant, bytes: &[u8]) -> CryptoResul
     let mut seq = reader.read_sequence()?;
     let first = seq.read_octet_string()?;
     if first.len() == 32 {
-        let seed: [u8; 32] = first.try_into().expect("length checked");
-        return Ok(ml_dsa::keygen(variant, &seed)?.1);
+        let mut seed: [u8; 32] = first.try_into().expect("length checked");
+        let res = ml_dsa::keygen(variant, &seed);
+        seed.zeroize();
+        return Ok(res?.1);
     }
     MlDsaPrivateKey::from_bytes(variant, first)
 }
@@ -885,4 +930,104 @@ pub(crate) fn slh_dsa_from_oid(oid: &ObjectIdentifier) -> Option<SlhDsaVariant> 
         .iter()
         .find(|variant| oid.matches(slh_dsa_oid(**variant)))
         .copied()
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use alloc::format;
+
+    #[test]
+    fn private_key_debug_is_redacted_and_zeroize_clears_secrets() {
+        let mut ed = PrivateKey::Ed25519([0x42u8; 32]);
+        let dbg = format!("{ed:?}");
+        assert_eq!(dbg, "PrivateKey::Ed25519");
+        assert!(!dbg.contains("66"));
+        ed.zeroize_secrets();
+        let PrivateKey::Ed25519(bytes) = &ed else {
+            unreachable!();
+        };
+        assert_eq!(bytes, &[0u8; 32]);
+
+        let mut ec = PrivateKey::Ec {
+            curve: CurveId::P256,
+            scalar: Bn::from_be_bytes(&[0x77u8; 32]),
+        };
+        let dbg = format!("{ec:?}");
+        assert!(dbg.contains("PrivateKey::Ec"));
+        assert!(!dbg.contains("119"));
+        ec.zeroize_secrets();
+        let PrivateKey::Ec { scalar, .. } = &ec else {
+            unreachable!();
+        };
+        assert!(scalar.to_be_bytes().is_empty());
+
+        let mut sm2 = PrivateKey::Sm2(Bn::from_be_bytes(&[0x55u8; 32]));
+        let dbg = format!("{sm2:?}");
+        assert_eq!(dbg, "PrivateKey::Sm2");
+        assert!(!dbg.contains("85"));
+        sm2.zeroize_secrets();
+        let PrivateKey::Sm2(scalar) = &sm2 else {
+            unreachable!();
+        };
+        assert!(scalar.to_be_bytes().is_empty());
+
+        let mut ed448 = PrivateKey::Ed448([0x22u8; 57]);
+        assert_eq!(format!("{ed448:?}"), "PrivateKey::Ed448");
+        ed448.zeroize_secrets();
+        let PrivateKey::Ed448(bytes) = &ed448 else {
+            unreachable!();
+        };
+        assert_eq!(bytes, &[0u8; 57]);
+
+        let mut x25519 = PrivateKey::X25519([0x44u8; 32]);
+        assert_eq!(format!("{x25519:?}"), "PrivateKey::X25519");
+        x25519.zeroize_secrets();
+        let PrivateKey::X25519(bytes) = &x25519 else {
+            unreachable!();
+        };
+        assert_eq!(bytes, &[0u8; 32]);
+
+        let mut x448 = PrivateKey::X448([0x33u8; 56]);
+        let dbg = format!("{x448:?}");
+        assert_eq!(dbg, "PrivateKey::X448");
+        x448.zeroize_secrets();
+        let PrivateKey::X448(bytes) = &x448 else {
+            unreachable!();
+        };
+        assert_eq!(bytes, &[0u8; 56]);
+
+        let (_, ml_sk) = ml_dsa::keygen(MlDsaVariant::MlDsa44, &[0x61u8; 32]).unwrap();
+        let ml_key = PrivateKey::MlDsa(ml_sk);
+        let ml_dbg = format!("{ml_key:?}");
+        assert_eq!(ml_dbg, "PrivateKey::MlDsa(MlDsa44)");
+        assert!(!ml_dbg.contains("97"));
+
+        let (_, slh_sk) = slh_dsa::keygen(SlhDsaVariant::Sha2_128f, &[0x62u8; 48]).unwrap();
+        let slh_key = PrivateKey::SlhDsa(slh_sk);
+        let slh_dbg = format!("{slh_key:?}");
+        assert_eq!(slh_dbg, "PrivateKey::SlhDsa(Sha2_128f)");
+        assert!(!slh_dbg.contains("98"));
+    }
+
+    #[test]
+    fn private_key_info_debug_is_redacted_and_zeroize_clears_bytes() {
+        let mut info = PrivateKeyInfo {
+            algorithm: AlgorithmIdentifier::new(
+                ObjectIdentifier::new(oid::OID_ED25519).expect("static oid"),
+                None,
+            ),
+            private_key: vec![0x99u8; 34],
+            attributes: None,
+            public_key: None,
+        };
+        let dbg = format!("{info:?}");
+        assert!(dbg.contains("PrivateKeyInfo"));
+        assert!(dbg.contains(".."));
+        assert!(!dbg.contains("private_key"));
+        assert!(!dbg.contains("153"));
+
+        info.zeroize_secrets();
+        assert!(info.private_key.is_empty());
+    }
 }

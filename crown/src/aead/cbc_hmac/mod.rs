@@ -33,6 +33,7 @@ use crate::error::{CryptoError, CryptoResult};
 use crate::utils::subtle::constant_time_eq;
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 #[cfg(test)]
 pub mod vectors;
@@ -318,6 +319,15 @@ impl Sha {
     }
 }
 
+impl Drop for Sha {
+    fn drop(&mut self) {
+        self.state.zeroize();
+        self.buf.zeroize();
+        self.num.zeroize();
+        self.total.zeroize();
+    }
+}
+
 /// HMAC via precomputed ipad/opad midstates (the `head`/`tail` states of
 /// `e_aes_cbc_hmac_sha1.c`).
 struct Hmac {
@@ -327,27 +337,36 @@ struct Hmac {
 }
 
 impl Hmac {
+    fn zeroize_secrets(&mut self) {
+        self.head.zeroize();
+        self.tail.zeroize();
+    }
+
     fn new(kind: Kind, mac_key: &[u8]) -> Self {
         // HMAC key preparation: keys longer than the block are hashed.
         let mut block = [0u8; 64];
         if mac_key.len() > 64 {
             let mut h = Sha::from_state(kind, kind.initial(), 0);
             h.update(mac_key);
-            let d = h.finalize();
+            let mut d = h.finalize();
             block[..d.len()].copy_from_slice(&d);
+            d.zeroize();
         } else {
             block[..mac_key.len()].copy_from_slice(mac_key);
         }
         let mut ipad = block;
         let mut opad = block;
+        block.zeroize();
         for i in 0..64 {
             ipad[i] ^= 0x36;
             opad[i] ^= 0x5c;
         }
         let mut head = kind.initial();
         kind.compress(&mut head, &ipad);
+        ipad.zeroize();
         let mut tail = kind.initial();
         kind.compress(&mut tail, &opad);
+        opad.zeroize();
         Self { kind, head, tail }
     }
 
@@ -357,10 +376,17 @@ impl Hmac {
         let mut inner = Sha::from_state(self.kind, self.head, 64);
         inner.update(aad);
         inner.update(payload);
-        let d = inner.finalize();
+        let mut d = inner.finalize();
         let mut outer = Sha::from_state(self.kind, self.tail, 64);
         outer.update(&d);
+        d.zeroize();
         outer.finalize()
+    }
+}
+
+impl Drop for Hmac {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -384,6 +410,12 @@ struct CbcHmacCore {
 }
 
 impl CbcHmacCore {
+    fn zeroize_secrets(&mut self) {
+        self.aes.zeroize_secrets();
+        self.fixed_iv.zeroize();
+        self.hmac.zeroize_secrets();
+    }
+
     fn new(kind: Kind, key: &[u8], fixed_iv: [u8; 16], mac_key: &[u8]) -> CryptoResult<Self> {
         match key.len() {
             16 | 32 => {}
@@ -438,6 +470,7 @@ impl CbcHmacCore {
 
         let mut out = vec![0u8; body_len];
         out[..reclen].copy_from_slice(&inp);
+        inp.zeroize();
         out[reclen..reclen + mac_len].copy_from_slice(&mac);
         for b in out[reclen + mac_len..].iter_mut() {
             *b = pad_val;
@@ -494,9 +527,12 @@ impl CbcHmacCore {
         let mac = self.hmac.mac(&self.mac_aad(header, inp_len), payload);
         let expected = &plain[inp_len..inp_len + mac_len];
         if pad_diff != 0 || !constant_time_eq(&mac, expected) {
+            plain.zeroize();
             return Err(CryptoError::AuthenticationFailed);
         }
-        Ok(plain[..inp_len].to_vec())
+        let result = plain[..inp_len].to_vec();
+        plain.zeroize();
+        Ok(result)
     }
 
     /// Portable CBC-encrypt over an exact multiple of the block size.
@@ -526,7 +562,17 @@ impl CbcHmacCore {
     }
 }
 
+impl Drop for CbcHmacCore {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl CbcHmacSha1 {
+    fn zeroize_secrets(&mut self) {
+        self.inner.zeroize_secrets();
+    }
+
     /// Create from the AES key (16 or 32 bytes), the fixed IV from the key
     /// block and the HMAC-SHA1 MAC key.
     pub fn new(key: &[u8], fixed_iv: [u8; 16], mac_key: &[u8]) -> CryptoResult<Self> {
@@ -551,7 +597,17 @@ impl CbcHmacSha1 {
     }
 }
 
+impl Drop for CbcHmacSha1 {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl CbcHmacSha256 {
+    fn zeroize_secrets(&mut self) {
+        self.inner.zeroize_secrets();
+    }
+
     /// Create from the AES key (16 or 32 bytes), the fixed IV from the key
     /// block and the HMAC-SHA256 MAC key.
     pub fn new(key: &[u8], fixed_iv: [u8; 16], mac_key: &[u8]) -> CryptoResult<Self> {
@@ -573,6 +629,12 @@ impl CbcHmacSha256 {
     /// Open a record body produced by [`CbcHmacSha256::seal`].
     pub fn open(&self, header: &[u8; TLS_AAD_LEN], body: &[u8]) -> CryptoResult<Vec<u8>> {
         self.inner.open(header, body)
+    }
+}
+
+impl Drop for CbcHmacSha256 {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -692,5 +754,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cbc_hmac_zeroize_clears_state() {
+        let mut c1 = CbcHmacSha1::new(&[0x11u8; 16], [0xc0u8; 16], &[0xa0u8; 32]).unwrap();
+        assert_ne!(c1.inner.fixed_iv, [0u8; 16]);
+        assert_ne!(c1.inner.hmac.head, [0u32; 8]);
+        c1.zeroize_secrets();
+        assert_eq!(c1.inner.fixed_iv, [0u8; 16]);
+        assert_eq!(c1.inner.hmac.head, [0u32; 8]);
+        assert_eq!(c1.inner.hmac.tail, [0u32; 8]);
+
+        let mut c2 = CbcHmacSha256::new(&[0x22u8; 32], [0xd0u8; 16], &[0xb0u8; 32]).unwrap();
+        assert_ne!(c2.inner.fixed_iv, [0u8; 16]);
+        assert_ne!(c2.inner.hmac.head, [0u32; 8]);
+        c2.zeroize_secrets();
+        assert_eq!(c2.inner.fixed_iv, [0u8; 16]);
+        assert_eq!(c2.inner.hmac.head, [0u32; 8]);
+        assert_eq!(c2.inner.hmac.tail, [0u32; 8]);
     }
 }

@@ -1,4 +1,5 @@
 use tinyvec::ArrayVec;
+use zeroize::Zeroize;
 
 use crate::{
     core::CoreWrite,
@@ -39,6 +40,21 @@ pub fn equal(mac1: &[u8], mac2: &[u8]) -> bool {
 }
 
 impl<const N: usize, H: Hash<N> + MaybeMarshalable> HMAC<N, H> {
+    fn zeroize_secrets(&mut self) {
+        // Zeroize the full fixed-capacity backing arrays, not just the active prefix.
+        self.opad.resize(MAX_MARSHAL_SIZE, 0);
+        self.opad.as_mut_slice().zeroize();
+        self.opad.clear();
+        self.ipad.resize(MAX_MARSHAL_SIZE, 0);
+        self.ipad.as_mut_slice().zeroize();
+        self.ipad.clear();
+        self.outer.reset();
+        self.inner.reset();
+        core::hint::black_box((&self.outer, &self.inner));
+        #[cfg(feature = "marshal")]
+        self.marshaled.zeroize();
+    }
+
     /// Create a new HMAC instance with the given hash function and key.
     pub fn new<F>(hash_fn: F, key: &[u8]) -> Self
     where
@@ -60,9 +76,10 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> HMAC<N, H> {
         // the pads to avoid an intermediate key buffer.
         if key.len() > block_size {
             outer.write_all(key).expect("Hash write should not fail");
-            let hash = outer.sum();
+            let mut hash = outer.sum();
             ipad[..hash.len()].copy_from_slice(&hash);
             opad[..hash.len()].copy_from_slice(&hash);
+            hash.zeroize();
             outer.reset();
         } else {
             ipad[..key.len()].copy_from_slice(key);
@@ -134,6 +151,8 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> HashUser for HMAC<N, H> {
                 return;
             };
 
+            self.ipad.as_mut_slice().zeroize();
+            self.opad.as_mut_slice().zeroize();
             self.ipad = imarshal;
             self.opad = omarshal;
             self.marshaled = true;
@@ -177,11 +196,19 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> Hash<N> for HMAC<N, H> {
         }
 
         // Write the inner hash result to outer hash
+        let mut inner_sum = self.inner.sum();
         self.outer
-            .write_all(&self.inner.sum())
+            .write_all(&inner_sum)
             .expect("Hash write should not fail");
+        inner_sum.zeroize();
 
         self.outer.sum()
+    }
+}
+
+impl<const N: usize, H: Hash<N> + MaybeMarshalable> Drop for HMAC<N, H> {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -193,4 +220,22 @@ where
     F: Fn() -> H,
 {
     HMAC::new(hash_fn, key)
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use crate::hash::sha256::new256;
+
+    #[test]
+    fn hmac_zeroize_clears_pads() {
+        let mut mac = HMAC::new(new256, b"top-secret-hmac-key");
+        assert!(!mac.ipad.is_empty());
+        assert!(!mac.opad.is_empty());
+        mac.zeroize_secrets();
+        assert!(mac.ipad.is_empty());
+        assert!(mac.opad.is_empty());
+        assert_eq!(mac.ipad.as_slice(), &[] as &[u8]);
+        assert_eq!(mac.opad.as_slice(), &[] as &[u8]);
+    }
 }

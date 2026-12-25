@@ -17,6 +17,7 @@
 mod tests;
 
 use crate::{block::BlockCipher, error::CryptoResult, utils::subtle::constant_time_eq};
+use zeroize::Zeroize;
 
 /// CMAC structure computing an authentication tag of all data written to it.
 pub struct Cmac<T: BlockCipher, const BLOCK_SIZE: usize> {
@@ -35,6 +36,15 @@ pub struct Cmac<T: BlockCipher, const BLOCK_SIZE: usize> {
 }
 
 impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
+    pub(crate) fn zeroize_secrets(&mut self) {
+        self.k1.zeroize();
+        self.k2.zeroize();
+        self.mac.zeroize();
+        self.buf.zeroize();
+        self.pos.zeroize();
+        self.finalized.zeroize();
+    }
+
     /// The size, in bytes, of the authentication tag (the cipher block size).
     pub const fn tag_size() -> usize {
         BLOCK_SIZE
@@ -60,6 +70,7 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         let mut l = [0u8; BLOCK_SIZE];
         cipher.encrypt_block(&mut l);
         let k1 = Self::doubling(&l);
+        l.zeroize();
         let k2 = Self::doubling(&k1);
 
         Ok(Cmac {
@@ -154,6 +165,7 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
             Self::xor(&mut last, &self.k2);
         }
         Self::xor(&mut self.mac, &last);
+        last.zeroize();
         self.cipher.encrypt_block(&mut self.mac);
         self.mac
     }
@@ -168,10 +180,16 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
 
     /// Reset re-initializes the MAC with the same key for a new message.
     pub fn reset(&mut self) {
-        self.mac = [0u8; BLOCK_SIZE];
-        self.buf = [0u8; BLOCK_SIZE];
+        self.mac.zeroize();
+        self.buf.zeroize();
         self.pos = 0;
         self.finalized = false;
+    }
+}
+
+impl<T: BlockCipher, const BLOCK_SIZE: usize> Drop for Cmac<T, BLOCK_SIZE> {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -183,4 +201,27 @@ pub fn sum<T: BlockCipher, const BLOCK_SIZE: usize>(
     let mut mac = Cmac::<T, BLOCK_SIZE>::new(cipher)?;
     mac.write(msg);
     Ok(mac.sum())
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use crate::block::aes::Aes;
+
+    #[test]
+    fn cmac_zeroize_clears_subkeys_and_buffers() {
+        let aes = Aes::new(&[0x55u8; 16]).unwrap();
+        let mut mac = Cmac::<Aes, 16>::new(aes).unwrap();
+        mac.write(b"partial");
+        assert_ne!(mac.k1, [0u8; 16]);
+        assert_ne!(mac.k2, [0u8; 16]);
+
+        mac.zeroize_secrets();
+        assert_eq!(mac.k1, [0u8; 16]);
+        assert_eq!(mac.k2, [0u8; 16]);
+        assert_eq!(mac.mac, [0u8; 16]);
+        assert_eq!(mac.buf, [0u8; 16]);
+        assert_eq!(mac.pos, 0);
+        assert!(!mac.finalized);
+    }
 }

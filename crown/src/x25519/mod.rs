@@ -10,7 +10,9 @@
 
 mod fe64;
 
+use crate::utils::subtle::constant_time_eq;
 use fe64::{add, cswap, from_bytes, invert, mul, mul121666, sq, sub, to_bytes, Fe64};
+use zeroize::Zeroize;
 
 pub const PUBLIC_KEY_SIZE: usize = 32;
 pub const PRIVATE_KEY_SIZE: usize = 32;
@@ -76,14 +78,19 @@ fn scalar_mult(out: &mut [u8; 32], scalar: &[u8; 32], u: &[u8; 32]) {
     cswap(&mut x2, &mut x3, swap);
     cswap(&mut z2, &mut z3, swap);
 
-    let z2inv = invert(&z2);
-    let out_fe = mul(&x2, &z2inv);
+    let mut z2inv = invert(&z2);
+    let mut out_fe = mul(&x2, &z2inv);
     *out = to_bytes(&out_fe);
 
-    // scrub the clamped scalar
-    for b in e.iter_mut() {
-        *b = 0;
-    }
+    // Scrub the clamped scalar and ladder coordinates.
+    e.zeroize();
+    x2.zeroize();
+    z2.zeroize();
+    x3.zeroize();
+    z3.zeroize();
+    z2inv.zeroize();
+    out_fe.zeroize();
+    swap.zeroize();
 }
 
 /// Derive the X25519 public value from a 32-byte private scalar:
@@ -102,7 +109,7 @@ pub fn x25519(
 ) -> Option<[u8; SHARED_SECRET_SIZE]> {
     let mut out = [0u8; SHARED_SECRET_SIZE];
     scalar_mult(&mut out, private, peer_public);
-    if out.iter().all(|&b| b == 0) {
+    if constant_time_eq(&out, &[0u8; SHARED_SECRET_SIZE]) {
         return None;
     }
     Some(out)

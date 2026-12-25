@@ -7,6 +7,8 @@
 //! `k[0] &= 252; k[55] |= 128` and the ladder runs 448 bit steps.
 
 use crate::curve448::fe;
+use crate::utils::subtle::constant_time_eq;
+use zeroize::Zeroize;
 
 pub const PUBLIC_KEY_SIZE: usize = 56;
 pub const PRIVATE_KEY_SIZE: usize = 56;
@@ -76,13 +78,19 @@ fn scalar_mult(out: &mut [u8; 56], scalar: &[u8; 56], u: &[u8; 56]) {
     fe::cswap(&mut x2, &mut x3, swap);
     fe::cswap(&mut z2, &mut z3, swap);
 
-    let z2inv = fe::invert(&z2);
-    *out = fe::to_bytes(&fe::mul(&x2, &z2inv));
+    let mut z2inv = fe::invert(&z2);
+    let mut out_fe = fe::mul(&x2, &z2inv);
+    *out = fe::to_bytes(&out_fe);
 
-    // scrub the clamped scalar
-    for b in e.iter_mut() {
-        *b = 0;
-    }
+    // Scrub the clamped scalar and ladder coordinates.
+    e.zeroize();
+    x2.zeroize();
+    z2.zeroize();
+    x3.zeroize();
+    z3.zeroize();
+    z2inv.zeroize();
+    out_fe.zeroize();
+    swap.zeroize();
 }
 
 /// Derive the X448 public value from a 56-byte private scalar:
@@ -101,7 +109,7 @@ pub fn x448(
 ) -> Option<[u8; SHARED_SECRET_SIZE]> {
     let mut out = [0u8; 56];
     scalar_mult(&mut out, private, peer_public);
-    if out.iter().all(|&b| b == 0) {
+    if constant_time_eq(&out, &[0u8; SHARED_SECRET_SIZE]) {
         return None;
     }
     Some(out)

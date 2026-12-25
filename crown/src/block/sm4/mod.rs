@@ -18,6 +18,7 @@ use super::BlockCipher;
 use super::BlockCipherMarker;
 
 use bytes::Buf;
+use zeroize::Zeroize;
 
 pub struct Sm4 {
     pub ek: [u32; 32],
@@ -34,6 +35,16 @@ impl BlockCipherMarker for Sm4 {}
 impl Ocb3Marker for Sm4 {}
 
 impl Sm4 {
+    fn zeroize_secrets(&mut self) {
+        self.ek.zeroize();
+        self.dk.zeroize();
+        #[cfg(any(crown_aarch64_asm, crown_riscv64_asm))]
+        {
+            self.hw_ek.zeroize();
+            self.hw_dk.zeroize();
+        }
+    }
+
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         if key.len() != 16 {
             return Err(CryptoError::InvalidKeySize {
@@ -72,6 +83,12 @@ impl Sm4 {
         for i in 0..32 {
             self.dk[i] = self.ek[32 - 1 - i];
         }
+    }
+}
+
+impl Drop for Sm4 {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -264,6 +281,8 @@ fn s_sm4_mk2rk(rk: &mut [u32], mk: &[u8]) {
     (0..32).for_each(|i| {
         rk[i] = k[i + 4];
     });
+    mkb.zeroize();
+    k.zeroize();
 }
 #[inline]
 fn s_sm4_f(x: &[u32], rk: u32) -> u32 {
@@ -305,5 +324,19 @@ fn s_sm4_do(inout: &mut [u8], rk: &[u32]) {
         output.put_u32(y[1]);
         output.put_u32(y[2]);
         output.put_u32(y[3]);
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn sm4_zeroize_clears_round_keys() {
+        let mut cipher = Sm4::new(&[0x11u8; 16]).unwrap();
+        assert_ne!(cipher.ek, [0u32; 32]);
+        cipher.zeroize_secrets();
+        assert_eq!(cipher.ek, [0u32; 32]);
+        assert_eq!(cipher.dk, [0u32; 32]);
     }
 }

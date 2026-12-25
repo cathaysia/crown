@@ -21,6 +21,8 @@ mod sc;
 use crate::core::CoreWrite;
 use crate::hash::sha512::new512;
 use crate::hash::Hash;
+use crate::utils::subtle::constant_time_eq;
+use zeroize::Zeroize;
 
 pub const SIGNATURE_SIZE: usize = 64;
 pub const PUBLIC_KEY_SIZE: usize = 32;
@@ -44,17 +46,20 @@ fn clamp_az(az: &mut [u8; 32]) {
 /// Derive the public key from the 32-byte secret seed:
 /// `A = [clamp(SHA512(seed)[0..32])]B`.
 pub fn public_from_secret(secret: &[u8; SECRET_KEY_SIZE]) -> [u8; PUBLIC_KEY_SIZE] {
-    let hash = sha512(&[secret]);
+    let mut hash = sha512(&[secret]);
     let mut a = [0u8; 32];
     a.copy_from_slice(&hash[..32]);
     clamp_az(&mut a);
-    ge::to_bytes(&ge::scalarmult_base(&a))
+    let public = ge::to_bytes(&ge::scalarmult_base(&a));
+    hash.zeroize();
+    a.zeroize();
+    public
 }
 
 /// Sign `msg` with the 32-byte secret seed. Returns the 64-byte
 /// `R || S` signature.
 pub fn sign(secret: &[u8; SECRET_KEY_SIZE], msg: &[u8]) -> [u8; SIGNATURE_SIZE] {
-    let hash = sha512(&[secret]);
+    let mut hash = sha512(&[secret]);
     let mut az = [0u8; 32];
     az.copy_from_slice(&hash[..32]);
     clamp_az(&mut az);
@@ -62,14 +67,19 @@ pub fn sign(secret: &[u8; SECRET_KEY_SIZE], msg: &[u8]) -> [u8; SIGNATURE_SIZE] 
     let public = ge::to_bytes(&ge::scalarmult_base(&az));
 
     // r = H(az[32..] || msg) mod L
-    let nonce = sha512(&[&hash[32..64], msg]);
-    let r = sc::reduce_wide(&nonce);
+    let mut nonce = sha512(&[&hash[32..64], msg]);
+    let mut r = sc::reduce_wide(&nonce);
     let r_bytes = ge::to_bytes(&ge::scalarmult_base(&r));
 
     // S = (r + H(R || A || msg) * a) mod L
     let hram = sha512(&[&r_bytes, &public, msg]);
     let k = sc::reduce_wide(&hram);
     let s = sc::muladd(&k, &az, &r);
+
+    hash.zeroize();
+    az.zeroize();
+    nonce.zeroize();
+    r.zeroize();
 
     let mut sig = [0u8; SIGNATURE_SIZE];
     sig[..32].copy_from_slice(&r_bytes);
@@ -102,10 +112,5 @@ pub fn verify(public: &[u8; PUBLIC_KEY_SIZE], sig: &[u8; SIGNATURE_SIZE], msg: &
     let r_check = ge::add(&ge::scalarmult_base(s), &ge::scalarmult(&neg_a, &k));
     let r_bytes = ge::to_bytes(&r_check);
 
-    // Constant-time compare of R and sig[..32].
-    let mut diff = 0u8;
-    for i in 0..32 {
-        diff |= r_bytes[i] ^ sig[i];
-    }
-    diff == 0
+    constant_time_eq(&r_bytes, &sig[..32])
 }

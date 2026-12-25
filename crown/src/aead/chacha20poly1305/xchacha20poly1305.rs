@@ -4,6 +4,7 @@ use crate::{
     aead::{Aead, AeadUser},
     error::{CryptoError, CryptoResult},
 };
+use zeroize::Zeroize;
 
 /// XChacha20Ploy1305 is a ChaCha20-Poly1305 variant that takes a longer nonce,
 /// suitable to be generated randomly without risk of collisions. It should be
@@ -17,6 +18,10 @@ impl XChaCha20Poly1305 {
     pub const KEY_SIZE: usize = ChaCha20Poly1305::KEY_SIZE;
     pub const NONCE_SIZE: usize = 24;
     pub const OVERHEAD: usize = 16;
+
+    fn zeroize_secrets(&mut self) {
+        self.key.zeroize();
+    }
 
     /// returns a XChaCha20-Poly1305 AEAD that uses the given 256-bit key.
     ///
@@ -35,6 +40,12 @@ impl XChaCha20Poly1305 {
         Ok(Self {
             key: key.try_into().unwrap(),
         })
+    }
+}
+
+impl Drop for XChaCha20Poly1305 {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -72,8 +83,9 @@ impl Aead<16> for XChaCha20Poly1305 {
         }
 
         // Use HChaCha20 to derive a subkey from the first 16 bytes of the nonce
-        let h_key = h_chacha20(&self.key, &nonce[0..16])?;
+        let mut h_key = h_chacha20(&self.key, &nonce[0..16])?;
         let c = ChaCha20Poly1305::new(&h_key)?;
+        h_key.zeroize();
 
         // The first 4 bytes of the final nonce are unused counter space.
         let mut c_nonce = [0u8; ChaCha20Poly1305::NONCE_SIZE];
@@ -100,13 +112,27 @@ impl Aead<16> for XChaCha20Poly1305 {
         }
 
         // Use HChaCha20 to derive a subkey from the first 16 bytes of the nonce
-        let h_key = h_chacha20(&self.key, &nonce[0..16])?;
+        let mut h_key = h_chacha20(&self.key, &nonce[0..16])?;
         let c = ChaCha20Poly1305::new(&h_key)?;
+        h_key.zeroize();
 
         // The first 4 bytes of the final nonce are unused counter space.
         let mut c_nonce = [0u8; ChaCha20Poly1305::NONCE_SIZE];
         c_nonce[4..12].copy_from_slice(&nonce[16..24]);
 
         c.open_in_place_separate_tag(inout, tag, &c_nonce, additional_data)
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn xchacha20poly1305_zeroize_clears_key() {
+        let mut aead = XChaCha20Poly1305::new(&[0x99u8; 32]).unwrap();
+        assert_ne!(aead.key, [0u8; 32]);
+        aead.zeroize_secrets();
+        assert_eq!(aead.key, [0u8; 32]);
     }
 }

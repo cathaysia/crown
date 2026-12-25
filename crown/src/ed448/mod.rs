@@ -15,6 +15,8 @@ mod sc;
 
 use crate::core::{CoreRead, CoreWrite};
 use crate::hash::sha3::new_shake256;
+use crate::utils::subtle::constant_time_eq;
+use zeroize::Zeroize;
 
 pub const SIGNATURE_SIZE: usize = 114;
 pub const PUBLIC_KEY_SIZE: usize = 57;
@@ -56,20 +58,24 @@ fn clamp_s(s: &mut [u8; 57]) {
 /// Expand the 57-byte secret seed into the clamped scalar `s` and the
 /// 57-byte `prefix` (the second half of SHAKE256(seed, 114)).
 fn expand_seed(secret: &[u8; SECRET_KEY_SIZE]) -> ([u8; 57], [u8; 57]) {
-    let hash = shake256(&[secret]);
+    let mut hash = shake256(&[secret]);
     let mut s = [0u8; 57];
     s.copy_from_slice(&hash[..57]);
     clamp_s(&mut s);
     let mut prefix = [0u8; 57];
     prefix.copy_from_slice(&hash[57..114]);
+    hash.zeroize();
     (s, prefix)
 }
 
 /// Derive the public key from the 57-byte secret seed:
 /// `A = [clamp(SHAKE256(seed, 114)[0..57])]B`.
 pub fn public_from_secret(secret: &[u8; SECRET_KEY_SIZE]) -> [u8; PUBLIC_KEY_SIZE] {
-    let (s, _) = expand_seed(secret);
-    ge::to_bytes(&ge::scalarmult_base(&s))
+    let (mut s, mut prefix) = expand_seed(secret);
+    let public = ge::to_bytes(&ge::scalarmult_base(&s));
+    s.zeroize();
+    prefix.zeroize();
+    public
 }
 
 /// SHAKE256(msg) squeezed to 64 bytes — the Ed448ph prehash PH(M).
@@ -92,13 +98,13 @@ fn sign_inner(
         "Ed448 context must be at most 255 octets"
     );
 
-    let (s, prefix) = expand_seed(secret);
+    let (mut s, mut prefix) = expand_seed(secret);
     let public = ge::to_bytes(&ge::scalarmult_base(&s));
     let dom_len = dom4_len_byte(phflag, context);
 
     // r = SHAKE256(dom4 || prefix || M) as a little-endian integer.
-    let hash = shake256(&[b"SigEd448", &dom_len, context, &prefix, msg]);
-    let r = sc::reduce_wide(&hash);
+    let mut nonce_hash = shake256(&[b"SigEd448", &dom_len, context, &prefix, msg]);
+    let mut r = sc::reduce_wide(&nonce_hash);
     let r_bytes = ge::to_bytes(&ge::scalarmult_base(&r));
 
     // k = SHAKE256(dom4 || R || A || M)
@@ -107,6 +113,11 @@ fn sign_inner(
 
     // S = (r + k * s) mod L
     let s_val = sc::muladd(&k, &s, &r);
+
+    s.zeroize();
+    prefix.zeroize();
+    nonce_hash.zeroize();
+    r.zeroize();
 
     let mut sig = [0u8; SIGNATURE_SIZE];
     sig[..57].copy_from_slice(&r_bytes);
@@ -148,12 +159,7 @@ fn verify_inner(
     let lhs = ge::to_bytes(&ge::scalarmult_base(&s));
     let rhs = ge::to_bytes(&ge::add(&r_point, &ge::scalarmult(&a_point, &k)));
 
-    // Constant-time compare of the two 57-byte point encodings.
-    let mut diff = 0u8;
-    for i in 0..PUBLIC_KEY_SIZE {
-        diff |= lhs[i] ^ rhs[i];
-    }
-    diff == 0
+    constant_time_eq(&lhs, &rhs)
 }
 
 /// Sign `msg` with the 57-byte secret seed under `context` (at most

@@ -18,6 +18,7 @@ use crate::error::{CryptoError, CryptoResult};
 use crate::utils::subtle::constant_time_eq;
 
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 /// AES-128-GCM-SIV tag length.
 pub const TAG_SIZE: usize = 16;
 /// AES-128-GCM-SIV nonce length.
@@ -102,6 +103,12 @@ impl Polyval {
     }
 }
 
+impl Drop for Polyval {
+    fn drop(&mut self) {
+        self.tbl.zeroize();
+    }
+}
+
 #[inline]
 fn gf_mul(a: u128, b: u128) -> u128 {
     let mut res: u128 = 0;
@@ -153,6 +160,11 @@ pub struct AesGcmSiv {
 }
 
 impl AesGcmSiv {
+    fn zeroize_secrets(&mut self) {
+        self.key.zeroize_secrets();
+        self.key_len.zeroize();
+    }
+
     /// Create an AES-GCM-SIV instance from a 16/24/32-byte key-generating key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         match key.len() {
@@ -185,7 +197,10 @@ impl AesGcmSiv {
             }
         }
         let h = u128::from_le_bytes(mak);
-        (h, Aes::new(&mek).unwrap())
+        mak.zeroize();
+        let mek_aes = Aes::new(&mek).unwrap();
+        mek.zeroize();
+        (h, mek_aes)
     }
 
     /// Compute the raw S_s value and the final tag.
@@ -210,6 +225,7 @@ impl AesGcmSiv {
 
         let hp = polyval_key(h);
         let s = polyval(&hp, &buf);
+        buf.zeroize();
         let mut sb = s.to_le_bytes();
         for i in 0..12 {
             sb[i] ^= nonce[i];
@@ -229,11 +245,18 @@ impl AesGcmSiv {
             for (i, b) in chunk.iter_mut().enumerate() {
                 *b ^= ks[i];
             }
+            ks.zeroize();
             // increment the first 32 bits as little-endian
             let mut ctr = u32::from_le_bytes([block[0], block[1], block[2], block[3]]);
             ctr = ctr.wrapping_add(1);
             block[..4].copy_from_slice(&ctr.to_le_bytes());
         }
+    }
+}
+
+impl Drop for AesGcmSiv {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -259,8 +282,9 @@ impl Aead<16> for AesGcmSiv {
                 actual: nonce.len(),
             });
         }
-        let (h, mek) = self.derive_keys(nonce);
+        let (mut h, mek) = self.derive_keys(nonce);
         let tag = self.compute_tag(h, &mek, nonce, additional_data, inout);
+        h.zeroize();
         let mut icb = tag;
         icb[15] |= 0x80;
         Self::ctr_xor(&mek, &icb, inout);
@@ -286,7 +310,7 @@ impl Aead<16> for AesGcmSiv {
                 actual: tag.len(),
             });
         }
-        let (h, mek) = self.derive_keys(nonce);
+        let (mut h, mek) = self.derive_keys(nonce);
         let mut t = [0u8; 16];
         t.copy_from_slice(tag);
         let mut icb = t;
@@ -294,6 +318,7 @@ impl Aead<16> for AesGcmSiv {
         Self::ctr_xor(&mek, &icb, inout);
 
         let expected = self.compute_tag(h, &mek, nonce, additional_data, inout);
+        h.zeroize();
         if !constant_time_eq(&expected, tag) {
             return Err(CryptoError::AuthenticationFailed);
         }
@@ -456,5 +481,13 @@ mod tests {
                 .open_in_place_separate_tag(&mut buf, &bad_tag, &nonce, &aad)
                 .is_err());
         }
+    }
+
+    #[test]
+    fn aes_gcm_siv_zeroize_clears_state() {
+        let mut c = AesGcmSiv::new(&[0x42u8; 32]).unwrap();
+        assert_eq!(c.key_len, 32);
+        c.zeroize_secrets();
+        assert_eq!(c.key_len, 0);
     }
 }

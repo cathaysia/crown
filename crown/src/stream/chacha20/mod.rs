@@ -10,6 +10,7 @@ use crate::error::{CryptoError, CryptoResult};
 use crate::stream::StreamCipher;
 use crate::utils::subtle::xor::xor_bytes;
 use bytes::{Buf, BufMut};
+use zeroize::Zeroize;
 
 const BUF_SIZE: usize = 64;
 
@@ -121,6 +122,7 @@ impl StreamCipher for Chacha20 {
             self.xor_key_stream_blocks(&mut tmp[start..]);
             dst.copy_from_slice(&tmp[start..start + dst.len()]);
             self.buf = tmp;
+            tmp.zeroize();
             self.len = buf_len - dst.len();
             return Ok(());
         }
@@ -134,6 +136,7 @@ impl StreamCipher for Chacha20 {
             let len = dst.len().min(tmp.len());
             dst[..len].copy_from_slice(&tmp[..len]);
             self.buf = tmp;
+            tmp.zeroize();
             self.len = BUF_SIZE - dst.len();
         }
 
@@ -142,6 +145,28 @@ impl StreamCipher for Chacha20 {
 }
 
 impl Chacha20 {
+    fn zeroize_secrets(&mut self) {
+        self.key.zeroize();
+        self.counter.zeroize();
+        self.nonce.zeroize();
+        self.buf.zeroize();
+        self.len.zeroize();
+        self.overflow.zeroize();
+        self.precomp_done.zeroize();
+        self.p1.zeroize();
+        self.p5.zeroize();
+        self.p9.zeroize();
+        self.p13.zeroize();
+        self.p2.zeroize();
+        self.p6.zeroize();
+        self.p10.zeroize();
+        self.p14.zeroize();
+        self.p3.zeroize();
+        self.p7.zeroize();
+        self.p11.zeroize();
+        self.p15.zeroize();
+    }
+
     /// [Self::new] creates a new ChaCha20 stream cipher.
     ///
     /// - if the key is 32 bytes long, then create a chacha20 cipher.
@@ -185,7 +210,7 @@ impl Chacha20 {
             });
         }
 
-        let (key, nonce) = if nonce.len() == Self::nonce_size_x() {
+        let (mut key_bytes, nonce): ([u8; 32], [u8; 12]) = if nonce.len() == Self::nonce_size_x() {
             // XChaCha20 uses the ChaCha20 core to mix 16 bytes of the nonce into a
             // derived key, allowing it to operate on a nonce of 24 bytes. See
             // draft-irtf-cfrg-xchacha-01, Section 2.3.
@@ -199,7 +224,7 @@ impl Chacha20 {
             return Err(CryptoError::InvalidIvSize(nonce.len()));
         };
 
-        let mut key = key.as_slice();
+        let mut key = key_bytes.as_slice();
         c.key = [
             key.get_u32_le(),
             key.get_u32_le(),
@@ -210,6 +235,7 @@ impl Chacha20 {
             key.get_u32_le(),
             key.get_u32_le(),
         ];
+        key_bytes.zeroize();
 
         let mut nonce = nonce.as_slice();
 
@@ -356,6 +382,12 @@ impl Chacha20 {
     }
 }
 
+impl Drop for Chacha20 {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 /// quarter_round is the core of ChaCha20. It shuffles the bits of 4 state words.
 /// It's executed 4 times for each of the 20 ChaCha20 rounds, operating on all 16
 /// words each round, in columnar or diagonal groups of 4 at a time.
@@ -451,4 +483,28 @@ pub(crate) fn h_chacha20(mut key: &[u8], mut nonce: &[u8]) -> CryptoResult<[u8; 
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn chacha20_zeroize_clears_key_and_keystream_buffer() {
+        let mut cipher = Chacha20::new(&[0x66u8; 32], &[0x77u8; 12]).unwrap();
+        let mut data = [0u8; 7];
+        cipher.xor_key_stream(&mut data).unwrap();
+        assert_ne!(cipher.key, [0u32; 8]);
+        assert_ne!(cipher.buf, [0u8; BUF_SIZE]);
+
+        cipher.zeroize_secrets();
+        assert_eq!(cipher.key, [0u32; 8]);
+        assert_eq!(cipher.nonce, [0u32; 3]);
+        assert_eq!(cipher.buf, [0u8; BUF_SIZE]);
+        assert_eq!(cipher.len, 0);
+        assert_eq!(cipher.counter, 0);
+        assert!(!cipher.precomp_done);
+        assert_eq!(cipher.p1, 0);
+        assert_eq!(cipher.p15, 0);
+    }
 }
