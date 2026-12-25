@@ -7,8 +7,9 @@
 //!
 //! ## 🚀 Quick Start
 //!
-//! For most use cases, we recommend using the high-level [`envelope`] module, which provides
-//! unified interfaces for common cryptographic operations:
+//! For most use cases, we recommend using the high-level `envelope` module (requires the `alloc`
+//! feature, enabled by default), which provides unified interfaces for common cryptographic
+//! operations:
 //!
 //! ```rust
 //! use crown::envelope::*;
@@ -30,7 +31,8 @@
 //!
 //! ## 📚 Library Structure
 //!
-//! - **[`envelope`]** - High-level unified interfaces (recommended for most users)
+//! ### Core Symmetric & Foundation Modules (always available)
+//!
 //! - **[`aead`]** - Authenticated encryption with associated data implementations
 //! - **[`block`]** - Low-level block cipher implementations
 //! - **[`stream`]** - Stream cipher implementations
@@ -39,7 +41,20 @@
 //! - **[`modes`]** - Cipher modes of operation for block ciphers
 //! - **[`padding`]** - Padding schemes for block alignment
 //! - **[`kdf`]** - Key derivation functions
-//! - **[`password_hash`]** - Specialized password hashing functions
+//! - **[`otp`]** - One-time password algorithms (HOTP / TOTP)
+//! - **[`rng`]** - Random number generation traits and OS CSPRNG integration
+//!
+//! ### Feature-Gated Modules
+//!
+//! - **`envelope`** *(feature `alloc`)* - High-level unified interfaces (recommended for most users)
+//! - **`drbg`** *(feature `alloc`)* - Deterministic random bit generators
+//! - **`password_hash`** *(feature `password`)* - Specialized password hashing functions
+//! - **Asymmetric cryptography** *(feature `asymmetric`)* - `bn`, `curve448`, `dh`, `ec`, `ecdh`,
+//!   `ecdsa`, `ed25519`, `sm2`, `x25519`, `x448`, plus `ed448` and `rsa` (with `alloc`) and `dsa`
+//!   (with `legacy`)
+//! - **Post-quantum cryptography** *(feature `pqc`)* - `ml_kem`, `ml_dsa`, `slh_dsa`
+//! - **PKI & ASN.1** *(feature `pki`)* - `asn1`, `cmp`, `cms`, `crmf`, `ocsp`, `pkcs12`, `pkcs7`,
+//!   `ts`, `x509`
 //!
 //! ## 🔒 Security Recommendations
 //!
@@ -67,58 +82,68 @@
 extern crate alloc;
 
 pub mod aead;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pki")]
 pub mod asn1;
 pub mod block;
+#[cfg(feature = "asymmetric")]
 pub mod bn;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pki")]
 pub mod cmp;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pki")]
 pub mod cms;
+#[cfg(feature = "asymmetric")]
 pub mod curve448;
+#[cfg(feature = "asymmetric")]
 pub mod dh;
-#[cfg(feature = "legacy")]
+#[cfg(all(feature = "asymmetric", feature = "legacy"))]
 pub mod dsa;
+#[cfg(feature = "asymmetric")]
 pub mod ec;
+#[cfg(feature = "asymmetric")]
 pub mod ecdh;
+#[cfg(feature = "asymmetric")]
 pub mod ecdsa;
+#[cfg(feature = "asymmetric")]
 pub mod ed25519;
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "asymmetric", feature = "alloc"))]
 pub mod ed448;
 pub mod envelope;
 pub mod hash;
 pub mod kdf;
 pub mod mac;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pqc")]
 pub mod ml_dsa;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pqc")]
 pub mod ml_kem;
 pub mod modes;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pki")]
 pub mod ocsp;
 pub mod otp;
 pub mod padding;
 #[cfg(feature = "password")]
 pub mod password_hash;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pki")]
 pub mod pkcs12;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pki")]
 pub mod pkcs7;
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "asymmetric", feature = "alloc"))]
 pub mod rsa;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pqc")]
 pub mod slh_dsa;
+#[cfg(feature = "asymmetric")]
 pub mod sm2;
 pub mod stream;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pki")]
 pub mod ts;
+#[cfg(feature = "asymmetric")]
 pub mod x25519;
+#[cfg(feature = "asymmetric")]
 pub mod x448;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pki")]
 pub mod x509;
 
 pub mod core;
-#[cfg(feature = "alloc")]
+#[cfg(feature = "pki")]
 pub mod crmf;
 
 #[cfg(feature = "alloc")]
