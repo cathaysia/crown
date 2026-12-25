@@ -487,7 +487,10 @@ mod tests {
     fn aes_gcm_siv_zeroize_clears_state() {
         let mut c = AesGcmSiv::new(&[0x42u8; 32]).unwrap();
         assert_eq!(c.key_len, 32);
+        assert!(!c.key.is_zeroized());
+
         c.zeroize_secrets();
         assert_eq!(c.key_len, 0);
+        assert!(c.key.is_zeroized());
     }
 }

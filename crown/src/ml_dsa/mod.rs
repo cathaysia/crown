@@ -261,11 +261,10 @@ mod zeroize_tests {
     fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
         let seed = [0x3cu8; 32];
         let (_pk, mut sk) = keygen(MlDsaVariant::MlDsa44, &seed).unwrap();
-        let dbg = format!("{sk:?}");
-        assert!(dbg.contains("MlDsaPrivateKey"));
-        assert!(dbg.contains("MlDsa44"));
-        assert!(dbg.contains(".."));
-        assert!(!dbg.contains("bytes"));
+        assert_eq!(
+            format!("{sk:?}"),
+            "MlDsaPrivateKey { variant: MlDsa44, .. }"
+        );
 
         assert!(!sk.bytes.is_empty());
         sk.zeroize_secrets();

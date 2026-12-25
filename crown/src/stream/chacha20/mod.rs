@@ -375,7 +375,7 @@ impl Chacha20 {
             add_xor(&mut dst[56..60], x14, c14);
             add_xor(&mut dst[60..64], x15, c15);
 
-            self.counter += 1;
+            self.counter = self.counter.wrapping_add(1);
 
             dst = &mut dst[Self::block_size()..];
         }
@@ -494,8 +494,21 @@ mod zeroize_tests {
         let mut cipher = Chacha20::new(&[0x66u8; 32], &[0x77u8; 12]).unwrap();
         let mut data = [0u8; 7];
         cipher.xor_key_stream(&mut data).unwrap();
+        // Populate generic precomputation fields even when `asm` is enabled.
+        let mut block = [0u8; 64];
+        cipher.xor_key_stream_blocks_generic(&mut block);
+
         assert_ne!(cipher.key, [0u32; 8]);
+        assert_ne!(cipher.nonce, [0u32; 3]);
         assert_ne!(cipher.buf, [0u8; BUF_SIZE]);
+        assert_ne!(cipher.len, 0);
+        assert_ne!(cipher.counter, 0);
+        assert!(cipher.precomp_done);
+        let precomp_before = [
+            cipher.p1, cipher.p5, cipher.p9, cipher.p13, cipher.p2, cipher.p6, cipher.p10,
+            cipher.p14, cipher.p3, cipher.p7, cipher.p11, cipher.p15,
+        ];
+        assert!(precomp_before.iter().all(|&w| w != 0));
 
         cipher.zeroize_secrets();
         assert_eq!(cipher.key, [0u32; 8]);
@@ -503,8 +516,20 @@ mod zeroize_tests {
         assert_eq!(cipher.buf, [0u8; BUF_SIZE]);
         assert_eq!(cipher.len, 0);
         assert_eq!(cipher.counter, 0);
+        assert!(!cipher.overflow);
         assert!(!cipher.precomp_done);
-        assert_eq!(cipher.p1, 0);
-        assert_eq!(cipher.p15, 0);
+        let precomp_after = [
+            cipher.p1, cipher.p5, cipher.p9, cipher.p13, cipher.p2, cipher.p6, cipher.p10,
+            cipher.p14, cipher.p3, cipher.p7, cipher.p11, cipher.p15,
+        ];
+        assert_eq!(precomp_after, [0u32; 12]);
+
+        let mut at_max = Chacha20::new(&[0x66u8; 32], &[0x77u8; 12]).unwrap();
+        at_max.set_counter(u32::MAX);
+        let mut last_blk = [0u8; 64];
+        at_max.xor_key_stream(&mut last_blk).unwrap();
+        assert!(at_max.overflow);
+        at_max.zeroize_secrets();
+        assert!(!at_max.overflow);
     }
 }

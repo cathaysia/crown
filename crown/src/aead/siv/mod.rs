@@ -40,6 +40,7 @@ impl AesSiv {
     fn zeroize_secrets(&mut self) {
         self.k2.zeroize_secrets();
         self.mac.zeroize_secrets();
+        self.mac.cipher_mut().zeroize_secrets();
     }
 
     /// The tag (synthetic IV) size in bytes.
@@ -182,20 +183,18 @@ fn dbl(block: &mut [u8; BLOCK_SIZE]) {
 #[cfg(test)]
 mod zeroize_tests {
     use super::*;
-    use crate::block::BlockCipher;
 
     #[test]
     fn aes_siv_zeroize_clears_subkeys() {
         let mut siv = AesSiv::new(&[0x33u8; 32]).unwrap();
-        let before_mac = siv.cmac(&[b"probe"]);
-        let mut before_blk = [0u8; BLOCK_SIZE];
-        siv.k2.encrypt_block(&mut before_blk);
+        let _ = siv.cmac(&[b"0123456789abcdefprobe"]);
+        assert!(!siv.k2.is_zeroized());
+        assert!(!siv.mac.is_state_zeroized());
+        assert!(!siv.mac.cipher_ref().is_zeroized());
 
         siv.zeroize_secrets();
-        let after_mac = siv.cmac(&[b"probe"]);
-        let mut after_blk = [0u8; BLOCK_SIZE];
-        siv.k2.encrypt_block(&mut after_blk);
-        assert_ne!(after_mac, before_mac);
-        assert_ne!(after_blk, before_blk);
+        assert!(siv.k2.is_zeroized());
+        assert!(siv.mac.is_state_zeroized());
+        assert!(siv.mac.cipher_ref().is_zeroized());
     }
 }

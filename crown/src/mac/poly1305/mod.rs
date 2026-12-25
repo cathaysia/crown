@@ -118,13 +118,24 @@ mod zeroize_tests {
     #[test]
     fn poly1305_zeroize_clears_mac_state() {
         let key = [0x42u8; 32];
+
         let mut mac = Poly1305::new(&key);
         mac.write(b"secret payload");
         assert_ne!(mac.sum(), [0u8; Poly1305::TAG_SIZE]);
+        assert!(mac.finalized);
 
         mac.zeroize_secrets();
         assert!(!mac.finalized);
-        // Zero-keyed Poly1305 over empty input evaluates to 0.
         assert_eq!(mac.sum(), [0u8; Poly1305::TAG_SIZE]);
+
+        // Probing non-empty inputs [0x01] and [0x02] proves both r == 0 and s == 0.
+        for probe in [&[0x01u8][..], &[0x02u8][..]] {
+            let mut mac_probe = Poly1305::new(&key);
+            mac_probe.write(b"secret payload");
+            mac_probe.zeroize_secrets();
+            assert!(!mac_probe.finalized);
+            mac_probe.write(probe);
+            assert_eq!(mac_probe.sum(), [0u8; Poly1305::TAG_SIZE]);
+        }
     }
 }

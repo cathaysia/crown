@@ -940,74 +940,78 @@ mod zeroize_tests {
     #[test]
     fn private_key_debug_is_redacted_and_zeroize_clears_secrets() {
         let mut ed = PrivateKey::Ed25519([0x42u8; 32]);
-        let dbg = format!("{ed:?}");
-        assert_eq!(dbg, "PrivateKey::Ed25519");
-        assert!(!dbg.contains("66"));
+        assert_eq!(format!("{ed:?}"), "PrivateKey::Ed25519");
         ed.zeroize_secrets();
-        let PrivateKey::Ed25519(bytes) = &ed else {
-            unreachable!();
-        };
-        assert_eq!(bytes, &[0u8; 32]);
+        assert!(matches!(ed, PrivateKey::Ed25519(bytes) if bytes == [0u8; 32]));
 
         let mut ec = PrivateKey::Ec {
             curve: CurveId::P256,
             scalar: Bn::from_be_bytes(&[0x77u8; 32]),
         };
-        let dbg = format!("{ec:?}");
-        assert!(dbg.contains("PrivateKey::Ec"));
-        assert!(!dbg.contains("119"));
+        assert_eq!(format!("{ec:?}"), "PrivateKey::Ec(P256)");
+        assert!(matches!(&ec, PrivateKey::Ec { scalar, .. } if !scalar.is_zero()));
         ec.zeroize_secrets();
-        let PrivateKey::Ec { scalar, .. } = &ec else {
-            unreachable!();
-        };
-        assert!(scalar.to_be_bytes().is_empty());
+        assert!(matches!(&ec, PrivateKey::Ec { scalar, .. } if scalar.is_zero()));
 
         let mut sm2 = PrivateKey::Sm2(Bn::from_be_bytes(&[0x55u8; 32]));
-        let dbg = format!("{sm2:?}");
-        assert_eq!(dbg, "PrivateKey::Sm2");
-        assert!(!dbg.contains("85"));
+        assert_eq!(format!("{sm2:?}"), "PrivateKey::Sm2");
+        assert!(matches!(&sm2, PrivateKey::Sm2(scalar) if !scalar.is_zero()));
         sm2.zeroize_secrets();
-        let PrivateKey::Sm2(scalar) = &sm2 else {
-            unreachable!();
-        };
-        assert!(scalar.to_be_bytes().is_empty());
+        assert!(matches!(&sm2, PrivateKey::Sm2(scalar) if scalar.is_zero()));
 
         let mut ed448 = PrivateKey::Ed448([0x22u8; 57]);
         assert_eq!(format!("{ed448:?}"), "PrivateKey::Ed448");
         ed448.zeroize_secrets();
-        let PrivateKey::Ed448(bytes) = &ed448 else {
-            unreachable!();
-        };
-        assert_eq!(bytes, &[0u8; 57]);
+        assert!(matches!(ed448, PrivateKey::Ed448(bytes) if bytes == [0u8; 57]));
 
         let mut x25519 = PrivateKey::X25519([0x44u8; 32]);
         assert_eq!(format!("{x25519:?}"), "PrivateKey::X25519");
         x25519.zeroize_secrets();
-        let PrivateKey::X25519(bytes) = &x25519 else {
-            unreachable!();
-        };
-        assert_eq!(bytes, &[0u8; 32]);
+        assert!(matches!(x25519, PrivateKey::X25519(bytes) if bytes == [0u8; 32]));
 
         let mut x448 = PrivateKey::X448([0x33u8; 56]);
-        let dbg = format!("{x448:?}");
-        assert_eq!(dbg, "PrivateKey::X448");
+        assert_eq!(format!("{x448:?}"), "PrivateKey::X448");
         x448.zeroize_secrets();
-        let PrivateKey::X448(bytes) = &x448 else {
-            unreachable!();
-        };
-        assert_eq!(bytes, &[0u8; 56]);
+        assert!(matches!(x448, PrivateKey::X448(bytes) if bytes == [0u8; 56]));
+
+        let rsa_sk = RsaPrivateKey::from_components(
+            &[15],
+            &[3],
+            &[3],
+            Some(&[5]),
+            Some(&[3]),
+            Some(&[3]),
+            Some(&[1]),
+            Some(&[2]),
+        )
+        .unwrap();
+        assert_eq!(format!("{:?}", PrivateKey::Rsa(rsa_sk)), "PrivateKey::Rsa");
+
+        #[cfg(feature = "legacy")]
+        {
+            let dsa_sk = DsaKeyPair {
+                params: DsaParams {
+                    p: Bn::from_u64(23),
+                    q: Bn::from_u64(11),
+                    g: Bn::from_u64(2),
+                },
+                x: Bn::from_u64(7),
+                y: Bn::from_u64(13),
+            };
+            assert_eq!(format!("{:?}", PrivateKey::Dsa(dsa_sk)), "PrivateKey::Dsa");
+        }
 
         let (_, ml_sk) = ml_dsa::keygen(MlDsaVariant::MlDsa44, &[0x61u8; 32]).unwrap();
-        let ml_key = PrivateKey::MlDsa(ml_sk);
-        let ml_dbg = format!("{ml_key:?}");
-        assert_eq!(ml_dbg, "PrivateKey::MlDsa(MlDsa44)");
-        assert!(!ml_dbg.contains("97"));
+        assert_eq!(
+            format!("{:?}", PrivateKey::MlDsa(ml_sk)),
+            "PrivateKey::MlDsa(MlDsa44)"
+        );
 
         let (_, slh_sk) = slh_dsa::keygen(SlhDsaVariant::Sha2_128f, &[0x62u8; 48]).unwrap();
-        let slh_key = PrivateKey::SlhDsa(slh_sk);
-        let slh_dbg = format!("{slh_key:?}");
-        assert_eq!(slh_dbg, "PrivateKey::SlhDsa(Sha2_128f)");
-        assert!(!slh_dbg.contains("98"));
+        assert_eq!(
+            format!("{:?}", PrivateKey::SlhDsa(slh_sk)),
+            "PrivateKey::SlhDsa(Sha2_128f)"
+        );
     }
 
     #[test]
@@ -1021,11 +1025,14 @@ mod zeroize_tests {
             attributes: None,
             public_key: None,
         };
-        let dbg = format!("{info:?}");
-        assert!(dbg.contains("PrivateKeyInfo"));
-        assert!(dbg.contains(".."));
-        assert!(!dbg.contains("private_key"));
-        assert!(!dbg.contains("153"));
+        assert_eq!(
+            format!("{info:?}"),
+            format!(
+                "PrivateKeyInfo {{ algorithm: {:?}, .. }}",
+                info.algorithm.oid
+            )
+        );
+        assert!(!info.private_key.is_empty());
 
         info.zeroize_secrets();
         assert!(info.private_key.is_empty());

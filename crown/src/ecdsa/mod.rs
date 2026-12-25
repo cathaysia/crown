@@ -492,10 +492,21 @@ mod tests {
         assert!(!verify_digest(CurveId::P256, &pub_key, &h[..31], &r, &s).unwrap());
     }
 
-    struct ConstRng(u8);
-    impl Rng for ConstRng {
+    struct StagedRng {
+        invalid_draws: usize,
+        invalid_byte: u8,
+        valid_byte: u8,
+        calls: usize,
+    }
+    impl Rng for StagedRng {
         fn fill_bytes(&mut self, out: &mut [u8]) {
-            out.fill(self.0);
+            let b = if self.calls < self.invalid_draws {
+                self.invalid_byte
+            } else {
+                self.valid_byte
+            };
+            self.calls += 1;
+            out.fill(b);
         }
     }
 
@@ -503,21 +514,39 @@ mod tests {
     fn broken_rng_returns_error_instead_of_nonce_one() {
         let d = bn_hex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
         let msg = b"broken rng must never produce k=1 signature";
+        let expected_err = Err(CryptoError::StrError("ecdsa: failed to sample nonce"));
+
         for (cid, did) in [
             (CurveId::P256, DigestId::Sha256),
             (CurveId::P384, DigestId::Sha384),
             (CurveId::P521, DigestId::Sha512),
         ] {
-            let mut zero_rng = ConstRng(0x00);
-            assert!(
-                sign(cid, did, &d, msg, &mut zero_rng).is_err(),
-                "zero RNG must fail on {cid:?}"
-            );
-            let mut ones_rng = ConstRng(0xff);
-            assert!(
-                sign(cid, did, &d, msg, &mut ones_rng).is_err(),
-                "0xff RNG must fail on {cid:?}"
-            );
+            for bad_byte in [0x00u8, 0xffu8] {
+                let mut broken = StagedRng {
+                    invalid_draws: 128,
+                    invalid_byte: bad_byte,
+                    valid_byte: 0x01,
+                    calls: 0,
+                };
+                assert_eq!(
+                    sign(cid, did, &d, msg, &mut broken),
+                    expected_err,
+                    "broken RNG ({bad_byte:#x}) must fail on {cid:?}"
+                );
+                assert_eq!(broken.calls, 128, "must attempt all 128 retries on {cid:?}");
+            }
+
+            // Boundary: 127 invalid draws followed by a valid draw on attempt 128 succeeds.
+            let mut boundary_ok = StagedRng {
+                invalid_draws: 127,
+                invalid_byte: 0x00,
+                valid_byte: 0x01,
+                calls: 0,
+            };
+            let (r, s) = sign(cid, did, &d, msg, &mut boundary_ok).unwrap();
+            assert_eq!(boundary_ok.calls, 128);
+            let pub_key = mul_base(&curve(cid), &d);
+            assert!(verify(cid, did, &pub_key, msg, &r, &s).unwrap());
         }
     }
 }

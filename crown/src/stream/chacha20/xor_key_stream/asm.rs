@@ -140,7 +140,7 @@ pub fn xor_key_stream_blocks(d: &mut super::super::Chacha20, inout: &mut [u8]) {
         }
     }
 
-    d.counter += (inout.len() / 64) as u32;
+    d.counter = d.counter.wrapping_add((inout.len() / 64) as u32);
 }
 
 #[cfg(test)]

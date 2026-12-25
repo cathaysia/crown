@@ -229,13 +229,41 @@ mod zeroize_tests {
 
     #[test]
     fn hmac_zeroize_clears_pads() {
+        let empty_hash = new256().sum();
+
         let mut mac = HMAC::new(new256, b"top-secret-hmac-key");
+        mac.write_all(b"secret payload").unwrap();
+        let _ = mac.sum();
         assert!(!mac.ipad.is_empty());
         assert!(!mac.opad.is_empty());
+        assert_ne!(mac.inner.sum(), empty_hash);
+        assert_ne!(mac.outer.sum(), empty_hash);
+
         mac.zeroize_secrets();
         assert!(mac.ipad.is_empty());
         assert!(mac.opad.is_empty());
-        assert_eq!(mac.ipad.as_slice(), &[] as &[u8]);
-        assert_eq!(mac.opad.as_slice(), &[] as &[u8]);
+        mac.ipad.set_len(MAX_MARSHAL_SIZE);
+        mac.opad.set_len(MAX_MARSHAL_SIZE);
+        assert_eq!(mac.ipad.as_slice(), &[0u8; MAX_MARSHAL_SIZE]);
+        assert_eq!(mac.opad.as_slice(), &[0u8; MAX_MARSHAL_SIZE]);
+        assert_eq!(mac.inner.sum(), empty_hash);
+        assert_eq!(mac.outer.sum(), empty_hash);
+
+        #[cfg(feature = "marshal")]
+        {
+            let mut mac_m = HMAC::new(new256, b"top-secret-hmac-key");
+            mac_m.reset();
+            assert!(mac_m.marshaled);
+            mac_m.zeroize_secrets();
+            assert!(!mac_m.marshaled);
+            assert!(mac_m.ipad.is_empty());
+            assert!(mac_m.opad.is_empty());
+            mac_m.ipad.set_len(MAX_MARSHAL_SIZE);
+            mac_m.opad.set_len(MAX_MARSHAL_SIZE);
+            assert_eq!(mac_m.ipad.as_slice(), &[0u8; MAX_MARSHAL_SIZE]);
+            assert_eq!(mac_m.opad.as_slice(), &[0u8; MAX_MARSHAL_SIZE]);
+            assert_eq!(mac_m.inner.sum(), empty_hash);
+            assert_eq!(mac_m.outer.sum(), empty_hash);
+        }
     }
 }
