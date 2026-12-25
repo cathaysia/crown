@@ -4,8 +4,10 @@
 //! Exposes OpenSSL-compatible `AES_set_*_key` / `AES_encrypt` / `AES_decrypt`
 //! over the FIPS-197 round-key schedule in `AesKey`.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(test)]
 use alloc::vec;
+
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

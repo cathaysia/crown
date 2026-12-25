@@ -67,15 +67,15 @@ fn propagate(t: &mut [i64; 5]) {
 
 /// h = f * g.
 pub fn mul(f: &Fe, g: &Fe) -> Fe {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         crate::ed25519::asm::fe51_mul(f, g)
     }
-    #[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
+    #[cfg(not(crown_x86_64_asm))]
     mul_generic(f, g)
 }
 
-#[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
+#[cfg(not(crown_x86_64_asm))]
 fn mul_generic(f: &Fe, g: &Fe) -> Fe {
     let mut r = [0u128; 5];
 
@@ -114,11 +114,11 @@ fn mul_generic(f: &Fe, g: &Fe) -> Fe {
 }
 
 pub fn sq(f: &Fe) -> Fe {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         crate::ed25519::asm::fe51_sqr(f)
     }
-    #[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
+    #[cfg(not(crown_x86_64_asm))]
     mul_generic(f, f)
 }
 

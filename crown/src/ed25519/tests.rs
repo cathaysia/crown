@@ -188,7 +188,7 @@ fn rejects_invalid_public_key() {
 }
 
 // x25519-x86_64.pl fe51 helpers vs the portable radix-2^51 arithmetic.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 mod asm_tests {
     use super::asm;
     use super::fe;

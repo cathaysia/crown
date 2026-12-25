@@ -75,7 +75,7 @@ pub(crate) fn mod_sub(a: u32, b: u32) -> u32 {
 /// Uses the AVX2 assembly when the `asm` feature is on and the CPU
 /// supports it; otherwise the portable version below.
 pub(crate) fn ntt(p: &mut [u32; N]) {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     if super::asm::capable() {
         super::asm::ntt(p, &ZETAS_MONTGOMERY);
         return;
@@ -106,7 +106,7 @@ fn ntt_soft(p: &mut [u32; N]) {
 
 /// In-place inverse NTT (FIPS 204 Algorithm 42), Montgomery form.
 pub(crate) fn ntt_inverse(p: &mut [u32; N]) {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     if super::asm::capable() {
         super::asm::ntt_inverse(p);
         return;
@@ -140,7 +140,7 @@ fn ntt_inverse_soft(p: &mut [u32; N]) {
 
 /// Pointwise product of two NTT-form polynomials (FIPS 204 Algorithm 45).
 pub(crate) fn ntt_mult(lhs: &[u32; N], rhs: &[u32; N], out: &mut [u32; N]) {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     if super::asm::capable() {
         super::asm::ntt_mult(lhs, rhs, out);
         return;
@@ -155,7 +155,7 @@ fn ntt_mult_soft(lhs: &[u32; N], rhs: &[u32; N], out: &mut [u32; N]) {
     }
 }
 
-#[cfg(all(test, feature = "asm", target_arch = "x86_64"))]
+#[cfg(all(test, crown_x86_64_asm))]
 mod asm_tests {
     use super::*;
 

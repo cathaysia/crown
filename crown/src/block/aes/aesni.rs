@@ -3,7 +3,7 @@
 //! Consumes the standard FIPS-197 schedule in [`AesKey`] (same layout as
 //! [`super::ttable::AesKey`]).
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

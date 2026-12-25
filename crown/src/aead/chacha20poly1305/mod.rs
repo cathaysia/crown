@@ -6,9 +6,9 @@ mod generic;
 
 mod xchacha20poly1305;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 mod asm;
-#[cfg(all(test, feature = "asm", target_arch = "x86_64"))]
+#[cfg(all(test, crown_x86_64_asm))]
 mod asm_tests;
 pub use xchacha20poly1305::*;
 
@@ -54,7 +54,7 @@ impl ChaCha20Poly1305 {
         nonce: &[u8],
         additional_data: &[u8],
     ) -> CryptoResult<[u8; 16]> {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             if asm::sse41_capable() {
                 let n: [u8; 12] = nonce
@@ -82,7 +82,7 @@ impl ChaCha20Poly1305 {
                 actual: tag.len(),
             });
         }
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             if asm::sse41_capable() {
                 let n: [u8; 12] = nonce

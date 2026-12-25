@@ -9,7 +9,7 @@
 //! `ml_dsa_ntt_avx2_capable` performs the CPU feature check (AVX2 + BMI2)
 //! at runtime.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -18,7 +18,7 @@ core::arch::global_asm!(
     options(att_syntax)
 );
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 extern "C" {
     fn ml_dsa_ntt_avx2_capable() -> i32;
     fn ml_dsa_poly_ntt_avx2(p: *mut u32, zetas: *const u32);
@@ -27,25 +27,25 @@ extern "C" {
 }
 
 /// Whether the CPU supports the AVX2 routines.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub(crate) fn capable() -> bool {
     unsafe { ml_dsa_ntt_avx2_capable() != 0 }
 }
 
 /// Forward NTT in place (AVX2), using the FIPS 204 Montgomery zeta table.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub(crate) fn ntt(p: &mut [u32; super::params::N], zetas: &[u32; 256]) {
     unsafe { ml_dsa_poly_ntt_avx2(p.as_mut_ptr(), zetas.as_ptr()) };
 }
 
 /// Inverse NTT in place (AVX2).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub(crate) fn ntt_inverse(p: &mut [u32; super::params::N]) {
     unsafe { ml_dsa_poly_ntt_inverse_avx2(p.as_mut_ptr()) };
 }
 
 /// Pointwise Montgomery multiplication (AVX2).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub(crate) fn ntt_mult(
     lhs: &[u32; super::params::N],
     rhs: &[u32; super::params::N],

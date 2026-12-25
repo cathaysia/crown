@@ -7,7 +7,7 @@
 //! The plain aes and aesni modules consume the standard FIPS-197 schedule
 //! (crown's BlockExpanded.enc limb) directly through an AES_KEY shim.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -27,13 +27,13 @@ extern "C" {
 }
 
 // Aliases to the C symbols (global_asm names).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(".set vpaes_set_encrypt_key_ffi, vpaes_set_encrypt_key");
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(".set vpaes_set_decrypt_key_ffi, vpaes_set_decrypt_key");
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(".set vpaes_encrypt_ffi, vpaes_encrypt");
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(".set vpaes_decrypt_ffi, vpaes_decrypt");
 
 /// VPAES requires SSSE3 (ECX bit 9 of CPUID leaf 1, i.e. ia32cap[1] bit 9).

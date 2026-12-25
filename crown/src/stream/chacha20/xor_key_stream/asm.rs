@@ -1,7 +1,7 @@
 //! ChaCha20 assembly implementation (chacha-x86_64.pl / chacha-armv8.pl /
 //! chacha-riscv64-v-zbb.pl).
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -59,7 +59,7 @@ extern "C" {
     /// - `len`: Number of bytes to process
     /// - `key`: Pointer to 8 little-endian u32 key words
     /// - `counter`: Pointer to the counter block: counter then 3 nonce words
-    #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
     fn ChaCha20_ctr32(out: *mut u8, inp: *const u8, len: usize, key: *const u8, counter: *const u8);
 
     /// The `RV64 V + Zbb` vector body of chacha-riscv64-v-zbb.pl.
@@ -112,7 +112,7 @@ pub fn xor_key_stream_blocks(d: &mut super::super::Chacha20, inout: &mut [u8]) {
     crate::utils::cpuid::armcap();
 
     unsafe {
-        #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
         ChaCha20_ctr32(
             inout.as_mut_ptr(),
             inout.as_ptr(),

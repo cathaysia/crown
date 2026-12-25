@@ -58,7 +58,7 @@ fn test_sm4_gloden() {
 }
 
 #[test]
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 fn test_sm4_asm_matches_soft() {
     if !super::asm::sm4_supported() {
         return;

@@ -17,7 +17,7 @@
 //! `#define fe51_mul x25519_fe51_mul`. fe64 helpers stay available for
 //! the future X25519 ladder.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/asm/ed25519/x86_64.s")),
     options(att_syntax)
@@ -25,14 +25,14 @@ core::arch::global_asm!(
 
 /// OpenSSL `fe51`: five 51-bit limbs, layout-compatible with
 /// [`crate::ed25519::fe::Fe`].
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub type Fe51 = [u64; 5];
 
 /// OpenSSL `fe64`: four 64-bit limbs (mod 2^256 - 38, partial reduction).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub type Fe64 = [u64; 4];
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 extern "C" {
     fn x25519_fe51_mul(h: *mut Fe51, f: *const Fe51, g: *const Fe51);
     fn x25519_fe51_sqr(h: *mut Fe51, f: *const Fe51);
@@ -47,13 +47,13 @@ extern "C" {
 }
 
 /// ADX/BMI2 support as reported by the assembly's own CPUID probe.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn fe64_eligible() -> bool {
     unsafe { x25519_fe64_eligible() == 1 }
 }
 
 /// `h = f * g` (radix-2^51).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn fe51_mul(f: &Fe51, g: &Fe51) -> Fe51 {
     let mut h = [0u64; 5];
     unsafe { x25519_fe51_mul(&mut h, f, g) };
@@ -61,7 +61,7 @@ pub fn fe51_mul(f: &Fe51, g: &Fe51) -> Fe51 {
 }
 
 /// `h = f^2` (radix-2^51).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn fe51_sqr(f: &Fe51) -> Fe51 {
     let mut h = [0u64; 5];
     unsafe { x25519_fe51_sqr(&mut h, f) };
@@ -69,7 +69,7 @@ pub fn fe51_sqr(f: &Fe51) -> Fe51 {
 }
 
 /// `h = f * 121666` (radix-2^51).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn fe51_mul121666(f: &Fe51) -> Fe51 {
     let mut h = [0u64; 5];
     unsafe { x25519_fe51_mul121666(&mut h, f) };
@@ -77,7 +77,7 @@ pub fn fe51_mul121666(f: &Fe51) -> Fe51 {
 }
 
 /// `h = f * g` (radix-2^64, partial reduction).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn fe64_mul(f: &Fe64, g: &Fe64) -> Fe64 {
     let mut h = [0u64; 4];
     unsafe { x25519_fe64_mul(&mut h, f, g) };
@@ -85,7 +85,7 @@ pub fn fe64_mul(f: &Fe64, g: &Fe64) -> Fe64 {
 }
 
 /// `h = f^2` (radix-2^64, partial reduction).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn fe64_sqr(f: &Fe64) -> Fe64 {
     let mut h = [0u64; 4];
     unsafe { x25519_fe64_sqr(&mut h, f) };
@@ -93,7 +93,7 @@ pub fn fe64_sqr(f: &Fe64) -> Fe64 {
 }
 
 /// `h = f * 121666` (radix-2^64, partial reduction).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn fe64_mul121666(f: &Fe64) -> Fe64 {
     let mut h = [0u64; 4];
     unsafe { x25519_fe64_mul121666(&mut h, f) };
@@ -101,7 +101,7 @@ pub fn fe64_mul121666(f: &Fe64) -> Fe64 {
 }
 
 /// `h = f + g` (radix-2^64, partial reduction).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn fe64_add(f: &Fe64, g: &Fe64) -> Fe64 {
     let mut h = [0u64; 4];
     unsafe { x25519_fe64_add(&mut h, f, g) };
@@ -109,7 +109,7 @@ pub fn fe64_add(f: &Fe64, g: &Fe64) -> Fe64 {
 }
 
 /// `h = f - g` (radix-2^64, partial reduction).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn fe64_sub(f: &Fe64, g: &Fe64) -> Fe64 {
     let mut h = [0u64; 4];
     unsafe { x25519_fe64_sub(&mut h, f, g) };
@@ -117,7 +117,7 @@ pub fn fe64_sub(f: &Fe64, g: &Fe64) -> Fe64 {
 }
 
 /// Fully reduced little-endian 32-byte encoding of a radix-2^64 value.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn fe64_tobytes(f: &Fe64) -> [u8; 32] {
     let mut s = [0u8; 32];
     unsafe { x25519_fe64_tobytes(s.as_mut_ptr(), f) };

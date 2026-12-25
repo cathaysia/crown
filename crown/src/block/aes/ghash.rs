@@ -39,7 +39,7 @@ pub(crate) fn ghash_absorb(
     h: &[u8; GCM_BLOCK_SIZE],
     inputs: &[&[u8]],
 ) {
-    #[cfg(all(feature = "asm", feature = "alloc", target_arch = "x86_64"))]
+    #[cfg(all(crown_x86_64_asm, feature = "alloc"))]
     {
         crate::block::aes::gcm::asm::ghash_absorb(state, h, inputs);
     }
@@ -62,11 +62,7 @@ pub(crate) fn ghash_absorb(
         }
     }
 
-    #[cfg(any(
-        not(feature = "asm"),
-        not(feature = "alloc"),
-        not(target_arch = "x86_64")
-    ))]
+    #[cfg(not(all(crown_x86_64_asm, feature = "alloc")))]
     {
         let mut table = GhashTable::new_with_state(h, state);
         for input in inputs {

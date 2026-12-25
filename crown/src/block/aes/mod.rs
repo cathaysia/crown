@@ -7,33 +7,21 @@ pub(crate) mod cbc;
 pub(crate) mod ctr;
 mod generic;
 
-#[cfg(not(any(
-    all(feature = "asm", target_arch = "x86_64"),
-    crown_aarch64_asm,
-    crown_riscv64_asm
-)))]
+#[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
 mod noasm;
-#[cfg(not(any(
-    all(feature = "asm", target_arch = "x86_64"),
-    crown_aarch64_asm,
-    crown_riscv64_asm
-)))]
+#[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
 use noasm::*;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 mod asm;
 
-#[cfg(any(
-    all(feature = "asm", target_arch = "x86_64"),
-    crown_aarch64_asm,
-    crown_riscv64_asm
-))]
+#[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
 pub(crate) mod key;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 mod ttable;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub(crate) mod aesni;
 
 #[cfg(crown_aarch64_asm)]
@@ -42,10 +30,10 @@ pub(crate) mod aesv8;
 #[cfg(crown_riscv64_asm)]
 pub(crate) mod riscv64;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub(crate) mod xts_avx512;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 mod bsaes;
 
 pub(crate) mod ghash;
@@ -80,25 +68,13 @@ const AES256_ROUNDS: usize = 14;
 pub struct Aes {
     /// Software schedule; kept for the no-asm path and as a test oracle.
     #[cfg_attr(
-        any(
-            all(feature = "asm", target_arch = "x86_64"),
-            crown_aarch64_asm,
-            crown_riscv64_asm
-        ),
+        any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm),
         allow(dead_code)
     )]
     block: BlockExpanded,
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     enc_key: key::AesKey,
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     dec_key: key::AesKey,
 }
 
@@ -113,11 +89,7 @@ impl Aes {
 
     pub(crate) fn zeroize_secrets(&mut self) {
         self.block.zeroize_secrets();
-        #[cfg(any(
-            all(feature = "asm", target_arch = "x86_64"),
-            crown_aarch64_asm,
-            crown_riscv64_asm
-        ))]
+        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
         {
             self.enc_key.zeroize();
             self.dec_key.zeroize();
@@ -132,7 +104,7 @@ impl Aes {
         match key.len() {
             AES128_KEY_SIZE | AES192_KEY_SIZE | AES256_KEY_SIZE => {
                 let block = BlockExpanded::default();
-                #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+                #[cfg(crown_x86_64_asm)]
                 {
                     let (enc_key, dec_key) = if aesni::supported() {
                         (aesni::set_encrypt_key(key), aesni::set_decrypt_key(key))
@@ -192,11 +164,7 @@ impl Aes {
                         dec_key: riscv64::set_decrypt_key(key),
                     })
                 }
-                #[cfg(not(any(
-                    all(feature = "asm", target_arch = "x86_64"),
-                    crown_aarch64_asm,
-                    crown_riscv64_asm
-                )))]
+                #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
                 {
                     let mut block = block;
                     block.expand(key);
@@ -215,13 +183,9 @@ impl Aes {
     /// is unused and the caller must stay on the portable path. x86_64 keeps
     /// the AES-NI word order, aarch64 the FIPS-197 one, which is what the
     /// ctr32 and GCM kernels of each architecture consume.
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     pub fn enc_schedule(&self) -> (key::AesKey, bool) {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         let supported = aesni::supported();
         #[cfg(crown_aarch64_asm)]
         let supported = aesv8::supported();
@@ -234,7 +198,7 @@ impl Aes {
     }
 
     pub fn encrypt_block_internal(&self, inout: &mut [u8]) {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             if aesni::supported() {
                 aesni::encrypt_block(inout, &self.enc_key);
@@ -254,21 +218,13 @@ impl Aes {
         }
         #[cfg(crown_riscv64_asm)]
         riscv64::encrypt_block(inout, &self.enc_key);
-        #[cfg(not(any(
-            all(feature = "asm", target_arch = "x86_64"),
-            crown_aarch64_asm,
-            crown_riscv64_asm
-        )))]
+        #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
         encrypt_block(self, inout);
     }
 
     /// AES-NI-format schedule for the fused mode routines (XTS, OCB): `enc`
     /// selects the forward schedule and `!enc` the inverse one.
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     pub fn bulk_schedule(&self, enc: bool) -> &key::AesKey {
         if enc {
             &self.enc_key
@@ -281,13 +237,9 @@ impl Aes {
     /// The IV is updated to the last ciphertext block. Uses the fused
     /// aesni/bsaes CBC routines when available, then the ARMv8 CBC routine,
     /// then the per-block software chain.
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     pub fn cbc_blocks(&self, inout: &mut [u8], iv: &mut [u8; 16], enc: bool) {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             if aesni::supported() {
                 // aesni_cbc_encrypt runs aesdec, so it needs the *decryption*
@@ -370,7 +322,7 @@ impl BlockCipher for Aes {
             panic!("crypto/aes: inout not full block");
         }
 
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             if aesni::supported() {
                 aesni::encrypt_block(inout, &self.enc_key);
@@ -390,11 +342,7 @@ impl BlockCipher for Aes {
         }
         #[cfg(crown_riscv64_asm)]
         riscv64::encrypt_block(inout, &self.enc_key);
-        #[cfg(not(any(
-            all(feature = "asm", target_arch = "x86_64"),
-            crown_aarch64_asm,
-            crown_riscv64_asm
-        )))]
+        #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
         encrypt_block(self, inout);
     }
 
@@ -403,7 +351,7 @@ impl BlockCipher for Aes {
             panic!("crypto/aes: output not full block");
         }
 
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             if aesni::supported() {
                 aesni::decrypt_block(inout, &self.dec_key);
@@ -423,16 +371,12 @@ impl BlockCipher for Aes {
         }
         #[cfg(crown_riscv64_asm)]
         riscv64::decrypt_block(inout, &self.dec_key);
-        #[cfg(not(any(
-            all(feature = "asm", target_arch = "x86_64"),
-            crown_aarch64_asm,
-            crown_riscv64_asm
-        )))]
+        #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
         decrypt_block(self, inout);
     }
 
     fn bulk_crypt(&self, inout: &mut [u8], enc: bool) -> bool {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             if aesni::supported() && inout.len().is_multiple_of(Self::BLOCK_SIZE) {
                 let key = if enc { &self.enc_key } else { &self.dec_key };
@@ -457,11 +401,7 @@ impl BlockCipher for Aes {
                 }
             }
         }
-        #[cfg(not(any(
-            all(feature = "asm", target_arch = "x86_64"),
-            crown_aarch64_asm,
-            crown_riscv64_asm
-        )))]
+        #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
         let _ = (inout, enc);
         false
     }
@@ -535,11 +475,7 @@ impl Aes {
         {
             cleared &= self.block.enc == [0u32; 60] && self.block.dec == [0u32; 60];
         }
-        #[cfg(any(
-            all(feature = "asm", target_arch = "x86_64"),
-            crown_aarch64_asm,
-            crown_riscv64_asm
-        ))]
+        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
         {
             cleared &= self.enc_key.rd_key == [0u32; 60]
                 && self.enc_key.rounds == 0
@@ -570,7 +506,7 @@ mod zeroize_tests {
             cipher.block.enc.fill(0xdead_beef);
             cipher.block.dec.fill(0xbeef_dead);
         }
-        #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_riscv64_asm))]
+        #[cfg(any(crown_x86_64_asm, crown_riscv64_asm))]
         {
             assert_ne!(cipher.enc_key.rounds, 0);
             assert_ne!(cipher.enc_key.rd_key, [0u32; 60]);

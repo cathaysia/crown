@@ -1,10 +1,10 @@
 pub fn keccak_f1600(da: &mut [u8; 200]) {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         super::asm::keccak_f1600(da);
     }
 
-    #[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
+    #[cfg(not(crown_x86_64_asm))]
     {
         super::keccakf::keccak_f1600_generic(da);
     }

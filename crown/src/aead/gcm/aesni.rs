@@ -13,7 +13,7 @@
 //! provider passes `ctx->gcm.Xi.u` and then keeps GHASHing the remainder, so
 //! the accumulator has to line up exactly.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -301,7 +301,7 @@ mod tests {
 }
 
 /// In-place fused encrypt (same buffer for input and output).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn encrypt_inplace(
     key: &AesKey,
     inout: &mut [u8],
@@ -321,7 +321,7 @@ pub fn encrypt_inplace(
 }
 
 /// In-place fused decrypt (same buffer for input and output).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn decrypt_inplace(
     key: &AesKey,
     inout: &mut [u8],

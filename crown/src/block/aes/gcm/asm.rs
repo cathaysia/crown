@@ -4,10 +4,10 @@
 
 use super::GCM_BLOCK_SIZE;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 use alloc::vec::Vec;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -54,13 +54,13 @@ core::arch::global_asm!(
 );
 
 extern "C" {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     fn gcm_init_clmul(htbl: *mut u8, h: *const u8);
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     fn gcm_init_avx(htbl: *mut u8, h: *const u8);
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     fn gcm_ghash_clmul(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     fn gcm_ghash_avx(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
 
     /// Builds the 256-byte PMULL Htable (H^1..H^8) from H in the byte-swapped
@@ -109,7 +109,7 @@ pub(crate) fn ghash_pmull_supported() -> bool {
 
 /// AVX+PCLMULQDQ+OSXSAVE+YMM state — what gcm128.c's gcm_get_funcs needs
 /// before installing the AVX Htable / gcm_ghash_avx path.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub(crate) fn ghash_avx_supported() -> bool {
     use crate::utils::cpuid::ia32cap;
     const NEEDED: u32 = (1 << 1) | (1 << 28); // PCLMULQDQ + AVX
@@ -126,7 +126,7 @@ pub(crate) fn ghash_avx_supported() -> bool {
 /// before the assembly sees it. The aesni-gcm stitch reads its six H keys and
 /// three salts from this layout, so the shorter clmul table (which only holds
 /// H^1..H^4 and zeroes the rest) must not be handed to it.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub(crate) fn init_avx_htable(h: &[u8; GCM_BLOCK_SIZE]) -> [u8; 256] {
     let mut htable = [0u8; 256];
     let mut h_swapped = [0u8; GCM_BLOCK_SIZE];
@@ -336,7 +336,7 @@ pub(crate) fn ghash_absorb(
         }
     }
 
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         // Mirror CRYPTO_gcm128_init: H is byte-swapped per qword before the
         // x86_64 assembly sees it.
@@ -407,7 +407,7 @@ mod tests {
     /// 128..256 tail-after-prologue, and full multi-block loop iterations.
     #[test]
     fn ghash_avx_matches_generic() {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         if !ghash_avx_supported() {
             return;
         }

@@ -49,11 +49,7 @@ pub trait XtsCipher: BlockCipher + Sized {
     /// Bulk hook for the whole data unit under the IEEE tweak convention:
     /// returns true when an assembly routine processed `inout`. `key1` is the
     /// data key, `key2` the tweak key; `inout.len()` is at least one block.
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     fn bulk_data_unit(
         _key1: &Self,
         _key2: &Self,
@@ -76,11 +72,7 @@ impl XtsCipher for Aes {
         }
     }
 
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     fn bulk_data_unit(
         key1: &Self,
         key2: &Self,
@@ -88,7 +80,7 @@ impl XtsCipher for Aes {
         inout: &mut [u8],
         enc: bool,
     ) -> bool {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             if !crate::block::aes::aesni::supported() {
                 false
@@ -274,11 +266,7 @@ fn xts_crypt<C: XtsCipher>(
         return Err(CryptoError::StrError("xts: data unit is too large"));
     }
 
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     {
         // The assembly bodies implement the IEEE tweak doubling only.
         if standard == Standard::Ieee {

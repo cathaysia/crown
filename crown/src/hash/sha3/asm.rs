@@ -6,7 +6,7 @@
 //! there). The ARMv8.2 crypto-extension bodies (`*_cext`) are used exactly
 //! where `sha3_prov.c` uses them: behind `ARMV8_HAVE_SHA3_AND_WORTH_USING`.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -27,7 +27,7 @@ core::arch::global_asm!(
 
 extern "C" {
     /// Assembly function for the Keccak-f[1600] permutation (x86_64)
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     fn KeccakF1600(state: *mut u8);
 
     /// XOR whole rate-sized blocks into the state and permute after each of
@@ -45,7 +45,7 @@ extern "C" {
 }
 
 /// Permute the Keccak state using the x86_64 assembly implementation.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn keccak_f1600(da: &mut [u8; 200]) {
     unsafe {
         KeccakF1600(da.as_mut_ptr());

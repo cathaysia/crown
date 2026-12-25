@@ -7,7 +7,7 @@
 //! [`riscvcap`]) into a capability word of its own; its assembly does not
 //! self-dispatch, so the query answers the dispatch sites directly.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -16,14 +16,14 @@ core::arch::global_asm!(
     options(att_syntax)
 );
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 extern "C" {
     static mut OPENSSL_ia32cap_P: [u32; 10];
     fn OPENSSL_ia32_cpuid(out: *mut u32) -> u64;
 }
 
 /// Returns the CPU feature flags collected by OPENSSL_cpuid_setup.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub(crate) fn ia32cap(index: usize) -> u32 {
     unsafe { (*core::ptr::addr_of!(OPENSSL_ia32cap_P))[index] }
 }
@@ -32,7 +32,7 @@ pub(crate) fn ia32cap(index: usize) -> u32 {
 /// OpenSSL's cryptlib.c OPENSSL_cpuid_setup: fills OPENSSL_ia32cap_P with
 /// the CPU feature flags. The OPENSSL_ia32CAP environment override is not
 /// supported.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 #[no_mangle]
 extern "C" fn OPENSSL_cpuid_setup() {
     use core::sync::atomic::{AtomicBool, Ordering};

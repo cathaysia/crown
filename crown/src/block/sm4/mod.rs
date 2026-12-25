@@ -1,11 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-#[cfg(any(
-    all(feature = "asm", target_arch = "x86_64"),
-    crown_aarch64_asm,
-    crown_riscv64_asm
-))]
+#[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
 mod asm;
 
 use bytes::BufMut;
@@ -98,7 +94,7 @@ impl BlockCipher for Sm4 {
     }
 
     fn encrypt_block(&self, inout: &mut [u8]) {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             if asm::sm4_supported() {
                 asm::encrypt_block(inout, &self.ek);
@@ -123,7 +119,7 @@ impl BlockCipher for Sm4 {
     }
 
     fn decrypt_block(&self, inout: &mut [u8]) {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             if asm::sm4_supported() {
                 // The SM4-NI path consumes the forward round-key schedule.
