@@ -7,6 +7,7 @@ use crate::stream::StreamCipher;
 use crate::utils::subtle::xor::xor_bytes;
 
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 #[cfg(test)]
 mod tests;
@@ -48,6 +49,22 @@ struct OfbImpl<B: BlockCipher> {
     out_used: usize,
 }
 
+impl<B: BlockCipher> Zeroize for OfbImpl<B> {
+    fn zeroize(&mut self) {
+        self.cipher.as_mut_slice().zeroize();
+        let cap = self.out.capacity();
+        self.out.resize(cap, 0);
+        self.out.as_mut_slice().zeroize();
+        self.out_used.zeroize();
+    }
+}
+
+impl<B: BlockCipher> Drop for OfbImpl<B> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 impl<B: BlockCipher> OfbImpl<B> {
     fn refill(&mut self) {
         let bs = self.b.block_size();
@@ -68,6 +85,7 @@ impl<B: BlockCipher> OfbImpl<B> {
             remain += bs;
         }
 
+        self.out[remain..].zeroize();
         self.out.truncate(remain);
         self.out_used = 0;
     }
@@ -86,5 +104,40 @@ impl<B: BlockCipher> StreamCipher for OfbImpl<B> {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use crate::block::aes::Aes;
+
+    #[test]
+    fn ofb_zeroize_clears_feedback_and_keystream_buffer() {
+        let key = [0x11u8; 16];
+        let iv = [0x22u8; 16];
+        let cipher = Aes::new(&key).unwrap();
+        let buf_size = STREAM_BUFFER_SIZE.max(cipher.block_size());
+        let mut ofb = OfbImpl {
+            b: cipher,
+            cipher: iv.to_vec(),
+            out: Vec::with_capacity(buf_size),
+            out_used: 0,
+        };
+
+        let mut data = [0x55u8; 24];
+        ofb.xor_key_stream(&mut data).unwrap();
+        assert!(ofb.cipher.iter().any(|&b| b != 0));
+        assert!(!ofb.out.is_empty());
+        assert!(ofb.out.iter().any(|&b| b != 0));
+        assert_eq!(ofb.out_used, 24);
+        let cap = ofb.out.capacity();
+        assert!(ofb.out.len() < cap);
+
+        ofb.zeroize();
+        assert_eq!(ofb.cipher, alloc::vec![0u8; 16]);
+        assert_eq!(ofb.out.len(), cap);
+        assert!(ofb.out.iter().all(|&b| b == 0));
+        assert_eq!(ofb.out_used, 0);
     }
 }

@@ -11,6 +11,7 @@ use crate::error::{CryptoError, CryptoResult};
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 const ROUNDS: usize = 10;
 
 /// Encrypt a numeral string (digits in `radix`) under FF1.
@@ -25,15 +26,15 @@ pub fn ff1_decrypt(key: &[u8], tweak: &[u8], radix: u32, digits: &[u32]) -> Cryp
 
 /// FF1-encrypt a decimal digit string (ASCII `'0'..='9'`).
 pub fn ff1_encrypt_decimal(key: &[u8], tweak: &[u8], s: &str) -> CryptoResult<String> {
-    let digits = parse_decimal(s)?;
-    let out = ff1_encrypt(key, tweak, 10, &digits)?;
+    let digits = Zeroizing::new(parse_decimal(s)?);
+    let out = Zeroizing::new(ff1_encrypt(key, tweak, 10, &digits)?);
     Ok(out.iter().map(|&d| (b'0' + d as u8) as char).collect())
 }
 
 /// FF1-decrypt a decimal digit string (ASCII `'0'..='9'`).
 pub fn ff1_decrypt_decimal(key: &[u8], tweak: &[u8], s: &str) -> CryptoResult<String> {
-    let digits = parse_decimal(s)?;
-    let out = ff1_decrypt(key, tweak, 10, &digits)?;
+    let digits = Zeroizing::new(parse_decimal(s)?);
+    let out = Zeroizing::new(ff1_decrypt(key, tweak, 10, &digits)?);
     Ok(out.iter().map(|&d| (b'0' + d as u8) as char).collect())
 }
 
@@ -101,40 +102,42 @@ fn num_bytes(radix: u32, num_digits: usize) -> usize {
 fn cbc_mac(aes: &Aes, data: &[u8]) -> [u8; 16] {
     debug_assert!(data.len().is_multiple_of(16) && !data.is_empty());
     let mut state = [0u8; 16];
+    let mut block = Zeroizing::new([0u8; 16]);
     for chunk in data.as_chunks::<16>().0 {
-        let mut block = [0u8; 16];
         for i in 0..16 {
             block[i] = state[i] ^ chunk[i];
         }
-        aes.encrypt_block(&mut block);
-        state = block;
+        aes.encrypt_block(&mut *block);
+        state = *block;
     }
     state
 }
 
 /// `S = R || AES_K(R ⊕ 1) || AES_K(R ⊕ 2) || …` truncated to `d` bytes.
-fn prf_expand(aes: &Aes, r: &[u8; 16], d: usize) -> Vec<u8> {
-    let mut s = Vec::with_capacity(d + 16);
+fn prf_expand(aes: &Aes, r: &[u8; 16], d: usize) -> Zeroizing<Vec<u8>> {
+    let mut s = Zeroizing::new(Vec::with_capacity(d + 16));
     s.extend_from_slice(r);
     let mut counter: u128 = 1;
+    let mut x = Zeroizing::new([0u8; 16]);
     while s.len() < d {
-        let mut x = *r;
+        *x = *r;
         let c = counter.to_be_bytes();
         for i in 0..16 {
             x[i] ^= c[i];
         }
-        aes.encrypt_block(&mut x);
-        s.extend_from_slice(&x);
+        aes.encrypt_block(&mut *x);
+        s.extend_from_slice(&*x);
         counter += 1;
     }
+    s[d..].zeroize();
     s.truncate(d);
     s
 }
 
 /// Big-endian bytes → little-endian digits in `radix`, truncated to `m`
 /// (i.e. reduced modulo `radix^m`).
-fn bytes_to_digits_mod(bytes: &[u8], radix: u32, m: usize) -> Vec<u32> {
-    let mut digits: Vec<u32> = Vec::new();
+fn bytes_to_digits_mod(bytes: &[u8], radix: u32, m: usize) -> Zeroizing<Vec<u32>> {
+    let mut digits: Zeroizing<Vec<u32>> = Zeroizing::new(Vec::new());
     for &byte in bytes {
         let mut carry = byte as u32;
         for d in digits.iter_mut() {
@@ -147,16 +150,19 @@ fn bytes_to_digits_mod(bytes: &[u8], radix: u32, m: usize) -> Vec<u32> {
             carry /= radix;
         }
     }
+    if digits.len() > m {
+        digits[m..].zeroize();
+    }
     digits.resize(m, 0);
     digits
 }
 
 /// Big-endian digits → exactly `b` big-endian bytes.
-fn digits_to_bytes_be(digits_be: &[u32], radix: u32, b: usize) -> Vec<u8> {
+fn digits_to_bytes_be(digits_be: &[u32], radix: u32, b: usize) -> Zeroizing<Vec<u8>> {
     // Horner: value = ((msd * radix + next) * radix + …). Digits are
     // consumed most-significant first, so the running total lives in
     // little-endian base 256.
-    let mut le: Vec<u32> = vec![0];
+    let mut le: Zeroizing<Vec<u32>> = Zeroizing::new(vec![0]);
     for &d in digits_be {
         let mut carry = d;
         for x in le.iter_mut() {
@@ -169,7 +175,7 @@ fn digits_to_bytes_be(digits_be: &[u32], radix: u32, b: usize) -> Vec<u8> {
             carry >>= 8;
         }
     }
-    let mut out = vec![0u8; b];
+    let mut out = Zeroizing::new(vec![0u8; b]);
     let n = le.len().min(b);
     for i in 0..n {
         out[b - 1 - i] = le[i] as u8;
@@ -222,19 +228,20 @@ fn round_y(
     b_bytes: usize,
     pad: usize,
     m: usize,
-) -> Vec<u32> {
+) -> Zeroizing<Vec<u32>> {
     // Q = T || 0^pad || [i] || [B] as b_bytes
-    let mut q = Vec::with_capacity(tweak.len() + pad + 1 + b_bytes);
+    let mut q = Zeroizing::new(Vec::with_capacity(tweak.len() + pad + 1 + b_bytes));
     q.extend_from_slice(tweak);
     q.extend(core::iter::repeat_n(0u8, pad));
     q.push(i as u8);
-    let b_be: Vec<u32> = b_le.iter().rev().copied().collect();
-    q.extend_from_slice(&digits_to_bytes_be(&b_be, radix, b_bytes));
+    let b_be: Zeroizing<Vec<u32>> = Zeroizing::new(b_le.iter().rev().copied().collect());
+    let b_bytes_vec = digits_to_bytes_be(&b_be, radix, b_bytes);
+    q.extend_from_slice(&b_bytes_vec);
 
-    let mut pq = Vec::with_capacity(16 + q.len());
+    let mut pq = Zeroizing::new(Vec::with_capacity(16 + q.len()));
     pq.extend_from_slice(p);
     pq.extend_from_slice(&q);
-    let r = cbc_mac(aes, &pq);
+    let r = Zeroizing::new(cbc_mac(aes, &pq));
 
     // d = 4 * ceil(b/4) + 4, with b fixed from v (SP 800-38G step 4).
     let d = 4 * b_bytes.div_ceil(4) + 4;
@@ -257,7 +264,7 @@ fn ff1_crypt(
     let t = tweak.len();
 
     // P = [1,2,1] || radix(3) || [10] || [u] || n(4) || t(4)
-    let mut p = [0u8; 16];
+    let mut p = Zeroizing::new([0u8; 16]);
     p[0] = 1;
     p[1] = 2;
     p[2] = 1;
@@ -273,8 +280,8 @@ fn ff1_crypt(
     let b = num_bytes(radix, v);
     let pad = (-(t as i64) - (b as i64) - 1).rem_euclid(16) as usize;
 
-    let mut a: Vec<u32> = digits[..u].iter().rev().copied().collect(); // LE
-    let mut bb: Vec<u32> = digits[u..].iter().rev().copied().collect(); // LE
+    let mut a: Zeroizing<Vec<u32>> = Zeroizing::new(digits[..u].iter().rev().copied().collect()); // LE
+    let mut bb: Zeroizing<Vec<u32>> = Zeroizing::new(digits[u..].iter().rev().copied().collect()); // LE
 
     for round in 0..ROUNDS {
         let i = if encrypt { round } else { ROUNDS - 1 - round };
@@ -284,13 +291,13 @@ fn ff1_crypt(
         if encrypt {
             // a = A_in (m), bb = B_in (n-m); PRF input is B_in.
             let y = round_y(&aes, &p, tweak, &bb, i, radix, b, pad, m);
-            let c = mod_add(&a, &y, radix);
+            let c = Zeroizing::new(mod_add(&a, &y, radix));
             a = bb;
             bb = c;
         } else {
             // a = A_out (n-m), bb = B_out (m); B_in = a, A_in = (B_out - y).
             let y = round_y(&aes, &p, tweak, &a, i, radix, b, pad, m);
-            let c = mod_sub(&bb, &y, radix);
+            let c = Zeroizing::new(mod_sub(&bb, &y, radix));
             let b_in = a;
             a = c;
             bb = b_in;

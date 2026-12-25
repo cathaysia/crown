@@ -21,6 +21,7 @@ use crate::envelope::EvpHash;
 use crate::error::{CryptoError, CryptoResult};
 use crate::kdf::HmacFactory;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 /// TLS 1.2+ PRF with a single digest. `hmac` is an HMAC factory such as
 /// `EvpHash::new_sha256_hmac`; its output size selects the block length.
@@ -45,31 +46,36 @@ pub fn derive_md5_sha1(secret: &[u8], seed: &[u8], key_len: usize) -> CryptoResu
     }
 
     let l_s = secret.len().div_ceil(2);
-    let md5 = p_hash(EvpHash::new_md5_hmac, &secret[..l_s], seed, key_len)?;
-    let sha1 = p_hash(
+    let md5 = Zeroizing::new(p_hash(
+        EvpHash::new_md5_hmac,
+        &secret[..l_s],
+        seed,
+        key_len,
+    )?);
+    let sha1 = Zeroizing::new(p_hash(
         EvpHash::new_sha1_hmac,
         &secret[secret.len() - l_s..],
         seed,
         key_len,
-    )?;
+    )?);
 
     Ok(md5.iter().zip(sha1.iter()).map(|(a, b)| a ^ b).collect())
 }
 
 /// P_<hash>(secret, seed) expansion into exactly `key_len` bytes.
 fn p_hash(hmac: HmacFactory, secret: &[u8], seed: &[u8], key_len: usize) -> CryptoResult<Vec<u8>> {
-    let mut out = Vec::with_capacity(key_len);
+    let mut out = Zeroizing::new(Vec::with_capacity(key_len));
 
     // A(1) = HMAC(secret, A(0) = seed)
     let mut h = hmac(secret)?;
     h.write(seed)?;
-    let mut a = h.sum();
+    let mut a = Zeroizing::new(h.sum());
 
     while out.len() < key_len {
         let mut h = hmac(secret)?;
         h.write(&a)?;
         h.write(seed)?;
-        let block = h.sum();
+        let block = Zeroizing::new(h.sum());
 
         let remaining = key_len - out.len();
         out.extend_from_slice(&block[..core::cmp::min(remaining, block.len())]);
@@ -77,9 +83,9 @@ fn p_hash(hmac: HmacFactory, secret: &[u8], seed: &[u8], key_len: usize) -> Cryp
         if out.len() < key_len {
             let mut h = hmac(secret)?;
             h.write(&a)?;
-            a = h.sum();
+            a = Zeroizing::new(h.sum());
         }
     }
 
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }

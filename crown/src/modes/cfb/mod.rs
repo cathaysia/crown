@@ -9,6 +9,7 @@ use crate::utils::copy;
 use crate::utils::subtle::xor::xor_bytes;
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,21 @@ struct CfbImpl<B: BlockCipher> {
     out: Vec<u8>,
     out_used: usize,
     decrypt: bool,
+}
+
+impl<B: BlockCipher> Zeroize for CfbImpl<B> {
+    fn zeroize(&mut self) {
+        self.next.as_mut_slice().zeroize();
+        self.out.as_mut_slice().zeroize();
+        self.out_used.zeroize();
+        self.decrypt.zeroize();
+    }
+}
+
+impl<B: BlockCipher> Drop for CfbImpl<B> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 /// Trait for block ciphers that can be used with CFB mode
@@ -127,10 +143,24 @@ struct CfbBitsImpl<B: BlockCipher> {
     decrypt: bool,
 }
 
+impl<B: BlockCipher> Zeroize for CfbBitsImpl<B> {
+    fn zeroize(&mut self) {
+        self.reg.as_mut_slice().zeroize();
+        self.bits.zeroize();
+        self.decrypt.zeroize();
+    }
+}
+
+impl<B: BlockCipher> Drop for CfbBitsImpl<B> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 impl<B: BlockCipher> StreamCipher for CfbBitsImpl<B> {
     fn xor_key_stream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let bs = self.b.block_size();
-        let mut ks = vec![0u8; bs];
+        let mut ks = Zeroizing::new(vec![0u8; bs]);
         for byte in inout.iter_mut() {
             if self.bits == 8 {
                 ks.copy_from_slice(&self.reg);
@@ -215,4 +245,53 @@ where
         bits,
         decrypt,
     })
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use crate::block::aes::Aes;
+
+    #[test]
+    fn cfb_and_cfb_bits_zeroize_clears_state() {
+        let key = [0x11u8; 16];
+        let iv = [0x22u8; 16];
+
+        let mut cfb = CfbImpl {
+            b: Aes::new(&key).unwrap(),
+            out: vec![0u8; 16],
+            next: iv.to_vec(),
+            out_used: 16,
+            decrypt: true,
+        };
+        let mut buf = [0x77u8; 20];
+        cfb.xor_key_stream(&mut buf).unwrap();
+        assert!(cfb.next.iter().any(|&b| b != 0));
+        assert!(cfb.out.iter().any(|&b| b != 0));
+        assert_eq!(cfb.out_used, 4);
+        assert!(cfb.decrypt);
+
+        cfb.zeroize();
+        assert_eq!(cfb.next, vec![0u8; 16]);
+        assert_eq!(cfb.out, vec![0u8; 16]);
+        assert_eq!(cfb.out_used, 0);
+        assert!(!cfb.decrypt);
+
+        let mut cfb8 = CfbBitsImpl {
+            b: Aes::new(&key).unwrap(),
+            reg: iv.to_vec(),
+            bits: 8,
+            decrypt: true,
+        };
+        let mut buf2 = [0x88u8; 12];
+        cfb8.xor_key_stream(&mut buf2).unwrap();
+        assert!(cfb8.reg.iter().any(|&b| b != 0));
+        assert_eq!(cfb8.bits, 8);
+        assert!(cfb8.decrypt);
+
+        cfb8.zeroize();
+        assert_eq!(cfb8.reg, vec![0u8; 16]);
+        assert_eq!(cfb8.bits, 0);
+        assert!(!cfb8.decrypt);
+    }
 }

@@ -7,6 +7,7 @@ use crate::hash::sha256;
 use crate::password_hash::pbkdf2;
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 const MAX_INT: i32 = i32::MAX;
 
@@ -162,7 +163,7 @@ fn integer(b: &[u32], r: usize) -> u64 {
 }
 
 fn smix(b: &mut [u8], r: usize, n: usize, v: &mut [u32], xy: &mut [u32]) {
-    let mut tmp = [0u32; 16];
+    let mut tmp = Zeroizing::new([0u32; 16]);
     let big_r = 32 * r;
     let (x, y) = xy.split_at_mut(big_r);
 
@@ -191,10 +192,31 @@ fn smix(b: &mut [u8], r: usize, n: usize, v: &mut [u32], xy: &mut [u32]) {
     }
 
     j = 0;
+    let mut bytes = Zeroizing::new([0u8; 4]);
     for &v in &x[..big_r] {
-        let bytes = v.to_le_bytes();
-        b[j..j + 4].copy_from_slice(&bytes);
+        *bytes = v.to_le_bytes();
+        b[j..j + 4].copy_from_slice(&*bytes);
         j += 4;
+    }
+}
+
+struct ScryptScratch {
+    xy: Vec<u32>,
+    v: Vec<u32>,
+    b: Vec<u8>,
+}
+
+impl Zeroize for ScryptScratch {
+    fn zeroize(&mut self) {
+        self.xy.as_mut_slice().zeroize();
+        self.v.as_mut_slice().zeroize();
+        self.b.as_mut_slice().zeroize();
+    }
+}
+
+impl Drop for ScryptScratch {
+    fn drop(&mut self) {
+        self.zeroize();
     }
 }
 
@@ -221,13 +243,55 @@ pub fn key(
         }));
     }
 
-    let mut xy = vec![0u32; 64 * r];
-    let mut v = vec![0u32; 32 * n * r];
-    let mut b = pbkdf2::key(password, salt, 1, p * 128 * r, sha256::new256);
+    let mut scratch = ScryptScratch {
+        xy: vec![0u32; 64 * r],
+        v: vec![0u32; 32 * n * r],
+        b: pbkdf2::key(password, salt, 1, p * 128 * r, sha256::new256),
+    };
 
     for i in 0..p {
-        smix(&mut b[i * 128 * r..], r, n, &mut v, &mut xy);
+        smix(
+            &mut scratch.b[i * 128 * r..],
+            r,
+            n,
+            &mut scratch.v,
+            &mut scratch.xy,
+        );
     }
 
-    Ok(pbkdf2::key(password, &b, 1, key_len, sha256::new256))
+    Ok(pbkdf2::key(
+        password,
+        &scratch.b,
+        1,
+        key_len,
+        sha256::new256,
+    ))
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn scrypt_scratch_zeroize_clears_xy_v_and_b() {
+        let (n, r, p) = (16usize, 1usize, 1usize);
+        let mut scratch = ScryptScratch {
+            xy: vec![0u32; 64 * r],
+            v: vec![0u32; 32 * n * r],
+            b: pbkdf2::key(b"secret-pw", b"scrypt-salt", 1, p * 128 * r, sha256::new256),
+        };
+        smix(&mut scratch.b, r, n, &mut scratch.v, &mut scratch.xy);
+
+        assert!(scratch.xy.iter().any(|&w| w != 0));
+        assert!(scratch.v.iter().any(|&w| w != 0));
+        assert!(scratch.b.iter().any(|&b| b != 0));
+
+        scratch.zeroize();
+        assert_eq!(scratch.xy.len(), 64 * r);
+        assert_eq!(scratch.v.len(), 32 * n * r);
+        assert_eq!(scratch.b.len(), p * 128 * r);
+        assert!(scratch.xy.iter().all(|&w| w == 0));
+        assert!(scratch.v.iter().all(|&w| w == 0));
+        assert!(scratch.b.iter().all(|&b| b == 0));
+    }
 }

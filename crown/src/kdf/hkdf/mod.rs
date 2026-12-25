@@ -9,6 +9,7 @@
 mod tests;
 
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     core::{CoreRead, CoreWrite},
@@ -58,6 +59,26 @@ impl<const N: usize, H: Hash<N>> Hkdf<N, H> {
     }
 }
 
+impl<const N: usize, H: Hash<N>> Zeroize for Hkdf<N, H> {
+    fn zeroize(&mut self) {
+        self.expander.reset();
+        core::hint::black_box(&self.expander);
+        self.info.as_mut_slice().zeroize();
+        self.counter.zeroize();
+        self.prev.zeroize();
+        self.prev_len.zeroize();
+        self.buf.zeroize();
+        self.buf_pos.zeroize();
+        self.buf_len.zeroize();
+    }
+}
+
+impl<const N: usize, H: Hash<N>> Drop for Hkdf<N, H> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 impl<const N: usize, H: Hash<N>> CoreRead for Hkdf<N, H> {
     fn read(&mut self, p: &mut [u8]) -> crate::error::CryptoResult<usize> {
         let need = p.len();
@@ -85,12 +106,13 @@ impl<const N: usize, H: Hash<N>> CoreRead for Hkdf<N, H> {
             self.expander
                 .write_all(&[self.counter])
                 .expect("HMAC write should not fail");
-            let block = self.expander.sum();
+            let mut block = self.expander.sum();
             self.prev = block;
             self.prev_len = N;
             (self.counter, _) = self.counter.overflowing_add(1);
 
             self.buf = block;
+            block.zeroize();
             self.buf_pos = 0;
             self.buf_len = N;
             n = copy(p, &self.buf);
@@ -141,6 +163,54 @@ where
     H: Hash<N> + crate::mac::hmac::MaybeMarshalable,
     F: Fn() -> H + Copy,
 {
-    let prk = extract(hash_fn, secret, salt);
-    expand(hash_fn, &prk, info)
+    let prk = Zeroizing::new(extract(hash_fn, secret, salt));
+    expand(hash_fn, &*prk, info)
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use crate::hash::sha256::new256;
+
+    #[test]
+    fn hkdf_zeroize_clears_state() {
+        let prk = extract(new256, b"ikm-secret-material", b"salt-bytes");
+        let info = b"hkdf-context-info";
+        let mut hkdf = Hkdf {
+            expander: crate::mac::hmac::new(new256, &prk),
+            info: info.to_vec(),
+            counter: 1,
+            prev: [0u8; 32],
+            prev_len: 0,
+            buf: [0u8; 32],
+            buf_pos: 0,
+            buf_len: 0,
+        };
+
+        let reset_expander_sum = crate::mac::hmac::new(new256, &prk).sum();
+
+        // Read 40 bytes (> 1 block, partial 2nd block) so prev, buf, cursors,
+        // counter, expander, and info are all populated with non-zero state.
+        let mut okm = [0u8; 40];
+        hkdf.read_exact(&mut okm).unwrap();
+        assert_ne!(hkdf.expander.sum(), reset_expander_sum);
+        assert!(hkdf.info.iter().any(|&b| b != 0));
+        assert!(hkdf.prev.iter().any(|&b| b != 0));
+        assert!(hkdf.buf.iter().any(|&b| b != 0));
+        assert_eq!(hkdf.prev_len, 32);
+        assert_eq!(hkdf.buf_len, 32);
+        assert_eq!(hkdf.buf_pos, 8);
+        assert_eq!(hkdf.counter, 3);
+
+        hkdf.zeroize();
+        assert_eq!(hkdf.expander.sum(), reset_expander_sum);
+        assert_eq!(hkdf.info.len(), info.len());
+        assert!(hkdf.info.iter().all(|&b| b == 0));
+        assert_eq!(hkdf.prev, [0u8; 32]);
+        assert_eq!(hkdf.buf, [0u8; 32]);
+        assert_eq!(hkdf.prev_len, 0);
+        assert_eq!(hkdf.buf_len, 0);
+        assert_eq!(hkdf.buf_pos, 0);
+        assert_eq!(hkdf.counter, 0);
+    }
 }

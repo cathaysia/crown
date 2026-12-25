@@ -21,6 +21,7 @@ use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 /// CBC ciphertext-stealing variant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,6 +39,18 @@ pub struct Cts<B: BlockCipher> {
     b: B,
     iv: Vec<u8>,
     variant: CtsVariant,
+}
+
+impl<B: BlockCipher> Zeroize for Cts<B> {
+    fn zeroize(&mut self) {
+        self.iv.as_mut_slice().zeroize();
+    }
+}
+
+impl<B: BlockCipher> Drop for Cts<B> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl<B: BlockCipher> Cts<B> {
@@ -89,7 +102,7 @@ impl<B: BlockCipher> Cts<B> {
         }
 
         // Stolen block: T = E(P_n || 0^.. ⊕ C(full)).
-        let mut t = vec![0u8; bs];
+        let mut t = Zeroizing::new(vec![0u8; bs]);
         t[..r].copy_from_slice(&pt[full_bytes..]);
         for i in 0..bs {
             t[i] ^= out[full_bytes - bs + i];
@@ -97,7 +110,7 @@ impl<B: BlockCipher> Cts<B> {
         self.b.encrypt_block(&mut t);
 
         // The surviving prefix of C(full).
-        let c_full_prefix = out[full_bytes - bs..full_bytes - bs + r].to_vec();
+        let c_full_prefix = Zeroizing::new(out[full_bytes - bs..full_bytes - bs + r].to_vec());
         out.truncate(full_bytes - bs);
         match self.variant {
             CtsVariant::Cs1 => {
@@ -150,18 +163,24 @@ impl<B: BlockCipher> Cts<B> {
         };
 
         // D(T) = P_n' ⊕ C(full), so C(full)[r..] = D(T)[r..].
-        let mut dt = x.to_vec();
+        let mut dt = Zeroizing::new(x.to_vec());
         self.b.decrypt_block(&mut dt);
 
         // Rebuild C(full) = Y || D(T)[r..] and the partial plaintext
         // P_n = D(T)[0..r] ⊕ C(full)[0..r].
-        let mut c_full = vec![0u8; bs];
+        let mut c_full = Zeroizing::new(vec![0u8; bs]);
         c_full[..r].copy_from_slice(y);
         c_full[r..].copy_from_slice(&dt[r..]);
-        let p_last: Vec<u8> = dt[..r].iter().zip(y.iter()).map(|(a, b)| a ^ b).collect();
+        let p_last = Zeroizing::new(
+            dt[..r]
+                .iter()
+                .zip(y.iter())
+                .map(|(a, b)| a ^ b)
+                .collect::<Vec<u8>>(),
+        );
 
         // CBC-decrypt C(1)..C(full).
-        let mut stream = Vec::with_capacity(full_bytes);
+        let mut stream = Vec::with_capacity(full_bytes + r);
         stream.extend_from_slice(&ct[..full_bytes - bs]);
         stream.extend_from_slice(&c_full);
         self.cbc_decrypt_blocks(&mut stream);
@@ -172,7 +191,7 @@ impl<B: BlockCipher> Cts<B> {
     /// CBC-encrypt `buf` in place (all of it must be block-aligned).
     fn cbc_encrypt_blocks(&self, buf: &mut [u8]) {
         let bs = self.block_size();
-        let mut prev = self.iv.clone();
+        let mut prev = Zeroizing::new(self.iv.clone());
         for chunk in buf.chunks_exact_mut(bs) {
             for i in 0..bs {
                 chunk[i] ^= prev[i];
@@ -185,10 +204,10 @@ impl<B: BlockCipher> Cts<B> {
     /// CBC-decrypt `buf` in place (block-aligned).
     fn cbc_decrypt_blocks(&self, buf: &mut [u8]) {
         let bs = self.block_size();
-        let mut prev = self.iv.clone();
+        let mut prev = Zeroizing::new(self.iv.clone());
         // One scratch block for the ciphertext side, instead of a fresh
         // allocation per block.
-        let mut cur = vec![0u8; bs];
+        let mut cur = Zeroizing::new(vec![0u8; bs]);
         for chunk in buf.chunks_exact_mut(bs) {
             cur.copy_from_slice(chunk);
             self.b.decrypt_block(chunk);
@@ -291,6 +310,17 @@ mod tests {
         assert_eq!(&ct[..16], &c1[..]);
         assert_eq!(&ct[16..], &c2[..]);
         assert_eq!(c.decrypt(&ct).unwrap(), pt);
+    }
+
+    #[test]
+    fn cts_zeroize_clears_iv() {
+        let key = [0x11u8; 16];
+        let iv = [0x22u8; 16];
+        let mut c = Cts::new(Aes::new(&key).unwrap(), &iv).unwrap();
+        assert!(c.iv.iter().any(|&b| b != 0));
+
+        c.zeroize();
+        assert_eq!(c.iv, vec![0u8; 16]);
     }
 }
 

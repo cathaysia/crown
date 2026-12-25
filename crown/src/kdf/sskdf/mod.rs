@@ -20,6 +20,7 @@ use crate::hash::HashUser;
 use crate::kdf::{HashFactory, HmacFactory};
 use crate::mac::kmac::{Kmac128, Kmac256};
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 const MAX_IN_LEN: usize = 1 << 30;
 const KMAC_CUSTOM: &[u8] = b"KDF";
@@ -47,19 +48,19 @@ pub fn derive_hash(
 ) -> CryptoResult<Vec<u8>> {
     check_lengths(secret.len(), info.len(), key_len)?;
 
-    let mut out = Vec::with_capacity(key_len);
+    let mut out = Zeroizing::new(Vec::with_capacity(key_len));
     let mut counter = 1usize;
     while out.len() < key_len {
         let mut h = hash()?;
         h.write(&be32(counter))?;
         h.write(secret)?;
         h.write(info)?;
-        let block = h.sum();
+        let block = Zeroizing::new(h.sum());
         let remaining = key_len - out.len();
         out.extend_from_slice(&block[..core::cmp::min(remaining, block.len())]);
         counter += 1;
     }
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }
 
 /// SP 800-56C One-Step KDF with H(x) = HMAC(salt, x). An empty salt becomes
@@ -73,25 +74,25 @@ pub fn derive_hmac(
 ) -> CryptoResult<Vec<u8>> {
     check_lengths(secret.len(), info.len(), key_len)?;
 
-    let salt: alloc::vec::Vec<u8> = if salt.is_empty() {
+    let salt = Zeroizing::new(if salt.is_empty() {
         alloc::vec![0u8; hmac(&[])?.size()]
     } else {
         salt.to_vec()
-    };
+    });
 
-    let mut out = Vec::with_capacity(key_len);
+    let mut out = Zeroizing::new(Vec::with_capacity(key_len));
     let mut counter = 1usize;
     while out.len() < key_len {
         let mut h = hmac(&salt)?;
         h.write(&be32(counter))?;
         h.write(secret)?;
         h.write(info)?;
-        let block = h.sum();
+        let block = Zeroizing::new(h.sum());
         let remaining = key_len - out.len();
         out.extend_from_slice(&block[..core::cmp::min(remaining, block.len())]);
         counter += 1;
     }
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }
 
 /// SP 800-56C One-Step KDF with H(x) = KMAC128(salt, x, "KDF").
@@ -144,15 +145,15 @@ fn derive_kmac(
 ) -> CryptoResult<Vec<u8>> {
     check_lengths(secret.len(), info.len(), key_len)?;
 
-    let salt: alloc::vec::Vec<u8> = if salt.is_empty() {
+    let salt = Zeroizing::new(if salt.is_empty() {
         alloc::vec![0u8; default_salt]
     } else {
         salt.to_vec()
-    };
+    });
 
     // Single KMAC call: the output size equals the derived key length, so
     // the counter loop of SSKDF_mac_kdm performs exactly one iteration.
-    let mut out = alloc::vec![0u8; key_len];
+    let mut out = Zeroizing::new(alloc::vec![0u8; key_len]);
     match variant {
         KmacVariant::Kmac128 => {
             let mut kmac = Kmac128::new(&salt, KMAC_CUSTOM)?;
@@ -169,7 +170,7 @@ fn derive_kmac(
             kmac.sum(&mut out);
         }
     }
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }
 
 /// ANSI X9.63 KDF: hash-based with the counter appended after the secret.
@@ -181,17 +182,17 @@ pub fn x963_derive_hash(
 ) -> CryptoResult<Vec<u8>> {
     check_lengths(secret.len(), info.len(), key_len)?;
 
-    let mut out = Vec::with_capacity(key_len);
+    let mut out = Zeroizing::new(Vec::with_capacity(key_len));
     let mut counter = 1usize;
     while out.len() < key_len {
         let mut h = hash()?;
         h.write(secret)?;
         h.write(&be32(counter))?;
         h.write(info)?;
-        let block = h.sum();
+        let block = Zeroizing::new(h.sum());
         let remaining = key_len - out.len();
         out.extend_from_slice(&block[..core::cmp::min(remaining, block.len())]);
         counter += 1;
     }
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }

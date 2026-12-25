@@ -16,6 +16,7 @@ use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
 use crate::utils::subtle::constant_time_eq;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Derive `key_len` bytes (normally the cipher's key size) from an already
 /// keyed cipher and the derivation constant.
@@ -32,10 +33,10 @@ pub fn derive<C: BlockCipher>(
         return Err(CryptoError::StrError("krb5kdf: invalid constant length"));
     }
 
-    let mut block = alloc::vec![0u8; block_size];
+    let mut block = Zeroizing::new(alloc::vec![0u8; block_size]);
     n_fold(&mut block, constant);
 
-    let mut out = Vec::with_capacity(key_len);
+    let mut out = Zeroizing::new(Vec::with_capacity(key_len));
     loop {
         cipher.encrypt_block(&mut block);
         let take = core::cmp::min(block_size, key_len - out.len());
@@ -44,15 +45,15 @@ pub fn derive<C: BlockCipher>(
             break;
         }
     }
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }
 
 /// DES3 special case (RFC 3961 6.3.1): derive 24 bytes and fix up the parity
 /// bits, failing if the result degrades to single DES.
 pub fn derive_des3<C: BlockCipher>(cipher: &C, constant: &[u8]) -> CryptoResult<Vec<u8>> {
-    let mut key = derive(cipher, 24, constant)?;
+    let mut key = Zeroizing::new(derive(cipher, 24, constant)?);
     fixup_des3_key(&mut key)?;
-    Ok(key)
+    Ok(core::mem::take(&mut *key))
 }
 
 /// DES3 "raw" derivation: 21 bytes without the parity fixup (the input to
@@ -64,11 +65,12 @@ pub fn derive_des3_raw<C: BlockCipher>(cipher: &C, constant: &[u8]) -> CryptoRes
 /// Set odd parity on each DES key block and reject degenerate keys
 /// (mirrors `fixup_des3_key`).
 fn fixup_des3_key(key: &mut [u8]) -> CryptoResult<()> {
+    let mut cblock = Zeroizing::new([0u8; 8]);
+    let mut packed = 0u8;
     for i in (0..3).rev() {
         // Expand the 7 raw bytes at i*7 into a parity-adjusted DES block.
-        let mut cblock = [0u8; 8];
         cblock[..7].copy_from_slice(&key[i * 7..i * 7 + 7]);
-        let mut packed = 0u8;
+        packed = 0;
         for j in 0..7 {
             packed |= (cblock[j] & 1) << (j + 1);
         }
@@ -79,8 +81,9 @@ fn fixup_des3_key(key: &mut [u8]) -> CryptoResult<()> {
                 *b ^= 0x01;
             }
         }
-        key[i * 8..i * 8 + 8].copy_from_slice(&cblock);
+        key[i * 8..i * 8 + 8].copy_from_slice(&*cblock);
     }
+    packed.zeroize();
     if constant_time_eq(&key[0..8], &key[8..16]) || constant_time_eq(&key[8..16], &key[16..24]) {
         return Err(CryptoError::StrError("krb5kdf: degenerate DES3 key"));
     }
