@@ -7,7 +7,10 @@
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
 use alloc::vec;
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/ttable.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/ttable.s"
+    )),
     options(att_syntax)
 );
 

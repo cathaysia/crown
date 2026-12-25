@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Generate the crown aarch64 assembly modules (`*/aarch64.ts`) from OpenSSL.
+"""Generate the crown aarch64 assembly modules (`jsasm/src/**/aarch64.ts`) from OpenSSL.
 
 Each module is the frozen output of one aarch64 perlasm script, generated for
 the `linux64` flavour and run through the C preprocessor the way OpenSSL's
 build does (`-I crypto`, `-D__ASSEMBLER__` from gcc's own aarch64 defines).
-The preprocessed text is embedded verbatim in a TypeScript file that exports
-it as a string; `crown_derive::jsasm_file!` then hands it to
-`core::arch::global_asm!`, whose LLVM integrated assembler consumes exactly
-what a stock aarch64 build assembles.
+The preprocessed text is embedded verbatim in a TypeScript file under
+`jsasm/src/` that exports it as a string; `cd jsasm && deno task gen` tags
+its local labels and writes the pregenerated `.s` file under `crown/asm/`,
+which `core::arch::global_asm!` includes verbatim for LLVM's integrated
+assembler.
 
 The C preprocessor step resolves `#include "arm_arch.h"`, the `#if
 __ARM_MAX_ARCH__>=7` guards and the `AARCH64_*` support macros. It is run once,
@@ -45,7 +46,7 @@ class Module:
     key: str
     perl: str  # path under the OpenSSL source tree
     out: str  # output basename handed to the perl (picks the variant)
-    ts: str  # crown path of the generated TypeScript file
+    ts: str  # repo-relative path of the generated TypeScript file
     title: str
     wired: bool = True
 
@@ -55,98 +56,98 @@ MODULES: tuple[Module, ...] = (
         "sha1",
         "crypto/sha/asm/sha1-armv8.pl",
         "sha1-armv8",
-        "crown/src/hash/sha1/block/aarch64.ts",
+        "jsasm/src/hash/sha1/block/aarch64.ts",
         "SHA-1 block transform (ARMv8 crypto extensions + NEON fallback)",
     ),
     Module(
         "sha256",
         "crypto/sha/asm/sha512-armv8.pl",
         "sha256-armv8",
-        "crown/src/hash/sha256/block/aarch64.ts",
+        "jsasm/src/hash/sha256/block/aarch64.ts",
         "SHA-256 block transform (ARMv8 crypto extensions + NEON fallback)",
     ),
     Module(
         "sha512",
         "crypto/sha/asm/sha512-armv8.pl",
         "sha512-armv8",
-        "crown/src/hash/sha512/block/aarch64.ts",
+        "jsasm/src/hash/sha512/block/aarch64.ts",
         "SHA-512 block transform (ARMv8.2 crypto extensions + NEON fallback)",
     ),
     Module(
         "md5",
         "crypto/md5/asm/md5-aarch64.pl",
         "md5-aarch64",
-        "crown/src/hash/md5/block/aarch64.ts",
+        "jsasm/src/hash/md5/block/aarch64.ts",
         "MD5 block transform (ARMv8 NEON)",
     ),
     Module(
         "sm3",
         "crypto/sm3/asm/sm3-armv8.pl",
         "sm3-armv8",
-        "crown/src/hash/sm3/aarch64.ts",
+        "jsasm/src/hash/sm3/aarch64.ts",
         "SM3 block transform (ARMv8.2 SM3 crypto extensions)",
     ),
     Module(
         "keccak",
         "crypto/sha/asm/keccak1600-armv8.pl",
         "keccak1600-armv8",
-        "crown/src/hash/sha3/aarch64.ts",
+        "jsasm/src/hash/sha3/aarch64.ts",
         "Keccak-f[1600] absorb/squeeze (NEON + ARMv8.2 SHA3 crypto extensions)",
     ),
     Module(
         "aesv8",
         "crypto/aes/asm/aesv8-armx.pl",
         "aesv8-armx",
-        "crown/src/block/aes/aesv8/aarch64.ts",
+        "jsasm/src/block/aes/aesv8/aarch64.ts",
         "AES key schedule, ECB and CBC (ARMv8 AES crypto extensions)",
     ),
     Module(
         "vpaes",
         "crypto/aes/asm/vpaes-armv8.pl",
         "vpaes-armv8",
-        "crown/src/block/aes/vpaes/aarch64.ts",
+        "jsasm/src/block/aes/vpaes/aarch64.ts",
         "AES bitsliced constant-time implementation (ARMv8 NEON)",
     ),
     Module(
         "bsaes",
         "crypto/aes/asm/bsaes-armv8.pl",
         "bsaes-armv8",
-        "crown/src/block/aes/bsaes/aarch64.ts",
+        "jsasm/src/block/aes/bsaes/aarch64.ts",
         "AES bit-sliced bulk CBC/CTR/ECB (ARMv8 NEON)",
     ),
     Module(
         "ghash",
         "crypto/modes/asm/ghashv8-armx.pl",
         "ghashv8-armx",
-        "crown/src/block/aes/gcm/aarch64.ts",
+        "jsasm/src/block/aes/gcm/aarch64.ts",
         "GHASH (ARMv8 PMULL crypto extensions)",
     ),
     Module(
         "gcm",
         "crypto/modes/asm/aes-gcm-armv8_64.pl",
         "aes-gcm-armv8_64",
-        "crown/src/aead/gcm/aarch64.ts",
+        "jsasm/src/aead/gcm/aarch64.ts",
         "AES-GCM stitched implementation (ARMv8 PMULL + AES)",
     ),
     Module(
         "gcm-unroll8",
         "crypto/modes/asm/aes-gcm-armv8-unroll8_64.pl",
         "aes-gcm-armv8-unroll8_64",
-        "crown/src/aead/gcm/aarch64_unroll8.ts",
+        "jsasm/src/aead/gcm/aarch64_unroll8.ts",
         "AES-GCM stitched implementation, unrolled by 8 (fused AES+EOR3)",
     ),
     Module(
         "chacha",
         "crypto/chacha/asm/chacha-armv8.pl",
         "chacha-armv8",
-        "crown/src/stream/chacha20/aarch64.ts",
+        "jsasm/src/stream/chacha20/aarch64.ts",
         "ChaCha20 stream cipher (ARMv8 NEON)",
     ),
     Module(
         "chacha-sve",
         "crypto/chacha/asm/chacha-armv8-sve.pl",
         "chacha-armv8-sve",
-        "crown/src/stream/chacha20/aarch64_sve.ts",
+        "jsasm/src/stream/chacha20/aarch64_sve.ts",
         "ChaCha20 stream cipher (ARMv8 SVE2)",
         wired=False,
     ),
@@ -154,28 +155,28 @@ MODULES: tuple[Module, ...] = (
         "poly1305",
         "crypto/poly1305/asm/poly1305-armv8.pl",
         "poly1305-armv8",
-        "crown/src/mac/poly1305/aarch64.ts",
+        "jsasm/src/mac/poly1305/aarch64.ts",
         "Poly1305 one-shot MAC (ARMv8 NEON)",
     ),
     Module(
         "mont",
         "crypto/bn/asm/armv8-mont.pl",
         "armv8-mont",
-        "crown/src/bn/aarch64.ts",
+        "jsasm/src/bn/aarch64.ts",
         "Montgomery multiplication (ARMv8)",
     ),
     Module(
         "nistz256",
         "crypto/ec/asm/ecp_nistz256-armv8.pl",
         "ecp_nistz256-armv8",
-        "crown/src/ec/nistz256/aarch64.ts",
+        "jsasm/src/ec/nistz256/aarch64.ts",
         "P-256 field arithmetic and scalar multiplication (ARMv8)",
     ),
     Module(
         "sm2p256",
         "crypto/ec/asm/ecp_sm2p256-armv8.pl",
         "ecp_sm2p256-armv8",
-        "crown/src/ec/sm2p256_aarch64.ts",
+        "jsasm/src/ec/sm2p256_aarch64.ts",
         "SM2 P-256 field arithmetic and scalar multiplication (ARMv8)",
         wired=False,
     ),
@@ -183,21 +184,21 @@ MODULES: tuple[Module, ...] = (
         "sm4",
         "crypto/sm4/asm/sm4-armv8.pl",
         "sm4-armv8",
-        "crown/src/block/sm4/aarch64.ts",
+        "jsasm/src/block/sm4/aarch64.ts",
         "SM4 block cipher (ARMv8 NEON)",
     ),
     Module(
         "vpsm4",
         "crypto/sm4/asm/vpsm4-armv8.pl",
         "vpsm4-armv8",
-        "crown/src/block/sm4/vpsm4_aarch64.ts",
+        "jsasm/src/block/sm4/vpsm4_aarch64.ts",
         "SM4 bulk ECB/CBC/CTR/CFB/OFB (vector permute, ARMv8.2 SM4)",
     ),
     Module(
         "vpsm4-ex",
         "crypto/sm4/asm/vpsm4_ex-armv8.pl",
         "vpsm4_ex-armv8",
-        "crown/src/block/sm4/vpsm4_ex_aarch64.ts",
+        "jsasm/src/block/sm4/vpsm4_ex_aarch64.ts",
         "SM4 bulk CBC/CTR/ECB, extended (vector permute with fused rounds)",
         wired=False,
     ),
@@ -314,7 +315,7 @@ def main() -> int:
         if args.lint:
             # `core::arch::global_asm!` goes through LLVM's integrated
             # assembler, so that is what --lint runs (each module on its own:
-            # crown-derive tags the`.L` labels when it merges them).
+            # jsasm/gen.ts tags the `.L` labels when pregenerating crown/asm/).
             body = text.split("const asm = `", 1)[1].rsplit("`;", 1)[0]
             body = body.replace("\\\\", "\\").replace("\\`", "`").replace("\\${", "${")
             with tempfile.TemporaryDirectory() as tmp:

@@ -25,12 +25,7 @@ bindgen = ["dep:bindgen"]
 ## Enable marshal support.
 marshal = ["dep:crown-derive"]
 ## Enable asm support. (Experimental)
-asm = [
-  "dep:crown-jsasm",
-  "dep:serde_json",
-  "dep:crown-derive",
-  "crown-derive/jsasm",
-]
+asm = []
 ## Enable experimental features
 unstable = []
 
@@ -47,8 +42,6 @@ rand = { version = "0.9", optional = true }
 [build-dependencies]
 cc = { version = "1.2.34", optional = true }
 bindgen = { version = "0.72.1", optional = true }
-serde_json = { version = "1", optional = true }
-crown-jsasm = { workspace = true, optional = true }
 
 [dev-dependencies]
 crown = { path = '.', features = ["unstable"] }

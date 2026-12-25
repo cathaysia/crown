@@ -32,31 +32,46 @@ const BLOCK_SIZE: usize = 16;
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/riscv64/aes_ttable.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/riscv64/aes_ttable.s"
+    )),
     options(raw)
 );
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/riscv64/zkn.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/riscv64/zkn.s"
+    )),
     options(raw)
 );
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/riscv64/zvkned.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/riscv64/zvkned.s"
+    )),
     options(raw)
 );
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/riscv64/zvkb_zvkned_ctr32.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/riscv64/zvkb_zvkned_ctr32.s"
+    )),
     options(raw)
 );
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/riscv64/zvbb_zvkg_zvkned_xts.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/riscv64/zvbb_zvkg_zvkned_xts.s"
+    )),
     options(raw)
 );
 

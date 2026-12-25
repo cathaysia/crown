@@ -11,7 +11,10 @@
 
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/mac/poly1305/x86_64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/mac/poly1305/x86_64.s"
+    )),
     // The AVX512 body carries EVEX write-mask operands like `{%k2}`, which
     // the default `global_asm!` template syntax reads as substitution braces.
     options(att_syntax, raw)
@@ -19,7 +22,10 @@ core::arch::global_asm!(
 
 #[cfg(crown_aarch64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/mac/poly1305/aarch64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/mac/poly1305/aarch64.s"
+    )),
     // The aarch64 operands carry `{v0.16b}`-style lane braces.
     options(raw)
 );

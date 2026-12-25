@@ -22,7 +22,7 @@ use alloc::vec::Vec;
 
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/bn/x86_64.ts"),
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/asm/bn/x86_64.s")),
     options(att_syntax)
 );
 
@@ -30,7 +30,10 @@ core::arch::global_asm!(
 // bn_sqr8x_mont from x86_64-mont.pl; the power5 family is the modexp core.
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/bn/mont5_x86_64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/bn/mont5_x86_64.s"
+    )),
     options(att_syntax)
 );
 
@@ -38,7 +41,7 @@ core::arch::global_asm!(
 // body that CPUs advertising `OPENSSL_armv8_rsa_neonized` enter.
 #[cfg(crown_aarch64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/bn/aarch64.ts"),
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/asm/bn/aarch64.s")),
     // The aarch64 operands carry `{v0.16b}`-style lane braces.
     options(raw)
 );

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Generate the crown riscv64 assembly modules (`*/riscv64.ts`) from OpenSSL.
+"""Generate the crown riscv64 assembly modules (`jsasm/src/**/riscv64*.ts`) from OpenSSL.
 
 Each module is the frozen output of one riscv64 perlasm script, generated for
-the `linux64` flavour, embedded verbatim in a TypeScript file that exports it
-as a string; `crown_derive::jsasm_file!` then hands it to
-`core::arch::global_asm!`, whose LLVM integrated assembler consumes it (with
-`options(raw)`: some modules carry `{`/`}` in their comments).
+the `linux64` flavour, embedded verbatim in a TypeScript file under
+`jsasm/src/` that exports it as a string; `cd jsasm && deno task gen` tags
+its local labels and writes the pregenerated `.s` file under `crown/asm/`,
+which `core::arch::global_asm!` includes (with `options(raw)`: some modules
+carry `{`/`}` in their comments).
 
-Unlike the x86_64 ports (which re-run the x86_64-xlate emulation at build
-time) and the aarch64 ones (which need a C preprocessor pass for
+Unlike the x86_64 ports (which run the x86_64-xlate translator via Deno) and the aarch64 ones (which need a C preprocessor pass for
 `#include "arm_arch.h"` and the `__ARM_MAX_ARCH__` guards), a riscv64 module
 is already plain GAS syntax with no preprocessor directives: OpenSSL's own
 build generates most of them as lowercase `.s` (no cpp) and assembles them
@@ -62,7 +62,7 @@ class Module:
     key: str
     perl: str  # path under the OpenSSL source tree
     out: str  # output basename handed to the perl (picks the variant)
-    ts: str  # crown path of the generated TypeScript file
+    ts: str  # repo-relative path of the generated TypeScript file
     title: str
     wired: bool = True
     # The flavour argument. None of the riscv64 scripts reads it as an ABI
@@ -78,35 +78,35 @@ MODULES: tuple[Module, ...] = (
         "aes",
         "crypto/aes/asm/aes-riscv64.pl",
         "aes-riscv64",
-        "crown/src/block/aes/riscv64/aes_ttable.ts",
+        "jsasm/src/block/aes/riscv64/aes_ttable.ts",
         "AES T-table implementation (RV64I scalar)",
     ),
     Module(
         "aes-zkn",
         "crypto/aes/asm/aes-riscv64-zkn.pl",
         "aes-riscv64-zkn",
-        "crown/src/block/aes/riscv64/zkn.ts",
+        "jsasm/src/block/aes/riscv64/zkn.ts",
         "AES key schedule and block cipher (Zknd/Zkne scalar crypto)",
     ),
     Module(
         "aes-zvkned",
         "crypto/aes/asm/aes-riscv64-zvkned.pl",
         "aes-riscv64-zvkned",
-        "crown/src/block/aes/riscv64/zvkned.ts",
+        "jsasm/src/block/aes/riscv64/zvkned.ts",
         "AES key schedule, single block, ECB and CBC (Zvkned vector crypto)",
     ),
     Module(
         "aes-ctr-zvkb-zvkned",
         "crypto/aes/asm/aes-riscv64-zvkb-zvkned.pl",
         "aes-riscv64-zvkb-zvkned",
-        "crown/src/block/aes/riscv64/zvkb_zvkned_ctr32.ts",
+        "jsasm/src/block/aes/riscv64/zvkb_zvkned_ctr32.ts",
         "AES-CTR32 bulk (Zvkb + Zvkned vector crypto)",
     ),
     Module(
         "aes-xts-zvbb-zvkg-zvkned",
         "crypto/aes/asm/aes-riscv64-zvbb-zvkg-zvkned.pl",
         "aes-riscv64-zvbb-zvkg-zvkned",
-        "crown/src/block/aes/riscv64/zvbb_zvkg_zvkned_xts.ts",
+        "jsasm/src/block/aes/riscv64/zvbb_zvkg_zvkned_xts.ts",
         "AES-XTS over one data unit, ciphertext stealing included "
         "(Zvbb + Zvkg + Zvkned vector crypto)",
     ),
@@ -114,7 +114,7 @@ MODULES: tuple[Module, ...] = (
         "aes-rv32-zkn",
         "crypto/aes/asm/aes-riscv32-zkn.pl",
         "aes-riscv32-zkn",
-        "crown/src/block/aes/riscv64/aes_rv32_zkn.ts",
+        "jsasm/src/block/aes/riscv64/aes_rv32_zkn.ts",
         "AES key schedule and block cipher (RV32 Zknd/Zkne scalar crypto)",
         wired=False,
     ),
@@ -122,14 +122,14 @@ MODULES: tuple[Module, ...] = (
         "chacha",
         "crypto/chacha/asm/chacha-riscv64-v-zbb.pl",
         "chacha-riscv64-v-zbb",
-        "crown/src/stream/chacha20/riscv64.ts",
+        "jsasm/src/stream/chacha20/riscv64.ts",
         "ChaCha20 stream cipher (RV64 V + Zbb)",
     ),
     Module(
         "chacha-zvkb",
         "crypto/chacha/asm/chacha-riscv64-v-zbb.pl",
         "chacha-riscv64-v-zbb-zvkb",
-        "crown/src/stream/chacha20/riscv64_zvkb.ts",
+        "jsasm/src/stream/chacha20/riscv64_zvkb.ts",
         "ChaCha20 stream cipher (RV64 V + Zbb + Zvkb)",
         flavour="zvkb",
     ),
@@ -137,63 +137,63 @@ MODULES: tuple[Module, ...] = (
         "ghash-zbc",
         "crypto/modes/asm/ghash-riscv64.pl",
         "ghash-riscv64",
-        "crown/src/block/aes/gcm/riscv64_zbc.ts",
+        "jsasm/src/block/aes/gcm/riscv64_zbc.ts",
         "GHASH (Zbc scalar bit-manipulation, with Zbb/Zbkb variants)",
     ),
     Module(
         "ghash-zvkb-zvbc",
         "crypto/modes/asm/ghash-riscv64-zvkb-zvbc.pl",
         "ghash-riscv64-zvkb-zvbc",
-        "crown/src/block/aes/gcm/riscv64_zvkb_zvbc.ts",
+        "jsasm/src/block/aes/gcm/riscv64_zvkb_zvbc.ts",
         "GHASH (Zvkb + Zvbc carry-less-multiply vector crypto)",
     ),
     Module(
         "ghash-zvkg",
         "crypto/modes/asm/ghash-riscv64-zvkg.pl",
         "ghash-riscv64-zvkg",
-        "crown/src/block/aes/gcm/riscv64_zvkg.ts",
+        "jsasm/src/block/aes/gcm/riscv64_zvkg.ts",
         "GHASH (Zvkg vector GCM extension, with Zvkb variant)",
     ),
     Module(
         "aes-gcm",
         "crypto/modes/asm/aes-gcm-riscv64-zvkb-zvkg-zvkned.pl",
         "aes-gcm-riscv64-zvkb-zvkg-zvkned",
-        "crown/src/aead/gcm/riscv64.ts",
+        "jsasm/src/aead/gcm/riscv64.ts",
         "AES-GCM stitched implementation (Zvkb + Zvkg + Zvkned)",
     ),
     Module(
         "sha256",
         "crypto/sha/asm/sha256-riscv64-zvkb-zvknha_or_zvknhb.pl",
         "sha256-riscv64-zvkb-zvknha_or_zvknhb",
-        "crown/src/hash/sha256/block/riscv64.ts",
+        "jsasm/src/hash/sha256/block/riscv64.ts",
         "SHA-256 block transform (Zvkb + Zvknha/Zvknhb vector crypto)",
     ),
     Module(
         "sha512",
         "crypto/sha/asm/sha512-riscv64-zvkb-zvknhb.pl",
         "sha512-riscv64-zvkb-zvknhb",
-        "crown/src/hash/sha512/block/riscv64.ts",
+        "jsasm/src/hash/sha512/block/riscv64.ts",
         "SHA-512 block transform (Zvkb + Zvknhb vector crypto)",
     ),
     Module(
         "sm3",
         "crypto/sm3/asm/sm3-riscv64-zvksh.pl",
         "sm3-riscv64-zvksh",
-        "crown/src/hash/sm3/riscv64.ts",
+        "jsasm/src/hash/sm3/riscv64.ts",
         "SM3 block transform (Zvkb + Zvksh vector crypto)",
     ),
     Module(
         "sm4",
         "crypto/sm4/asm/sm4-riscv64-zvksed.pl",
         "sm4-riscv64-zvksed",
-        "crown/src/block/sm4/riscv64.ts",
+        "jsasm/src/block/sm4/riscv64.ts",
         "SM4 key schedule and block cipher (Zvksed vector crypto)",
     ),
     Module(
         "cpuid",
         "crypto/riscv64cpuid.pl",
         "riscv64cpuid",
-        "crown/src/utils/cpuid/riscv64.ts",
+        "jsasm/src/utils/cpuid/riscv64.ts",
         "CRYPTO_memcmp, OPENSSL_cleanse and riscv_vlen_asm (RV64I)",
         wired=False,
     ),
@@ -297,10 +297,10 @@ def lint_gas(text: str, as_cmd: list[str], tmp: Path) -> str | None:
 
 def lint_llvm(texts: dict[str, str], target: str) -> dict[str, str]:
     """Assemble every module through `core::arch::global_asm!` (the LLVM path
-    `crown_derive::jsasm_file!` ends up on) and return the failures by key.
+    used for pregenerated `crown/asm/` files) and return the failures by key.
 
-    Each module is assembled on its own: `crown-derive` tags the `.L` labels
-    when it merges the modules into one `global_asm!`, so a combined input
+    Each module is assembled on its own: `jsasm/gen.ts` tags the `.L` and bare
+    `L...` labels when pregenerating `crown/asm/`, so a combined raw input
     would report duplicate-label errors that do not exist in the real build.
     """
     toolchain = os.environ.get("RISCV64_RUST_TOOLCHAIN", "").strip()

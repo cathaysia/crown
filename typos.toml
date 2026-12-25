@@ -1,3 +1,6 @@
+[files]
+extend-exclude = ["crown/asm/"]
+
 [default]
 extend-ignore-re = ["\\w{10,}"]
 
