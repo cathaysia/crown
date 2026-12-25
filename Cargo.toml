@@ -1,6 +1,13 @@
 [workspace]
 resolver = "2"
-members = ["crown", "crown-bin", "crown-cabi", "crown-derive", "crown-wasm"]
+members = [
+  "crown",
+  "crown-bin",
+  "crown-cabi",
+  "crown-derive",
+  "crown-rustls",
+  "crown-wasm",
+]
 package.version = "0.32.0"
 package.edition = "2021"
 package.description = "A cryptographic library."
