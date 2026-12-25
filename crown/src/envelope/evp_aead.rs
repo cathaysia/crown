@@ -6,27 +6,44 @@ use crate::aead::gcm_siv::AesGcmSiv;
 use crate::aead::ocb3::Ocb3;
 use crate::aead::siv::AesSiv;
 use crate::block::aes::Aes;
+#[cfg(feature = "legacy")]
 use crate::block::anubis::Anubis;
 use crate::block::aria::Aria;
+#[cfg(feature = "legacy")]
 use crate::block::blowfish::Blowfish;
 use crate::block::camellia::Camellia;
+#[cfg(feature = "legacy")]
 use crate::block::cast5::Cast5;
+#[cfg(feature = "legacy")]
 use crate::block::des::Des;
+#[cfg(feature = "legacy")]
 use crate::block::des::TripleDes;
+#[cfg(feature = "legacy")]
 use crate::block::idea::Idea;
+#[cfg(feature = "legacy")]
 use crate::block::kasumi::Kasumi;
+#[cfg(feature = "legacy")]
 use crate::block::khazad::Khazad;
+#[cfg(feature = "legacy")]
 use crate::block::kseed::Kseed;
+#[cfg(feature = "legacy")]
 use crate::block::multi2::Multi2;
+#[cfg(feature = "legacy")]
 use crate::block::noekeon::Noekeon;
+#[cfg(feature = "legacy")]
 use crate::block::rc2::Rc2;
+#[cfg(feature = "legacy")]
 use crate::block::rc5::Rc5;
+#[cfg(feature = "legacy")]
 use crate::block::rc6::Rc6;
 use crate::block::serpent::Serpent;
+#[cfg(feature = "legacy")]
 use crate::block::skipjack::Skipjack;
 use crate::block::sm4::Sm4;
+#[cfg(feature = "legacy")]
 use crate::block::tea::Tea;
 use crate::block::twofish::Twofish;
+#[cfg(feature = "legacy")]
 use crate::block::xtea::Xtea;
 use crate::{aead::Aead, error::CryptoResult};
 use alloc::boxed::Box;
@@ -133,8 +150,8 @@ macro_rules! impl_aead_cipher {
 
 impl EvpAeadCipher {
     impl_aead_cipher!(
-        basic: [Aes, Aria, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Idea, Rc6, Sm4, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad, Serpent],
-        rounds: [Rc2, Rc5, Camellia, Multi2],
+        basic: [Aes, Aria, Twofish, Sm4, Serpent],
+        rounds: [Camellia],
         special: [chacha20_poly1305, xchacha20_poly1305, aes_gcm_siv, ascon_aead128, aes_siv],
     );
 
@@ -286,4 +303,13 @@ impl EvpAeadCipher {
         self.open_in_place_separate_tag(inout, tag, nonce, additional_data)?;
         Ok(inout)
     }
+}
+
+#[cfg(feature = "legacy")]
+impl EvpAeadCipher {
+    impl_aead_cipher!(
+        basic: [Blowfish, Cast5, Des, TripleDes, Tea, Xtea, Idea, Rc6, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad],
+        rounds: [Rc2, Rc5, Multi2],
+        special: [],
+    );
 }

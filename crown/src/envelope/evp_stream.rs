@@ -1,34 +1,57 @@
 use crate::block::aes::Aes;
+#[cfg(feature = "legacy")]
 use crate::block::anubis::Anubis;
 use crate::block::aria::Aria;
+#[cfg(feature = "legacy")]
 use crate::block::blowfish::Blowfish;
 use crate::block::camellia::Camellia;
+#[cfg(feature = "legacy")]
 use crate::block::cast5::Cast5;
+#[cfg(feature = "legacy")]
 use crate::block::des::Des;
+#[cfg(feature = "legacy")]
 use crate::block::des::TripleDes;
+#[cfg(feature = "legacy")]
 use crate::block::idea::Idea;
+#[cfg(feature = "legacy")]
 use crate::block::kasumi::Kasumi;
+#[cfg(feature = "legacy")]
 use crate::block::khazad::Khazad;
+#[cfg(feature = "legacy")]
 use crate::block::kseed::Kseed;
+#[cfg(feature = "legacy")]
 use crate::block::multi2::Multi2;
+#[cfg(feature = "legacy")]
 use crate::block::noekeon::Noekeon;
+#[cfg(feature = "legacy")]
 use crate::block::rc2::Rc2;
+#[cfg(feature = "legacy")]
 use crate::block::rc5::Rc5;
+#[cfg(feature = "legacy")]
 use crate::block::rc6::Rc6;
 use crate::block::serpent::Serpent;
+#[cfg(feature = "legacy")]
 use crate::block::skipjack::Skipjack;
 use crate::block::sm4::Sm4;
+#[cfg(feature = "legacy")]
 use crate::block::tea::Tea;
 use crate::block::twofish::Twofish;
+#[cfg(feature = "legacy")]
 use crate::block::xtea::Xtea;
+#[cfg(feature = "legacy")]
 use crate::modes::cfb::Cfb;
 use crate::modes::ctr::Ctr;
+#[cfg(feature = "legacy")]
 use crate::modes::ofb::Ofb;
 use crate::stream::chacha20::Chacha20;
+#[cfg(feature = "legacy")]
 use crate::stream::rabbit::Rabbit;
+#[cfg(feature = "legacy")]
 use crate::stream::rc4::Rc4;
 use crate::stream::salsa20::Salsa20;
+#[cfg(feature = "legacy")]
 use crate::stream::sober128::Sober128;
+#[cfg(feature = "legacy")]
 use crate::stream::sosemanuk::Sosemanuk;
 use crate::{error::CryptoResult, stream::StreamCipher};
 use alloc::boxed::Box;
@@ -40,20 +63,38 @@ trait EvpStreamInner {
 
 pub struct EvpStreamCipher(Box<dyn EvpStreamInner>);
 
-macro_rules! impl_stream_cipher {
+macro_rules! impl_ctr_cipher {
     (
         basic: [$($basic:ident),* $(,)?],
-        rounds: [$($rc:ident),* $(,)?],
-        special: [$($special:ident),* $(,)?] $(,)?
+        rounds: [$($rc:ident),* $(,)?] $(,)?
+    ) => {
+        $(
+            paste::paste! {
+                pub fn [<new_ $basic:lower _ctr>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+                    Self::new_impl($basic::new(key)?.to_ctr(iv)?)
+                }
+            }
+        )*
+        $(
+            paste::paste! {
+                pub fn [<new_ $rc:lower _ctr>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
+                    Self::new_impl($rc::new(key, rounds)?.to_ctr(iv)?)
+                }
+            }
+        )*
+    };
+}
+
+#[cfg(feature = "legacy")]
+macro_rules! impl_legacy_feedback_cipher {
+    (
+        basic: [$($basic:ident),* $(,)?],
+        rounds: [$($rc:ident),* $(,)?] $(,)?
     ) => {
         $(
             paste::paste! {
                 pub fn [<new_ $basic:lower _cfb>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
                     Self::new_cfb_mode($basic::new(key)?, $basic::new(key)?, iv)
-                }
-
-                pub fn [<new_ $basic:lower _ctr>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-                    Self::new_impl($basic::new(key)?.to_ctr(iv)?)
                 }
 
                 pub fn [<new_ $basic:lower _ofb>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
@@ -67,88 +108,26 @@ macro_rules! impl_stream_cipher {
                     Self::new_cfb_mode($rc::new(key, rounds)?, $rc::new(key, rounds)?, iv)
                 }
 
-                pub fn [<new_ $rc:lower _ctr>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                    Self::new_impl($rc::new(key, rounds)?.to_ctr(iv)?)
-                }
-
                 pub fn [<new_ $rc:lower _ofb>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
                     Self::new_impl($rc::new(key, rounds)?.to_ofb(iv)?)
                 }
             }
         )*
-        $(
-            impl_stream_cipher!(@special $special);
-        )*
-    };
-    (@special rc4) => {
-        pub fn new_rc4(key: &[u8]) -> CryptoResult<Self> {
-            Self::new_impl(Rc4::new(key)?)
-        }
-    };
-    (@special rabbit) => {
-        pub fn new_rabbit(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-            let iv = if iv.is_empty() { None } else { Some(iv) };
-            Self::new_impl(Rabbit::new(key, iv)?)
-        }
-    };
-    (@special salsa20) => {
-        pub fn new_salsa20(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-            Self::new_impl(Salsa20::new(key, iv)?)
-        }
-    };
-    (@special chacha20) => {
-        pub fn new_chacha20(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-            Self::new_impl(Chacha20::new(key, iv)?)
-        }
-    };
-    (@special sosemanuk) => {
-        pub fn new_sosemanuk(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-            let mut cipher = Sosemanuk::new(key)?;
-            cipher.set_iv(iv)?;
-            Self::new_impl(cipher)
-        }
-    };
-    (@special sober128) => {
-        pub fn new_sober128(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-            let mut cipher = Sober128::new(key)?;
-            cipher.set_iv(iv)?;
-            Self::new_impl(cipher)
-        }
     };
 }
 
 impl EvpStreamCipher {
-    impl_stream_cipher!(
-        basic: [Aes, Aria, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Idea, Rc6, Sm4, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad, Serpent],
-        rounds: [Rc2, Rc5, Camellia, Multi2],
-        special: [rc4, salsa20, chacha20, rabbit, sosemanuk, sober128],
+    impl_ctr_cipher!(
+        basic: [Aes, Aria, Twofish, Sm4, Serpent],
+        rounds: [Camellia],
     );
 
-    fn new_cfb_mode<T: Cfb>(cipher: T, decyrpter: T, iv: &[u8]) -> CryptoResult<Self> {
-        let encryptoer = cipher.to_cfb_encryptor(iv)?;
-        let decryptoer = decyrpter.to_cfb_decryptor(iv)?;
+    pub fn new_salsa20(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+        Self::new_impl(Salsa20::new(key, iv)?)
+    }
 
-        struct Wrapper<A, B> {
-            encryptoer: A,
-            decryptoer: B,
-        }
-        impl<A, B> EvpStreamInner for Wrapper<A, B>
-        where
-            A: StreamCipher + 'static,
-            B: StreamCipher + 'static,
-        {
-            fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-                self.encryptoer.xor_key_stream(inout)
-            }
-            fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-                self.decryptoer.xor_key_stream(inout)
-            }
-        }
-
-        Ok(Self(Box::new(Wrapper {
-            encryptoer,
-            decryptoer,
-        })))
+    pub fn new_chacha20(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+        Self::new_impl(Chacha20::new(key, iv)?)
     }
 
     fn new_impl(stream_cipher: impl StreamCipher + 'static) -> CryptoResult<Self> {
@@ -177,7 +156,68 @@ impl EvpStreamCipher {
     }
 }
 
-#[cfg(test)]
+#[cfg(feature = "legacy")]
+impl EvpStreamCipher {
+    impl_ctr_cipher!(
+        basic: [Blowfish, Cast5, Des, TripleDes, Tea, Xtea, Idea, Rc6, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad],
+        rounds: [Rc2, Rc5, Multi2],
+    );
+
+    impl_legacy_feedback_cipher!(
+        basic: [Aes, Aria, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Idea, Rc6, Sm4, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad, Serpent],
+        rounds: [Rc2, Rc5, Camellia, Multi2],
+    );
+
+    pub fn new_rc4(key: &[u8]) -> CryptoResult<Self> {
+        Self::new_impl(Rc4::new(key)?)
+    }
+
+    pub fn new_rabbit(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+        let iv = if iv.is_empty() { None } else { Some(iv) };
+        Self::new_impl(Rabbit::new(key, iv)?)
+    }
+
+    pub fn new_sosemanuk(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+        let mut cipher = Sosemanuk::new(key)?;
+        cipher.set_iv(iv)?;
+        Self::new_impl(cipher)
+    }
+
+    pub fn new_sober128(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+        let mut cipher = Sober128::new(key)?;
+        cipher.set_iv(iv)?;
+        Self::new_impl(cipher)
+    }
+
+    fn new_cfb_mode<T: Cfb>(cipher: T, decyrpter: T, iv: &[u8]) -> CryptoResult<Self> {
+        let encryptoer = cipher.to_cfb_encryptor(iv)?;
+        let decryptoer = decyrpter.to_cfb_decryptor(iv)?;
+
+        struct Wrapper<A, B> {
+            encryptoer: A,
+            decryptoer: B,
+        }
+        impl<A, B> EvpStreamInner for Wrapper<A, B>
+        where
+            A: StreamCipher + 'static,
+            B: StreamCipher + 'static,
+        {
+            fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+                self.encryptoer.xor_key_stream(inout)
+            }
+            fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+                self.decryptoer.xor_key_stream(inout)
+            }
+        }
+
+        Ok(Self(Box::new(Wrapper {
+            encryptoer,
+            decryptoer,
+        })))
+    }
+}
+
+#[cfg(all(test, feature = "legacy"))]
 mod tests {
     use super::*;
 

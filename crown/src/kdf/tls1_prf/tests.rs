@@ -47,27 +47,31 @@ fn nist_vectors() {
     );
 
     // TLS 1.0/1.1 MD5-SHA1 combination.
-    let seed = b"master secret";
-    let seed = [
-        seed.as_slice(),
-        &hex_to_bytes("e5acaf549cd25c22d964c0d930fa4b5261d2507fad84c33715b7b9a864020693")[..],
-        &hex_to_bytes("135e4d557fdf3aa6406d82975d5c606a9734c9334b42136e96990fbd5358cdb2")[..],
-    ]
-    .concat();
-    let out = derive_md5_sha1(
-        &hex_to_bytes("bded7fa5c1699c010be23dd06ada3a48349f21e5f86263d512c0c5cc379f0e780ec55d9844b2f1db02a96453513568d0"),
-        &seed,
-        48,
-    )
-    .unwrap();
-    assert_eq!(
-        out,
-        hex_to_bytes("2f6962dfbc744c4b2138bb6b3d33054c5ecc14f24851d9896395a44ab3964efc2090c5bf51a0891209f46c1e1e998f62")
-    );
+    #[cfg(feature = "legacy")]
+    {
+        let seed = b"master secret";
+        let seed = [
+            seed.as_slice(),
+            &hex_to_bytes("e5acaf549cd25c22d964c0d930fa4b5261d2507fad84c33715b7b9a864020693")[..],
+            &hex_to_bytes("135e4d557fdf3aa6406d82975d5c606a9734c9334b42136e96990fbd5358cdb2")[..],
+        ]
+        .concat();
+        let out = derive_md5_sha1(
+            &hex_to_bytes("bded7fa5c1699c010be23dd06ada3a48349f21e5f86263d512c0c5cc379f0e780ec55d9844b2f1db02a96453513568d0"),
+            &seed,
+            48,
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            hex_to_bytes("2f6962dfbc744c4b2138bb6b3d33054c5ecc14f24851d9896395a44ab3964efc2090c5bf51a0891209f46c1e1e998f62")
+        );
+    }
 }
 
 #[test]
 fn rejects_invalid_length() {
     assert!(derive(EvpHash::new_sha256_hmac, b"s", b"seed", 0).is_err());
+    #[cfg(feature = "legacy")]
     assert!(derive_md5_sha1(b"s", b"seed", 0).is_err());
 }

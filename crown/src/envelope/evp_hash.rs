@@ -184,9 +184,6 @@ impl EvpHash {
 
     impl_hash_methods!(
         normal: [
-            md2, crate::hash::md2::new_md2,
-            md4, crate::hash::md4::new_md4,
-            md5, crate::hash::md5::new_md5,
             sha1, crate::hash::sha1::new,
             sha224, crate::hash::sha256::new224,
             sha256, crate::hash::sha256::new256,
@@ -208,10 +205,7 @@ impl EvpHash {
             keccak_kmac_128, crate::hash::sha3::new_keccak_kmac128,
             keccak_kmac_256, crate::hash::sha3::new_keccak_kmac256,
             sm3, crate::hash::sm3::new_sm3,
-            md5_sha1, crate::hash::md5_sha1::new_md5_sha1,
             ripemd160, crate::hash::ripemd160::new_ripemd160,
-            mdc2, crate::hash::mdc2::new_mdc2,
-            whirlpool, crate::hash::whirlpool::new_whirlpool,
         ],
         variant: [
             blake2s, crate::hash::blake2s::Blake2sVariable::new,
@@ -222,6 +216,21 @@ impl EvpHash {
     pub fn sum(&mut self) -> Vec<u8> {
         self.0.sum()
     }
+}
+
+#[cfg(feature = "legacy")]
+impl EvpHash {
+    impl_hash_methods!(
+        normal: [
+            md2, crate::hash::md2::new_md2,
+            md4, crate::hash::md4::new_md4,
+            md5, crate::hash::md5::new_md5,
+            md5_sha1, crate::hash::md5_sha1::new_md5_sha1,
+            mdc2, crate::hash::mdc2::new_mdc2,
+            whirlpool, crate::hash::whirlpool::new_whirlpool,
+        ],
+        variant: [],
+    );
 }
 
 impl CoreRead for EvpHash {

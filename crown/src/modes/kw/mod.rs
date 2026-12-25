@@ -3,6 +3,7 @@
 //! Triple-DES key wrapping (RFC 3217).
 
 use crate::block::aes::Aes;
+#[cfg(feature = "legacy")]
 use crate::block::des::TripleDes;
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
@@ -16,6 +17,7 @@ const IV: [u8; 8] = [0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6];
 const MAGIC: [u8; 4] = [0xA6, 0x59, 0x59, 0xA6];
 
 /// Fixed IV for RFC 3217 Triple-DES key wrapping (§3.1 step 7).
+#[cfg(feature = "legacy")]
 const DES3_WRAP_IV: [u8; 8] = [0x4a, 0xdd, 0xa2, 0x2c, 0x79, 0xe8, 0x21, 0x05];
 
 /// Apply one block operation in the chosen cipher direction. The RFC 3394
@@ -276,6 +278,7 @@ fn finish_unwrap_padded(a: [u8; 8], padded: &mut Vec<u8>, n: usize) -> CryptoRes
 }
 
 /// CBC-encrypt/decrypt with an 8-byte block cipher, in place.
+#[cfg(feature = "legacy")]
 fn cbc8(c: &TripleDes, iv: &[u8; 8], buf: &mut [u8], encrypt: bool) {
     let mut prev = *iv;
     for chunk in buf.as_chunks_mut::<8>().0 {
@@ -302,6 +305,7 @@ fn cbc8(c: &TripleDes, iv: &[u8; 8], buf: &mut [u8], encrypt: bool) {
 ///
 /// Like OpenSSL's `DES3-WRAP`, the RFC 3217 §3.1 step 1 odd-parity fixup is
 /// not applied; the SHA-1 key checksum is the only integrity check.
+#[cfg(feature = "legacy")]
 pub fn des3_key_wrap(kek: &TripleDes, cek: &[u8], iv: &[u8; 8]) -> CryptoResult<Vec<u8>> {
     match cek.len() {
         16 | 24 => {}
@@ -334,6 +338,7 @@ pub fn des3_key_wrap(kek: &TripleDes, cek: &[u8], iv: &[u8; 8]) -> CryptoResult<
 
 /// Triple-DES Key Unwrap (RFC 3217 §3.2). Returns the CEK after ICV and
 /// parity verification.
+#[cfg(feature = "legacy")]
 pub fn des3_key_unwrap(kek: &TripleDes, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     // Wrapped length = CEK (16 or 24) + IV (8) + ICV (8).
     if ct.len() != 32 && ct.len() != 40 {

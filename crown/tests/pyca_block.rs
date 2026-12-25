@@ -11,21 +11,37 @@ type Cbc = fn(&[u8], &[u8]) -> CryptoResult<EvpBlockCipher>;
 const FILES: &[(Cbc, &str, usize)] = &[
     // 3DES: NIST "TCBCI"/"TCBC" permutation / substitution / variable-key
     // batteries plus the multi-block MMT files.
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCIinvperm.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCIMMT1.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCIMMT2.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCIMMT3.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCIpermop.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCIsubtab.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCIvarkey.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCIvartext.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCinvperm.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCMMT1.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCMMT2.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCMMT3.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCpermop.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCsubtab.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCvarkey.rsp", 8),
+    #[cfg(feature = "legacy")]
     (tripledes_cbc, "ciphers/3DES/CBC/TCBCvartext.rsp", 8),
     // AES (NIST CAVS CBC batteries).
     (EvpBlockCipher::new_aes_cbc, "ciphers/AES/CBC/CBCGFSbox128.rsp", 16),
@@ -44,10 +60,14 @@ const FILES: &[(Cbc, &str, usize)] = &[
     (EvpBlockCipher::new_aes_cbc, "ciphers/AES/CBC/CBCVarTxt192.rsp", 16),
     (EvpBlockCipher::new_aes_cbc, "ciphers/AES/CBC/CBCVarTxt256.rsp", 16),
     // Other ciphers that have a CBC mode.
+    #[cfg(feature = "legacy")]
     (EvpBlockCipher::new_blowfish_cbc, "ciphers/Blowfish/bf-cbc.txt", 8),
     (|key: &[u8], iv: &[u8]| EvpBlockCipher::new_camellia_cbc(key, iv, None), "ciphers/Camellia/camellia-cbc.txt", 16),
+    #[cfg(feature = "legacy")]
     (EvpBlockCipher::new_cast5_cbc, "ciphers/CAST5/cast5-cbc.txt", 8),
+    #[cfg(feature = "legacy")]
     (EvpBlockCipher::new_idea_cbc, "ciphers/IDEA/idea-cbc.txt", 8),
+    #[cfg(feature = "legacy")]
     (|key: &[u8], iv: &[u8]| EvpBlockCipher::new_rc2_cbc(key, iv, None), "ciphers/RC2/rc2-cbc.txt", 8),
     (EvpBlockCipher::new_sm4_cbc, "ciphers/SM4/draft-ribose-cfrg-sm4-10-cbc.txt", 16),
 ];
@@ -62,6 +82,7 @@ fn key_of(v: &Vector) -> Option<Vec<u8>> {
 
 /// The NIST 3DES batteries carry a single 8-byte key (`K1 = K2 = K3`) or the
 /// two-key form; expand either into a 24-byte 3DES key.
+#[cfg(feature = "legacy")]
 fn tripledes_key(key: &[u8]) -> Vec<u8> {
     match key.len() {
         8 => [key, key, key].concat(),
@@ -70,6 +91,7 @@ fn tripledes_key(key: &[u8]) -> Vec<u8> {
     }
 }
 
+#[cfg(feature = "legacy")]
 fn tripledes_cbc(key: &[u8], iv: &[u8]) -> CryptoResult<EvpBlockCipher> {
     EvpBlockCipher::new_tripledes_cbc(&tripledes_key(key), iv)
 }

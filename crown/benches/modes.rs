@@ -3,8 +3,10 @@ use std::hint::black_box;
 
 use crown::block::aes::Aes;
 use crown::modes::cbc::{CbcDecryptor, CbcEncryptor};
+#[cfg(feature = "legacy")]
 use crown::modes::cfb::Cfb;
 use crown::modes::ctr::Ctr;
+#[cfg(feature = "legacy")]
 use crown::modes::ofb::Ofb;
 use crown::modes::xts::Xts;
 use crown::modes::BlockMode;
@@ -224,6 +226,7 @@ fn bench_cts(c: &mut Criterion) {
     }
 }
 
+#[cfg(feature = "legacy")]
 fn bench_cfb_ofb(c: &mut Criterion) {
     let key = [0x42u8; 16];
     let iv = [0x24u8; 16];
@@ -256,6 +259,7 @@ fn bench_cfb_ofb(c: &mut Criterion) {
     }
 }
 
+#[cfg(feature = "legacy")]
 criterion_group!(
     benches,
     bench_cbc,
@@ -265,5 +269,15 @@ criterion_group!(
     bench_ff1,
     bench_cts,
     bench_cfb_ofb
+);
+#[cfg(not(feature = "legacy"))]
+criterion_group!(
+    benches,
+    bench_cbc,
+    bench_ctr,
+    bench_xts,
+    bench_key_wrap,
+    bench_ff1,
+    bench_cts
 );
 criterion_main!(benches);

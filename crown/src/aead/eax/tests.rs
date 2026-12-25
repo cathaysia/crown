@@ -1,6 +1,8 @@
+#[cfg(feature = "legacy")]
+use crate::block::des::Des;
 use crate::{
     aead::{eax::Eax, Aead},
-    block::{aes::Aes, des::Des},
+    block::aes::Aes,
     error::CryptoError,
 };
 
@@ -111,6 +113,7 @@ fn validates_parameters() {
         Aes::new(&[0; 16]).unwrap().to_eax::<0>(12),
         Err(CryptoError::InvalidTagSize { actual: 0, .. })
     ));
+    #[cfg(feature = "legacy")]
     assert!(matches!(
         Des::new(&[0; 8]).unwrap().to_eax::<8>(12),
         Err(CryptoError::UnsupportedBlockSize(8))

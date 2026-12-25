@@ -1127,13 +1127,15 @@ impl PKMACValue {
 /// app writes the latter for its SHA-1 default and the former for
 /// `hmacWithSHA256`.
 fn hmac_hash(oid: &ObjectIdentifier) -> Option<Hash> {
-    let table: [(&[u64], Hash); 8] = [
+    let table: &[(&[u64], Hash)] = &[
+        #[cfg(feature = "legacy")]
         (&[1, 3, 6, 1, 5, 5, 8, 1, 1], Hash::Md5),
         (&[1, 3, 6, 1, 5, 5, 8, 1, 2], Hash::Sha1),
         (crate::asn1::oid::OID_HMAC_SHA1, Hash::Sha1),
         (crate::asn1::oid::OID_HMAC_SHA256, Hash::Sha256),
         (crate::asn1::oid::OID_HMAC_SHA384, Hash::Sha384),
         (crate::asn1::oid::OID_HMAC_SHA512, Hash::Sha512),
+        #[cfg(feature = "legacy")]
         (&[1, 2, 840, 113549, 2, 6], Hash::Md5),
         (&[1, 2, 840, 113549, 2, 8], Hash::Sha224),
     ];
@@ -1163,6 +1165,7 @@ impl PbmParameter {
     /// OpenSSL accepts the PKCS#1 `hmacWithSHA*` OIDs for all SHA-2 sizes.
     fn hmac_algorithm(hash: Hash) -> &'static [u64] {
         match hash {
+            #[cfg(feature = "legacy")]
             Hash::Md5 => &[1, 2, 840, 113549, 2, 6],
             Hash::Sha1 => crate::asn1::oid::OID_HMAC_SHA1,
             Hash::Sha224 => &[1, 2, 840, 113549, 2, 8],

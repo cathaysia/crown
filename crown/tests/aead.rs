@@ -26,7 +26,9 @@ fn test_aead() {
                     }
                     "SM4-CCM" => return build_ccm(CcmCipher::Sm4, key, nonce_len, tag_len),
                     "SM4-GCM" => EvpAeadCipher::new_sm4_gcm(key),
+                    #[cfg(feature = "legacy")]
                     "SEED-GCM" => EvpAeadCipher::new_kseed_gcm(key),
+                    #[cfg(feature = "legacy")]
                     "SEED-CCM" => return build_ccm(CcmCipher::Kseed, key, nonce_len, tag_len),
                     _ => return None,
                 }
@@ -97,6 +99,7 @@ enum CcmCipher {
     Aria,
     Camellia,
     Sm4,
+    #[cfg(feature = "legacy")]
     Kseed,
 }
 
@@ -145,6 +148,7 @@ fn build_ccm_with_params<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         CcmCipher::Aria => EvpAeadCipher::new_aria_ccm::<TAG_SIZE, NONCE_SIZE>(key),
         CcmCipher::Camellia => EvpAeadCipher::new_camellia_ccm::<TAG_SIZE, NONCE_SIZE>(key, None),
         CcmCipher::Sm4 => EvpAeadCipher::new_sm4_ccm::<TAG_SIZE, NONCE_SIZE>(key),
+        #[cfg(feature = "legacy")]
         CcmCipher::Kseed => EvpAeadCipher::new_kseed_ccm::<TAG_SIZE, NONCE_SIZE>(key),
     }
 }

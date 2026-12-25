@@ -72,10 +72,13 @@ impl AlgorithmIdentifier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hash {
     /// MD2.
+    #[cfg(feature = "legacy")]
     Md2,
     /// MD4.
+    #[cfg(feature = "legacy")]
     Md4,
     /// MD5.
+    #[cfg(feature = "legacy")]
     Md5,
     /// SHA-1.
     Sha1,
@@ -109,8 +112,11 @@ impl Hash {
     /// Digest algorithm OID.
     pub fn oid(self) -> &'static [u64] {
         match self {
+            #[cfg(feature = "legacy")]
             Hash::Md2 => oid::OID_MD2,
+            #[cfg(feature = "legacy")]
             Hash::Md4 => oid::OID_MD4,
+            #[cfg(feature = "legacy")]
             Hash::Md5 => oid::OID_MD5,
             Hash::Sha1 => oid::OID_SHA1,
             Hash::Sha224 => oid::OID_SHA224,
@@ -130,9 +136,12 @@ impl Hash {
 
     /// Look up a digest by OID.
     pub fn from_oid(oid: &ObjectIdentifier) -> Option<Self> {
-        const ALL: [Hash; 16] = [
+        const ALL: &[Hash] = &[
+            #[cfg(feature = "legacy")]
             Hash::Md2,
+            #[cfg(feature = "legacy")]
             Hash::Md4,
+            #[cfg(feature = "legacy")]
             Hash::Md5,
             Hash::Sha1,
             Hash::Sha224,
@@ -148,12 +157,13 @@ impl Hash {
             Hash::Sm3,
             Hash::Ripemd160,
         ];
-        ALL.into_iter().find(|hash| oid.matches(hash.oid()))
+        ALL.iter().copied().find(|hash| oid.matches(hash.oid()))
     }
 
     /// Output size in bytes.
     pub fn output_len(self) -> usize {
         match self {
+            #[cfg(feature = "legacy")]
             Hash::Md2 | Hash::Md4 | Hash::Md5 => 16,
             Hash::Sha1 | Hash::Ripemd160 => 20,
             Hash::Sha224 | Hash::Sha512_224 | Hash::Sha3_224 => 28,
@@ -166,8 +176,11 @@ impl Hash {
     /// [`EvpHash`] factory for this digest.
     pub fn factory(self) -> HashFactory {
         match self {
+            #[cfg(feature = "legacy")]
             Hash::Md2 => EvpHash::new_md2,
+            #[cfg(feature = "legacy")]
             Hash::Md4 => EvpHash::new_md4,
+            #[cfg(feature = "legacy")]
             Hash::Md5 => EvpHash::new_md5,
             Hash::Sha1 => EvpHash::new_sha1,
             Hash::Sha224 => EvpHash::new_sha224,
@@ -206,17 +219,20 @@ impl Hash {
             Hash::Sha3_512 => DigestId::Sha3_512,
             Hash::Sm3 => DigestId::Sm3,
             Hash::Ripemd160 => DigestId::Ripemd160,
-            Hash::Md2 | Hash::Md4 | Hash::Md5 | Hash::Sha512_224 | Hash::Sha512_256 => {
-                return None;
-            }
+            #[cfg(feature = "legacy")]
+            Hash::Md2 | Hash::Md4 | Hash::Md5 => return None,
+            Hash::Sha512_224 | Hash::Sha512_256 => return None,
         })
     }
 
     /// One-shot HMAC of `msg` under `key`.
     pub(crate) fn hmac(self, key: &[u8], msg: &[u8]) -> CryptoResult<Vec<u8>> {
         let mut mac = match self {
+            #[cfg(feature = "legacy")]
             Hash::Md2 => EvpHash::new_md2_hmac(key),
+            #[cfg(feature = "legacy")]
             Hash::Md4 => EvpHash::new_md4_hmac(key),
+            #[cfg(feature = "legacy")]
             Hash::Md5 => EvpHash::new_md5_hmac(key),
             Hash::Sha1 => EvpHash::new_sha1_hmac(key),
             Hash::Sha224 => EvpHash::new_sha224_hmac(key),
@@ -258,6 +274,7 @@ pub enum SignatureAlgorithm {
     /// SM2 with SM3.
     Sm2,
     /// DSA with the given digest.
+    #[cfg(feature = "legacy")]
     Dsa(Hash),
     /// ML-DSA.
     MlDsa(MlDsaVariant),
@@ -275,10 +292,13 @@ impl SignatureAlgorithm {
                 $(if alg.oid.matches($oid) { return Ok(SignatureAlgorithm::RsaPkcs1v15($hash)); })*
             };
         }
+        #[cfg(feature = "legacy")]
         rsa_variants!(
             oid::OID_MD2_WITH_RSA => Hash::Md2,
             oid::OID_MD4_WITH_RSA => Hash::Md4,
             oid::OID_MD5_WITH_RSA => Hash::Md5,
+        );
+        rsa_variants!(
             oid::OID_SHA1_WITH_RSA => Hash::Sha1,
             oid::OID_SHA224_WITH_RSA => Hash::Sha224,
             oid::OID_SHA256_WITH_RSA => Hash::Sha256,
@@ -309,22 +329,25 @@ impl SignatureAlgorithm {
             oid::OID_ECDSA_WITH_SHA3_384 => Hash::Sha3_384,
             oid::OID_ECDSA_WITH_SHA3_512 => Hash::Sha3_512,
         );
-        macro_rules! dsa_variants {
-            ($($oid:expr => $hash:expr),* $(,)?) => {
-                $(if alg.oid.matches($oid) { return Ok(SignatureAlgorithm::Dsa($hash)); })*
-            };
+        #[cfg(feature = "legacy")]
+        {
+            macro_rules! dsa_variants {
+                ($($oid:expr => $hash:expr),* $(,)?) => {
+                    $(if alg.oid.matches($oid) { return Ok(SignatureAlgorithm::Dsa($hash)); })*
+                };
+            }
+            dsa_variants!(
+                oid::OID_DSA_WITH_SHA1 => Hash::Sha1,
+                oid::OID_DSA_WITH_SHA224 => Hash::Sha224,
+                oid::OID_DSA_WITH_SHA256 => Hash::Sha256,
+                oid::OID_DSA_WITH_SHA384 => Hash::Sha384,
+                oid::OID_DSA_WITH_SHA512 => Hash::Sha512,
+                oid::OID_DSA_WITH_SHA3_224 => Hash::Sha3_224,
+                oid::OID_DSA_WITH_SHA3_256 => Hash::Sha3_256,
+                oid::OID_DSA_WITH_SHA3_384 => Hash::Sha3_384,
+                oid::OID_DSA_WITH_SHA3_512 => Hash::Sha3_512,
+            );
         }
-        dsa_variants!(
-            oid::OID_DSA_WITH_SHA1 => Hash::Sha1,
-            oid::OID_DSA_WITH_SHA224 => Hash::Sha224,
-            oid::OID_DSA_WITH_SHA256 => Hash::Sha256,
-            oid::OID_DSA_WITH_SHA384 => Hash::Sha384,
-            oid::OID_DSA_WITH_SHA512 => Hash::Sha512,
-            oid::OID_DSA_WITH_SHA3_224 => Hash::Sha3_224,
-            oid::OID_DSA_WITH_SHA3_256 => Hash::Sha3_256,
-            oid::OID_DSA_WITH_SHA3_384 => Hash::Sha3_384,
-            oid::OID_DSA_WITH_SHA3_512 => Hash::Sha3_512,
-        );
         if alg.oid.matches(oid::OID_RSASSA_PSS) {
             return Self::parse_pss(alg);
         }
@@ -384,8 +407,11 @@ impl SignatureAlgorithm {
         match self {
             SignatureAlgorithm::RsaPkcs1v15(hash) => AlgorithmIdentifier::with_null(
                 ObjectIdentifier::new(match hash {
+                    #[cfg(feature = "legacy")]
                     Hash::Md2 => oid::OID_MD2_WITH_RSA,
+                    #[cfg(feature = "legacy")]
                     Hash::Md4 => oid::OID_MD4_WITH_RSA,
+                    #[cfg(feature = "legacy")]
                     Hash::Md5 => oid::OID_MD5_WITH_RSA,
                     Hash::Sha1 => oid::OID_SHA1_WITH_RSA,
                     Hash::Sha224 => oid::OID_SHA224_WITH_RSA,
@@ -458,6 +484,7 @@ impl SignatureAlgorithm {
                 ObjectIdentifier::new(oid::OID_SM2_WITH_SM3).expect("static oid"),
                 None,
             ),
+            #[cfg(feature = "legacy")]
             SignatureAlgorithm::Dsa(hash) => AlgorithmIdentifier::new(
                 ObjectIdentifier::new(match hash {
                     Hash::Sha1 => oid::OID_DSA_WITH_SHA1,
@@ -490,8 +517,9 @@ impl SignatureAlgorithm {
         match self {
             SignatureAlgorithm::RsaPkcs1v15(hash)
             | SignatureAlgorithm::RsaPss { hash, .. }
-            | SignatureAlgorithm::Ecdsa(hash)
-            | SignatureAlgorithm::Dsa(hash) => Some(hash),
+            | SignatureAlgorithm::Ecdsa(hash) => Some(hash),
+            #[cfg(feature = "legacy")]
+            SignatureAlgorithm::Dsa(hash) => Some(hash),
             SignatureAlgorithm::Sm2 => Some(Hash::Sm3),
             SignatureAlgorithm::Ed25519
             | SignatureAlgorithm::Ed448
@@ -559,6 +587,7 @@ impl SignatureAlgorithm {
                 let id = sm2_id.unwrap_or(crate::sm2::DEFAULT_ID);
                 crate::sm2::verify(point, msg, id, &r, &s)
             }
+            #[cfg(feature = "legacy")]
             (SignatureAlgorithm::Dsa(hash), PublicKey::Dsa { params, y }) => {
                 let digest = hash.digest_id().ok_or_else(|| {
                     CryptoError::UnsupportedOperation("digest not usable with DSA".to_string())

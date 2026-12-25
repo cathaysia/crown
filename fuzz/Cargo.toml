@@ -17,7 +17,7 @@ paste = "1.0"
 
 [dependencies.crown]
 path = "../crown"
-features = ["std", "alloc", "password"]
+features = ["std", "alloc", "password", "legacy"]
 
 [[bin]]
 name = "envelope_fuzz"

@@ -26,17 +26,18 @@ fn read_text(path: &str) -> String {
 fn pyca_x509_roots_verify() {
     // Self-signed roots covering RSA (with MD2/SHA-1/SHA-256), ECDSA,
     // Ed25519 and Ed448 signatures.
-    let roots = [
+    let roots: &[&str] = &[
         "x509/accvraiz1.pem",
         "x509/custom/ca/ca.pem",
         "x509/custom/ca/rsa_ca.pem",
         "x509/ecdsa_root.pem",
+        #[cfg(feature = "legacy")]
         "x509/verisign_md2_root.pem",
         "x509/ed25519/root-ed25519.pem",
         "x509/ed448/root-ed448.pem",
     ];
     let mut checked = 0;
-    for path in roots {
+    for &path in roots {
         let text = read_text(path);
         let certificate =
             Certificate::from_pem(&text).unwrap_or_else(|err| panic!("parse {path}: {err:?}"));
@@ -52,7 +53,11 @@ fn pyca_x509_roots_verify() {
         assert_eq!(certificate.encode(), der, "{path}: re-encode");
         checked += 1;
     }
-    assert!(checked >= 7, "only {checked} root certificates verified");
+    let min_expected = if cfg!(feature = "legacy") { 7 } else { 6 };
+    assert!(
+        checked >= min_expected,
+        "only {checked} root certificates verified"
+    );
 }
 
 #[test]
@@ -103,18 +108,20 @@ fn pyca_x509_certificates_parse_broadly() {
 
 #[test]
 fn pyca_csrs_verify() {
-    let csrs = [
+    let csrs: &[&str] = &[
         "x509/requests/ec_sha256.pem",
         "x509/requests/ec_sha256.der",
         "x509/requests/rsa_sha256.pem",
         "x509/requests/rsa_sha1.der",
+        #[cfg(feature = "legacy")]
         "x509/requests/rsa_md4.der",
+        #[cfg(feature = "legacy")]
         "x509/requests/dsa_sha1.pem",
         "x509/requests/challenge.pem",
         "x509/requests/san_rsa_sha1.pem",
     ];
     let mut checked = 0;
-    for path in csrs {
+    for &path in csrs {
         let data = read(path);
         let request = if path.ends_with(".pem") {
             CertificationRequest::from_pem(&String::from_utf8(data).unwrap())
@@ -138,7 +145,8 @@ fn pyca_csrs_verify() {
         );
         checked += 1;
     }
-    assert!(checked >= 8, "only {checked} CSRs verified");
+    let min_expected = if cfg!(feature = "legacy") { 8 } else { 6 };
+    assert!(checked >= min_expected, "only {checked} CSRs verified");
 
     // A CSR with a broken signature must be rejected.
     let invalid = read("x509/requests/invalid_signature.pem");

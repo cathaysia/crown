@@ -164,6 +164,7 @@ fn inverse_variants_roundtrip() {
 /// RFC 3217 — Triple-DES key wrap roundtrip with the fixed CEK/KEK used by
 /// the RFC 3217 §4 test: wrap(kek, cek) unwraps to the parity-fixed CEK and
 /// the tampered ciphertext fails the ICV check.
+#[cfg(feature = "legacy")]
 #[test]
 fn des3_wrap_roundtrip() {
     let kek = TripleDes::new(&[
@@ -188,6 +189,7 @@ fn des3_wrap_roundtrip() {
 
 /// Two-key (16-byte) CEKs wrap after expansion handling and unwrap to the
 /// parity-fixed 16 bytes.
+#[cfg(feature = "legacy")]
 #[test]
 fn des3_wrap_two_key() {
     let kek = TripleDes::new(&[0x55u8; 24]).unwrap();
@@ -234,6 +236,7 @@ fn openssl_wrap_golden_vectors() {
     }
     // DES3-WRAP of k24 with k24 as KEK: unwrap-only (OpenSSL generates the
     // per-invocation IV internally).
+    #[cfg(feature = "legacy")]
     {
         let kek = TripleDes::new(&k24).unwrap();
         let ct =

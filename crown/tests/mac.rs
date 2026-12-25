@@ -328,12 +328,15 @@ fn test_wycheproof_hmac_extra() {
 fn test_pyca_cmac() {
     let mut checked = 0usize;
 
-    for (file, tripledes) in [
+    let files: &[(&str, bool)] = &[
         ("CMAC/nist-800-38b-aes128.txt", false),
         ("CMAC/nist-800-38b-aes192.txt", false),
         ("CMAC/nist-800-38b-aes256.txt", false),
+        #[cfg(feature = "legacy")]
         ("CMAC/nist-800-38b-3des.txt", true),
-    ] {
+    ];
+
+    for &(file, tripledes) in files {
         for v in parse_vectors(&read_pyca(file)) {
             let Some(key) = v
                 .concat(&["key"])
@@ -347,10 +350,15 @@ fn test_pyca_cmac() {
             };
 
             let tag = if tripledes {
-                let cipher = crown::block::des::TripleDes::new(&key).unwrap();
-                let mut mac = CmacMac::<_, 8>::new(cipher).unwrap();
-                mac.write(message);
-                mac.sum().to_vec()
+                #[cfg(feature = "legacy")]
+                {
+                    let cipher = crown::block::des::TripleDes::new(&key).unwrap();
+                    let mut mac = CmacMac::<_, 8>::new(cipher).unwrap();
+                    mac.write(message);
+                    mac.sum().to_vec()
+                }
+                #[cfg(not(feature = "legacy"))]
+                unreachable!()
             } else {
                 let cipher = Aes::new(&key).unwrap();
                 let mut mac = CmacMac::<_, 16>::new(cipher).unwrap();
@@ -368,7 +376,11 @@ fn test_pyca_cmac() {
         }
     }
 
-    assert!(checked > 15, "only {checked} CMAC vectors were verified");
+    let min_expected = if cfg!(feature = "legacy") { 16 } else { 12 };
+    assert!(
+        checked >= min_expected,
+        "only {checked} CMAC vectors were verified"
+    );
 }
 
 #[test]

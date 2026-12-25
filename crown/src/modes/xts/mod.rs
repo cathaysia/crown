@@ -152,6 +152,7 @@ impl XtsCipher for crate::block::camellia::Camellia {
     }
 }
 
+#[cfg(feature = "legacy")]
 impl XtsCipher for crate::block::kseed::Kseed {
     fn from_xts_half(key: &[u8]) -> CryptoResult<Self> {
         crate::block::kseed::Kseed::new(key)

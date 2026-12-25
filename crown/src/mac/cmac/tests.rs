@@ -1,5 +1,6 @@
 use super::*;
 use crate::block::aes::Aes;
+#[cfg(feature = "legacy")]
 use crate::block::des::TripleDes;
 
 // RFC 4493 / NIST SP 800-38B AES-128 CMAC test vectors.
@@ -70,6 +71,7 @@ fn rfc4493_aes128() {
     }
 }
 
+#[cfg(feature = "legacy")]
 #[test]
 fn triple_des_cmac() {
     // OpenSSL test/recipes/30-test_evp_data/evpmac_cmac_des.txt
@@ -91,6 +93,9 @@ fn triple_des_cmac() {
 
 #[test]
 fn block_size_mismatch_rejected() {
+    // Aes has a 16-byte block; an 8-byte CMAC must refuse it.
+    assert!(Cmac::<Aes, 8>::new(Aes::new(&[0u8; 16]).unwrap()).is_err());
+    #[cfg(feature = "legacy")]
     // TripleDes has an 8-byte block; a 16-byte CMAC must refuse it.
     assert!(Cmac::<TripleDes, 16>::new(TripleDes::new(&[0u8; 24]).unwrap()).is_err());
 }

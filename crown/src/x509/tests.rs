@@ -502,6 +502,7 @@ fn algorithm_identifier_mapping() {
         SignatureAlgorithm::Ed25519,
         SignatureAlgorithm::Ed448,
         SignatureAlgorithm::Sm2,
+        #[cfg(feature = "legacy")]
         SignatureAlgorithm::Dsa(Hash::Sha256),
         SignatureAlgorithm::MlDsa(crate::ml_dsa::MlDsaVariant::MlDsa44),
         SignatureAlgorithm::SlhDsa(crate::slh_dsa::SlhDsaVariant::Sha2_128f),

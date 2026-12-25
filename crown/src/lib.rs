@@ -80,6 +80,7 @@ pub mod cmp;
 pub mod cms;
 pub mod curve448;
 pub mod dh;
+#[cfg(feature = "legacy")]
 pub mod dsa;
 pub mod ec;
 pub mod ecdh;

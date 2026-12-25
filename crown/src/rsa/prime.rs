@@ -23,6 +23,7 @@ fn mr_rounds(bits: usize) -> usize {
 
 /// All primes below 17864 (OpenSSL's trial-division table size), computed
 /// with a simple sieve.
+#[cfg(feature = "legacy")]
 pub(crate) fn small_primes_for_testing() -> Vec<u64> {
     small_primes()
 }

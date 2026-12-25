@@ -24,6 +24,8 @@ marshal = ["dep:crown-derive"]
 asm = []
 ## Enable experimental features
 unstable = []
+## Enable legacy and cryptographically broken algorithms (MD2/MD4/MD5/Whirlpool/MDC-2, DES/3DES/DESX/Blowfish/CAST5/IDEA/RC2/RC5/RC6/TEA/XTEA/MULTI2/KASUMI/SEED/Anubis/Khazad/Noekeon/SAFER/Skipjack, RC4/Rabbit/SOBER-128/Sosemanuk, ECB/CFB/OFB, CBC-HMAC, PBKDF1, DSA).
+legacy = []
 
 [dependencies]
 paste = { workspace = true }
@@ -95,10 +97,12 @@ xtea = "0.0.1-pre.0"
 [[bench]]
 name = "md5"
 harness = false
+required-features = ["legacy"]
 
 [[bench]]
 name = "rc4"
 harness = false
+required-features = ["legacy"]
 
 [[bench]]
 name = "sha256"
@@ -119,6 +123,7 @@ harness = false
 [[bench]]
 name = "des"
 harness = false
+required-features = ["legacy"]
 
 
 [[bench]]

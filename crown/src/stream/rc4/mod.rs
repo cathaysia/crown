@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "legacy"), allow(dead_code))]
 //! Module rc4 implements RC4 encryption, as defined in Bruce Schneier's
 //! Applied Cryptography.
 //!

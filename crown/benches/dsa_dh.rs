@@ -9,6 +9,7 @@ impl crown::rng::Rng for BenchRng {
     }
 }
 
+#[cfg(feature = "legacy")]
 fn bench_dsa(c: &mut Criterion) {
     let params = crown::dsa::dsa_2048_256();
     let key = crown::dsa::generate(&params, &mut BenchRng).unwrap();
@@ -56,5 +57,8 @@ fn bench_dh(c: &mut Criterion) {
     group.finish();
 }
 
+#[cfg(feature = "legacy")]
 criterion_group!(benches, bench_dsa, bench_dh);
+#[cfg(not(feature = "legacy"))]
+criterion_group!(benches, bench_dh);
 criterion_main!(benches);

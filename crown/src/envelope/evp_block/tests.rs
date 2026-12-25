@@ -20,6 +20,7 @@ fn test_aes_cbc() {
     }
 }
 
+#[cfg(feature = "legacy")]
 #[test]
 fn test_noekeon_cbc() {
     let mut key = [0u8; 16];

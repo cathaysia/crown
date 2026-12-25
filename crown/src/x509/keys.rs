@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier};
 use crate::bn::Bn;
+#[cfg(feature = "legacy")]
 use crate::dsa::{DsaKeyPair, DsaParams};
 use crate::ec::{self, CurveId, Point};
 use crate::error::{CryptoError, CryptoResult};
@@ -40,6 +41,7 @@ pub enum PublicKey {
     /// SM2 public point.
     Sm2(Point),
     /// DSA public key with its domain parameters.
+    #[cfg(feature = "legacy")]
     Dsa {
         /// Domain parameters.
         params: DsaParams,
@@ -69,6 +71,7 @@ impl core::fmt::Debug for PublicKey {
             PublicKey::X25519(_) => f.write_str("PublicKey::X25519"),
             PublicKey::X448(_) => f.write_str("PublicKey::X448"),
             PublicKey::Sm2(_) => f.write_str("PublicKey::Sm2"),
+            #[cfg(feature = "legacy")]
             PublicKey::Dsa { .. } => f.write_str("PublicKey::Dsa"),
             PublicKey::MlDsa(key) => write!(f, "PublicKey::MlDsa({:?})", key.variant()),
             PublicKey::SlhDsa(key) => write!(f, "PublicKey::SlhDsa({:?})", key.variant()),
@@ -215,6 +218,7 @@ impl PublicKey {
                 .map_err(|_| CryptoError::StrError("x509: invalid X448 key size"))?;
             return Ok(PublicKey::X448(key));
         }
+        #[cfg(feature = "legacy")]
         if algorithm.oid.matches(oid::OID_DSA) {
             let params_der = algorithm
                 .parameters
@@ -300,6 +304,7 @@ impl PublicKey {
                 ),
                 point.to_bytes_with(&crate::sm2::sm2_curve()),
             )),
+            #[cfg(feature = "legacy")]
             PublicKey::Dsa { params, y } => {
                 let mut params_content = der::integer(&params.p.to_be_bytes());
                 params_content.extend_from_slice(&der::integer(&params.q.to_be_bytes()));
@@ -354,6 +359,7 @@ pub enum PrivateKey {
     /// SM2 private scalar.
     Sm2(Bn),
     /// DSA key pair.
+    #[cfg(feature = "legacy")]
     Dsa(DsaKeyPair),
     /// ML-DSA private key.
     MlDsa(MlDsaPrivateKey),
@@ -371,6 +377,7 @@ impl core::fmt::Debug for PrivateKey {
             PrivateKey::X25519(_) => f.write_str("PrivateKey::X25519"),
             PrivateKey::X448(_) => f.write_str("PrivateKey::X448"),
             PrivateKey::Sm2(_) => f.write_str("PrivateKey::Sm2"),
+            #[cfg(feature = "legacy")]
             PrivateKey::Dsa(_) => f.write_str("PrivateKey::Dsa"),
             PrivateKey::MlDsa(key) => write!(f, "PrivateKey::MlDsa({:?})", key.variant()),
             PrivateKey::SlhDsa(key) => write!(f, "PrivateKey::SlhDsa({:?})", key.variant()),
@@ -407,6 +414,7 @@ impl PrivateKey {
                 let curve = crate::sm2::sm2_curve();
                 Ok(PublicKey::Sm2(ec::mul_base(&curve, scalar)))
             }
+            #[cfg(feature = "legacy")]
             PrivateKey::Dsa(key) => Ok(PublicKey::Dsa {
                 params: key.params.clone(),
                 y: key.y.clone(),
@@ -462,6 +470,7 @@ impl PrivateKey {
                 let (r, s) = crate::sm2::sign(scalar, msg, sm2_id, rng)?;
                 Ok(super::algorithm::encode_ecdsa_signature(&r, &s))
             }
+            #[cfg(feature = "legacy")]
             (Alg::Dsa(hash), PrivateKey::Dsa(key)) => {
                 let digest = hash.digest_id().ok_or_else(|| {
                     CryptoError::UnsupportedOperation("digest not usable with DSA".to_string())
@@ -594,6 +603,7 @@ impl PrivateKeyInfo {
         if oid.matches(oid::OID_X448) {
             return Ok(PrivateKey::X448(curve_key(&self.private_key)?));
         }
+        #[cfg(feature = "legacy")]
         if oid.matches(oid::OID_DSA) {
             let params_der = self
                 .algorithm
@@ -753,6 +763,7 @@ fn curve_key<const N: usize>(bytes: &[u8]) -> CryptoResult<[u8; N]> {
 }
 
 /// Parse `DSA-Params ::= SEQUENCE { p, q, g }`.
+#[cfg(feature = "legacy")]
 pub(crate) fn parse_dsa_params(der: &[u8]) -> CryptoResult<DsaParams> {
     let mut reader = Reader::new(der);
     let mut seq = reader.read_sequence()?;

@@ -254,6 +254,7 @@ fn bench_kdf_variants(c: &mut Criterion) {
             )
         })
     });
+    #[cfg(feature = "legacy")]
     group.bench_function("pbkdf1_sha256_1000", |b| {
         b.iter(|| {
             black_box(

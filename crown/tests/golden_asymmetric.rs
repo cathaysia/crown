@@ -6,6 +6,7 @@
 
 use crown::bn::Bn;
 use crown::dh;
+#[cfg(feature = "legacy")]
 use crown::dsa;
 use crown::ec::{coord32, coord_padded, curve, mul_base, CurveId};
 use crown::ecdh;
@@ -569,6 +570,7 @@ fn test_golden_ecdsa() {
 
 // DSA — RFC 6979 A.2.2 (DSA 2048-bit, SHA-256)
 
+#[cfg(feature = "legacy")]
 #[test]
 fn test_golden_dsa() {
     let mut checked = 0usize;
@@ -850,6 +852,7 @@ fn test_golden_rsa_new_digests() {
             crown::envelope::EvpHash::new_ripemd160,
             "00fd6cb42f96976e0e85fa8939cd14a76ceec051f3c8d1f4811f7839338bb94967c80c95e089d30d8887facd02d3b146bb2676f21d391c991e5b1b961aa7c1990df4076df52da2920951b5086ebf2005bd9d89d0c4682bad0d07be16945a4f546e8a99d3516b6bcbf85b4ed2028d45f3d6199ee1e4f79fea5620e82a976a2c60db7c950700f09908e4afff6827fc1688d76326ca6fd4c316cfe41dddb2327295a5739ca28c8f3a3176734bf1729dc0b33e54a548376a7711b945384785d5dd103c26b01addb3246e46228a806cd57386aa17553e6a3b7974a9846d9983e997ffc473e30f1bdb3e025b64880e6c406ff3407e3ae1f9d74c5310813e30712a349d",
         ),
+        #[cfg(feature = "legacy")]
         (
             "md5-sha1",
             crown::envelope::EvpHash::new_md5_sha1,
@@ -869,7 +872,11 @@ fn test_golden_rsa_new_digests() {
         assert_eq!(ours, sig, "{name} sign parity");
         checked += 1;
     }
-    assert!(checked >= 9, "only {checked} RSA digest vectors verified");
+    let min_expected = if cfg!(feature = "legacy") { 9 } else { 8 };
+    assert!(
+        checked >= min_expected,
+        "only {checked} RSA digest vectors verified"
+    );
 }
 
 // ECDSA/DSA signatures with the extended digest set (SHA-1, SHA-224,
@@ -929,26 +936,30 @@ fn test_golden_ecdsa_dsa_new_digests() {
     }
 
     // DSA 2048/256 with a fixed OpenSSL-generated key.
-    let params = dsa::DsaParams {
-        p: bn("00db9fe1845242d3e1adfc314b62cde5d29b2f0a461a8f25bf66692fd62c8855e1d07909c8b450e601d59ce5da67a1440e7de57264e62b999e9417ce33a25aaa0b0b196f4db3a76809950897e7c3d0a6eda46ab24cf25d997534471874a592db457a7c7465dd6c93bb158238071441414edcb0725a22ad0eb3e106655f304285bc08c3c69b0623c2b927c5711d51c7039b343c51ab6add401039db8a7977f15291d451045e4ca54494754b909fcfb043a5f1f34328384840af3c1629b1dcd53fc8eedd9e5923c3369434f52eddbbb7da87b2e110c8f9aad50d678e5f00a14e194d76d19ba2b2489b7ce0f337c7270866c64d08a45450d066ebd17aeca7c0050bb7"),
-        q: bn("00df3c19f2c10e82fcd2a3376e163d5a397dc91d5bd633ccd046d8688f"),
-        g: bn("00b70beb3df15d4b0b322bace46b8d57a32f482a81058b03c495fd0db972fdabd9175208588966453d07c8a6b77e0f167eb9f5f8bcc41476cc2f728fce5be6f29fbe16d30d498afea1a28697e190dc6782515252927ac04f72fcbbe9d1bc31f554dc9acab32d672e424e7e668238f9b4a4afc8cee1f8c0609cc7416f5cc3959fd0c30222db4246298281f8b75c6186f92191cc17a25c5b70d79d4dc55dbd0fcf93cb26447c876746f49308b611e16578fc005c25a2a2b7a1cd5d310b3a95414e7ec4fec38d841f4034b81d95fa44864cb6b6738c98f84ddeae3f9a5be6d313ad419c8cba4b2b17b9a1eb4d64dd544bc768b335ae00424c8bb33edddf98672846cf"),
-    };
-    let y = bn("46b8e820974605a7f2717a393ecf938c3dd3fc07019178406dab291aea304ecc373f95226fee8135453fb1d60d2fc7f2624507de68343ff6f28e764fe90f1e61a1b733ba5f9183570e8578e246446305033648c344ba31033df8b4b53cb5b19a72750524a0d262acc51c1903ac8291e9e726360c6f1de7b057dbbc15c96c6ea6b17b5d0ac3e05bd9ac092b494e88f24a3d8c5fabee0cb7727615b48731e631472854a2f4989c42063b6a12bcb1cd37a141fb2d3420ddee15e2ae6549e21d20083b0e35a5773b63f768596c09946b7b16ec4388f87108e499ff6ed9790a317ff143792f432955b0b1795ebdb864ffe7e38b8d134aaf435748c90a7c963afd07ae");
-    let dsa_cases: Vec<(&str, DigestId, &str)> = vec![
-        ("sha224", DigestId::Sha224, "303c021c5dd99d4ace017585c086a8400cce40f9c64a9978d15fefc72a41ddd8021c59aed4a36c50c3298623027ad842b0087f6858ce3ea6983745c0f0f1"),
-        ("sha3-256", DigestId::Sha3_256, "303e021d00cc3b11adc7a7825bf2ead642def0caf03e4a219ae2fc3c6f3fc7eba2021d00859b8ba0d5de8bc221d412926d6e900e873c7243d0cdcdad5017c019"),
-    ];
-    for (name, hash, sig_hex) in &dsa_cases {
-        let (r, s) = parse_sig(&hex(sig_hex));
-        assert!(
-            dsa::verify(&params, &y, *hash, msg, &r, &s).unwrap(),
-            "dsa {name}"
-        );
-        checked += 1;
+    #[cfg(feature = "legacy")]
+    {
+        let params = dsa::DsaParams {
+            p: bn("00db9fe1845242d3e1adfc314b62cde5d29b2f0a461a8f25bf66692fd62c8855e1d07909c8b450e601d59ce5da67a1440e7de57264e62b999e9417ce33a25aaa0b0b196f4db3a76809950897e7c3d0a6eda46ab24cf25d997534471874a592db457a7c7465dd6c93bb158238071441414edcb0725a22ad0eb3e106655f304285bc08c3c69b0623c2b927c5711d51c7039b343c51ab6add401039db8a7977f15291d451045e4ca54494754b909fcfb043a5f1f34328384840af3c1629b1dcd53fc8eedd9e5923c3369434f52eddbbb7da87b2e110c8f9aad50d678e5f00a14e194d76d19ba2b2489b7ce0f337c7270866c64d08a45450d066ebd17aeca7c0050bb7"),
+            q: bn("00df3c19f2c10e82fcd2a3376e163d5a397dc91d5bd633ccd046d8688f"),
+            g: bn("00b70beb3df15d4b0b322bace46b8d57a32f482a81058b03c495fd0db972fdabd9175208588966453d07c8a6b77e0f167eb9f5f8bcc41476cc2f728fce5be6f29fbe16d30d498afea1a28697e190dc6782515252927ac04f72fcbbe9d1bc31f554dc9acab32d672e424e7e668238f9b4a4afc8cee1f8c0609cc7416f5cc3959fd0c30222db4246298281f8b75c6186f92191cc17a25c5b70d79d4dc55dbd0fcf93cb26447c876746f49308b611e16578fc005c25a2a2b7a1cd5d310b3a95414e7ec4fec38d841f4034b81d95fa44864cb6b6738c98f84ddeae3f9a5be6d313ad419c8cba4b2b17b9a1eb4d64dd544bc768b335ae00424c8bb33edddf98672846cf"),
+        };
+        let y = bn("46b8e820974605a7f2717a393ecf938c3dd3fc07019178406dab291aea304ecc373f95226fee8135453fb1d60d2fc7f2624507de68343ff6f28e764fe90f1e61a1b733ba5f9183570e8578e246446305033648c344ba31033df8b4b53cb5b19a72750524a0d262acc51c1903ac8291e9e726360c6f1de7b057dbbc15c96c6ea6b17b5d0ac3e05bd9ac092b494e88f24a3d8c5fabee0cb7727615b48731e631472854a2f4989c42063b6a12bcb1cd37a141fb2d3420ddee15e2ae6549e21d20083b0e35a5773b63f768596c09946b7b16ec4388f87108e499ff6ed9790a317ff143792f432955b0b1795ebdb864ffe7e38b8d134aaf435748c90a7c963afd07ae");
+        let dsa_cases: Vec<(&str, DigestId, &str)> = vec![
+            ("sha224", DigestId::Sha224, "303c021c5dd99d4ace017585c086a8400cce40f9c64a9978d15fefc72a41ddd8021c59aed4a36c50c3298623027ad842b0087f6858ce3ea6983745c0f0f1"),
+            ("sha3-256", DigestId::Sha3_256, "303e021d00cc3b11adc7a7825bf2ead642def0caf03e4a219ae2fc3c6f3fc7eba2021d00859b8ba0d5de8bc221d412926d6e900e873c7243d0cdcdad5017c019"),
+        ];
+        for (name, hash, sig_hex) in &dsa_cases {
+            let (r, s) = parse_sig(&hex(sig_hex));
+            assert!(
+                dsa::verify(&params, &y, *hash, msg, &r, &s).unwrap(),
+                "dsa {name}"
+            );
+            checked += 1;
+        }
     }
+    let min_expected = if cfg!(feature = "legacy") { 7 } else { 5 };
     assert!(
-        checked >= 7,
+        checked >= min_expected,
         "only {checked} ECDSA/DSA digest vectors verified"
     );
 }
