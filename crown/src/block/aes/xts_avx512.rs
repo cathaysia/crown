@@ -6,7 +6,7 @@
 //! the same ABI as `aesni_xts_encrypt`/`aesni_xts_decrypt`, with ciphertext
 //! stealing handled inside.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

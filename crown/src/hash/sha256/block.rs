@@ -1,18 +1,10 @@
-#[cfg(any(
-    all(feature = "asm", target_arch = "x86_64"),
-    crown_aarch64_asm,
-    crown_riscv64_asm
-))]
+#[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
 mod asm;
 
 use super::Sha256;
 
 pub(super) fn block<const N: usize, const IS_224: bool>(d: &mut Sha256<N, IS_224>, p: &[u8]) {
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     {
         // riscv64 has only the vector body, so a CPU without Zvkb/Zvknha/b
         // or with VLEN < 128 stays on the portable implementation, exactly
@@ -25,11 +17,7 @@ pub(super) fn block<const N: usize, const IS_224: bool>(d: &mut Sha256<N, IS_224
         asm::block(d, p);
     }
 
-    #[cfg(not(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    )))]
+    #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
     {
         super::generic::block_generic(d, p);
     }

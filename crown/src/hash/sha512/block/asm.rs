@@ -4,7 +4,7 @@
 
 use super::super::Sha512;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -40,7 +40,7 @@ extern "C" {
     /// - `state`: Pointer to SHA-512 state (8 u64 values: h0..h7)
     /// - `data`: Pointer to input data blocks
     /// - `num_blocks`: Number of 128-byte blocks to process
-    #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
     fn sha512_block_data_order(state: *mut u64, data: *const u8, num_blocks: u32);
 
     /// The `Zvkb + Zvknhb` vector body. `sha_riscv.c` selects it from the
@@ -80,7 +80,7 @@ pub(crate) fn block<const N: usize>(d: &mut Sha512<N>, p: &[u8]) -> CryptoResult
     crate::utils::cpuid::armcap();
 
     unsafe {
-        #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
         sha512_block_data_order(d.h.as_mut_ptr(), p.as_ptr(), num_blocks as u32);
         #[cfg(crown_riscv64_asm)]
         sha512_block_data_order_zvkb_zvknhb(d.h.as_mut_ptr(), p.as_ptr(), num_blocks);

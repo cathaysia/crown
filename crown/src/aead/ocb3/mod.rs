@@ -2,7 +2,7 @@
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 use crate::block::aes::aesni;
 use crate::block::aes::Aes;
 use crate::{
@@ -25,11 +25,11 @@ impl Ocb3 for Aes {
     fn to_ocb3<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         self,
     ) -> CryptoResult<impl Aead<TAG_SIZE>> {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             AesOcb::<TAG_SIZE, NONCE_SIZE>::new(self)
         }
-        #[cfg(not(all(feature = "asm", target_arch = "x86_64")))]
+        #[cfg(not(crown_x86_64_asm))]
         {
             Ok(Ocb3Impl::<TAG_SIZE, NONCE_SIZE, Aes>::new(self))
         }
@@ -389,12 +389,12 @@ fn new_array(block_size: usize) -> tinyvec::ArrayVec<[u8; MAX_BLOCK_SIZE]> {
 /// routine walks the full blocks, the AAD, the partial block and the tag stay
 /// here. A CPU without AES-NI (or a non-AES cipher, which never reaches this
 /// type) keeps the portable loop.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 struct AesOcb<const TAG_SIZE: usize, const NONCE_SIZE: usize> {
     inner: Ocb3Impl<TAG_SIZE, NONCE_SIZE, Aes>,
 }
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesOcb<TAG_SIZE, NONCE_SIZE> {
     fn new(cipher: Aes) -> CryptoResult<Self> {
         assert!(TAG_SIZE <= cipher.block_size());
@@ -467,7 +467,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesOcb<TAG_SIZE, NONCE_SIZE
     }
 }
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser for AesOcb<TAG_SIZE, NONCE_SIZE> {
     fn nonce_size(&self) -> usize {
         NONCE_SIZE
@@ -478,7 +478,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser for AesOcb<TAG_SIZ
     }
 }
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
     for AesOcb<TAG_SIZE, NONCE_SIZE>
 {
@@ -540,7 +540,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
     }
 }
 
-#[cfg(all(test, feature = "asm", target_arch = "x86_64"))]
+#[cfg(all(test, crown_x86_64_asm))]
 mod asm_tests {
     use super::*;
     use crate::block::aes::Aes;

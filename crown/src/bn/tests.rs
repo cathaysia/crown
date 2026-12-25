@@ -154,7 +154,7 @@ fn divrem_random_roundtrip() {
 }
 
 // x86_64-mont.pl bn_mul_mont vs the portable Montgomery implementation.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 mod asm_tests {
     use super::*;
 
@@ -250,7 +250,7 @@ mod asm_tests {
 }
 
 /// pow_consttime must agree with the 4-bit windowed pow.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 #[test]
 fn pow_consttime_matches_windowed() {
     // 512-bit odd modulus
@@ -283,7 +283,7 @@ fn pow_consttime_matches_windowed() {
 
 /// 1024-bit counterpart; with the asm feature this exercises the
 /// RSAZ_1024_mod_exp_avx2 driver path.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 #[test]
 fn pow_consttime_matches_windowed_1024() {
     let mut n_be = [0xffu8; 128];
@@ -313,7 +313,7 @@ fn pow_consttime_matches_windowed_1024() {
 }
 
 // rsaz-x86_64.pl / rsaz-avx2.pl helpers vs Bn arithmetic.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 mod rsaz_tests {
     use super::*;
     use crate::bn::rsaz;
@@ -587,7 +587,7 @@ mod rsaz_tests {
 
 /// The RSAZ drivers must actually be taken for 512/1024-bit moduli (and
 /// match the windowed pow).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 #[test]
 fn rsaz_mod_exp_driver_matches_windowed() {
     let mut rng = 0xabcd_ef01u64;

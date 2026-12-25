@@ -20,7 +20,7 @@
 //! `ad || ciphertext`; `open` decrypts `in` into `out` and returns the
 //! tag for the caller to compare (BoringSSL's detached interface).
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -30,7 +30,7 @@ core::arch::global_asm!(
 );
 
 /// `union chacha20_poly1305_open_data` (48 bytes).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct OpenData {
@@ -42,7 +42,7 @@ pub struct OpenData {
 }
 
 /// `union chacha20_poly1305_seal_data` (64 bytes).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SealData {
@@ -53,7 +53,7 @@ pub struct SealData {
     pub extra_ciphertext_len: usize,
 }
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 extern "C" {
     fn chacha20_poly1305_seal_sse41(
         out: *mut u8,
@@ -90,14 +90,14 @@ extern "C" {
 }
 
 /// SSE4.1 is the module's minimum (boringssl `chacha20_poly1305_asm_capable`).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn sse41_capable() -> bool {
     crate::utils::cpuid::ia32cap(1) & (1 << 19) != 0
 }
 
 /// AVX2 + BMI2 + OS YMM state (boringssl `CRYPTO_is_AVX2_capable` plus the
 /// BMI2 requirement of the open/seal dispatch).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn avx2_capable() -> bool {
     // OSXSAVE (leaf 1 ECX bit 27) and AVX (bit 28).
     if crate::utils::cpuid::ia32cap(1) & ((1 << 27) | (1 << 28)) != ((1 << 27) | (1 << 28)) {
@@ -112,7 +112,7 @@ pub fn avx2_capable() -> bool {
 }
 
 /// Encrypt `in` into `out` and return the 16-byte tag.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn seal(
     out: &mut [u8],
     inp: &[u8],
@@ -156,7 +156,7 @@ pub fn seal(
 
 /// Decrypt `in` into `out` and return the computed tag for the caller to
 /// compare with the received one.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn open(
     out: &mut [u8],
     inp: &[u8],
@@ -200,7 +200,7 @@ pub fn open(
 }
 
 /// Seal in place: `inout` is both ciphertext destination and plaintext source.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn seal_inplace(
     inout: &mut [u8],
     ad: &[u8],
@@ -237,7 +237,7 @@ pub fn seal_inplace(
 }
 
 /// Open in place: decrypts `inout` and returns the computed tag.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn open_inplace(
     inout: &mut [u8],
     ad: &[u8],

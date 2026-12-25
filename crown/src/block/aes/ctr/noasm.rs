@@ -4,11 +4,7 @@ pub use crate::block::aes::*;
 /// CTR32 multi-block XOR. The generic mode increments a 128-bit counter;
 /// when the low 32-bit word will not wrap over `n` blocks the CTR32 asm
 /// (which increments only the final four bytes) is keystream-identical.
-#[cfg(any(
-    all(feature = "asm", target_arch = "x86_64"),
-    crown_aarch64_asm,
-    crown_riscv64_asm
-))]
+#[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
 fn ctr32_xor(b: &Aes, inout: &mut [u8], ivlo: u64, ivhi: u64, n: usize) -> bool {
     if n == 0 || inout.len() < n * 16 {
         return false;
@@ -24,7 +20,7 @@ fn ctr32_xor(b: &Aes, inout: &mut [u8], ivlo: u64, ivhi: u64, n: usize) -> bool 
     let len = n * 16;
     let buf = &mut inout[..len];
 
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         if sched_ok {
             crate::block::aes::aesni::ctr32_encrypt_blocks_in_place(buf, n, &key, &ivec);
@@ -59,11 +55,7 @@ fn ctr32_xor(b: &Aes, inout: &mut [u8], ivlo: u64, ivhi: u64, n: usize) -> bool 
 }
 
 pub fn ctr_blocks_1(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     if ctr32_xor(block, inout, iv_low, iv_high, 1) {
         return;
     }
@@ -71,11 +63,7 @@ pub fn ctr_blocks_1(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
 }
 
 pub fn ctr_blocks_2(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     if ctr32_xor(block, inout, iv_low, iv_high, 2) {
         return;
     }
@@ -83,11 +71,7 @@ pub fn ctr_blocks_2(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
 }
 
 pub fn ctr_blocks_4(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     if ctr32_xor(block, inout, iv_low, iv_high, 4) {
         return;
     }
@@ -95,11 +79,7 @@ pub fn ctr_blocks_4(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
 }
 
 pub fn ctr_blocks_8(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
-    #[cfg(any(
-        all(feature = "asm", target_arch = "x86_64"),
-        crown_aarch64_asm,
-        crown_riscv64_asm
-    ))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     if ctr32_xor(block, inout, iv_low, iv_high, 8) {
         return;
     }

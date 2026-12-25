@@ -20,7 +20,7 @@
 
 use alloc::vec::Vec;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/asm/bn/x86_64.s")),
     options(att_syntax)
@@ -28,7 +28,7 @@ core::arch::global_asm!(
 
 // x86_64-mont5.pl: bn_sqr8x_internal/bn_sqrx8x_internal continue
 // bn_sqr8x_mont from x86_64-mont.pl; the power5 family is the modexp core.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -58,7 +58,7 @@ extern "C" {
     ) -> i32;
 }
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 extern "C" {
     fn bn_mul_mont(
         rp: *mut u64,
@@ -94,7 +94,7 @@ extern "C" {
 pub const GATHER5_STRIDE: usize = 256;
 
 /// Store `inp` (num limbs) as table entry `idx` in the scattered power table.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn scatter5(inp: &[u64], tbl: &mut [u64], idx: usize) {
     let num = inp.len() as i32;
     unsafe {
@@ -103,7 +103,7 @@ pub fn scatter5(inp: &[u64], tbl: &mut [u64], idx: usize) {
 }
 
 /// Load table entry `idx` into `out` (num limbs).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn gather5(out: &mut [u64], tbl: &[u64], idx: usize) {
     let num = out.len() as i32;
     unsafe {
@@ -113,7 +113,7 @@ pub fn gather5(out: &mut [u64], tbl: &[u64], idx: usize) {
 
 /// `rp = ap * table[idx]` (Montgomery). Returns false when the limb count
 /// is rejected.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn mul_mont_gather5(
     ap: &[u64],
     tbl: &[u64],
@@ -149,7 +149,7 @@ pub fn mul_mont_gather5(
 }
 
 /// `rp = ap^32 * table[pwr]` (Montgomery), the mont5 constant-time primitive.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn power5(ap: &[u64], tbl: &[u64], n: &[u64], n0: u64, pwr: usize) -> Option<Vec<u64>> {
     let num = n.len();
     if ap.len() != num {
@@ -218,7 +218,7 @@ pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
 /// Montgomery multiplication of `a` by `b` modulo `n` using the assembly
 /// routine. `n0` is `-n^-1 mod 2^64`. Returns `None` when `bn_mul_mont`
 /// rejects the limb count.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
     let num = n.len();
     if a.len() != num || b.len() != num {

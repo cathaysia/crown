@@ -46,13 +46,13 @@
 //!
 //! See `rsaz/NOTES.md` for config pins and re-verification.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/asm/bn/rsaz_x86_64.s")),
     options(att_syntax)
 );
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -61,7 +61,7 @@ core::arch::global_asm!(
     options(att_syntax)
 );
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 extern "C" {
     fn rsaz_512_sqr(out: *mut u64, inp: *const u64, n: *const u64, n0: u64, times: i32);
     fn rsaz_512_mul(out: *mut u64, a: *const u64, b: *const u64, n: *const u64, n0: u64);
@@ -116,7 +116,7 @@ pub const SCATTER5_WORDS: usize = 576;
 /// One iteration computes `a^2 * R^-1 mod n` with R = 2^512; feeding the
 /// output back in keeps the value in Montgomery form, matching the
 /// square-and-multiply loop in `RSAZ_512_mod_exp`.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn sqr_512(out: &mut [u64], a: &[u64], n: &[u64], n0: u64, times: u32) {
     debug_assert_eq!(out.len(), LIMBS_512);
     debug_assert_eq!(a.len(), LIMBS_512);
@@ -127,7 +127,7 @@ pub fn sqr_512(out: &mut [u64], a: &[u64], n: &[u64], n0: u64, times: u32) {
 }
 
 /// `out = a * b * R^-1 mod n` with R = 2^512 (Montgomery multiplication).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn mul_512(out: &mut [u64], a: &[u64], b: &[u64], n: &[u64], n0: u64) {
     debug_assert_eq!(out.len(), LIMBS_512);
     debug_assert_eq!(a.len(), LIMBS_512);
@@ -139,7 +139,7 @@ pub fn mul_512(out: &mut [u64], a: &[u64], b: &[u64], n: &[u64], n0: u64) {
 }
 
 /// `out = a * R^-1 mod n` (Montgomery reduction by the constant 1).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn mul_by_one_512(out: &mut [u64], a: &[u64], n: &[u64], n0: u64) {
     debug_assert_eq!(out.len(), LIMBS_512);
     debug_assert_eq!(a.len(), LIMBS_512);
@@ -150,7 +150,7 @@ pub fn mul_by_one_512(out: &mut [u64], a: &[u64], n: &[u64], n0: u64) {
 }
 
 /// `out = a * tbl[power] * R^-1 mod n`, gathering from a scattered table.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn mul_gather4_512(out: &mut [u64], a: &[u64], tbl: &[u64], n: &[u64], n0: u64, power: u32) {
     debug_assert_eq!(out.len(), LIMBS_512);
     debug_assert_eq!(a.len(), LIMBS_512);
@@ -171,7 +171,7 @@ pub fn mul_gather4_512(out: &mut [u64], a: &[u64], tbl: &[u64], n: &[u64], n0: u
 /// `out = a * out * R^-1 mod n` (reading `out` as the multiplicand) and
 /// scattering the result as table entry `power`. Used to build successive
 /// powers of `a` in the scattered window table.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn mul_scatter4_512(
     out: &mut [u64],
     a: &[u64],
@@ -198,7 +198,7 @@ pub fn mul_scatter4_512(
 
 /// Store `val` as table entry `power`. Layout is structure-of-arrays:
 /// limb `i` of entry `power` lives at `tbl[power + i * 16]`.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn scatter4_512(tbl: &mut [u64], val: &[u64], power: u32) {
     debug_assert_eq!(val.len(), LIMBS_512);
     debug_assert!(tbl.len() >= SCATTER4_STRIDE * LIMBS_512);
@@ -209,7 +209,7 @@ pub fn scatter4_512(tbl: &mut [u64], val: &[u64], power: u32) {
 }
 
 /// Load table entry `power` into `val` (inverse of [`scatter4_512`]).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn gather4_512(val: &mut [u64], tbl: &[u64], power: u32) {
     debug_assert_eq!(val.len(), LIMBS_512);
     debug_assert!(tbl.len() >= SCATTER4_STRIDE * LIMBS_512);
@@ -221,7 +221,7 @@ pub fn gather4_512(val: &mut [u64], tbl: &[u64], power: u32) {
 
 /// `rp = ap * bp * R^-1 mod np` in the 29-bit-digit redundant form
 /// (R = 2^1044). All four buffers are [`RED_LEN`] words.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn mul_1024_avx2(out: &mut [u64], a: &[u64], b: &[u64], n: &[u64], n0: u64) {
     debug_assert_eq!(out.len(), RED_LEN);
     debug_assert_eq!(a.len(), RED_LEN);
@@ -234,7 +234,7 @@ pub fn mul_1024_avx2(out: &mut [u64], a: &[u64], b: &[u64], n: &[u64], n0: u64) 
 
 /// `rp = ap^(2^rep) * R^-(2^rep - 1) mod np` — `rep` successive Montgomery
 /// squarings in the redundant form.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn sqr_1024_avx2(out: &mut [u64], a: &[u64], n: &[u64], n0: u64, rep: u32) {
     debug_assert_eq!(out.len(), RED_LEN);
     debug_assert_eq!(a.len(), RED_LEN);
@@ -246,7 +246,7 @@ pub fn sqr_1024_avx2(out: &mut [u64], a: &[u64], n: &[u64], n0: u64, rep: u32) {
 
 /// Convert a normal 16-limb little-endian value into the 40-word
 /// 29-bit-digit redundant form.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn norm2red_1024(red: &mut [u64], norm: &[u64]) {
     debug_assert_eq!(red.len(), RED_LEN);
     debug_assert_eq!(norm.len(), LIMBS_1024);
@@ -256,7 +256,7 @@ pub fn norm2red_1024(red: &mut [u64], norm: &[u64]) {
 }
 
 /// Convert a 40-word redundant-form value back to 16 normal limbs.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn red2norm_1024(norm: &mut [u64], red: &[u64]) {
     debug_assert_eq!(norm.len(), LIMBS_1024);
     debug_assert_eq!(red.len(), RED_LEN);
@@ -266,7 +266,7 @@ pub fn red2norm_1024(norm: &mut [u64], red: &[u64]) {
 }
 
 /// Store redundant-form `val` as scatter5 table entry `i` (0..32).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn scatter5_1024_avx2(tbl: &mut [u64], val: &[u64], i: u32) {
     debug_assert_eq!(val.len(), RED_LEN);
     debug_assert!(tbl.len() >= SCATTER5_WORDS);
@@ -280,7 +280,7 @@ pub fn scatter5_1024_avx2(tbl: &mut [u64], val: &[u64], i: u32) {
 ///
 /// The table buffer must be 32-byte aligned: the routine loads it with
 /// `vmovdqa` (OpenSSL 64-byte-aligns its storage).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn gather5_1024_avx2(val: &mut [u64], tbl: &[u64], i: u32) {
     debug_assert_eq!(val.len(), RED_LEN);
     debug_assert!(tbl.len() >= SCATTER5_WORDS);
@@ -297,7 +297,7 @@ pub fn gather5_1024_avx2(val: &mut [u64], tbl: &[u64], i: u32) {
 
 /// True when the CPU exposes the AVX2 + BMI2 bits `rsaz_avx2_eligible`
 /// requires (OPENSSL_ia32cap_P+8 & 0x80100 == 0x80100 and AVX2 bit 5).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn avx2_eligible() -> bool {
     unsafe { rsaz_avx2_eligible() != 0 }
 }
@@ -347,7 +347,7 @@ fn reduce_once(v: &mut [u64], m: &[u64]) {
 ///
 /// Returns `None` when the modulus size or CPU features do not apply, so
 /// the caller falls back to the mont5 stack.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub(crate) fn mod_exp(mont: &Montgomery, a_mont: &Bn, e: &Bn) -> Option<Bn> {
     let num = mont.limbs;
     if !matches!(num, LIMBS_512 | LIMBS_1024) {
@@ -396,7 +396,7 @@ pub(crate) fn mod_exp(mont: &Montgomery, a_mont: &Bn, e: &Bn) -> Option<Bn> {
 }
 
 /// `RSAZ_512_mod_exp` (R = 2^512).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 fn mod_exp_512(
     base: &[u64; LIMBS_512],
     exponent: &[u64; LIMBS_512],
@@ -476,7 +476,7 @@ fn mod_exp_512(
 }
 
 /// `RSAZ_1024_mod_exp_avx2` (AMM R = 2^1044, redundant 29-bit digits).
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 fn mod_exp_1024(
     base: &[u64; LIMBS_1024],
     exponent: &[u64; LIMBS_1024],

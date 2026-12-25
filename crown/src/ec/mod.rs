@@ -8,7 +8,7 @@ use crate::error::{CryptoError, CryptoResult};
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use zeroize::Zeroize;
 
-#[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+#[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
 pub mod nistz256;
 
 use alloc::string::String;
@@ -553,7 +553,7 @@ impl Point {
     /// P-256 uses the nistz256 windowed assembly when the `asm` feature is
     /// on; every other curve uses the portable 4-bit fixed window below.
     pub fn mul_with(&self, c: &Curve, k: &Bn) -> Point {
-        #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
         if nistz256::driver::is_p256(c) {
             if let Some(point) = nistz256::driver::mul(self, k, &c.n) {
                 return point;
@@ -888,7 +888,7 @@ pub fn point_mul(c: &Curve, a: &Point, k: &Bn) -> Point {
 /// P-256 uses the precomputed nistz256 generator table when the `asm`
 /// feature is on.
 pub fn mul_base(c: &Curve, k: &Bn) -> Point {
-    #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
     if nistz256::driver::is_p256(c) {
         if let Some(point) = nistz256::driver::mul_base(k, &c.n) {
             return point;
@@ -1917,7 +1917,7 @@ mod tests {
         let _ = generator(&c).mul_with_soft(&c, &Bn::one());
     }
 
-    #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
     #[test]
     fn p256_soft_matches_dispatch_and_nistz256() {
         let c = p256();

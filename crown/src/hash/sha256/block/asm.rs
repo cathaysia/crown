@@ -4,7 +4,7 @@
 
 use super::super::Sha256;
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -40,7 +40,7 @@ extern "C" {
     /// - `state`: Pointer to SHA-256 state (8 u32 values: h0..h7)
     /// - `data`: Pointer to input data blocks
     /// - `num_blocks`: Number of 64-byte blocks to process
-    #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
     fn sha256_block_data_order(state: *mut u32, data: *const u8, num_blocks: u32);
 
     /// The `Zvkb + Zvknha/Zvknhb` vector body. `sha_riscv.c` selects it from
@@ -84,7 +84,7 @@ pub(super) fn block<const N: usize, const IS_224: bool>(d: &mut Sha256<N, IS_224
     crate::utils::cpuid::armcap();
 
     unsafe {
-        #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_aarch64_asm))]
+        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
         sha256_block_data_order(d.h.as_mut_ptr(), p.as_ptr(), num_blocks as u32);
         #[cfg(crown_riscv64_asm)]
         sha256_block_data_order_zvkb_zvknha_or_zvknhb(d.h.as_mut_ptr(), p.as_ptr(), num_blocks);

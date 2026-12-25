@@ -112,7 +112,7 @@ impl StreamCipher for Ctr {
 pub(crate) fn ctr_blocks(b: &Aes, inout: &mut [u8], mut ivlo: u64, mut ivhi: u64) {
     // Prefer a single CTR32 run when the low 32-bit counter covers the
     // whole buffer without wrapping into the high 96 bits.
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         let n = inout.len() / 16;
         if n >= 1 && n <= u32::MAX as usize {

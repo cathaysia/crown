@@ -5,7 +5,7 @@
 //! [`AesKey`] schedule. Falls back to `asm_AES_*` (the T-table module) for
 //! CBC encrypt and short tails.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

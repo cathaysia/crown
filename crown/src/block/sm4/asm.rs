@@ -10,7 +10,7 @@
 //! `rv64i_zvksed_sm4_*` routines follow the aarch64 shape: they build and
 //! consume their own `SM4_KEY` (`rk[32]`) in both directions.
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -39,11 +39,11 @@ core::arch::global_asm!(
 );
 
 extern "C" {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     fn hw_x86_64_sm4_set_key(user_key: *const u8, key: *mut u32) -> i32;
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     fn hw_x86_64_sm4_encrypt(inp: *const u8, out: *mut u8, ks: *const u32);
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     fn hw_x86_64_sm4_decrypt(inp: *const u8, out: *mut u8, ks: *const u32);
 
     #[cfg(crown_aarch64_asm)]
@@ -68,7 +68,7 @@ extern "C" {
 /// SM4-NI needs AVX2 (CPUID leaf 7.0 EBX bit 5 -> ia32cap[2] bit 5) plus
 /// SM4-NI itself (CPUID leaf 7.1 EAX bit 2 -> ia32cap[5] bit 2), matching
 /// OpenSSL's `HWSM4_CAPABLE_X86_64`.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn sm4_supported() -> bool {
     use crate::utils::cpuid::ia32cap;
     (ia32cap(2) & (1 << 5) != 0) && (ia32cap(5) & (1 << 2) != 0)
@@ -89,7 +89,7 @@ pub fn sm4_supported() -> bool {
 }
 
 /// Expand `user_key` into the 32 round keys, same layout as `Sm4.ek`.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 #[allow(dead_code)] // compared against the software schedule in tests
 pub fn set_key(user_key: &[u8], key: &mut [u32]) {
     unsafe {
@@ -122,7 +122,7 @@ pub fn set_keys(user_key: &[u8], enc: &mut [u32; 32], dec: &mut [u32; 32]) {
 }
 
 /// Encrypt one 16-byte block in place.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn encrypt_block(inout: &mut [u8], ks: &[u32]) {
     let p = inout.as_mut_ptr();
     unsafe {
@@ -131,7 +131,7 @@ pub fn encrypt_block(inout: &mut [u8], ks: &[u32]) {
 }
 
 /// Decrypt one 16-byte block in place, using the forward key schedule.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 pub fn decrypt_block(inout: &mut [u8], ks: &[u32]) {
     let p = inout.as_mut_ptr();
     unsafe {

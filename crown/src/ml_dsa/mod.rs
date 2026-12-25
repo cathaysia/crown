@@ -42,7 +42,7 @@ use zeroize::Zeroize;
 use crate::error::{CryptoError, CryptoResult};
 pub use params::{MlDsaVariant, MAX_CONTEXT_STRING_LEN};
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 mod asm;
 
 use params::params as lookup_params;

@@ -12,7 +12,7 @@ pub fn seal<const N: usize, const T: usize>(
     nonce: &[u8],
     additional_data: &[u8],
 ) -> [u8; GCM_TAG_SIZE] {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         if let Some(tag) = seal_stitch(inout, g, nonce, additional_data) {
             return tag;
@@ -40,7 +40,7 @@ pub fn open<const N: usize, const T: usize>(
     additional_data: &[u8],
     tag: &[u8],
 ) -> CryptoResult<()> {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         if let Some(r) = open_stitch(inout, g, nonce, additional_data, tag) {
             return r;
@@ -352,7 +352,7 @@ fn open_stitch_riscv64<const N: usize, const T: usize>(
 /// The stitch processes `len & !95` bytes (a multiple of 96) and returns
 /// that count; the tail is finished in software. `ctx.xi` is the running
 /// GHASH over ciphertext, in the same representation as software GHASH.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 fn seal_stitch<const N: usize, const T: usize>(
     inout: &mut [u8],
     g: &Gcm<N, T>,
@@ -419,7 +419,7 @@ fn seal_stitch<const N: usize, const T: usize>(
 }
 
 /// Decrypt + verify with the stitch. `None` falls back to the portable path.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 fn open_stitch<const N: usize, const T: usize>(
     inout: &mut [u8],
     g: &Gcm<N, T>,

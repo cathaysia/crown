@@ -6,7 +6,7 @@ use crate::{
     utils::subtle::constant_time_eq,
 };
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 use crate::block::aes::aesni;
 use crate::block::aes::Aes;
 
@@ -175,7 +175,7 @@ fn mask_tag_with<const TAG_SIZE: usize, F: FnMut(&mut [u8; CCM_BLOCK_SIZE])>(
 /// `ctr64_add` of `crypto/modes/ccm128.c`: add `inc` to the big-endian
 /// 64-bit counter in the trailing bytes. `validate_nonce_and_len` keeps the
 /// counter inside its `q` bytes, so this never carries into the nonce.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 fn ctr64_add(counter: &mut [u8; CCM_BLOCK_SIZE], inc: usize) {
     let mut inc = inc;
     let mut val = 0usize;
@@ -208,11 +208,11 @@ impl Ccm for Aes {
     fn to_ccm<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         self,
     ) -> CryptoResult<impl Aead<TAG_SIZE>> {
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+        #[cfg(crown_x86_64_asm)]
         {
             AesCcm::<TAG_SIZE, NONCE_SIZE>::new(self)
         }
-        #[cfg(not(all(feature = "asm", target_arch = "x86_64")))]
+        #[cfg(not(crown_x86_64_asm))]
         {
             CcmImpl::<Aes, TAG_SIZE, NONCE_SIZE>::new(self)
         }
@@ -374,12 +374,12 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SI
 ///
 /// A CPU without AES-NI keeps the portable driver: `Aes::enc_schedule`
 /// reports whether the schedule is in the AES-NI format the body needs.
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 struct AesCcm<const TAG_SIZE: usize, const NONCE_SIZE: usize> {
     portable: CcmImpl<Aes, TAG_SIZE, NONCE_SIZE>,
 }
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE> {
     fn new(cipher: Aes) -> CryptoResult<Self> {
         Ok(Self {
@@ -505,7 +505,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
     }
 }
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser for AesCcm<TAG_SIZE, NONCE_SIZE> {
     fn nonce_size(&self) -> usize {
         NONCE_SIZE
@@ -516,7 +516,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser for AesCcm<TAG_SIZ
     }
 }
 
-#[cfg(all(feature = "asm", target_arch = "x86_64"))]
+#[cfg(crown_x86_64_asm)]
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
     for AesCcm<TAG_SIZE, NONCE_SIZE>
 {
@@ -558,7 +558,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
     }
 }
 
-#[cfg(all(test, feature = "asm", target_arch = "x86_64"))]
+#[cfg(all(test, crown_x86_64_asm))]
 mod tests {
     use super::*;
     use crate::block::aes::Aes;

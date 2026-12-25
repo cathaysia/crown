@@ -26,11 +26,11 @@ pub fn from_bytes(s: &[u8; 32]) -> Fe64 {
 
 /// Fully reduce and serialize as 32 little-endian bytes.
 pub fn to_bytes(h: &Fe64) -> [u8; 32] {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         crate::ed25519::asm::fe64_tobytes(h)
     }
-    #[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
+    #[cfg(not(crown_x86_64_asm))]
     to_bytes_generic(h)
 }
 
@@ -68,11 +68,11 @@ fn to_bytes_generic(h: &Fe64) -> [u8; 32] {
 }
 
 pub fn add(f: &Fe64, g: &Fe64) -> Fe64 {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         crate::ed25519::asm::fe64_add(f, g)
     }
-    #[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
+    #[cfg(not(crown_x86_64_asm))]
     add_generic(f, g)
 }
 
@@ -90,11 +90,11 @@ fn add_generic(f: &Fe64, g: &Fe64) -> Fe64 {
 }
 
 pub fn sub(f: &Fe64, g: &Fe64) -> Fe64 {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         crate::ed25519::asm::fe64_sub(f, g)
     }
-    #[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
+    #[cfg(not(crown_x86_64_asm))]
     sub_generic(f, g)
 }
 
@@ -119,11 +119,11 @@ fn sub_generic(f: &Fe64, g: &Fe64) -> Fe64 {
 }
 
 pub fn mul(f: &Fe64, g: &Fe64) -> Fe64 {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         crate::ed25519::asm::fe64_mul(f, g)
     }
-    #[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
+    #[cfg(not(crown_x86_64_asm))]
     mul_generic(f, g)
 }
 
@@ -143,21 +143,21 @@ fn mul_generic(f: &Fe64, g: &Fe64) -> Fe64 {
 }
 
 pub fn sq(f: &Fe64) -> Fe64 {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         crate::ed25519::asm::fe64_sqr(f)
     }
-    #[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
+    #[cfg(not(crown_x86_64_asm))]
     mul_generic(f, f)
 }
 
 /// `h = f * 121666` (the Curve25519 a24+1 used by the Montgomery ladder).
 pub fn mul121666(f: &Fe64) -> Fe64 {
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     {
         crate::ed25519::asm::fe64_mul121666(f)
     }
-    #[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
+    #[cfg(not(crown_x86_64_asm))]
     mul121666_generic(f)
 }
 
@@ -297,7 +297,7 @@ mod tests {
     use super::*;
 
     /// Portable routines must agree with the x25519-x86_64.pl helpers.
-    #[cfg(all(feature = "asm", target_arch = "x86_64"))]
+    #[cfg(crown_x86_64_asm)]
     #[test]
     fn generic_matches_asm() {
         use crate::ed25519::asm;
