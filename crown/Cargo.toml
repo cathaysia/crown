@@ -11,15 +11,25 @@ repository.workspace = true
 exclude = ["tests"]
 
 [features]
-default = ["std", "password", "marshal"]
-## Enable std
-std = ["alloc", "dep:rand"]
+default = ["std", "password", "marshal", "asymmetric", "pqc", "pki"]
+## Enable std (includes OS CSPRNG via `getrandom`)
+std = ["alloc", "getrandom"]
 ## Enable alloc
 alloc = []
-## Password Hasing Scheme
+## Enable OS cryptographic randomness (`crown::rng::OsRng` and `fill_os_random`)
+getrandom = ["dep:getrandom"]
+## Enable `rand_core` 0.9 trait interoperability for RNG and DRBG types
+rand-core = ["dep:rand_core"]
+## Password Hashing Scheme
 password = ["alloc", "dep:base64"]
 ## Enable marshal support.
 marshal = ["dep:crown-derive"]
+## Enable classical asymmetric cryptography (BN, RSA, EC/ECDH/ECDSA, Ed25519/Ed448, X25519/X448, SM2, DH, and legacy DSA)
+asymmetric = []
+## Enable post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA)
+pqc = ["alloc"]
+## Enable PKI and ASN.1 stack (ASN.1, X.509, PKCS#7, PKCS#12, CMS, OCSP, CMP, CRMF, RFC 3161 TS)
+pki = ["alloc", "asymmetric", "pqc"]
 ## Enable asm support. (Experimental)
 asm = []
 ## Enable experimental features
@@ -35,7 +45,8 @@ base64 = { version = "0.22.1", optional = true }
 document-features = "0.2.11"
 tinyvec = "1.10.0"
 block-padding = "0.4.2"
-rand = { version = "0.9", optional = true }
+getrandom = { version = "0.3", optional = true }
+rand_core = { version = "0.9", default-features = false, optional = true }
 subtle = { version = "2.4", default-features = false }
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 
