@@ -8,6 +8,7 @@ use base64::*;
 #[cfg(test)]
 mod tests;
 
+use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -167,11 +168,10 @@ fn new_from_password(password: &[u8], cost: u32) -> Result<Hashed, CryptoError> 
     check_cost(cost)?;
     p.cost = cost;
 
-    let mut unencoded_salt = vec![0u8; MAX_SALT_SIZE];
-    crate::rng::fill_os_random(unencoded_salt.as_mut_slice())?;
+    let mut unencoded_salt = zeroize::Zeroizing::new([0u8; MAX_SALT_SIZE]);
+    crate::rng::fill_os_random(&mut unencoded_salt[..])?;
 
-    p.salt = base64_encode(&unencoded_salt);
-    zeroize::Zeroize::zeroize(&mut unencoded_salt);
+    p.salt = base64_encode(&unencoded_salt[..]);
     let hash = bcrypt(password, p.cost, &p.salt)?;
     p.hash = hash;
 
