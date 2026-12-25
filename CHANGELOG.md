@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.32.0](https://github.com/cathaysia/crown/compare/v0.31.1...v0.32.0) (2026-12-25)
+
+
+### Features
+
+* **crown:** add OsRng, rand_core 0.9 interop, and OS-seeded DRBGs ([1d86d70](https://github.com/cathaysia/crown/commit/1d86d705524b50659c0f9ee9f5d776722bae3278))
+* **crown:** make Padding, AesSiv, and envelope Evp types Send + Sync ([d9866f6](https://github.com/cathaysia/crown/commit/d9866f614c333c6552823510e8ac0e3b9f2c4237))
+* **crown:** wire asymmetric, pqc, and pki feature gates and update ci workflows ([421ece9](https://github.com/cathaysia/crown/commit/421ece99d84de50ce2fa4e46e87eff7f8af3231b))
+* **fuzz:** add PKI/ASN.1 fuzz targets, CI matrix, and parser DoS fixes ([c48f031](https://github.com/cathaysia/crown/commit/c48f03128ef98b554f39a96fb72339247e4af555))
+
+
+### Bug Fixes
+
+* **crown:** drop removed cuda cfg from forbid(unsafe_code) guards ([727ec72](https://github.com/cathaysia/crown/commit/727ec72a9613f077c45d3d8811e7730772421472))
+* **crown:** gate aarch64/riscv64 ghash asm on alloc and add AES-SIV envelope boundary tests ([21f5db7](https://github.com/cathaysia/crown/commit/21f5db723820f79f331c21a871875bbce1ef6a2e))
+* **crown:** gate x86_64 ELF/SysV assembly behind crown_x86_64_asm cfg ([9f4c984](https://github.com/cathaysia/crown/commit/9f4c9842025b5513c94b95b45b4083acf20c7b59))
+* **crown:** harden AEAD bounds, constant-time GHASH, and nonce sampling ([3c0b45e](https://github.com/cathaysia/crown/commit/3c0b45ef709af1e1bc2b603414decb1d16a4775f))
+* **crown:** zeroize secret key and cipher state on drop and redact debug output ([f1107b4](https://github.com/cathaysia/crown/commit/f1107b49c6bda1d068b1294cbf9b27dcf3fa5ff1))
+* **ec:** make software elliptic curve arithmetic constant-time ([003fe7e](https://github.com/cathaysia/crown/commit/003fe7ef5fd58ac9364865cd670da79830ace873))
+* **rsa:** add constant-time bn modexp and rsa side-channel hardening ([b1b687f](https://github.com/cathaysia/crown/commit/b1b687fefc74c827ecd13d7b81057220f9a6aa00))
+
 ## [0.31.1](https://github.com/cathaysia/crown/compare/v0.31.0...v0.31.1) (2026-10-11)
 
 
