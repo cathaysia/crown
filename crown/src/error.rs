@@ -134,4 +134,17 @@ mod tests {
             "x509: issuer name mismatch"
         );
     }
+
+    #[test]
+    fn message_too_large_displays_expected_message() {
+        assert_eq!(
+            CryptoError::MessageTooLarge.to_string(),
+            "message too large"
+        );
+    }
+
+    #[test]
+    fn rng_error_displays_expected_message() {
+        assert_eq!(CryptoError::RngError.to_string(), "os rng failure");
+    }
 }

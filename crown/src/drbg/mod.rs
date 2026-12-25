@@ -83,6 +83,14 @@ impl HmacDrbg {
         }
     }
 
+    /// Instantiate from OS CSPRNG entropy (32-byte entropy and 16-byte nonce).
+    #[cfg(feature = "getrandom")]
+    pub fn from_os_entropy(personalization: &[u8]) -> CryptoResult<Self> {
+        let mut seed = zeroize::Zeroizing::new([0u8; 48]);
+        crate::rng::fill_os_random(&mut seed[..])?;
+        Ok(Self::new(&seed[..32], &seed[32..], personalization))
+    }
+
     /// Reseed with entropy || additional as seed material.
     pub fn reseed(&mut self, entropy: &[u8], additional: &[u8]) {
         let mut seed = Vec::with_capacity(entropy.len() + additional.len());
@@ -91,6 +99,15 @@ impl HmacDrbg {
         hmac_drbg_update(&seed, &mut self.k, &mut self.v);
         seed.zeroize();
         self.reseed_counter = 1;
+    }
+
+    /// Reseed with 32 bytes of fresh entropy from the OS CSPRNG.
+    #[cfg(feature = "getrandom")]
+    pub fn reseed_from_os(&mut self, additional: &[u8]) -> CryptoResult<()> {
+        let mut entropy = zeroize::Zeroizing::new([0u8; 32]);
+        crate::rng::fill_os_random(&mut entropy[..])?;
+        self.reseed(&entropy[..], additional);
+        Ok(())
     }
 
     /// Generate `out.len()` bytes. `additional` may be empty.
@@ -118,6 +135,36 @@ impl HmacDrbg {
         Ok(())
     }
 }
+
+impl core::fmt::Debug for HmacDrbg {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HmacDrbg").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "rand-core")]
+impl rand_core::TryRngCore for HmacDrbg {
+    type Error = CryptoError;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut buf = [0u8; 4];
+        self.generate(&mut buf, &[])?;
+        Ok(u32::from_le_bytes(buf))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut buf = [0u8; 8];
+        self.generate(&mut buf, &[])?;
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        self.generate(dst, &[])
+    }
+}
+
+#[cfg(feature = "rand-core")]
+impl rand_core::TryCryptoRng for HmacDrbg {}
 
 impl Drop for HmacDrbg {
     fn drop(&mut self) {
@@ -217,6 +264,14 @@ impl HashDrbg {
         }
     }
 
+    /// Instantiate from OS CSPRNG entropy (32-byte entropy and 16-byte nonce).
+    #[cfg(feature = "getrandom")]
+    pub fn from_os_entropy(personalization: &[u8]) -> CryptoResult<Self> {
+        let mut seed = zeroize::Zeroizing::new([0u8; 48]);
+        crate::rng::fill_os_random(&mut seed[..])?;
+        Ok(Self::new(&seed[..32], &seed[32..], personalization))
+    }
+
     /// Reseed with entropy || additional as seed material.
     pub fn reseed(&mut self, entropy: &[u8], additional: &[u8]) {
         let mut seed = Vec::with_capacity(entropy.len() + additional.len());
@@ -237,6 +292,15 @@ impl HashDrbg {
         hash_df(&c_in, &mut self.c);
         c_in.zeroize();
         self.reseed_counter = 1;
+    }
+
+    /// Reseed with 32 bytes of fresh entropy from the OS CSPRNG.
+    #[cfg(feature = "getrandom")]
+    pub fn reseed_from_os(&mut self, additional: &[u8]) -> CryptoResult<()> {
+        let mut entropy = zeroize::Zeroizing::new([0u8; 32]);
+        crate::rng::fill_os_random(&mut entropy[..])?;
+        self.reseed(&entropy[..], additional);
+        Ok(())
     }
 
     /// Generate `out.len()` bytes. `additional` may be empty.
@@ -281,6 +345,36 @@ impl HashDrbg {
         Ok(())
     }
 }
+
+impl core::fmt::Debug for HashDrbg {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HashDrbg").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "rand-core")]
+impl rand_core::TryRngCore for HashDrbg {
+    type Error = CryptoError;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut buf = [0u8; 4];
+        self.generate(&mut buf, &[])?;
+        Ok(u32::from_le_bytes(buf))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut buf = [0u8; 8];
+        self.generate(&mut buf, &[])?;
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        self.generate(dst, &[])
+    }
+}
+
+#[cfg(feature = "rand-core")]
+impl rand_core::TryCryptoRng for HashDrbg {}
 
 impl Drop for HashDrbg {
     fn drop(&mut self) {
@@ -426,5 +520,346 @@ mod tests {
         assert_eq!(drbg.v, [0u8; HASH_SEED_LEN]);
         assert_eq!(drbg.c, [0u8; HASH_SEED_LEN]);
         assert_eq!(drbg.reseed_counter, 0);
+    }
+
+    #[test]
+    fn hmac_drbg_debug_is_redacted() {
+        let drbg = HmacDrbg::new(&[0x42u8; 32], &[0x24u8; 16], b"pers");
+        assert_eq!(alloc::format!("{drbg:?}"), "HmacDrbg { .. }");
+        assert_eq!(alloc::format!("{drbg:#?}"), "HmacDrbg { .. }");
+    }
+
+    #[test]
+    fn hash_drbg_debug_is_redacted() {
+        let drbg = HashDrbg::new(&[0x42u8; 32], &[0x24u8; 16], b"pers");
+        assert_eq!(alloc::format!("{drbg:?}"), "HashDrbg { .. }");
+        assert_eq!(alloc::format!("{drbg:#?}"), "HashDrbg { .. }");
+    }
+
+    #[cfg(feature = "getrandom")]
+    #[test]
+    fn hmac_drbg_from_os_entropy_and_reseed_from_os() {
+        let mut a = HmacDrbg::from_os_entropy(b"pers").unwrap();
+        let mut b = HmacDrbg::from_os_entropy(b"pers").unwrap();
+        let mut c = HmacDrbg::from_os_entropy(b"").unwrap();
+        assert_eq!(a.reseed_counter, 1);
+        assert_eq!(b.reseed_counter, 1);
+        assert_eq!(c.reseed_counter, 1);
+
+        let mut oa = [0u8; 32];
+        let mut ob = [0u8; 32];
+        let mut oc = [0u8; 32];
+        a.generate(&mut oa, b"").unwrap();
+        b.generate(&mut ob, b"").unwrap();
+        c.generate(&mut oc, b"").unwrap();
+        assert_ne!(oa, [0u8; 32]);
+        assert_ne!(ob, [0u8; 32]);
+        assert_ne!(oc, [0u8; 32]);
+        assert_ne!(oa, ob);
+        assert_ne!(oa, oc);
+
+        // Start from identically seeded DRBGs so reseed_from_os must visibly
+        // mix fresh, non-zero, non-constant OS entropy into the state.
+        let seed_e = [0x12u8; 32];
+        let seed_n = [0x34u8; 16];
+        let mut r_os1 = HmacDrbg::new(&seed_e, &seed_n, b"pers");
+        let mut r_os2 = HmacDrbg::new(&seed_e, &seed_n, b"pers");
+        let mut r_zero = HmacDrbg::new(&seed_e, &seed_n, b"pers");
+        let mut r_unreseeded = HmacDrbg::new(&seed_e, &seed_n, b"pers");
+
+        r_os1.reseed_counter = RESEED_INTERVAL + 1;
+        let mut err_buf = [0xAAu8; 32];
+        assert_eq!(
+            r_os1.generate(&mut err_buf, b""),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(err_buf, [0xAAu8; 32]);
+
+        r_os1.reseed_from_os(b"extra").unwrap();
+        r_os2.reseed_from_os(b"extra").unwrap();
+        assert_eq!(r_os1.reseed_counter, 1);
+        assert_eq!(r_os2.reseed_counter, 1);
+        r_zero.reseed(&[0u8; 32], b"extra");
+
+        let mut o_os1 = [0u8; 32];
+        let mut o_os2 = [0u8; 32];
+        let mut o_zero = [0u8; 32];
+        let mut o_unreseeded = [0u8; 32];
+        r_os1.generate(&mut o_os1, b"").unwrap();
+        r_os2.generate(&mut o_os2, b"").unwrap();
+        r_zero.generate(&mut o_zero, b"").unwrap();
+        r_unreseeded.generate(&mut o_unreseeded, b"").unwrap();
+
+        assert_ne!(o_os1, [0u8; 32]);
+        assert_ne!(o_os2, [0u8; 32]);
+        assert_ne!(o_os1, o_os2);
+        assert_ne!(o_os1, o_zero);
+        assert_ne!(o_os2, o_zero);
+        assert_ne!(o_os1, o_unreseeded);
+        assert_ne!(o_os2, o_unreseeded);
+
+        r_os1.reseed_from_os(b"").unwrap();
+        assert_eq!(r_os1.reseed_counter, 1);
+        let mut o_empty_add = [0u8; 32];
+        r_os1.generate(&mut o_empty_add, b"").unwrap();
+        assert_ne!(o_empty_add, [0u8; 32]);
+        assert_ne!(o_empty_add, o_os1);
+    }
+
+    #[cfg(feature = "getrandom")]
+    #[test]
+    fn hash_drbg_from_os_entropy_and_reseed_from_os() {
+        let mut a = HashDrbg::from_os_entropy(b"pers").unwrap();
+        let mut b = HashDrbg::from_os_entropy(b"pers").unwrap();
+        let mut c = HashDrbg::from_os_entropy(b"").unwrap();
+        assert_eq!(a.reseed_counter, 1);
+        assert_eq!(b.reseed_counter, 1);
+        assert_eq!(c.reseed_counter, 1);
+
+        let mut oa = [0u8; 32];
+        let mut ob = [0u8; 32];
+        let mut oc = [0u8; 32];
+        a.generate(&mut oa, b"").unwrap();
+        b.generate(&mut ob, b"").unwrap();
+        c.generate(&mut oc, b"").unwrap();
+        assert_ne!(oa, [0u8; 32]);
+        assert_ne!(ob, [0u8; 32]);
+        assert_ne!(oc, [0u8; 32]);
+        assert_ne!(oa, ob);
+        assert_ne!(oa, oc);
+
+        let seed_e = [0x56u8; 32];
+        let seed_n = [0x78u8; 16];
+        let mut r_os1 = HashDrbg::new(&seed_e, &seed_n, b"pers");
+        let mut r_os2 = HashDrbg::new(&seed_e, &seed_n, b"pers");
+        let mut r_zero = HashDrbg::new(&seed_e, &seed_n, b"pers");
+        let mut r_unreseeded = HashDrbg::new(&seed_e, &seed_n, b"pers");
+
+        r_os1.reseed_counter = RESEED_INTERVAL + 1;
+        let mut err_buf = [0x55u8; 32];
+        assert_eq!(
+            r_os1.generate(&mut err_buf, b""),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(err_buf, [0x55u8; 32]);
+
+        r_os1.reseed_from_os(b"extra").unwrap();
+        r_os2.reseed_from_os(b"extra").unwrap();
+        assert_eq!(r_os1.reseed_counter, 1);
+        assert_eq!(r_os2.reseed_counter, 1);
+        r_zero.reseed(&[0u8; 32], b"extra");
+
+        let mut o_os1 = [0u8; 32];
+        let mut o_os2 = [0u8; 32];
+        let mut o_zero = [0u8; 32];
+        let mut o_unreseeded = [0u8; 32];
+        r_os1.generate(&mut o_os1, b"").unwrap();
+        r_os2.generate(&mut o_os2, b"").unwrap();
+        r_zero.generate(&mut o_zero, b"").unwrap();
+        r_unreseeded.generate(&mut o_unreseeded, b"").unwrap();
+
+        assert_ne!(o_os1, [0u8; 32]);
+        assert_ne!(o_os2, [0u8; 32]);
+        assert_ne!(o_os1, o_os2);
+        assert_ne!(o_os1, o_zero);
+        assert_ne!(o_os2, o_zero);
+        assert_ne!(o_os1, o_unreseeded);
+        assert_ne!(o_os2, o_unreseeded);
+
+        r_os1.reseed_from_os(b"").unwrap();
+        assert_eq!(r_os1.reseed_counter, 1);
+        let mut o_empty_add = [0u8; 32];
+        r_os1.generate(&mut o_empty_add, b"").unwrap();
+        assert_ne!(o_empty_add, [0u8; 32]);
+        assert_ne!(o_empty_add, o_os1);
+    }
+
+    #[cfg(feature = "rand-core")]
+    #[test]
+    fn hmac_drbg_try_rng_core_matches_generate_and_enforces_reseed_interval() {
+        fn assert_try_crypto_rng<R: rand_core::TryCryptoRng>(_: &R) {}
+
+        let entropy = [0x11u8; 32];
+        let nonce = [0x22u8; 16];
+        let mut direct = HmacDrbg::new(&entropy, &nonce, b"ctx");
+        let mut via_trait = HmacDrbg::new(&entropy, &nonce, b"ctx");
+        assert_try_crypto_rng(&via_trait);
+
+        let mut expected_bytes = [0u8; 48];
+        let mut actual_bytes = [0xCCu8; 48];
+        direct.generate(&mut expected_bytes, &[]).unwrap();
+        rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut actual_bytes).unwrap();
+        assert_ne!(actual_bytes, [0u8; 48]);
+        assert_eq!(actual_bytes, expected_bytes);
+
+        let mut expected_u32_buf = [0u8; 4];
+        direct.generate(&mut expected_u32_buf, &[]).unwrap();
+        let actual_u32 = rand_core::TryRngCore::try_next_u32(&mut via_trait).unwrap();
+        assert_eq!(actual_u32, u32::from_le_bytes(expected_u32_buf));
+
+        let mut expected_u64_buf = [0u8; 8];
+        direct.generate(&mut expected_u64_buf, &[]).unwrap();
+        let actual_u64 = rand_core::TryRngCore::try_next_u64(&mut via_trait).unwrap();
+        assert_eq!(actual_u64, u64::from_le_bytes(expected_u64_buf));
+
+        direct.generate(&mut [], &[]).unwrap();
+        rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut []).unwrap();
+        let mut after_empty_expected = [0u8; 16];
+        let mut after_empty_actual = [0xCCu8; 16];
+        direct.generate(&mut after_empty_expected, &[]).unwrap();
+        rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut after_empty_actual).unwrap();
+        assert_ne!(after_empty_actual, [0u8; 16]);
+        assert_eq!(after_empty_actual, after_empty_expected);
+
+        direct.reseed_counter = RESEED_INTERVAL;
+        via_trait.reseed_counter = RESEED_INTERVAL;
+        let mut expected_boundary = [0u8; 16];
+        let mut boundary_buf = [0xCCu8; 16];
+        direct.generate(&mut expected_boundary, &[]).unwrap();
+        rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut boundary_buf).unwrap();
+        assert_eq!(via_trait.reseed_counter, RESEED_INTERVAL + 1);
+        assert_ne!(boundary_buf, [0u8; 16]);
+        assert_eq!(boundary_buf, expected_boundary);
+
+        let mut sentinel = [0xAAu8; 16];
+        assert_eq!(
+            rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut sentinel),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(sentinel, [0xAAu8; 16]);
+        assert_eq!(
+            rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut []),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(
+            rand_core::TryRngCore::try_next_u32(&mut via_trait),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(
+            rand_core::TryRngCore::try_next_u64(&mut via_trait),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(via_trait.reseed_counter, RESEED_INTERVAL + 1);
+
+        // Comparing against `direct` after reseed proves both that the failed
+        // calls left internal state intact and that TryRngCore remains synced.
+        direct.reseed(&[0x99u8; 32], b"");
+        via_trait.reseed(&[0x99u8; 32], b"");
+        assert_eq!(via_trait.reseed_counter, 1);
+
+        let mut expected_post_reseed = [0u8; 16];
+        let mut post_reseed = [0xCCu8; 16];
+        direct.generate(&mut expected_post_reseed, &[]).unwrap();
+        rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut post_reseed).unwrap();
+        assert_ne!(post_reseed, [0u8; 16]);
+        assert_eq!(post_reseed, expected_post_reseed);
+    }
+
+    #[cfg(feature = "rand-core")]
+    #[test]
+    fn hash_drbg_try_rng_core_matches_generate_and_enforces_reseed_interval() {
+        fn assert_try_crypto_rng<R: rand_core::TryCryptoRng>(_: &R) {}
+
+        let entropy = [0x33u8; 32];
+        let nonce = [0x44u8; 16];
+        let mut direct = HashDrbg::new(&entropy, &nonce, b"ctx");
+        let mut via_trait = HashDrbg::new(&entropy, &nonce, b"ctx");
+        assert_try_crypto_rng(&via_trait);
+
+        let mut expected_bytes = [0u8; 48];
+        let mut actual_bytes = [0xCCu8; 48];
+        direct.generate(&mut expected_bytes, &[]).unwrap();
+        rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut actual_bytes).unwrap();
+        assert_ne!(actual_bytes, [0u8; 48]);
+        assert_eq!(actual_bytes, expected_bytes);
+
+        let mut expected_u32_buf = [0u8; 4];
+        direct.generate(&mut expected_u32_buf, &[]).unwrap();
+        let actual_u32 = rand_core::TryRngCore::try_next_u32(&mut via_trait).unwrap();
+        assert_eq!(actual_u32, u32::from_le_bytes(expected_u32_buf));
+
+        let mut expected_u64_buf = [0u8; 8];
+        direct.generate(&mut expected_u64_buf, &[]).unwrap();
+        let actual_u64 = rand_core::TryRngCore::try_next_u64(&mut via_trait).unwrap();
+        assert_eq!(actual_u64, u64::from_le_bytes(expected_u64_buf));
+
+        direct.generate(&mut [], &[]).unwrap();
+        rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut []).unwrap();
+        let mut after_empty_expected = [0u8; 16];
+        let mut after_empty_actual = [0xCCu8; 16];
+        direct.generate(&mut after_empty_expected, &[]).unwrap();
+        rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut after_empty_actual).unwrap();
+        assert_ne!(after_empty_actual, [0u8; 16]);
+        assert_eq!(after_empty_actual, after_empty_expected);
+
+        direct.reseed_counter = RESEED_INTERVAL;
+        via_trait.reseed_counter = RESEED_INTERVAL;
+        let mut expected_boundary = [0u8; 16];
+        let mut boundary_buf = [0xCCu8; 16];
+        direct.generate(&mut expected_boundary, &[]).unwrap();
+        rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut boundary_buf).unwrap();
+        assert_eq!(via_trait.reseed_counter, RESEED_INTERVAL + 1);
+        assert_ne!(boundary_buf, [0u8; 16]);
+        assert_eq!(boundary_buf, expected_boundary);
+
+        let mut sentinel = [0x55u8; 16];
+        assert_eq!(
+            rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut sentinel),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(sentinel, [0x55u8; 16]);
+        assert_eq!(
+            rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut []),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(
+            rand_core::TryRngCore::try_next_u32(&mut via_trait),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(
+            rand_core::TryRngCore::try_next_u64(&mut via_trait),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(via_trait.reseed_counter, RESEED_INTERVAL + 1);
+
+        direct.reseed(&[0x88u8; 32], b"");
+        via_trait.reseed(&[0x88u8; 32], b"");
+        assert_eq!(via_trait.reseed_counter, 1);
+
+        let mut expected_post_reseed = [0u8; 16];
+        let mut post_reseed = [0xCCu8; 16];
+        direct.generate(&mut expected_post_reseed, &[]).unwrap();
+        rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut post_reseed).unwrap();
+        assert_ne!(post_reseed, [0u8; 16]);
+        assert_eq!(post_reseed, expected_post_reseed);
+    }
+
+    #[cfg(feature = "rand-core")]
+    #[test]
+    fn drbg_unwrap_err_bridges_into_crown_rng_via_rand_core_adapter() {
+        let entropy = [0x77u8; 32];
+        let nonce = [0x88u8; 16];
+
+        let mut direct_hmac = HmacDrbg::new(&entropy, &nonce, b"bridge");
+        let mut bridged_hmac = crate::rng::RandCoreAdapter::new(rand_core::TryRngCore::unwrap_err(
+            HmacDrbg::new(&entropy, &nonce, b"bridge"),
+        ));
+        let mut expected = [0u8; 40];
+        let mut actual = [0xCCu8; 40];
+        direct_hmac.generate(&mut expected, &[]).unwrap();
+        crate::rng::Rng::fill_bytes(&mut bridged_hmac, &mut actual);
+        assert_ne!(actual, [0u8; 40]);
+        assert_eq!(actual, expected);
+
+        let mut direct_hash = HashDrbg::new(&entropy, &nonce, b"bridge");
+        let mut bridged_hash = crate::rng::RandCoreAdapter::new(rand_core::TryRngCore::unwrap_err(
+            HashDrbg::new(&entropy, &nonce, b"bridge"),
+        ));
+        let mut expected_hash = [0u8; 40];
+        let mut actual_hash = [0xCCu8; 40];
+        direct_hash.generate(&mut expected_hash, &[]).unwrap();
+        crate::rng::Rng::fill_bytes(&mut bridged_hash, &mut actual_hash);
+        assert_ne!(actual_hash, [0u8; 40]);
+        assert_eq!(actual_hash, expected_hash);
     }
 }
