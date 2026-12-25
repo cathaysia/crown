@@ -351,4 +351,69 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn aes_siv_envelope_matches_direct_siv_across_empty_and_non_empty_nonce_aad() {
+        let key: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(29).wrapping_add(0x07));
+        let evp = EvpAeadCipher::new_aes_siv(&key).unwrap();
+        let direct = AesSiv::new(&key).unwrap();
+
+        let nonce: &[u8] = b"siv-envelope-nonce";
+        let aad: &[u8] = b"siv-envelope-aad";
+        let cases: &[(&[u8], &[u8], &[&[u8]])] = &[
+            (&[], &[], &[]),
+            (nonce, &[], &[nonce]),
+            (&[], aad, &[aad]),
+            (nonce, aad, &[nonce, aad]),
+        ];
+        let plaintexts: [&[u8]; 2] = [&[], b"aes-siv envelope boundary payload"];
+
+        for plaintext in plaintexts {
+            for &(n, ad, expected_aads) in cases {
+                let mut evp_buf = plaintext.to_vec();
+                let evp_tag = evp.seal_in_place_separate_tag(&mut evp_buf, n, ad).unwrap();
+
+                let mut direct_buf = plaintext.to_vec();
+                let direct_tag = direct
+                    .seal_in_place(&mut direct_buf, expected_aads)
+                    .unwrap();
+
+                assert_eq!(evp_buf, direct_buf);
+                assert_eq!(evp_tag.as_slice(), direct_tag.as_slice());
+
+                evp.open_in_place_separate_tag(&mut evp_buf, &evp_tag, n, ad)
+                    .unwrap();
+                assert_eq!(evp_buf.as_slice(), plaintext);
+            }
+        }
+
+        // Order of (nonce, additional_data) and presence of both components are authenticated.
+        let pt = b"order-sensitive payload";
+        let mut ct = pt.to_vec();
+        let tag = evp.seal_in_place_separate_tag(&mut ct, nonce, aad).unwrap();
+
+        let mut swapped = ct.clone();
+        assert_eq!(
+            evp.open_in_place_separate_tag(&mut swapped, &tag, aad, nonce),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert!(swapped.iter().all(|&b| b == 0));
+
+        let mut dropped_aad = ct.clone();
+        assert_eq!(
+            evp.open_in_place_separate_tag(&mut dropped_aad, &tag, nonce, &[]),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert!(dropped_aad.iter().all(|&b| b == 0));
+
+        let mut short_tag_buf = ct.clone();
+        assert_eq!(
+            evp.open_in_place_separate_tag(&mut short_tag_buf, &tag[..15], nonce, aad),
+            Err(CryptoError::InvalidTagSize {
+                expected: "16",
+                actual: 15,
+            })
+        );
+        assert_eq!(short_tag_buf, ct);
+    }
 }

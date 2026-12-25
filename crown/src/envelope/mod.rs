@@ -205,14 +205,17 @@ mod send_sync_tests {
         ref_block.encrypt_alloc(&mut expected_block).unwrap();
         let mut block = EvpBlockCipher::new_aes_cbc(&key16, &iv16).unwrap();
         let full_for_block = full.clone();
-        let block_out = thread::spawn(move || {
+        let (block_ct, block_pt) = thread::spawn(move || {
             let mut buf = full_for_block;
             block.encrypt_alloc(&mut buf).unwrap();
-            buf
+            let ct = buf.clone();
+            block.decrypt_alloc(&mut buf).unwrap();
+            (ct, buf)
         })
         .join()
         .unwrap();
-        assert_eq!(block_out, expected_block);
+        assert_eq!(block_ct, expected_block);
+        assert_eq!(block_pt, full);
 
         const XTS_THREADS: usize = 4;
         const XTS_ITERS: u8 = 16;
