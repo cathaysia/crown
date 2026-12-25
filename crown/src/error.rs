@@ -2,6 +2,7 @@
 use alloc::string::String;
 
 #[derive(Debug, PartialEq, Clone)]
+#[non_exhaustive]
 pub enum CryptoError {
     InvalidHasher,
 
@@ -46,6 +47,7 @@ pub enum CryptoError {
 
     UnpadError,
     PadError,
+    RngError,
 }
 
 impl core::fmt::Display for CryptoError {
@@ -56,7 +58,7 @@ impl core::fmt::Display for CryptoError {
             CryptoError::UnsupportedBlockSize(size) => {
                 write!(f, "unsupported block size: {}", size)
             }
-            CryptoError::MessageTooLarge => write!(f, "invalid cipher"),
+            CryptoError::MessageTooLarge => write!(f, "message too large"),
             CryptoError::InvalidHashSize(size) => write!(f, "invalid hash size: {}", size),
             #[cfg(feature = "alloc")]
             CryptoError::UnsupportedOperation(op) => write!(f, "unsupported operation: {}", op),
@@ -97,6 +99,7 @@ impl core::fmt::Display for CryptoError {
             CryptoError::PasswordTooLong => write!(f, "password too long"),
             CryptoError::UnpadError => write!(f, "unpad error"),
             CryptoError::PadError => write!(f, "pad error"),
+            CryptoError::RngError => write!(f, "os rng failure"),
         }
     }
 }

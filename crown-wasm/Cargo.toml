@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 crown = { path = "../crown", default-features = false, features = [
   "std",
   "password",
+  "pki",
   "legacy",
 ] }
 wasm-bindgen = "0.2.104"

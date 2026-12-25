@@ -7,7 +7,7 @@
 
 #[cfg(feature = "alloc")]
 pub mod argon2;
-#[cfg(feature = "std")]
+#[cfg(all(feature = "alloc", feature = "getrandom"))]
 pub mod bcrypt;
 #[cfg(feature = "alloc")]
 pub mod pbes2;
