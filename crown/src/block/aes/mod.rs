@@ -117,11 +117,7 @@ impl Aes {
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         match key.len() {
             AES128_KEY_SIZE | AES192_KEY_SIZE | AES256_KEY_SIZE => {
-                let block = BlockExpanded {
-                    rounds: 0,
-                    enc: [0; 60],
-                    dec: [0; 60],
-                };
+                let block = BlockExpanded::default();
                 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
                 {
                     let (enc_key, dec_key) = if aesni::supported() {
@@ -290,14 +286,7 @@ impl Aes {
                 // bsaes consumes the conventional FIPS-197 schedule (ttable
                 // format), which is what enc_key/dec_key hold when AES-NI is off.
                 let key = if enc { &self.enc_key } else { &self.dec_key };
-                let ptr = inout.as_mut_ptr();
-                let (ip, op) = unsafe {
-                    (
-                        core::slice::from_raw_parts(ptr as *const u8, inout.len()),
-                        core::slice::from_raw_parts_mut(ptr, inout.len()),
-                    )
-                };
-                crate::block::aes::bsaes::cbc_encrypt(ip, op, key, iv, enc);
+                crate::block::aes::bsaes::cbc_encrypt_in_place(inout, key, iv, enc);
                 return;
             }
         }
@@ -461,16 +450,22 @@ impl BlockCipher for Aes {
 #[derive(Clone)]
 pub(crate) struct BlockExpanded {
     pub rounds: usize,
+    pub skey: [[u32; 8]; 15],
+    #[cfg(all(target_arch = "x86_64", feature = "unstable"))]
     pub enc: [u32; 60],
+    #[cfg(all(target_arch = "x86_64", feature = "unstable"))]
     pub dec: [u32; 60],
 }
 
-#[cfg(test)]
+#[allow(clippy::derivable_impls)]
 impl Default for BlockExpanded {
     fn default() -> Self {
         Self {
             rounds: 0,
+            skey: [[0; 8]; 15],
+            #[cfg(all(target_arch = "x86_64", feature = "unstable"))]
             enc: [0; 60],
+            #[cfg(all(target_arch = "x86_64", feature = "unstable"))]
             dec: [0; 60],
         }
     }

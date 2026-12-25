@@ -71,6 +71,14 @@ pub fn cbc_encrypt(inp: &[u8], out: &mut [u8], key: &AesKey, ivp: &mut [u8], enc
     }
 }
 
+/// In-place CBC; `enc == 0` uses the bit-sliced fast path when `len >= 128`.
+pub fn cbc_encrypt_in_place(inout: &mut [u8], key: &AesKey, ivp: &mut [u8], enc: bool) {
+    let ptr = inout.as_mut_ptr();
+    unsafe {
+        ossl_bsaes_cbc_encrypt(ptr, ptr, inout.len(), key, ivp.as_mut_ptr(), enc as i32);
+    }
+}
+
 /// CTR32 over whole blocks; `len` is in bytes.
 pub fn ctr32_encrypt_blocks(inp: &[u8], out: &mut [u8], key: &AesKey, ivec: &[u8; 16]) {
     debug_assert_eq!(inp.len(), out.len());
@@ -82,6 +90,14 @@ pub fn ctr32_encrypt_blocks(inp: &[u8], out: &mut [u8], key: &AesKey, ivec: &[u8
             key,
             ivec.as_ptr(),
         );
+    }
+}
+
+/// In-place CTR32 over whole blocks; `inout.len()` is in bytes.
+pub fn ctr32_encrypt_blocks_in_place(inout: &mut [u8], key: &AesKey, ivec: &[u8; 16]) {
+    let ptr = inout.as_mut_ptr();
+    unsafe {
+        ossl_bsaes_ctr32_encrypt_blocks(ptr, ptr, inout.len(), key, ivec.as_ptr());
     }
 }
 

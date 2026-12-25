@@ -123,17 +123,19 @@ pub(crate) fn ctr_blocks(b: &Aes, inout: &mut [u8], mut ivlo: u64, mut ivhi: u64
                 ivec[8..].copy_from_slice(&ivlo.to_be_bytes());
                 let (key, is_aesni_sched) = b.enc_schedule();
                 let n16 = n * 16;
-                let ptr = inout.as_mut_ptr();
-                let (ip, op) = unsafe {
-                    (
-                        core::slice::from_raw_parts(ptr as *const u8, n16),
-                        core::slice::from_raw_parts_mut(ptr, n16),
-                    )
-                };
                 if is_aesni_sched {
-                    crate::block::aes::aesni::ctr32_encrypt_blocks(ip, op, n, &key, &ivec);
+                    crate::block::aes::aesni::ctr32_encrypt_blocks_in_place(
+                        &mut inout[..n16],
+                        n,
+                        &key,
+                        &ivec,
+                    );
                 } else if crate::block::aes::bsaes::supported() {
-                    crate::block::aes::bsaes::ctr32_encrypt_blocks(ip, op, &key, &ivec);
+                    crate::block::aes::bsaes::ctr32_encrypt_blocks_in_place(
+                        &mut inout[..n16],
+                        &key,
+                        &ivec,
+                    );
                 } else {
                     // no accelerator: fall through
                 }
