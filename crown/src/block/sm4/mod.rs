@@ -335,8 +335,20 @@ mod zeroize_tests {
     fn sm4_zeroize_clears_round_keys() {
         let mut cipher = Sm4::new(&[0x11u8; 16]).unwrap();
         assert_ne!(cipher.ek, [0u32; 32]);
+        assert_ne!(cipher.dk, [0u32; 32]);
+        #[cfg(any(crown_aarch64_asm, crown_riscv64_asm))]
+        if asm::sm4_supported() {
+            assert_ne!(cipher.hw_ek, [0u32; 32]);
+            assert_ne!(cipher.hw_dk, [0u32; 32]);
+        }
+
         cipher.zeroize_secrets();
         assert_eq!(cipher.ek, [0u32; 32]);
         assert_eq!(cipher.dk, [0u32; 32]);
+        #[cfg(any(crown_aarch64_asm, crown_riscv64_asm))]
+        {
+            assert_eq!(cipher.hw_ek, [0u32; 32]);
+            assert_eq!(cipher.hw_dk, [0u32; 32]);
+        }
     }
 }

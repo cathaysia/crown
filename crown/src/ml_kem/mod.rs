@@ -689,12 +689,10 @@ mod zeroize_tests {
     fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
         let seed = [0x5au8; 64];
         let (_pk, mut sk) = keygen(MlKemVariant::MlKem512, &seed).unwrap();
-        let dbg = format!("{sk:?}");
-        assert!(dbg.contains("MlKemPrivateKey"));
-        assert!(dbg.contains("MlKem512"));
-        assert!(dbg.contains(".."));
-        assert!(!dbg.contains("bytes"));
-        assert!(!dbg.contains("90, 90, 90"));
+        assert_eq!(
+            format!("{sk:?}"),
+            "MlKemPrivateKey { variant: MlKem512, .. }"
+        );
 
         assert!(!sk.bytes.is_empty());
         sk.zeroize_secrets();

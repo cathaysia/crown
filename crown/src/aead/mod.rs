@@ -155,9 +155,24 @@ mod tests {
             );
         }
 
-        // Exact tag-size buffer (empty ciphertext + 16-byte tag) succeeds.
+        // Exact tag-size buffer (empty ciphertext + valid 16-byte tag) succeeds.
         let mut exact = [0xAAu8; 16];
         let pt = aead.open_in_place(&mut exact, &nonce, &[]).unwrap();
         assert!(pt.is_empty());
+
+        // Non-empty payload + valid trailing tag returns only the plaintext prefix.
+        let mut with_pt = alloc::vec![0x11, 0x22, 0x33, 0x44];
+        with_pt.extend_from_slice(&[0xAAu8; 16]);
+        let pt = aead.open_in_place(&mut with_pt, &nonce, &[]).unwrap();
+        assert_eq!(pt, &[0x11, 0x22, 0x33, 0x44]);
+
+        // Non-empty payload + tampered trailing tag propagates AuthenticationFailed.
+        let mut bad_tag = alloc::vec![0x11, 0x22, 0x33, 0x44];
+        bad_tag.extend_from_slice(&[0xAAu8; 15]);
+        bad_tag.push(0xAB);
+        assert_eq!(
+            aead.open_in_place(&mut bad_tag, &nonce, &[]),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 }

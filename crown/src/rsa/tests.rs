@@ -627,25 +627,38 @@ fn bellcore_crt_fault_detection_and_fallback() {
 
 #[test]
 fn decrypt_raw_tiny_modulus_and_blinding_rng_fallback() {
-    // Degenerate tiny odd modulus n = 3 (<= 3): skips blinding cleanly for both
-    // deterministic and RNG-blinded paths.
-    let tiny =
-        RsaPrivateKey::from_components(&[3], &[1], &[1], None, None, None, None, None).unwrap();
-    let mut rng = TestRng(0x1234);
-    assert_eq!(tiny.decrypt_raw(&[2]).unwrap(), alloc::vec![2]);
-    assert_eq!(
-        tiny.decrypt_raw_blinded(&[2], &mut rng).unwrap(),
-        alloc::vec![2]
-    );
-
-    // Exhausting RNG_ATTEMPTS with an all-zero RNG falls back to deterministic
-    // HMAC blinding instead of failing (non-identity operation on n = 15, e = 3, d = 3).
-    struct ZeroRng;
-    impl Rng for ZeroRng {
+    struct CountingStagedRng {
+        zero_draws: usize,
+        valid_byte: u8,
+        calls: usize,
+    }
+    impl Rng for CountingStagedRng {
         fn fill_bytes(&mut self, out: &mut [u8]) {
-            out.fill(0);
+            let b = if self.calls < self.zero_draws {
+                0x00
+            } else {
+                self.valid_byte
+            };
+            self.calls += 1;
+            out.fill(b);
         }
     }
+
+    // Degenerate tiny odd modulus n = 3 (<= 3): skips blinding without polling RNG.
+    let tiny =
+        RsaPrivateKey::from_components(&[3], &[1], &[1], None, None, None, None, None).unwrap();
+    let mut tiny_rng = CountingStagedRng {
+        zero_draws: 0,
+        valid_byte: 2,
+        calls: 0,
+    };
+    assert_eq!(tiny.decrypt_raw(&[2]).unwrap(), alloc::vec![2]);
+    assert_eq!(
+        tiny.decrypt_raw_blinded(&[2], &mut tiny_rng).unwrap(),
+        alloc::vec![2]
+    );
+    assert_eq!(tiny_rng.calls, 0, "n <= 3 must skip blinding RNG");
+
     let small = RsaPrivateKey::from_components(
         &[15],
         &[3],
@@ -657,10 +670,32 @@ fn decrypt_raw_tiny_modulus_and_blinding_rng_fallback() {
         Some(&[2]), // 3^-1 mod 5 = 2
     )
     .unwrap();
-    let mut zero_rng = ZeroRng;
-    // 2^3 mod 15 = 8; 8^3 mod 15 = 2 (non-identity).
+
+    // Exhausting RNG_ATTEMPTS (64) with an all-zero RNG falls back to deterministic
+    // HMAC blinding instead of failing (2^3 mod 15 = 8; 8^3 mod 15 = 2).
+    let mut zero_rng = CountingStagedRng {
+        zero_draws: usize::MAX,
+        valid_byte: 0,
+        calls: 0,
+    };
     assert_eq!(
         small.decrypt_raw_blinded(&[8], &mut zero_rng).unwrap(),
         alloc::vec![2]
     );
+    assert_eq!(
+        zero_rng.calls, 64,
+        "must exhaust RNG_ATTEMPTS before HMAC fallback"
+    );
+
+    // Boundary: 63 zero draws followed by coprime r = 2 on attempt 64 succeeds via RNG.
+    let mut staged_rng = CountingStagedRng {
+        zero_draws: 63,
+        valid_byte: 2,
+        calls: 0,
+    };
+    assert_eq!(
+        small.decrypt_raw_blinded(&[8], &mut staged_rng).unwrap(),
+        alloc::vec![2]
+    );
+    assert_eq!(staged_rng.calls, 64);
 }

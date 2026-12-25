@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn open_in_place_rejects_short_buffer() {
+    fn open_in_place_rejects_short_buffer_and_wipes_on_tamper() {
         let gcm = Gcm::<12, 16>::new(Aes::new(&[0u8; 16]).unwrap()).unwrap();
         let nonce = [0u8; 12];
         for len in 0..16 {
@@ -208,6 +208,28 @@ mod tests {
                 gcm.open_in_place(&mut buf, &nonce, &[]),
                 Err(CryptoError::AuthenticationFailed)
             );
+        }
+
+        // Verify both short and stitched-threshold (600B) tampered tags fail and wipe `inout`.
+        for len in [23usize, 600usize] {
+            let plaintext: alloc::vec::Vec<u8> = (0..len).map(|i| (i * 17 + 3) as u8).collect();
+            let mut sealed = plaintext.clone();
+            gcm.seal_in_place_append_tag(&mut sealed, &nonce, b"aad")
+                .unwrap();
+
+            let mut tampered = sealed.clone();
+            tampered[len] ^= 0x01;
+            assert_eq!(
+                gcm.open_in_place(&mut tampered, &nonce, b"aad"),
+                Err(CryptoError::AuthenticationFailed)
+            );
+            assert!(
+                tampered[..len].iter().all(|&b| b == 0),
+                "tampered decrypt must zero-wipe payload (len={len})"
+            );
+
+            let recovered = gcm.open_in_place(&mut sealed, &nonce, b"aad").unwrap();
+            assert_eq!(recovered, plaintext.as_slice());
         }
     }
 }

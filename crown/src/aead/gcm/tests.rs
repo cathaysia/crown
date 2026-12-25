@@ -94,7 +94,7 @@ fn gcm_generic_rejects_bad_nonce_and_tag_sizes() {
 }
 
 #[test]
-fn gcm_custom_tag_size_rejects_mismatched_tags() {
+fn gcm_custom_tag_size_and_nonce_reject_mismatched_and_tampered_tags() {
     let aes_gcm = Aes::new(&[0x55u8; 16])
         .unwrap()
         .to_gcm_with_params::<12, 12>()
@@ -105,35 +105,120 @@ fn gcm_custom_tag_size_rejects_mismatched_tags() {
         .unwrap();
     let nonce = [0x07u8; 12];
 
-    fn verify_12_byte_tag(cipher: &impl Aead<12>, nonce: &[u8]) {
-        let plaintext = b"short tag msg";
-        let mut buf = *plaintext;
-        let tag = cipher
-            .seal_in_place_separate_tag(&mut buf, nonce, b"aad")
-            .unwrap();
-        let mut overlong = [0u8; 16];
-        overlong[..12].copy_from_slice(&tag);
+    fn verify_12_byte_tag(cipher: &impl Aead<12>, nonce: &[u8], expect_zero_wipe: bool) {
+        // Test both short (generic) and 600-byte (stitched asm threshold) payloads.
+        for len in [13usize, 600usize] {
+            let plaintext: alloc::vec::Vec<u8> = (0..len).map(|i| (i * 31 + 7) as u8).collect();
+            let mut ct = plaintext.clone();
+            let tag = cipher
+                .seal_in_place_separate_tag(&mut ct, nonce, b"aad")
+                .unwrap();
+            let mut overlong = [0u8; 16];
+            overlong[..12].copy_from_slice(&tag);
 
-        assert_eq!(
-            cipher.open_in_place_separate_tag(&mut buf, &tag[..11], nonce, b"aad"),
-            Err(CryptoError::InvalidTagSize {
-                expected: "configured tag size",
-                actual: 11,
-            })
-        );
-        assert_eq!(
-            cipher.open_in_place_separate_tag(&mut buf, &overlong, nonce, b"aad"),
-            Err(CryptoError::InvalidTagSize {
-                expected: "configured tag size",
-                actual: 16,
-            })
-        );
-        cipher
-            .open_in_place_separate_tag(&mut buf, &tag, nonce, b"aad")
-            .unwrap();
-        assert_eq!(&buf, plaintext);
+            assert_eq!(
+                cipher.open_in_place_separate_tag(&mut ct, &tag[..11], nonce, b"aad"),
+                Err(CryptoError::InvalidTagSize {
+                    expected: "configured tag size",
+                    actual: 11,
+                })
+            );
+            assert_eq!(
+                cipher.open_in_place_separate_tag(&mut ct, &overlong, nonce, b"aad"),
+                Err(CryptoError::InvalidTagSize {
+                    expected: "configured tag size",
+                    actual: 16,
+                })
+            );
+
+            // Tampered first/last tag byte and wrong AAD must fail authentication.
+            for (bad_tag, bad_aad) in [
+                (
+                    {
+                        let mut t = tag;
+                        t[0] ^= 0x01;
+                        t
+                    },
+                    &b"aad"[..],
+                ),
+                (
+                    {
+                        let mut t = tag;
+                        t[11] ^= 0x80;
+                        t
+                    },
+                    &b"aad"[..],
+                ),
+                (tag, &b"wrong-aad"[..]),
+            ] {
+                let mut attempt = ct.clone();
+                assert_eq!(
+                    cipher.open_in_place_separate_tag(&mut attempt, &bad_tag, nonce, bad_aad),
+                    Err(CryptoError::AuthenticationFailed)
+                );
+                if expect_zero_wipe {
+                    assert!(
+                        attempt.iter().all(|&b| b == 0),
+                        "AES-GCM must zero-wipe buffer on authentication failure (len={len})"
+                    );
+                }
+            }
+
+            let mut recovered = ct;
+            cipher
+                .open_in_place_separate_tag(&mut recovered, &tag, nonce, b"aad")
+                .unwrap();
+            assert_eq!(recovered, plaintext);
+        }
     }
 
-    verify_12_byte_tag(&aes_gcm, &nonce);
-    verify_12_byte_tag(&sm4_gcm, &nonce);
+    verify_12_byte_tag(&aes_gcm, &nonce, true);
+    verify_12_byte_tag(&sm4_gcm, &nonce, false);
+
+    // Non-12-byte custom nonce (16 bytes) exercises GHASH J0 derivation and nonce enforcement.
+    let aes_16n = Aes::new(&[0x55u8; 16])
+        .unwrap()
+        .to_gcm_with_params::<16, 16>()
+        .unwrap();
+    let sm4_16n = Sm4::new(&[0x55u8; 16])
+        .unwrap()
+        .to_gcm_with_params::<16, 16>()
+        .unwrap();
+    let nonce16 = [0x09u8; 16];
+    for is_aes in [true, false] {
+        let mut buf = *b"custom 16-byte nonce gcm";
+        let tag = if is_aes {
+            assert_eq!(
+                aes_16n.seal_in_place_separate_tag(&mut buf, &[0u8; 12], b"aad"),
+                Err(CryptoError::InvalidNonceSize {
+                    expected: "configured nonce size",
+                    actual: 12,
+                })
+            );
+            aes_16n
+                .seal_in_place_separate_tag(&mut buf, &nonce16, b"aad")
+                .unwrap()
+        } else {
+            assert_eq!(
+                sm4_16n.seal_in_place_separate_tag(&mut buf, &[0u8; 12], b"aad"),
+                Err(CryptoError::InvalidNonceSize {
+                    expected: "configured nonce size",
+                    actual: 12,
+                })
+            );
+            sm4_16n
+                .seal_in_place_separate_tag(&mut buf, &nonce16, b"aad")
+                .unwrap()
+        };
+        if is_aes {
+            aes_16n
+                .open_in_place_separate_tag(&mut buf, &tag, &nonce16, b"aad")
+                .unwrap();
+        } else {
+            sm4_16n
+                .open_in_place_separate_tag(&mut buf, &tag, &nonce16, b"aad")
+                .unwrap();
+        }
+        assert_eq!(&buf, b"custom 16-byte nonce gcm");
+    }
 }

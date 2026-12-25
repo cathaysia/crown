@@ -527,25 +527,65 @@ impl Drop for BlockExpanded {
 }
 
 #[cfg(test)]
-mod zeroize_tests {
-    use super::*;
-
-    #[test]
-    fn aes_zeroize_clears_key_schedule() {
-        let mut cipher = Aes::new(&[0x5au8; 16]).unwrap();
-        cipher.zeroize_secrets();
-        assert_eq!(cipher.block.rounds, 0);
-        assert_eq!(cipher.block.skey, [[0u32; 8]; 15]);
+impl Aes {
+    pub(crate) fn is_zeroized(&self) -> bool {
+        #[allow(unused_mut)]
+        let mut cleared = self.block.rounds == 0 && self.block.skey == [[0u32; 8]; 15];
+        #[cfg(all(target_arch = "x86_64", feature = "unstable"))]
+        {
+            cleared &= self.block.enc == [0u32; 60] && self.block.dec == [0u32; 60];
+        }
         #[cfg(any(
             all(feature = "asm", target_arch = "x86_64"),
             crown_aarch64_asm,
             crown_riscv64_asm
         ))]
         {
-            assert_eq!(cipher.enc_key.rd_key, [0u32; 60]);
-            assert_eq!(cipher.enc_key.rounds, 0);
-            assert_eq!(cipher.dec_key.rd_key, [0u32; 60]);
-            assert_eq!(cipher.dec_key.rounds, 0);
+            cleared &= self.enc_key.rd_key == [0u32; 60]
+                && self.enc_key.rounds == 0
+                && self.dec_key.rd_key == [0u32; 60]
+                && self.dec_key.rounds == 0;
         }
+        cleared
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn aes_zeroize_clears_key_schedule() {
+        let key = [0x5au8; 16];
+        let mut cipher = Aes::new(&key).unwrap();
+        assert!(!cipher.is_zeroized());
+
+        // Populate software schedule even on x86_64+asm so `block.zeroize_secrets()`
+        // is genuinely verified on every build configuration.
+        cipher.block.expand(&key);
+        assert_ne!(cipher.block.rounds, 0);
+        assert_ne!(cipher.block.skey, [[0u32; 8]; 15]);
+        #[cfg(all(target_arch = "x86_64", feature = "unstable"))]
+        {
+            cipher.block.enc.fill(0xdead_beef);
+            cipher.block.dec.fill(0xbeef_dead);
+        }
+        #[cfg(any(all(feature = "asm", target_arch = "x86_64"), crown_riscv64_asm))]
+        {
+            assert_ne!(cipher.enc_key.rounds, 0);
+            assert_ne!(cipher.enc_key.rd_key, [0u32; 60]);
+            assert_ne!(cipher.dec_key.rounds, 0);
+            assert_ne!(cipher.dec_key.rd_key, [0u32; 60]);
+        }
+        #[cfg(crown_aarch64_asm)]
+        if aesv8::supported() {
+            assert_ne!(cipher.enc_key.rounds, 0);
+            assert_ne!(cipher.enc_key.rd_key, [0u32; 60]);
+            assert_ne!(cipher.dec_key.rounds, 0);
+            assert_ne!(cipher.dec_key.rd_key, [0u32; 60]);
+        }
+
+        cipher.zeroize_secrets();
+        assert!(cipher.is_zeroized());
     }
 }

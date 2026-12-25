@@ -40,9 +40,15 @@ impl core::fmt::Debug for DsaKeyPair {
     }
 }
 
+impl DsaKeyPair {
+    fn zeroize_secrets(&mut self) {
+        self.x.zeroize();
+    }
+}
+
 impl Drop for DsaKeyPair {
     fn drop(&mut self) {
-        self.x.zeroize();
+        self.zeroize_secrets();
     }
 }
 
@@ -600,38 +606,95 @@ mod tests {
         R(7)
     }
 
-    struct ConstRng(u8);
-    impl Rng for ConstRng {
+    struct StagedRng {
+        invalid_draws: usize,
+        invalid_byte: u8,
+        valid_byte: u8,
+        calls: usize,
+    }
+    impl Rng for StagedRng {
         fn fill_bytes(&mut self, out: &mut [u8]) {
-            out.fill(self.0);
+            let b = if self.calls < self.invalid_draws {
+                self.invalid_byte
+            } else {
+                self.valid_byte
+            };
+            self.calls += 1;
+            out.fill(b);
         }
     }
 
     #[test]
     fn broken_rng_returns_error_on_keygen_and_sign() {
         let params = dsa_2048_256();
-        assert!(generate(&params, &mut ConstRng(0x00)).is_err());
-        assert!(generate(&params, &mut ConstRng(0xff)).is_err());
+        let keygen_err = CryptoError::StrError("dsa: failed to sample private key");
+        let sign_err = CryptoError::StrError("dsa: failed to sample nonce");
 
-        let x = test_bn_hex("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC");
-        let y = params.g.mod_pow_odd_consttime(&x, &params.p).unwrap();
-        let key = DsaKeyPair { params, x, y };
+        for bad_byte in [0x00u8, 0xffu8] {
+            let mut rng = StagedRng {
+                invalid_draws: 128,
+                invalid_byte: bad_byte,
+                valid_byte: 0x01,
+                calls: 0,
+            };
+            assert_eq!(generate(&params, &mut rng).unwrap_err(), keygen_err);
+            assert_eq!(rng.calls, 128);
+        }
 
-        assert!(sign_sha256(&key, b"msg", &mut ConstRng(0x00)).is_err());
-        assert!(sign_sha256(&key, b"msg", &mut ConstRng(0xff)).is_err());
+        // Boundary: 127 invalid draws followed by a valid draw on attempt 128 succeeds.
+        let mut boundary_gen = StagedRng {
+            invalid_draws: 127,
+            invalid_byte: 0x00,
+            valid_byte: 0x01,
+            calls: 0,
+        };
+        let key = generate(&params, &mut boundary_gen).unwrap();
+        assert_eq!(boundary_gen.calls, 128);
+
+        for bad_byte in [0x00u8, 0xffu8] {
+            let mut rng = StagedRng {
+                invalid_draws: 128,
+                invalid_byte: bad_byte,
+                valid_byte: 0x01,
+                calls: 0,
+            };
+            assert_eq!(sign_sha256(&key, b"msg", &mut rng).unwrap_err(), sign_err);
+            assert_eq!(rng.calls, 128);
+        }
+
+        let mut boundary_sign = StagedRng {
+            invalid_draws: 127,
+            invalid_byte: 0x00,
+            valid_byte: 0x01,
+            calls: 0,
+        };
+        let (r, s) = sign_sha256(&key, b"msg", &mut boundary_sign).unwrap();
+        assert_eq!(boundary_sign.calls, 128);
+        assert!(verify_sha256(&key.params, &key.y, b"msg", &r, &s).unwrap());
     }
 
     #[test]
-    fn keypair_debug_redacts_private_key() {
+    fn keypair_debug_redacts_private_key_and_zeroize_clears_x() {
         let params = dsa_2048_256();
         let x = test_bn_hex("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC");
-        let x_debug = alloc::format!("{x:?}");
         let y = params.g.mod_pow_odd_consttime(&x, &params.p).unwrap();
-        let key = DsaKeyPair { params, x, y };
+        let mut key = DsaKeyPair {
+            params: params.clone(),
+            x: x.clone(),
+            y: y.clone(),
+        };
 
         let formatted = alloc::format!("{key:?}");
-        assert!(formatted.contains("DsaKeyPair"));
-        assert!(formatted.contains("<redacted>"));
-        assert!(!formatted.contains(&x_debug));
+        let expected =
+            alloc::format!("DsaKeyPair {{ params: {params:?}, x: \"<redacted>\", y: {y:?} }}");
+        assert_eq!(formatted, expected);
+        for &limb in &x.limbs {
+            assert!(!formatted.contains(&alloc::format!("{limb}")));
+            assert!(!formatted.contains(&alloc::format!("{limb:x}")));
+        }
+
+        assert!(!key.x.is_zero());
+        key.zeroize_secrets();
+        assert!(key.x.is_zero());
     }
 }

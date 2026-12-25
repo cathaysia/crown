@@ -759,17 +759,23 @@ mod tests {
     #[test]
     fn cbc_hmac_zeroize_clears_state() {
         let mut c1 = CbcHmacSha1::new(&[0x11u8; 16], [0xc0u8; 16], &[0xa0u8; 32]).unwrap();
+        assert!(!c1.inner.aes.is_zeroized());
         assert_ne!(c1.inner.fixed_iv, [0u8; 16]);
         assert_ne!(c1.inner.hmac.head, [0u32; 8]);
+        assert_ne!(c1.inner.hmac.tail, [0u32; 8]);
         c1.zeroize_secrets();
+        assert!(c1.inner.aes.is_zeroized());
         assert_eq!(c1.inner.fixed_iv, [0u8; 16]);
         assert_eq!(c1.inner.hmac.head, [0u32; 8]);
         assert_eq!(c1.inner.hmac.tail, [0u32; 8]);
 
         let mut c2 = CbcHmacSha256::new(&[0x22u8; 32], [0xd0u8; 16], &[0xb0u8; 32]).unwrap();
+        assert!(!c2.inner.aes.is_zeroized());
         assert_ne!(c2.inner.fixed_iv, [0u8; 16]);
         assert_ne!(c2.inner.hmac.head, [0u32; 8]);
+        assert_ne!(c2.inner.hmac.tail, [0u32; 8]);
         c2.zeroize_secrets();
+        assert!(c2.inner.aes.is_zeroized());
         assert_eq!(c2.inner.fixed_iv, [0u8; 16]);
         assert_eq!(c2.inner.hmac.head, [0u32; 8]);
         assert_eq!(c2.inner.hmac.tail, [0u32; 8]);

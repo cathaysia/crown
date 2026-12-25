@@ -45,6 +45,26 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         self.finalized.zeroize();
     }
 
+    #[cfg(feature = "alloc")]
+    pub(crate) fn cipher_mut(&mut self) -> &mut T {
+        &mut self.cipher
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_state_zeroized(&self) -> bool {
+        self.k1 == [0u8; BLOCK_SIZE]
+            && self.k2 == [0u8; BLOCK_SIZE]
+            && self.mac == [0u8; BLOCK_SIZE]
+            && self.buf == [0u8; BLOCK_SIZE]
+            && self.pos == 0
+            && !self.finalized
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cipher_ref(&self) -> &T {
+        &self.cipher
+    }
+
     /// The size, in bytes, of the authentication tag (the cipher block size).
     pub const fn tag_size() -> usize {
         BLOCK_SIZE
@@ -212,16 +232,24 @@ mod zeroize_tests {
     fn cmac_zeroize_clears_subkeys_and_buffers() {
         let aes = Aes::new(&[0x55u8; 16]).unwrap();
         let mut mac = Cmac::<Aes, 16>::new(aes).unwrap();
-        mac.write(b"partial");
+        mac.write(b"0123456789abcdefpartial");
         assert_ne!(mac.k1, [0u8; 16]);
         assert_ne!(mac.k2, [0u8; 16]);
+        assert_ne!(mac.mac, [0u8; 16]);
+        assert_ne!(mac.buf, [0u8; 16]);
+        assert_eq!(mac.pos, 7);
 
         mac.zeroize_secrets();
-        assert_eq!(mac.k1, [0u8; 16]);
-        assert_eq!(mac.k2, [0u8; 16]);
-        assert_eq!(mac.mac, [0u8; 16]);
-        assert_eq!(mac.buf, [0u8; 16]);
-        assert_eq!(mac.pos, 0);
-        assert!(!mac.finalized);
+        assert!(mac.is_state_zeroized());
+
+        let aes2 = Aes::new(&[0x55u8; 16]).unwrap();
+        let mut fin = Cmac::<Aes, 16>::new(aes2).unwrap();
+        fin.write(b"0123456789abcdefpartial");
+        assert_ne!(fin.sum(), [0u8; 16]);
+        assert!(fin.finalized);
+        assert_ne!(fin.mac, [0u8; 16]);
+
+        fin.zeroize_secrets();
+        assert!(fin.is_state_zeroized());
     }
 }

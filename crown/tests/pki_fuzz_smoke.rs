@@ -632,38 +632,77 @@ fn adversarial_asn1_and_ber_inputs() {
         Reader::new(&[0x1f]).read_tlv().unwrap_err(),
         CryptoError::StrError("asn1: truncated")
     );
-    for bad_bit_string in [
-        &[0x03, 0x01, 0x08][..],
-        &[0x03, 0x01, 0x01][..],
-        &[0x03, 0x00][..],
+    for (bad_bit_string, expected) in [
+        (&[0x03, 0x01, 0x08][..], "asn1: invalid bit string"),
+        (&[0x03, 0x01, 0x01][..], "asn1: invalid bit string"),
+        (&[0x03, 0x00][..], "asn1: empty bit string"),
     ] {
-        assert!(Reader::new(bad_bit_string).read_bit_string().is_err());
+        assert_eq!(
+            Reader::new(bad_bit_string).read_bit_string().unwrap_err(),
+            CryptoError::StrError(expected)
+        );
     }
-    for bad_oid in [
-        &[0x06, 0x01, 0x80][..],
-        &[
-            0x06, 0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
-        ][..],
+    for (bad_oid, expected) in [
+        (&[0x06, 0x01, 0x80][..], "asn1: truncated oid"),
+        (
+            &[
+                0x06, 0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+            ][..],
+            "asn1: oid arc too large",
+        ),
     ] {
-        assert!(Reader::new(bad_oid).read_oid().is_err());
+        assert_eq!(
+            Reader::new(bad_oid).read_oid().unwrap_err(),
+            CryptoError::StrError(expected)
+        );
     }
 
     // 4. Targeted malformed PEM rejection assertions (valid UTF-8 inputs so
     // pem::parse actually executes, including excess/mismatched `=` padding).
-    for bad_pem in [
-        "-----BEGIN CERTIFICATE-----\n",
-        "-----BEGIN CERTIFICATE-----\n=====\n-----END CERTIFICATE-----\n",
-        "-----BEGIN CERTIFICATE-----\n==\n-----END CERTIFICATE-----\n",
-        "-----BEGIN CERTIFICATE-----\nAAAA=\n-----END CERTIFICATE-----\n",
-        "-----BEGIN CERTIFICATE-----\nZg=\n-----END CERTIFICATE-----\n",
-        "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----\n",
-        "-----BEGIN CERTIFICATE-----\nAA==\n-----END WRONG-----\n",
-        "-----BEGIN UNTERMINATED\n",
-        "-----BEGIN CERTIFICATE-----\n\u{00ff}\u{00fe}\n-----END CERTIFICATE-----\n",
+    for (bad_pem, expected) in [
+        ("-----BEGIN CERTIFICATE-----\n", "pem: missing end line"),
+        (
+            "-----BEGIN CERTIFICATE-----\n=====\n-----END CERTIFICATE-----\n",
+            "pem: invalid base64 length",
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----\n==\n-----END CERTIFICATE-----\n",
+            "pem: invalid base64 length",
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----\nAAAA=\n-----END CERTIFICATE-----\n",
+            "pem: invalid base64 length",
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----\nZg=\n-----END CERTIFICATE-----\n",
+            "pem: invalid base64 length",
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----\n",
+            "pem: invalid base64 length",
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----\nAA=A\n-----END CERTIFICATE-----\n",
+            "pem: base64 data after padding",
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----\nAB==\n-----END CERTIFICATE-----\n",
+            "pem: invalid base64 length",
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----\nAA==\n-----END WRONG-----\n",
+            "pem: mismatched end label",
+        ),
+        ("-----BEGIN UNTERMINATED\n", "pem: malformed begin line"),
+        (
+            "-----BEGIN CERTIFICATE-----\n\u{00ff}\u{00fe}\n-----END CERTIFICATE-----\n",
+            "pem: invalid base64 character",
+        ),
     ] {
-        assert!(
-            pem::parse(bad_pem).is_err(),
-            "malformed PEM must be rejected: {bad_pem:?}"
+        assert_eq!(
+            pem::parse(bad_pem).unwrap_err(),
+            CryptoError::StrError(expected),
+            "malformed PEM error mismatch: {bad_pem:?}"
         );
         exercise_all(bad_pem.as_bytes());
     }
@@ -708,8 +747,13 @@ fn adversarial_asn1_and_ber_inputs() {
 
 #[test]
 fn adversarial_pkcs12_deep_safebag_recursion() {
-    // Shallow valid nesting succeeds so we know the encoder builds valid SafeBags.
-    assert!(pkcs12::parse_safe_contents(&wrap_nested_safe_bags(1)).is_ok());
+    // Exact MAX_SAFE_BAG_DEPTH = 32 boundary (0-indexed depth 0..=32 => 33 nested
+    // SafeContentsBags succeed, 34 exceed the depth limit).
+    assert!(pkcs12::parse_safe_contents(&wrap_nested_safe_bags(33)).is_ok());
+    assert_eq!(
+        pkcs12::parse_safe_contents(&wrap_nested_safe_bags(34)).unwrap_err(),
+        CryptoError::StrError("pkcs12: safe bag nesting too deep")
+    );
 
     // 512 levels of nested SafeContentsBag using definite lengths must hit the
     // nesting depth guard rather than overflowing the stack.
@@ -1026,8 +1070,13 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
         kek.decrypt(&[0u8; 16]).unwrap_err(),
         CryptoError::InvalidLength
     );
-    let encoded_kek = RecipientInfo::Kek(kek).encode();
-    assert!(RecipientInfo::parse(&mut Reader::new(&encoded_kek)).is_ok());
+    let encoded_kek = RecipientInfo::Kek(kek.clone()).encode();
+    let mut kek_reader = Reader::new(&encoded_kek);
+    assert_eq!(
+        RecipientInfo::parse(&mut kek_reader).unwrap(),
+        RecipientInfo::Kek(kek)
+    );
+    kek_reader.expect_end().unwrap();
 
     // 8. RSASSA-PSS salt length exact boundaries (-1 Err, 4096 Ok, 4097/i64::MAX Err).
     let make_pss_alg = |salt: i64| {

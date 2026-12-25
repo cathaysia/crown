@@ -270,10 +270,21 @@ mod tests {
         assert_eq!(&za[..], &expect[..], "ZA");
     }
 
-    struct ConstRng(u8);
-    impl Rng for ConstRng {
+    struct StagedRng {
+        invalid_draws: usize,
+        invalid_byte: u8,
+        valid_byte: u8,
+        calls: usize,
+    }
+    impl Rng for StagedRng {
         fn fill_bytes(&mut self, out: &mut [u8]) {
-            out.fill(self.0);
+            let b = if self.calls < self.invalid_draws {
+                self.invalid_byte
+            } else {
+                self.valid_byte
+            };
+            self.calls += 1;
+            out.fill(b);
         }
     }
 
@@ -281,19 +292,72 @@ mod tests {
     fn broken_rng_returns_error_on_sign_and_encrypt() {
         let c = sm2_curve();
         let d = bn_hex("3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8");
+        let pub_key = crate::ec::mul_base(&c, &d);
         let msg = b"broken rng must fail";
+        let expected_err = CryptoError::StrError("sm2: failed to sample nonce");
 
-        assert!(sign_default_id(&d, msg, &mut ConstRng(0x00)).is_err());
-        assert!(sign_default_id(&d, msg, &mut ConstRng(0xff)).is_err());
+        for bad_byte in [0x00u8, 0xffu8] {
+            let mut rng = StagedRng {
+                invalid_draws: 128,
+                invalid_byte: bad_byte,
+                valid_byte: 0x01,
+                calls: 0,
+            };
+            assert_eq!(
+                sign_default_id(&d, msg, &mut rng).unwrap_err(),
+                expected_err
+            );
+            assert_eq!(rng.calls, 128);
+        }
+
+        // Boundary: 127 invalid draws followed by a valid draw on attempt 128 succeeds.
+        let mut boundary_sign = StagedRng {
+            invalid_draws: 127,
+            invalid_byte: 0x00,
+            valid_byte: 0x01,
+            calls: 0,
+        };
+        let (r, s) = sign_default_id(&d, msg, &mut boundary_sign).unwrap();
+        assert_eq!(boundary_sign.calls, 128);
+        assert!(verify_default_id(&pub_key, msg, &r, &s).unwrap());
 
         #[cfg(feature = "alloc")]
         {
-            let pub_key = crate::ec::mul_base(&c, &d);
-            assert!(crypt::encrypt_raw_sm2_curve(&pub_key, msg, &mut ConstRng(0x00)).is_err());
-            assert!(crypt::encrypt_raw_sm2_curve(&pub_key, msg, &mut ConstRng(0xff)).is_err());
-            assert!(crypt::encrypt_sm2_curve(&pub_key, msg, &mut ConstRng(0x00)).is_err());
-            assert!(crypt::encrypt_sm2_curve(&pub_key, msg, &mut ConstRng(0xff)).is_err());
+            for bad_byte in [0x00u8, 0xffu8] {
+                let mut r1 = StagedRng {
+                    invalid_draws: 128,
+                    invalid_byte: bad_byte,
+                    valid_byte: 0x01,
+                    calls: 0,
+                };
+                assert_eq!(
+                    crypt::encrypt_raw_sm2_curve(&pub_key, msg, &mut r1).unwrap_err(),
+                    expected_err
+                );
+                assert_eq!(r1.calls, 128);
+
+                let mut r2 = StagedRng {
+                    invalid_draws: 128,
+                    invalid_byte: bad_byte,
+                    valid_byte: 0x01,
+                    calls: 0,
+                };
+                assert_eq!(
+                    crypt::encrypt_sm2_curve(&pub_key, msg, &mut r2).unwrap_err(),
+                    expected_err
+                );
+                assert_eq!(r2.calls, 128);
+            }
+
+            let mut boundary_enc = StagedRng {
+                invalid_draws: 127,
+                invalid_byte: 0x00,
+                valid_byte: 0x01,
+                calls: 0,
+            };
+            let ct = crypt::encrypt_sm2_curve(&pub_key, msg, &mut boundary_enc).unwrap();
+            assert_eq!(boundary_enc.calls, 128);
+            assert_eq!(crypt::decrypt_sm2_curve(&d, &ct).unwrap(), msg);
         }
-        let _ = c;
     }
 }

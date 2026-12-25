@@ -524,12 +524,10 @@ mod zeroize_tests {
         let sk_clone = sk.clone();
         assert_eq!(sk, sk_clone);
 
-        let dbg = format!("{sk:?}");
-        assert!(dbg.contains("SlhDsaPrivateKey"));
-        assert!(dbg.contains("Sha2_128f"));
-        assert!(dbg.contains(".."));
-        assert!(!dbg.contains("bytes"));
-        assert!(!dbg.contains("42, 42, 42"));
+        assert_eq!(
+            format!("{sk:?}"),
+            "SlhDsaPrivateKey { variant: Sha2_128f, .. }"
+        );
 
         assert!(!sk.bytes.is_empty());
         sk.zeroize_secrets();
