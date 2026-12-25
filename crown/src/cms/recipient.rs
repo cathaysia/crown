@@ -480,6 +480,9 @@ impl PasswordRecipientInfo {
         let salt = seq.read_octet_string()?.to_vec();
         let iterations = u32::try_from(seq.read_integer_i64()?)
             .map_err(|_| CryptoError::StrError("cms: invalid PBKDF2 iterations"))?;
+        if iterations == 0 || iterations > crate::x509::pbe::MAX_PBE_ITERATIONS {
+            return Err(CryptoError::StrError("cms: invalid PBKDF2 iterations"));
+        }
         let key_length = if !seq.is_empty() && seq.peek_tag()? == der::INTEGER {
             Some(
                 usize::try_from(seq.read_integer_i64()?)

@@ -326,10 +326,10 @@ fn decode_chunked(mut body: &[u8]) -> CryptoResult<Vec<u8>> {
         if size == 0 {
             return Ok(out);
         }
-        if out.len() + size > MAX_RESPONSE_SIZE {
+        if size > MAX_RESPONSE_SIZE.saturating_sub(out.len()) {
             return Err(CryptoError::StrError("http: response too large"));
         }
-        if body.len() < size + 2 {
+        if body.len() < size.saturating_add(2) {
             return Err(CryptoError::StrError("http: truncated chunked body"));
         }
         out.extend_from_slice(&body[..size]);

@@ -67,7 +67,8 @@ impl TbsCertificate {
         let mut seq = reader.read_sequence()?;
         let version = if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(0) {
             let mut inner = seq.read_explicit(0)?;
-            inner.read_integer_i64()? as u8
+            u8::try_from(inner.read_integer_i64()?)
+                .map_err(|_| CryptoError::StrError("x509: unsupported certificate version"))?
         } else {
             0
         };

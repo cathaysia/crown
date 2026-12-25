@@ -28,6 +28,9 @@ impl ObjectIdentifier {
         if arcs[0] < 2 && arcs[1] > 39 {
             return Err(CryptoError::StrError("asn1: invalid oid second arc"));
         }
+        if arcs[0] == 2 && arcs[1] > u64::MAX - 80 {
+            return Err(CryptoError::StrError("asn1: invalid oid second arc"));
+        }
         Ok(ObjectIdentifier {
             arcs: arcs.to_vec(),
         })

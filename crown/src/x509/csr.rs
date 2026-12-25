@@ -31,7 +31,8 @@ impl CertificationRequestInfo {
     pub fn parse(der: &[u8]) -> CryptoResult<Self> {
         let mut reader = Reader::new(der);
         let mut seq = reader.read_sequence()?;
-        let version = seq.read_integer_i64()? as u8;
+        let version = u8::try_from(seq.read_integer_i64()?)
+            .map_err(|_| CryptoError::StrError("x509: invalid CSR version"))?;
         let subject = Name::parse(&mut seq)?;
         let spki_raw = seq.read_raw_tlv()?;
         let subject_public_key_info = SubjectPublicKeyInfo::parse(spki_raw)?;

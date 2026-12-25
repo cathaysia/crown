@@ -6,8 +6,21 @@ on:
 
 jobs:
   fuzzing:
-    name: Run Fuzzing (3 Hours)
+    name: Fuzz (${{ matrix.target }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - envelope_fuzz
+          - mac_misc_fuzz
+          - kdf_drbg_fuzz
+          - bn_fuzz
+          - ec_fuzz
+          - pq_fuzz
+          - rsa_dsa_dh_fuzz
+          - asn1_x509_fuzz
+          - pki_protocols_fuzz
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,13 +36,14 @@ jobs:
         with:
           tool: cargo-fuzz
 
-      - name: Run envelope_fuzz (3 hours)
+      - name: Run ${{ matrix.target }} (30 minutes)
         run: |
-          cargo +nightly fuzz run envelope_fuzz --target=x86_64-unknown-linux-gnu -- -max_total_time=10800
+          cargo +nightly fuzz run ${{ matrix.target }} --target=x86_64-unknown-linux-gnu -- -max_total_time=1800
 
       - name: Upload crashes if any
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: fuzz-crashes
-          path: fuzz/artifacts/
+          name: fuzz-crashes-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore

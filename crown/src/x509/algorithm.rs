@@ -663,10 +663,13 @@ impl SignatureAlgorithm {
                         })?;
                     }
                     2 => {
+                        const MAX_PSS_SALT_LEN: usize = 4096;
                         let mut inner = seq.read_explicit(2)?;
                         let value = inner.read_integer_i64()?;
                         salt_len = usize::try_from(value)
-                            .map_err(|_| CryptoError::StrError("x509: invalid PSS salt length"))?;
+                            .ok()
+                            .filter(|&len| len <= MAX_PSS_SALT_LEN)
+                            .ok_or(CryptoError::StrError("x509: invalid PSS salt length"))?;
                     }
                     3 => {
                         let mut inner = seq.read_explicit(3)?;

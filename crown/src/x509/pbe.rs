@@ -24,6 +24,12 @@ use crate::stream::StreamCipher;
 use super::algorithm::{AlgorithmIdentifier, Hash};
 use super::keys::{EncryptedPrivateKeyInfo, PrivateKeyInfo};
 
+/// Maximum KDF iteration count accepted for untrusted PBE/PKCS#12/CMS inputs.
+///
+/// Covers modern OWASP/NIST recommendations (e.g. 600,000 for PBKDF2-SHA256)
+/// while preventing CPU denial-of-service from hostile `u32::MAX` parameters.
+pub(crate) const MAX_PBE_ITERATIONS: u32 = 2_000_000;
+
 /// PBKDF2 (RFC 8018) with a runtime-chosen HMAC.
 pub fn pbkdf2(
     hash: Hash,
@@ -34,6 +40,11 @@ pub fn pbkdf2(
 ) -> CryptoResult<()> {
     if iterations == 0 {
         return Err(CryptoError::InvalidParameterStr("pbkdf2: zero iterations"));
+    }
+    if iterations > MAX_PBE_ITERATIONS {
+        return Err(CryptoError::InvalidParameterStr(
+            "pbkdf2: iteration count too large",
+        ));
     }
     let hlen = hash.output_len();
     for (block, chunk) in out.chunks_mut(hlen).enumerate() {
@@ -116,6 +127,14 @@ impl Pbes2Cipher {
 
     fn encrypt(&self, key: &[u8], data: &mut [u8]) -> CryptoResult<()> {
         let iv = self.iv();
+        if iv.len() != self.block_size() {
+            return Err(CryptoError::StrError("pkcs: invalid PBES2 IV size"));
+        }
+        if !data.len().is_multiple_of(self.block_size()) {
+            return Err(CryptoError::StrError(
+                "pkcs: invalid PBES2 ciphertext length",
+            ));
+        }
         match self {
             Pbes2Cipher::Aes128Cbc { .. }
             | Pbes2Cipher::Aes192Cbc { .. }
@@ -135,6 +154,14 @@ impl Pbes2Cipher {
 
     fn decrypt(&self, key: &[u8], data: &mut [u8]) -> CryptoResult<()> {
         let iv = self.iv();
+        if iv.len() != self.block_size() {
+            return Err(CryptoError::StrError("pkcs: invalid PBES2 IV size"));
+        }
+        if !data.len().is_multiple_of(self.block_size()) {
+            return Err(CryptoError::StrError(
+                "pkcs: invalid PBES2 ciphertext length",
+            ));
+        }
         match self {
             Pbes2Cipher::Aes128Cbc { .. }
             | Pbes2Cipher::Aes192Cbc { .. }
@@ -219,6 +246,9 @@ impl Pbes2 {
         let salt = kdf_seq.read_octet_string()?.to_vec();
         let iterations = u32::try_from(kdf_seq.read_integer_i64()?)
             .map_err(|_| CryptoError::StrError("pkcs: invalid PBKDF2 iterations"))?;
+        if iterations == 0 || iterations > MAX_PBE_ITERATIONS {
+            return Err(CryptoError::StrError("pkcs: invalid PBKDF2 iterations"));
+        }
         let key_length = if !kdf_seq.is_empty() && kdf_seq.peek_tag()? == der::INTEGER {
             Some(
                 usize::try_from(kdf_seq.read_integer_i64()?)
@@ -313,12 +343,12 @@ impl Pbes2 {
 
     /// Decrypt (and PKCS#7-unpad) `data`.
     pub fn decrypt(&self, data: &[u8], password: &[u8]) -> CryptoResult<Vec<u8>> {
-        let key = self.derive_key(password)?;
         if data.is_empty() || !data.len().is_multiple_of(self.cipher.block_size()) {
             return Err(CryptoError::StrError(
                 "pkcs: invalid PBES2 ciphertext length",
             ));
         }
+        let key = self.derive_key(password)?;
         let mut buffer = data.to_vec();
         self.cipher.decrypt(&key, &mut buffer)?;
         pkcs7_unpad(&mut buffer, self.cipher.block_size())
@@ -386,6 +416,9 @@ impl LegacyPbe {
         let salt = seq.read_octet_string()?.to_vec();
         let iterations = u32::try_from(seq.read_integer_i64()?)
             .map_err(|_| CryptoError::StrError("pkcs: invalid PBE iterations"))?;
+        if iterations == 0 || iterations > MAX_PBE_ITERATIONS {
+            return Err(CryptoError::StrError("pkcs: invalid PBE iterations"));
+        }
         Ok(LegacyPbe {
             salt,
             iterations,
@@ -412,6 +445,9 @@ impl LegacyPbe {
 
     /// Decrypt (and PKCS#7-unpad) `data`.
     pub fn decrypt(&self, data: &[u8], password: &[u8]) -> CryptoResult<Vec<u8>> {
+        if self.iterations == 0 || self.iterations > MAX_PBE_ITERATIONS {
+            return Err(CryptoError::StrError("pkcs: invalid PBE iterations"));
+        }
         let bmp = pkcs12_password(password);
         let mut out = data.to_vec();
         match self.kind {
@@ -433,6 +469,9 @@ impl LegacyPbe {
                 rc4.xor_key_stream(&mut out)?;
             }
             LegacyPbeKind::DesEde3 | LegacyPbeKind::DesEde2 => {
+                if out.is_empty() || !out.len().is_multiple_of(8) {
+                    return Err(CryptoError::StrError("pkcs: invalid PBE ciphertext length"));
+                }
                 let mut key = pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
@@ -460,6 +499,9 @@ impl LegacyPbe {
                 out = pkcs7_unpad(&mut out, 8)?;
             }
             LegacyPbeKind::Rc2_40 => {
+                if out.is_empty() || !out.len().is_multiple_of(8) {
+                    return Err(CryptoError::StrError("pkcs: invalid PBE ciphertext length"));
+                }
                 let key = pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
