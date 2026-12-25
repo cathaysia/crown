@@ -28,6 +28,7 @@ fn rfc8032_test_1() {
     let sig = sign(&secret, &msg);
     assert_eq!(sig[..], hex_to_bytes(expected)[..]);
     assert!(verify(&public, &sig, &msg));
+    assert!(verify_strict(&public, &sig, &msg));
 }
 
 // RFC 8032 section 7.1 TEST 2: 1-byte message.
@@ -44,6 +45,7 @@ fn rfc8032_test_2() {
         hex_to_bytes("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")[..]
     );
     assert!(verify(&public, &sig, &msg));
+    assert!(verify_strict(&public, &sig, &msg));
 }
 
 // RFC 8032 section 7.1 TEST 3: 2-byte message.
@@ -60,6 +62,7 @@ fn rfc8032_test_3() {
         hex_to_bytes("6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a")[..]
     );
     assert!(verify(&public, &sig, &msg));
+    assert!(verify_strict(&public, &sig, &msg));
 }
 
 // RFC 8032 section 7.1 TEST 1024: 1023-byte message (message hex taken
@@ -110,6 +113,7 @@ fn rfc8032_test_1024() {
         hex_to_bytes("0aab4c900501b3e24d7cdf4663326a3a87df5e4843b2cbdb67cbf6e460fec350aa5371b1508f9f4528ecea23c436d94b5e8fcd4f681e30a6ac00a9704a188a03")[..]
     );
     assert!(verify(&public, &sig, &msg));
+    assert!(verify_strict(&public, &sig, &msg));
 }
 
 // RFC 8032 section 7.1 TEST SHA(abc): the message is SHA-512("abc").
@@ -129,6 +133,7 @@ fn rfc8032_sha_abc() {
         hex_to_bytes("dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b58909351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704")[..]
     );
     assert!(verify(&public, &sig, &msg));
+    assert!(verify_strict(&public, &sig, &msg));
 }
 
 #[test]
@@ -168,11 +173,13 @@ fn rejects_non_canonical_s() {
     let mut bad = sig;
     bad[63] = 0xff; // s[31] = 0xff > 0x10
     assert!(!verify(&public, &bad, &msg));
+    assert!(!verify_strict(&public, &bad, &msg));
 
     // s == L exactly is also rejected.
     let mut bad = sig;
     bad[32..].copy_from_slice(&crate::ed25519::sc::L);
     assert!(!verify(&public, &bad, &msg));
+    assert!(!verify_strict(&public, &bad, &msg));
 }
 
 // An invalid (undecodable) public key fails verification.
@@ -185,6 +192,643 @@ fn rejects_invalid_public_key() {
     let msg = hex_to_bytes("72");
     let sig = sign(&secret, &msg);
     assert!(!verify(&bad_public, &sig, &msg));
+    assert!(!verify_strict(&bad_public, &sig, &msg));
+}
+
+/// Canonical encodings of all 8 edwards25519 small-order torsion points:
+/// orders 1, 2, 4, 4, 8, 8, 8, 8.
+const SMALL_ORDER_POINTS: [(&str, u8); 8] = [
+    // Order 1: (0, 1) (identity)
+    (
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        1,
+    ),
+    // Order 2: (0, -1) = (0, p - 1)
+    (
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        2,
+    ),
+    // Order 4: (+sqrt(-1), 0)
+    (
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        4,
+    ),
+    // Order 4: (-sqrt(-1), 0)
+    (
+        "0000000000000000000000000000000000000000000000000000000000000080",
+        4,
+    ),
+    // Order 8: four torsion generators
+    (
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        8,
+    ),
+    (
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+        8,
+    ),
+    (
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        8,
+    ),
+    (
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        8,
+    ),
+];
+
+struct TestRng(u64);
+
+impl TestRng {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        // SplitMix64 for reproducible test vectors across std and no_std.
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+impl Rng for TestRng {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        for chunk in out.chunks_mut(8) {
+            let bytes = self.next_u64().to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+    }
+}
+
+struct ZeroRng;
+
+impl Rng for ZeroRng {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        out.fill(0);
+    }
+}
+
+fn add_le_256(a: &[u8; 32], b: &[u8; 32]) -> ([u8; 32], bool) {
+    let mut out = [0u8; 32];
+    let mut carry = 0u16;
+    for i in 0..32 {
+        let sum = a[i] as u16 + b[i] as u16 + carry;
+        out[i] = sum as u8;
+        carry = sum >> 8;
+    }
+    (out, carry != 0)
+}
+
+fn clamped_scalar_from_secret(secret: &[u8; SECRET_KEY_SIZE]) -> [u8; 32] {
+    let hash = sha512(&[secret]);
+    let mut a = [0u8; 32];
+    a.copy_from_slice(&hash[..32]);
+    clamp_az(&mut a);
+    a
+}
+
+/// Craft `(sig, msg)` for a small-order public key `A` where `R = [1]B` is
+/// prime-order, `S = 1` is canonical, and `k = H(R || A || msg) mod L` has
+/// `k % 8 == 0` so `[S]B - [k]A == R` holds exactly (passes `verify`).
+fn craft_forged_small_order_pk_sig(small_pk: &[u8; 32]) -> ([u8; SIGNATURE_SIZE], [u8; 4]) {
+    let mut s = [0u8; 32];
+    s[0] = 1;
+    let r_bytes = ge::BASE_COMPRESSED;
+    let mut sig = [0u8; SIGNATURE_SIZE];
+    sig[..32].copy_from_slice(&r_bytes);
+    sig[32..].copy_from_slice(&s);
+
+    for ctr in 0u32..1024 {
+        let msg = ctr.to_le_bytes();
+        let k = sc::reduce_wide(&sha512(&[&r_bytes, small_pk, &msg]));
+        if k[0] & 7 == 0 {
+            return (sig, msg);
+        }
+    }
+    panic!("failed to find k divisible by 8");
+}
+
+/// Craft `(mixed_pk, sig, msg)` for a small-order `R_tor` where `mixed_pk` is
+/// canonical and NOT small-order (`A = [a]B + T`), `S` is canonical, and
+/// `[S]B - [k]A == R_tor` holds exactly (passes `verify`).
+fn craft_forged_small_order_r_sig(
+    small_r: &[u8; 32],
+) -> ([u8; PUBLIC_KEY_SIZE], [u8; SIGNATURE_SIZE], [u8; 4]) {
+    let secret = to32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+    let a_scalar = clamped_scalar_from_secret(&secret);
+    let t_gen = ge::from_bytes_canonical(&to32(SMALL_ORDER_POINTS[4].0)).unwrap();
+
+    // A = [a]B + T has order 8*L, so [8]A = [8a]B != O (NOT small-order).
+    let mixed_a = ge::add(&ge::scalarmult_base(&a_scalar), &t_gen);
+    assert!(!mixed_a.is_small_order());
+    let mixed_pk = ge::to_bytes(&mixed_a);
+
+    // Find m in 0..8 such that [m]T == R_tor.
+    let mut m_match = None;
+    let mut acc = ge::P3::identity();
+    for m in 0u8..8 {
+        if ge::to_bytes(&acc) == *small_r {
+            m_match = Some(m);
+            break;
+        }
+        acc = ge::add(&acc, &t_gen);
+    }
+    let m = m_match.expect("small_r must lie in the 8-torsion subgroup generated by T");
+    let target_k_mod_8 = (8 - m) % 8;
+
+    for ctr in 0u32..1024 {
+        let msg = ctr.to_le_bytes();
+        let k = sc::reduce_wide(&sha512(&[small_r, &mixed_pk, &msg]));
+        if k[0] % 8 == target_k_mod_8 {
+            // S = k * a mod L => [S]B - [k]([a]B + T) = [-k]T = [m]T = R_tor.
+            let s = sc::muladd(&k, &a_scalar, &[0u8; 32]);
+            let mut sig = [0u8; SIGNATURE_SIZE];
+            sig[..32].copy_from_slice(small_r);
+            sig[32..].copy_from_slice(&s);
+            return (mixed_pk, sig, msg);
+        }
+    }
+    panic!("failed to find matching challenge k mod 8");
+}
+
+#[test]
+fn verify_strict_rejects_all_eight_small_order_public_keys() {
+    let mut seen = alloc::vec::Vec::new();
+    for &(hex, expected_order) in &SMALL_ORDER_POINTS {
+        let pk = to32(hex);
+        assert!(!seen.contains(&pk), "duplicate torsion point {hex}");
+        seen.push(pk);
+
+        let pt = ge::from_bytes_canonical(&pk).expect("torsion point must decode canonically");
+        assert_eq!(ge::to_bytes(&pt), pk);
+        assert!(pt.is_small_order(), "expected small order for {hex}");
+
+        // Confirm exact subgroup order (1, 2, 4, or 8).
+        let mut mult = ge::P3::identity();
+        let mut actual_order = 0u8;
+        for step in 1u8..=8 {
+            mult = ge::add(&mult, &pt);
+            if mult.is_identity() {
+                actual_order = step;
+                break;
+            }
+        }
+        assert_eq!(actual_order, expected_order, "wrong order for {hex}");
+
+        // Crafted signature passes non-strict verify but MUST fail verify_strict.
+        let (forged_sig, msg) = craft_forged_small_order_pk_sig(&pk);
+        assert!(
+            verify(&pk, &forged_sig, &msg),
+            "expected non-strict verify to accept crafted small-order A={hex}"
+        );
+        assert!(
+            !verify_strict(&pk, &forged_sig, &msg),
+            "verify_strict MUST reject small-order public key {hex}"
+        );
+
+        // Cross-check against ed25519-dalek's verify_strict.
+        let dalek_vk = ed25519_dalek::VerifyingKey::from_bytes(&pk).unwrap();
+        let dalek_sig = ed25519_dalek::Signature::from_bytes(&forged_sig);
+        assert!(dalek_vk.verify_strict(&msg, &dalek_sig).is_err());
+    }
+}
+
+#[test]
+fn verify_strict_rejects_all_eight_small_order_r() {
+    let honest_secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+    let honest_pk = public_from_secret(&honest_secret);
+    let honest_a = clamped_scalar_from_secret(&honest_secret);
+    let honest_sig = sign(&honest_secret, b"hello");
+
+    // R = identity with an honest prime-order key satisfies [S]B == O + [k]A
+    // when S = k * a mod L, so non-strict verify accepts it.
+    let id_r = to32(SMALL_ORDER_POINTS[0].0);
+    let k = sc::reduce_wide(&sha512(&[&id_r, &honest_pk, b"id-r"]));
+    let s = sc::muladd(&k, &honest_a, &[0u8; 32]);
+    let mut id_sig = [0u8; SIGNATURE_SIZE];
+    id_sig[..32].copy_from_slice(&id_r);
+    id_sig[32..].copy_from_slice(&s);
+    assert!(verify(&honest_pk, &id_sig, b"id-r"));
+    assert!(!verify_strict(&honest_pk, &id_sig, b"id-r"));
+
+    for &(hex, _) in &SMALL_ORDER_POINTS {
+        let small_r = to32(hex);
+
+        // Crafted signature with non-small-order mixed A passes non-strict
+        // verify, so rejection proves the explicit small-order R check works.
+        let (mixed_pk, forged_sig, msg) = craft_forged_small_order_r_sig(&small_r);
+        assert!(
+            verify(&mixed_pk, &forged_sig, &msg),
+            "expected non-strict verify to accept crafted small-order R={hex}"
+        );
+        assert!(
+            !verify_strict(&mixed_pk, &forged_sig, &msg),
+            "verify_strict MUST reject small-order R={hex}"
+        );
+
+        let dalek_vk = ed25519_dalek::VerifyingKey::from_bytes(&mixed_pk).unwrap();
+        let dalek_sig = ed25519_dalek::Signature::from_bytes(&forged_sig);
+        assert!(dalek_vk.verify_strict(&msg, &dalek_sig).is_err());
+
+        // Also rejected when paired with an honest public key.
+        let mut swapped_sig = honest_sig;
+        swapped_sig[..32].copy_from_slice(&small_r);
+        assert!(!verify_strict(&honest_pk, &swapped_sig, b"hello"));
+    }
+}
+
+#[test]
+fn verify_strict_rejects_non_canonical_y_ge_p() {
+    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+    let valid_pk = public_from_secret(&secret);
+    let msg = b"canonical y check";
+    let valid_sig = sign(&secret, msg);
+
+    let mut non_small_order_y_ge_p_seen = false;
+
+    // Test every non-canonical encoding y in [2^255 - 19, 2^255 - 1] with both
+    // sign bits (0 and 1).
+    for offset in 0u8..19 {
+        for sign_bit in [0u8, 0x80u8] {
+            let mut enc = [0xffu8; 32];
+            enc[0] = 0xed + offset;
+            enc[31] = 0x7f | sign_bit;
+
+            assert!(
+                ge::from_bytes_canonical(&enc).is_none(),
+                "from_bytes_canonical accepted y = p + {offset}, sign={sign_bit:#x}"
+            );
+
+            // Track that non-strict decoding actually yields non-small-order
+            // curve points for some y >= p values (so rejection is specifically
+            // due to y < p, not just undecodability or small-order checks).
+            if let Some(pt) = ge::from_bytes(&enc) {
+                if !pt.is_small_order() {
+                    non_small_order_y_ge_p_seen = true;
+                }
+            }
+
+            // Reject as public key.
+            assert!(
+                !verify_strict(&enc, &valid_sig, msg),
+                "verify_strict accepted non-canonical pk y = p + {offset}, sign={sign_bit:#x}"
+            );
+
+            // Reject as R.
+            let mut bad_r_sig = valid_sig;
+            bad_r_sig[..32].copy_from_slice(&enc);
+            assert!(
+                !verify_strict(&valid_pk, &bad_r_sig, msg),
+                "verify_strict accepted non-canonical R y = p + {offset}, sign={sign_bit:#x}"
+            );
+        }
+    }
+    assert!(non_small_order_y_ge_p_seen);
+
+    // Non-canonical encodings of y = p (order-4 (±sqrt(-1), 0)) and y = p + 1
+    // (identity (0, 1)) satisfy non-strict `verify` with crafted signatures,
+    // yet MUST fail `verify_strict`.
+    for (offset, sign_bit) in [(0u8, 0u8), (0u8, 0x80u8), (1u8, 0u8)] {
+        let mut noncanon_pk = [0xffu8; 32];
+        noncanon_pk[0] = 0xed + offset;
+        noncanon_pk[31] = 0x7f | sign_bit;
+        let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&noncanon_pk);
+        assert!(verify(&noncanon_pk, &forged_sig, &forged_msg));
+        assert!(!verify_strict(&noncanon_pk, &forged_sig, &forged_msg));
+    }
+}
+
+#[test]
+fn verify_strict_rejects_neg_zero_encoding() {
+    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+    let valid_pk = public_from_secret(&secret);
+    let msg = b"neg-zero check";
+    let valid_sig = sign(&secret, msg);
+
+    // y = 1, x = 0 with sign bit = 1
+    let mut neg_zero_1 = [0u8; 32];
+    neg_zero_1[0] = 1;
+    neg_zero_1[31] = 0x80;
+
+    // y = p - 1, x = 0 with sign bit = 1
+    let mut neg_zero_p_minus_1 = [0xffu8; 32];
+    neg_zero_p_minus_1[0] = 0xec;
+    neg_zero_p_minus_1[31] = 0xff;
+
+    for bad_enc in [neg_zero_1, neg_zero_p_minus_1] {
+        assert!(ge::from_bytes(&bad_enc).is_some());
+        assert!(ge::from_bytes_canonical(&bad_enc).is_none());
+
+        // Craft a signature accepted by non-strict verify so rejection proves
+        // strict decoding rejects -0 rather than failing on a mismatched S.
+        let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&bad_enc);
+        assert!(verify(&bad_enc, &forged_sig, &forged_msg));
+        assert!(!verify_strict(&bad_enc, &forged_sig, &forged_msg));
+
+        // Also rejected when placed in R.
+        let mut bad_r_sig = valid_sig;
+        bad_r_sig[..32].copy_from_slice(&bad_enc);
+        assert!(!verify_strict(&valid_pk, &bad_r_sig, msg));
+    }
+}
+
+#[test]
+fn verify_strict_rejects_malleable_signatures() {
+    let secret = to32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+    let public = public_from_secret(&secret);
+    let a_scalar = clamped_scalar_from_secret(&secret);
+    let msg = b"malleability test";
+    let sig = sign(&secret, msg);
+    assert!(verify_strict(&public, &sig, msg));
+
+    // 1. S + L malleability.
+    let s_orig: [u8; 32] = sig[32..].try_into().unwrap();
+    let (s_plus_l, overflow) = add_le_256(&s_orig, &sc::L);
+    assert!(!overflow);
+    let mut sig_s_plus_l = sig;
+    sig_s_plus_l[32..].copy_from_slice(&s_plus_l);
+    assert!(!verify(&public, &sig_s_plus_l, msg));
+    assert!(!verify_strict(&public, &sig_s_plus_l, msg));
+
+    // 2. R + T (mutating R by each non-identity torsion point T).
+    let r_orig = ge::from_bytes_canonical(sig[..32].try_into().unwrap()).unwrap();
+    for &(hex, _) in &SMALL_ORDER_POINTS[1..] {
+        let t = ge::from_bytes_canonical(&to32(hex)).unwrap();
+        let r_shifted = ge::to_bytes(&ge::add(&r_orig, &t));
+        let mut bad_sig = sig;
+        bad_sig[..32].copy_from_slice(&r_shifted);
+        assert!(!verify_strict(&public, &bad_sig, msg));
+
+        // 3. Cofactored-valid malleable signature: R = [r]B + T (mixed-order,
+        // NOT small-order), k = H(R || A || msg) mod L, S = (r + k*a) mod L.
+        // Here [8]([S]B - R - [k]A) == O, yet cofactorless verify_strict rejects.
+        let mut r_scalar = [0u8; 32];
+        r_scalar[0] = 7;
+        let r_mixed_pt = ge::add(&ge::scalarmult_base(&r_scalar), &t);
+        assert!(!r_mixed_pt.is_small_order());
+        let r_mixed = ge::to_bytes(&r_mixed_pt);
+        let k = sc::reduce_wide(&sha512(&[&r_mixed, &public, msg]));
+        let s_mal = sc::muladd(&k, &a_scalar, &r_scalar);
+        let mut mal_sig = [0u8; SIGNATURE_SIZE];
+        mal_sig[..32].copy_from_slice(&r_mixed);
+        mal_sig[32..].copy_from_slice(&s_mal);
+
+        // Confirm [8]([S]B - [k]A - R) == O (cofactored equation holds),
+        // while strict cofactorless verification rejects.
+        let a_pt = ge::from_bytes_canonical(&public).unwrap();
+        let neg_a = ge::P3 {
+            x: fe::neg(&a_pt.x),
+            y: a_pt.y,
+            z: a_pt.z,
+            t: fe::neg(&a_pt.t),
+        };
+        let neg_r = ge::P3 {
+            x: fe::neg(&r_mixed_pt.x),
+            y: r_mixed_pt.y,
+            z: r_mixed_pt.z,
+            t: fe::neg(&r_mixed_pt.t),
+        };
+        let diff = ge::add(
+            &ge::add(&ge::scalarmult_base(&s_mal), &ge::scalarmult(&neg_a, &k)),
+            &neg_r,
+        );
+        assert!(!diff.is_identity());
+        assert!(diff.mul_by_cofactor().is_identity());
+        assert!(!verify_strict(&public, &mal_sig, msg));
+    }
+
+    // 4. R + small-order point crafted against a small-order key (order 2).
+    let ord2_pk = to32(SMALL_ORDER_POINTS[1].0);
+    let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&ord2_pk);
+    assert!(verify(&ord2_pk, &forged_sig, &forged_msg));
+    assert!(!verify_strict(&ord2_pk, &forged_sig, &forged_msg));
+}
+
+#[test]
+fn verify_batch_empty_and_single() {
+    let mut rng = TestRng::new(0x1234_5678);
+    assert!(verify_batch(&[], &mut rng));
+    assert!(verify_batch(&[], &mut ZeroRng));
+
+    let secret = to32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+    let public = public_from_secret(&secret);
+    let msg = b"single item batch";
+    let sig = sign(&secret, msg);
+
+    assert!(verify_batch(&[(&public, &sig, msg.as_slice())], &mut rng));
+
+    let mut bad_sig = sig;
+    bad_sig[63] ^= 1;
+    assert!(!verify_batch(
+        &[(&public, &bad_sig, msg.as_slice())],
+        &mut rng
+    ));
+
+    let small_pk = to32(SMALL_ORDER_POINTS[0].0);
+    let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&small_pk);
+    assert!(!verify_batch(
+        &[(&small_pk, &forged_sig, forged_msg.as_slice())],
+        &mut rng
+    ));
+}
+
+#[test]
+fn verify_batch_sixteen_valid_and_single_bit_flips() {
+    const N: usize = 16;
+    let mut keygen_rng = TestRng::new(0xfeed_face_cafe_babe);
+
+    let mut pks = [[0u8; PUBLIC_KEY_SIZE]; N];
+    let mut sigs = [[0u8; SIGNATURE_SIZE]; N];
+    let mut msgs = [[0u8; 24]; N];
+
+    for i in 0..N {
+        let mut secret = [0u8; SECRET_KEY_SIZE];
+        keygen_rng.fill_bytes(&mut secret);
+        keygen_rng.fill_bytes(&mut msgs[i]);
+        pks[i] = public_from_secret(&secret);
+        sigs[i] = sign(&secret, &msgs[i]);
+        assert!(verify_strict(&pks[i], &sigs[i], &msgs[i]));
+    }
+
+    let items: alloc::vec::Vec<(&[u8; PUBLIC_KEY_SIZE], &[u8; SIGNATURE_SIZE], &[u8])> = (0..N)
+        .map(|i| (&pks[i], &sigs[i], msgs[i].as_slice()))
+        .collect();
+
+    let mut batch_rng = TestRng::new(0x0102_0304_0506_0708);
+    assert!(verify_batch(&items, &mut batch_rng));
+    // All-zero RNG exercises the non-zero weight guard (z_i = 1).
+    assert!(verify_batch(&items, &mut ZeroRng));
+
+    // Flip 1 bit in msg, R, S, or pk at first, middle, and last positions.
+    for target in [0usize, 7, 15] {
+        // 1-bit flip in message
+        let mut bad_msg = msgs[target];
+        bad_msg[target % bad_msg.len()] ^= 0x01;
+        let mut bad_items = items.clone();
+        bad_items[target] = (&pks[target], &sigs[target], bad_msg.as_slice());
+        assert!(
+            !verify_batch(&bad_items, &mut batch_rng),
+            "batch accepted flipped msg at {target}"
+        );
+        assert!(
+            !verify_batch(&bad_items, &mut ZeroRng),
+            "batch with ZeroRng accepted flipped msg at {target}"
+        );
+
+        // 1-bit flip in R
+        let mut bad_sig_r = sigs[target];
+        bad_sig_r[target % 32] ^= 0x04;
+        let mut bad_items = items.clone();
+        bad_items[target] = (&pks[target], &bad_sig_r, msgs[target].as_slice());
+        assert!(
+            !verify_batch(&bad_items, &mut batch_rng),
+            "batch accepted flipped R at {target}"
+        );
+
+        // 1-bit flip in S (including top byte 63 on target == 15)
+        let mut bad_sig_s = sigs[target];
+        let s_idx = if target == 15 { 63 } else { 32 + target };
+        bad_sig_s[s_idx] ^= 0x08;
+        let mut bad_items = items.clone();
+        bad_items[target] = (&pks[target], &bad_sig_s, msgs[target].as_slice());
+        assert!(
+            !verify_batch(&bad_items, &mut batch_rng),
+            "batch accepted flipped S at {target}"
+        );
+
+        // 1-bit flip in public key
+        let mut bad_pk = pks[target];
+        bad_pk[target % 32] ^= 0x02;
+        let mut bad_items = items.clone();
+        bad_items[target] = (&bad_pk, &sigs[target], msgs[target].as_slice());
+        assert!(
+            !verify_batch(&bad_items, &mut batch_rng),
+            "batch accepted flipped pk at {target}"
+        );
+    }
+
+    // Swapping two valid public keys guarantees all points decode canonically
+    // and are non-small-order, exercising the randomized batch equation itself.
+    let mut swapped = items.clone();
+    swapped[3] = (&pks[4], &sigs[3], msgs[3].as_slice());
+    assert!(!verify_batch(&swapped, &mut batch_rng));
+
+    // Mutually cancelling forged scalars: S_0' = S_0 + 1 (mod L),
+    // S_1' = S_1 - 1 (mod L). Under constant weights (ZeroRng -> z_i = 1),
+    // the errors cancel out and pass; under randomized weights (TestRng),
+    // verify_batch MUST reject, proving per-item RNG blinding is active.
+    let mut one = [0u8; 32];
+    one[0] = 1;
+    let mut l_minus_1 = sc::L;
+    l_minus_1[0] -= 1;
+
+    let mut sig0_plus = sigs[0];
+    let s0: [u8; 32] = sig0_plus[32..].try_into().unwrap();
+    sig0_plus[32..].copy_from_slice(&sc::muladd(&one, &s0, &one));
+
+    let mut sig1_minus = sigs[1];
+    let s1: [u8; 32] = sig1_minus[32..].try_into().unwrap();
+    sig1_minus[32..].copy_from_slice(&sc::muladd(&one, &s1, &l_minus_1));
+
+    let forged_pair = [
+        (&pks[0], &sig0_plus, msgs[0].as_slice()),
+        (&pks[1], &sig1_minus, msgs[1].as_slice()),
+    ];
+    assert!(!verify_strict(&pks[0], &sig0_plus, &msgs[0]));
+    assert!(!verify_strict(&pks[1], &sig1_minus, &msgs[1]));
+    assert!(verify_batch(&forged_pair, &mut ZeroRng));
+    assert!(!verify_batch(&forged_pair, &mut batch_rng));
+}
+
+#[test]
+fn verify_batch_rejects_small_order_and_non_canonical_items() {
+    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+    let valid_pk = public_from_secret(&secret);
+    let valid_msg = b"valid batch item";
+    let valid_sig = sign(&secret, valid_msg);
+    let valid_item = (&valid_pk, &valid_sig, valid_msg.as_slice());
+    let mut rng = TestRng::new(0xdead_beef);
+
+    // Every small-order public key (crafted to pass non-strict verify) must be
+    // rejected inside a batch, both as leading and trailing items.
+    for &(hex, _) in &SMALL_ORDER_POINTS {
+        let small_pk = to32(hex);
+        let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&small_pk);
+        assert!(verify(&small_pk, &forged_sig, &forged_msg));
+        let bad_item = (&small_pk, &forged_sig, forged_msg.as_slice());
+        assert!(
+            !verify_batch(&[valid_item, bad_item], &mut rng),
+            "verify_batch accepted trailing small-order pk {hex}"
+        );
+        assert!(
+            !verify_batch(&[bad_item, valid_item, valid_item], &mut rng),
+            "verify_batch accepted leading small-order pk {hex}"
+        );
+    }
+
+    // Every small-order R (crafted to pass non-strict verify) must be rejected
+    // inside a batch.
+    for &(hex, _) in &SMALL_ORDER_POINTS {
+        let small_r = to32(hex);
+        let (mixed_pk, forged_sig, forged_msg) = craft_forged_small_order_r_sig(&small_r);
+        assert!(verify(&mixed_pk, &forged_sig, &forged_msg));
+        let bad_item = (&mixed_pk, &forged_sig, forged_msg.as_slice());
+        assert!(
+            !verify_batch(&[valid_item, bad_item], &mut rng),
+            "verify_batch accepted small-order R {hex}"
+        );
+        assert!(
+            !verify_batch(&[bad_item, valid_item], &mut rng),
+            "verify_batch accepted leading small-order R {hex}"
+        );
+    }
+
+    // Non-canonical S == L and S + L inside a batch are rejected.
+    let mut exact_l_sig = valid_sig;
+    exact_l_sig[32..].copy_from_slice(&sc::L);
+    assert!(!verify_batch(
+        &[valid_item, (&valid_pk, &exact_l_sig, valid_msg.as_slice())],
+        &mut rng
+    ));
+
+    let s_orig: [u8; 32] = valid_sig[32..].try_into().unwrap();
+    let (s_plus_l, _) = add_le_256(&s_orig, &sc::L);
+    let mut bad_s_sig = valid_sig;
+    bad_s_sig[32..].copy_from_slice(&s_plus_l);
+    assert!(!verify_batch(
+        &[valid_item, (&valid_pk, &bad_s_sig, valid_msg.as_slice())],
+        &mut rng
+    ));
+
+    // Non-canonical y >= p and -0 in both pk and R positions are rejected.
+    let mut noncanon_id = [0xffu8; 32];
+    noncanon_id[0] = 0xee;
+    noncanon_id[31] = 0x7f;
+
+    let mut neg_zero_id = [0u8; 32];
+    neg_zero_id[0] = 1;
+    neg_zero_id[31] = 0x80;
+
+    let mut zero_sig = [0u8; SIGNATURE_SIZE];
+    zero_sig[0] = 1;
+
+    for bad_enc in [noncanon_id, neg_zero_id] {
+        // Invalid pk
+        assert!(!verify_batch(
+            &[valid_item, (&bad_enc, &zero_sig, b"bad-pk".as_slice())],
+            &mut rng
+        ));
+        // Invalid R
+        let mut bad_r_sig = valid_sig;
+        bad_r_sig[..32].copy_from_slice(&bad_enc);
+        assert!(!verify_batch(
+            &[valid_item, (&valid_pk, &bad_r_sig, valid_msg.as_slice())],
+            &mut rng
+        ));
+    }
 }
 
 // x25519-x86_64.pl fe51 helpers vs the portable radix-2^51 arithmetic.

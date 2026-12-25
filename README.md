@@ -32,6 +32,7 @@ Try Crown online without installation — encrypt, decrypt, hash and more in you
 * **First-class documentation**: comprehensive guides, examples, and references to get you started quickly — see [docs.rs](https://docs.rs/crown/latest/crown/)
 * **`no_std` support**: works in embedded and bare-metal environments
 * **Modern cryptographic primitives**: symmetric/asymmetric encryption, hashing, AEAD, post-quantum cryptography, and PKI
+* **`rustls` TLS integration**: companion [`crown-rustls`](crown-rustls) crate providing a `rustls::crypto::CryptoProvider` with TLS 1.3 / TLS 1.2, hybrid post-quantum `X25519MLKEM768`, and `crown::x509`-backed certificate verifiers
 
 ## Feature Flags
 
@@ -48,7 +49,7 @@ Try Crown online without installation — encrypt, decrypt, hash and more in you
 | `asymmetric` | Yes | — | Classical asymmetric cryptography (BN, RSA, EC/ECDH/ECDSA, Ed25519/Ed448, X25519/X448, SM2, DH) |
 | `pqc` | Yes | `alloc` | Post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA) |
 | `pki` | Yes | `alloc`, `asymmetric`, `pqc` | ASN.1, X.509, PKCS#7, PKCS#12, CMS, OCSP, CMP, CRMF, RFC 3161 TS |
-| `asm` | No | — | Optional assembly acceleration on supported ELF/SysV platforms (see matrix below) |
+| `asm` | No | — | Optional assembly and `core::arch` hardware acceleration on supported platforms (see matrix below) |
 | `legacy` | No | — | Legacy and cryptographically broken algorithms (MD2/MD4/MD5/Whirlpool/MDC-2, DES/3DES/DESX/Blowfish/RC2/RC4/…, ECB/CFB/OFB, CBC-HMAC, PBKDF1, DSA) |
 
 ### Minimal `no_std` symmetric-only usage
@@ -74,27 +75,38 @@ let tag = cipher.seal_in_place_separate_tag(&mut buf, &nonce, b"aad")?;
 cipher.open_in_place_separate_tag(&mut buf, &tag, &nonce, b"aad")?;
 ```
 
+## TLS Integration (`crown-rustls`)
+
+The companion [`crown-rustls`](crown-rustls) crate integrates `crown` with [`rustls`](https://docs.rs/rustls) 0.23:
+
+* **`rustls::crypto::CryptoProvider`**: backs TLS 1.3 and TLS 1.2 (`tls12`, enabled by default) cipher suites, key exchange, signatures, HMAC/HKDF, and CSPRNG with `crown`.
+* **Hybrid post-quantum key exchange**: supports `X25519MLKEM768` alongside classical ECDHE groups.
+* **X.509 certificate verification**: provides `crown::x509`-backed `CrownServerCertVerifier` and `CrownClientCertVerifier` implementations.
+
 ## Security Posture & Thread Safety
 
 As noted in the disclaimer above, **crown has not undergone a formal third-party security audit**. Within its pure-Rust design, the library applies the following engineering safeguards:
 
-* **Memory safety**: `#![forbid(unsafe_code)]` is enforced across the crate whenever `asm` (and `unstable`) are not enabled.
-* **Constant-time software paths**: Pure-Rust implementations avoid secret-dependent table lookups and branches, including 32-bit bitsliced AES (`aes_ct`), Karatsuba carryless GHASH (`ghash_ctmul64`), constant-time `subtle` comparisons, and constant-time BN, EC, and RSA paths (with multiplicative blinding and Bellcore CRT checks for RSA).
+* **Memory safety**: `#![forbid(unsafe_code)]` is enforced across the crate by default whenever `asm` (and `unstable`) are not enabled.
+* **Constant-time software paths**: Pure-Rust implementations avoid secret-dependent table lookups and branches, including 32-bit bitsliced AES (`aes_ct`), Karatsuba carryless GHASH (`ghash_ctmul64`), constant-time `subtle` comparisons, constant-time BN, EC, ECDSA/SM2 scalar arithmetic, and RSA paths (with multiplicative blinding and Bellcore CRT checks for RSA).
+* **Deterministic & strict signatures**: Built-in RFC 6979 deterministic ECDSA signing avoids nonce-reuse pitfalls, and `crown::ed25519` provides both strict single-signature verification (`verify_strict`, rejecting non-canonical encodings and small-order torsion points) and zero-allocation randomized batch verification (`verify_batch`).
 * **Zeroization on drop**: Secret keys, cipher/MAC schedules, and DRBG internal state are scrubbed on drop via `zeroize`.
 * **CSPRNG & `rand_core` support**: OS-backed randomness is available through `crown::rng::{OsRng, fill_os_random}` (`getrandom`, enabled by `std`) and OS-seeded NIST SP 800-90A `HmacDrbg` / `HashDrbg`, with `rand_core` 0.9 trait adapters (`RandCoreAdapter`) behind `rand-core`.
 * **Thread safety**: High-level `envelope::Evp*` types (`EvpHash`, `EvpMac`, `EvpAeadCipher`, `EvpBlockCipher`, `EvpStreamCipher`, `EvpXts`) are `Send + Sync`.
 * **Legacy isolation**: Broken and legacy algorithms are excluded by default and require explicit opt-in via `feature = "legacy"`.
 
-## Assembly Acceleration Platform Matrix
+## Hardware Acceleration Platform Matrix
 
-Enabling `feature = "asm"` activates hand-tuned assembly routines only on targets whose ABI and assembler match the committed ELF assembly modules. All other targets compile cleanly and automatically fall back to the constant-time pure-Rust implementations.
+By default, `crown` builds with pure-Rust constant-time implementations and enforces `#![forbid(unsafe_code)]`. Enabling `feature = "asm"` activates hand-tuned ELF assembly on supported Linux/Android/BSD targets and cross-OS `core::arch` hardware intrinsics (AES, PMULL/PCLMULQDQ GHASH, and SHA-256) on macOS Apple Silicon (`aarch64`) and Windows/macOS (`x86_64`). All other targets compile cleanly and fall back to the constant-time pure-Rust implementations.
 
-| Architecture | Supported OS (`feature = "asm"`) | Internal `cfg` gate | Runtime dispatch / notes |
+| Architecture | Supported OS (`feature = "asm"`) | Backend / internal `cfg` | Runtime dispatch / notes |
 |---|---|---|---|
-| `x86_64` | Linux, Android, BSDs (ELF / System V AMD64) | `crown_x86_64_asm` | CPUID dispatch (AES-NI, VAES/AVX-512, AVX2, SHA-NI, ADX/BMI2, SSE4.1) |
-| `aarch64` | Linux, Android (ELF / AAPCS64) | `crown_aarch64_asm` | `getauxval` / `MIDR_EL1` dispatch (ARMv8 Crypto, PMULL, SHA3, SM3/SM4, SVE, NEON) |
-| `riscv64` | Linux, Android (ELF / LP64D) | `crown_riscv64_asm` | `riscv_hwprobe` / CSR dispatch (`Zkn`, `Zbc`/`Zbkb`, Vector Crypto `Zvk*`) |
-| macOS, Windows, WASM, and other targets | — | *(pure Rust)* | Automatic fallback to constant-time pure-Rust implementations |
+| `x86_64` | Linux, Android, BSDs (ELF / System V AMD64) | `crown_x86_64_asm` | Assembly + CPUID dispatch (AES-NI, VAES/AVX-512, AVX2, SHA-NI, ADX/BMI2, SSE4.1) |
+| `x86_64` | Windows, macOS | `core::arch` intrinsics | Runtime feature detection for AES-NI, PCLMULQDQ GHASH, and SHA-256 |
+| `aarch64` | Linux, Android (ELF / AAPCS64) | `crown_aarch64_asm` | Assembly + `getauxval` / `MIDR_EL1` dispatch (ARMv8 Crypto, PMULL, SHA3, SM3/SM4, SVE, NEON) |
+| `aarch64` | macOS (Apple Silicon) | `core::arch` intrinsics | Runtime feature detection for ARMv8 AES, PMULL GHASH, and SHA-256 |
+| `riscv64` | Linux, Android (ELF / LP64D) | `crown_riscv64_asm` | Assembly + `riscv_hwprobe` / CSR dispatch (`Zkn`, `Zbc`/`Zbkb`, Vector Crypto `Zvk*`) |
+| WASM and other targets | — | *(pure Rust)* | Automatic fallback to `#![forbid(unsafe_code)]` constant-time pure-Rust implementations |
 
 ## License & Third-Party Notices
 
