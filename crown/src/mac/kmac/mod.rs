@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! KMAC implementation according to NIST SP 800-185.
 //!
 //! KMAC is a keyed message authentication code built on cSHAKE:

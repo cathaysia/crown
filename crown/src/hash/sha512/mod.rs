@@ -10,7 +10,6 @@ use crate::{
     core::CoreWrite,
     error::CryptoResult,
     hash::{Hash, HashUser},
-    utils::erase_ownership,
 };
 
 pub(crate) mod block;
@@ -240,9 +239,9 @@ impl<const N: usize> CoreWrite for Sha512<N> {
             self.x[self.nx..self.nx + n].copy_from_slice(&p[..n]);
             self.nx += n;
             if self.nx == CHUNK {
-                let src = unsafe { erase_ownership(&self.x) };
+                let src = self.x;
 
-                self.block(src).unwrap();
+                self.block(&src).unwrap();
                 self.nx = 0;
             }
             p = &p[n..];

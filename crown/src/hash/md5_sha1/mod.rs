@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Module md5_sha1 implements the MD5+SHA1 composite hash used by legacy
 //! TLS RSA/DSA signature schemes (e.g. the TLS 1.0/1.1
 //! `MD5-SHA1` combination digest, OpenSSL `EVP_md5_sha1`).

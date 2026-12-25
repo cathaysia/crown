@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! # Password Hashing Functions
 //!
 //! This module provides specialized hash functions designed for password storage

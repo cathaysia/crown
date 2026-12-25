@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Module xtea implements XTEA encryption, as defined in Needham and Wheeler's
 //! 1997 technical report, "Tea extensions."
 //!

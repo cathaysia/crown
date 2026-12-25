@@ -8,7 +8,6 @@ mod xor_key_stream;
 
 use crate::error::{CryptoError, CryptoResult};
 use crate::stream::StreamCipher;
-use crate::utils::erase_ownership_mut;
 use crate::utils::subtle::xor::xor_bytes;
 use bytes::{Buf, BufMut};
 
@@ -114,14 +113,14 @@ impl StreamCipher for Chacha20 {
         // one that does one block at a time.
         const BLOCKS_PER_BUF: u64 = BUF_SIZE as u64 / Chacha20::block_size() as u64;
         if u64::from(self.counter) + BLOCKS_PER_BUF > 1 << 32 {
-            self.buf = [0; BUF_SIZE];
+            let mut tmp = [0u8; BUF_SIZE];
             let num_blocks = dst.len().div_ceil(Self::block_size());
             let buf_len = num_blocks * Self::block_size();
-            let buf = &mut self.buf[BUF_SIZE - buf_len..];
-            buf[..dst.len()].copy_from_slice(dst);
-            let buf = unsafe { erase_ownership_mut(buf) };
-
-            self.xor_key_stream_blocks(buf);
+            let start = BUF_SIZE - buf_len;
+            tmp[start..start + dst.len()].copy_from_slice(dst);
+            self.xor_key_stream_blocks(&mut tmp[start..]);
+            dst.copy_from_slice(&tmp[start..start + dst.len()]);
+            self.buf = tmp;
             self.len = buf_len - dst.len();
             return Ok(());
         }
@@ -129,13 +128,12 @@ impl StreamCipher for Chacha20 {
         // If we have a partial (multi-)block, pad it for xor_key_stream_blocks, and
         // keep the leftover keystream for the next xor_key_stream invocation.
         if !dst.is_empty() {
-            self.buf = [0; BUF_SIZE];
-            self.buf[..dst.len()].copy_from_slice(dst);
-
-            let buf = unsafe { erase_ownership_mut(&mut self.buf) };
-            self.xor_key_stream_blocks(&mut buf[..BUF_SIZE]);
-            let len = dst.len().min(self.buf.len());
-            dst[..len].copy_from_slice(&self.buf[..len]);
+            let mut tmp = [0u8; BUF_SIZE];
+            tmp[..dst.len()].copy_from_slice(dst);
+            self.xor_key_stream_blocks(&mut tmp[..BUF_SIZE]);
+            let len = dst.len().min(tmp.len());
+            dst[..len].copy_from_slice(&tmp[..len]);
+            self.buf = tmp;
             self.len = BUF_SIZE - dst.len();
         }
 
@@ -391,12 +389,8 @@ fn quarter_round(a: u32, b: u32, c: u32, d: u32) -> (u32, u32, u32, u32) {
 // Only reachable when the assembly feature is disabled.
 #[allow(dead_code)]
 fn add_xor(inout: &mut [u8], a: u32, b: u32) {
-    unsafe {
-        let p_src = inout.as_ptr() as *const u32;
-        let p_dst = inout.as_mut_ptr() as *mut u32;
-        let v = p_src.read_unaligned() ^ a.wrapping_add(b).to_le();
-        p_dst.write_unaligned(v);
-    }
+    let v = u32::from_le_bytes(inout[..4].try_into().unwrap()) ^ a.wrapping_add(b);
+    inout[..4].copy_from_slice(&v.to_le_bytes());
 }
 
 /// h_chacha20 uses the ChaCha20 core to generate a derived key from a 32 bytes

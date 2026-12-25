@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Elliptic Curve Diffie-Hellman (NIST SP 800-56A style).
 //!
 //! Shared secret is the big-endian X coordinate of `d * peer`, left-padded

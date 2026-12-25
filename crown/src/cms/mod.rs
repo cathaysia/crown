@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! CMS (RFC 5652) content types beyond `SignedData`.
 //!
 //! `EnvelopedData` (RSA key transport, ECDH key agreement, KEK and password

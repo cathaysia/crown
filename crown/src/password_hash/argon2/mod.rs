@@ -42,7 +42,6 @@ use crate::core::CoreWrite;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::blake2b::SIZE as BLAKE2B_SIZE;
 use crate::hash::HashVariable;
-use crate::utils::erase_ownership;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -378,8 +377,11 @@ fn process_segment(
 
         let new_offset =
             index_alpha(random, lanes, segments, threads, n, slice, lane, index) as usize;
-        let src = unsafe { erase_ownership(blocks) };
-        process_block_xor(&mut blocks[offset], &src[prev], &src[new_offset]);
+        let mut xored = [0u64; BLOCK_LENGTH];
+        for i in 0..BLOCK_LENGTH {
+            xored[i] = blocks[prev][i] ^ blocks[new_offset][i];
+        }
+        process_block_xored(&mut blocks[offset], &xored, true);
 
         index += 1;
         offset += 1;

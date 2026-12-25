@@ -1,7 +1,7 @@
 use crate::{
     block::{BlockCipher, BlockCipherMarker},
     modes::BlockMode,
-    utils::{copy, erase_ownership, subtle::xor::xor_bytes},
+    utils::{copy, subtle::xor::xor_bytes},
 };
 
 use super::CbcImpl;
@@ -61,10 +61,11 @@ impl<B: BlockCipher> BlockMode for CbcDecryptorImpl<B> {
         // Loop over all but the first block
         while start > 0 {
             let prev = start - block_size;
+            let (head, tail) = inout.split_at_mut(start);
+            let cur = &mut tail[..block_size];
 
-            self.0.b.decrypt_block(&mut inout[start..end]);
-            let src = unsafe { erase_ownership(&*inout) };
-            xor_bytes(&mut inout[start..end], &src[prev..start]);
+            self.0.b.decrypt_block(cur);
+            xor_bytes(cur, &head[prev..start]);
 
             end = start;
             start = prev;

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! HOTP (RFC 4226) and TOTP (RFC 6238).
 
 use crate::core::CoreWrite;

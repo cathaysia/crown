@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Ascon-AEAD128 (NIST SP 800-232).
 //!
 //! 320-bit permutation, rate 64 bits, 12-round initialization/finalization

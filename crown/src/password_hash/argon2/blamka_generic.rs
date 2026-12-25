@@ -3,91 +3,73 @@ use core::num::Wrapping;
 use super::{Block, BLOCK_LENGTH};
 
 pub fn process_block_generic(out: &mut Block, in1: &Block, in2: &Block, xor: bool) {
-    let mut t = [0u64; BLOCK_LENGTH];
-
+    let mut xored = [0u64; BLOCK_LENGTH];
     for i in 0..BLOCK_LENGTH {
-        t[i] = in1[i] ^ in2[i];
+        xored[i] = in1[i] ^ in2[i];
     }
+    process_block_xored_generic(out, &xored, xor);
+}
 
-    for i in (0..BLOCK_LENGTH).step_by(16) {
-        let t = t.as_mut_ptr();
-        unsafe {
-            blamka_generic(
-                &mut *t.wrapping_add(i),
-                &mut *t.wrapping_add(i + 1),
-                &mut *t.wrapping_add(i + 2),
-                &mut *t.wrapping_add(i + 3),
-                &mut *t.wrapping_add(i + 4),
-                &mut *t.wrapping_add(i + 5),
-                &mut *t.wrapping_add(i + 6),
-                &mut *t.wrapping_add(i + 7),
-                &mut *t.wrapping_add(i + 8),
-                &mut *t.wrapping_add(i + 9),
-                &mut *t.wrapping_add(i + 10),
-                &mut *t.wrapping_add(i + 11),
-                &mut *t.wrapping_add(i + 12),
-                &mut *t.wrapping_add(i + 13),
-                &mut *t.wrapping_add(i + 14),
-                &mut *t.wrapping_add(i + 15),
-            );
-        }
+pub fn process_block_xored_generic(out: &mut Block, xored: &Block, xor: bool) {
+    let mut t = *xored;
+
+    for row in t.as_chunks_mut::<16>().0 {
+        blamka_generic(row);
     }
 
     for i in (0..BLOCK_LENGTH / 8).step_by(2) {
-        let t = t.as_mut_ptr();
-        unsafe {
-            blamka_generic(
-                &mut *t.wrapping_add(i),
-                &mut *t.wrapping_add(i + 1),
-                &mut *t.wrapping_add(16 + i),
-                &mut *t.wrapping_add(16 + i + 1),
-                &mut *t.wrapping_add(32 + i),
-                &mut *t.wrapping_add(32 + i + 1),
-                &mut *t.wrapping_add(48 + i),
-                &mut *t.wrapping_add(48 + i + 1),
-                &mut *t.wrapping_add(64 + i),
-                &mut *t.wrapping_add(64 + i + 1),
-                &mut *t.wrapping_add(80 + i),
-                &mut *t.wrapping_add(80 + i + 1),
-                &mut *t.wrapping_add(96 + i),
-                &mut *t.wrapping_add(96 + i + 1),
-                &mut *t.wrapping_add(112 + i),
-                &mut *t.wrapping_add(112 + i + 1),
-            );
-        }
+        let mut col = [
+            t[i],
+            t[i + 1],
+            t[16 + i],
+            t[16 + i + 1],
+            t[32 + i],
+            t[32 + i + 1],
+            t[48 + i],
+            t[48 + i + 1],
+            t[64 + i],
+            t[64 + i + 1],
+            t[80 + i],
+            t[80 + i + 1],
+            t[96 + i],
+            t[96 + i + 1],
+            t[112 + i],
+            t[112 + i + 1],
+        ];
+        blamka_generic(&mut col);
+        t[i] = col[0];
+        t[i + 1] = col[1];
+        t[16 + i] = col[2];
+        t[16 + i + 1] = col[3];
+        t[32 + i] = col[4];
+        t[32 + i + 1] = col[5];
+        t[48 + i] = col[6];
+        t[48 + i + 1] = col[7];
+        t[64 + i] = col[8];
+        t[64 + i + 1] = col[9];
+        t[80 + i] = col[10];
+        t[80 + i + 1] = col[11];
+        t[96 + i] = col[12];
+        t[96 + i + 1] = col[13];
+        t[112 + i] = col[14];
+        t[112 + i + 1] = col[15];
     }
 
     if xor {
         for i in 0..BLOCK_LENGTH {
-            out[i] ^= in1[i] ^ in2[i] ^ t[i];
+            out[i] ^= xored[i] ^ t[i];
         }
     } else {
         for i in 0..BLOCK_LENGTH {
-            out[i] = in1[i] ^ in2[i] ^ t[i];
+            out[i] = xored[i] ^ t[i];
         }
     }
 }
 
 #[allow(clippy::manual_rotate)]
-#[allow(clippy::too_many_arguments)]
-pub fn blamka_generic(
-    t00: &mut u64,
-    t01: &mut u64,
-    t02: &mut u64,
-    t03: &mut u64,
-    t04: &mut u64,
-    t05: &mut u64,
-    t06: &mut u64,
-    t07: &mut u64,
-    t08: &mut u64,
-    t09: &mut u64,
-    t10: &mut u64,
-    t11: &mut u64,
-    t12: &mut u64,
-    t13: &mut u64,
-    t14: &mut u64,
-    t15: &mut u64,
-) {
+pub fn blamka_generic(v: &mut [u64; 16]) {
+    let [t00, t01, t02, t03, t04, t05, t06, t07, t08, t09, t10, t11, t12, t13, t14, t15] = v;
+
     macro_rules! op1 {
         ($v00:ident, $v04:ident) => {
             *$v00 = (Wrapping(*$v00)
@@ -150,12 +132,7 @@ mod test {
                 }
                 out
             };
-            let [t00, t01, t02, t03, t04, t05, t06, t07, t08, t09, t10, t11, t12, t13, t14, t15] =
-                &mut input;
-
-            blamka_generic(
-                t00, t01, t02, t03, t04, t05, t06, t07, t08, t09, t10, t11, t12, t13, t14, t15,
-            );
+            blamka_generic(&mut input);
             let input = {
                 let mut out = [0u8; 128];
                 for i in 0..16 {

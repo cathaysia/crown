@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SM2 elliptic-curve cryptography over SM2-P-256.
 //!
 //! * digital signature (GM/T 0003.2, [`sign`]/[`verify`]):

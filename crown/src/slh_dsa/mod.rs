@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SLH-DSA (FIPS 205) stateless hash-based signatures.
 //!
 //! SLH-DSA is the NIST-standardized variant of SPHINCS+. Security relies only

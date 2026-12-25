@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! TLS `AES-CBC-HMAC-SHA1` / `AES-CBC-HMAC-SHA256` AEADs
 //! (matching OpenSSL `e_aes_cbc_hmac_sha{1,256}.c`).
 //!

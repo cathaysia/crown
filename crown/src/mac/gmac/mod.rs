@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! GMAC implementation according to NIST SP 800-38D.
 //!
 //! GMAC is the GCM authentication transform restricted to message

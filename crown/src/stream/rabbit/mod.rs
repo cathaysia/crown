@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Rabbit stream cipher implementation.
 //!
 //! Based on the LibTomCrypt implementation and the eSTREAM submission.

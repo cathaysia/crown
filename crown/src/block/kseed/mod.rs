@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod test;
 
 use bytes::{Buf, BufMut};

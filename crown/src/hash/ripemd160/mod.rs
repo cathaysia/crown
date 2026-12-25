@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Module ripemd160 implements the RIPEMD-160 hash algorithm as defined in
 //! "RIPEMD-160: A Strengthened Version of RIPEMD" (Dobbertin, Bosselaers,
 //! Preneel) and used in Bitcoin and other legacy applications.
@@ -25,7 +26,6 @@ use crate::{
     core::CoreWrite,
     error::CryptoResult,
     hash::{Hash, HashUser},
-    utils::erase_ownership,
 };
 
 const CHUNK: usize = 64;
@@ -63,8 +63,8 @@ impl CoreWrite for Ripemd160 {
             self.x[self.nx..self.nx + n].copy_from_slice(&p[..n]);
             self.nx += n;
             if self.nx == CHUNK {
-                let src = unsafe { erase_ownership(&self.x) };
-                block::block(self, src);
+                let src = self.x;
+                block::block(self, &src);
                 self.nx = 0;
             }
             p = &p[n..];

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Finite-field Diffie-Hellman (RFC 3526 MODP and RFC 7919 ffdhe groups).
 //!
 //! `generate`/`agree` reject public values `y <= 1` and `y >= p - 1` per
