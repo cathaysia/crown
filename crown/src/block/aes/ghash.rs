@@ -44,7 +44,7 @@ pub(crate) fn ghash_absorb(
         crate::block::aes::gcm::asm::ghash_absorb(state, h, inputs);
     }
 
-    #[cfg(crown_aarch64_asm)]
+    #[cfg(all(crown_aarch64_asm, feature = "alloc"))]
     {
         if crate::block::aes::gcm::asm::ghash_pmull_supported() {
             crate::block::aes::gcm::asm::ghash_absorb(state, h, inputs);
@@ -52,7 +52,7 @@ pub(crate) fn ghash_absorb(
         }
     }
 
-    #[cfg(crown_riscv64_asm)]
+    #[cfg(all(crown_riscv64_asm, feature = "alloc"))]
     {
         // Zvkg, then Zvkb+Zvbc, then Zbc; without any of them the portable
         // constant-time implementation below stays in charge.
