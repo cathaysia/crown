@@ -20,8 +20,6 @@ use crate::{
 mod tests;
 
 mod block;
-#[cfg(feature = "cuda")]
-pub mod cuda;
 mod generic;
 pub mod mb;
 

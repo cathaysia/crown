@@ -18,10 +18,6 @@ std = ["alloc", "dep:rand"]
 alloc = []
 ## Password Hasing Scheme
 password = ["alloc", "dep:base64"]
-## Enable Cuda. (Experimental)
-cuda = ["dep:cc"]
-## regenerate cuda sys.rs
-bindgen = ["dep:bindgen"]
 ## Enable marshal support.
 marshal = ["dep:crown-derive"]
 ## Enable asm support. (Experimental)
@@ -38,10 +34,6 @@ document-features = "0.2.11"
 tinyvec = "1.10.0"
 block-padding = "0.4.2"
 rand = { version = "0.9", optional = true }
-
-[build-dependencies]
-cc = { version = "1.2.34", optional = true }
-bindgen = { version = "0.72.1", optional = true }
 
 [dev-dependencies]
 crown = { path = '.', features = ["unstable"] }

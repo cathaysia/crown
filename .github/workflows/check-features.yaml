@@ -16,7 +16,7 @@ jobs:
       - name: setup env
         run: |
           sudo apt update -y
-          sudo apt install build-essential libclang-dev -y
+          sudo apt install build-essential -y
       - name: Run sccache-cache
         uses: mozilla-actions/sccache-action@v0.0.11
       - name: Install Rust toolchain
@@ -34,5 +34,5 @@ jobs:
           RUSTC_WRAPPER: "sccache"
           RUSTFLAGS: "-D warnings"
         run: |
-          cargo hack check -p crown --feature-powerset --no-dev-deps --exclude-features cuda,bindgen
-          cargo hack clippy -p crown --feature-powerset --no-dev-deps --exclude-features cuda,bindgen -- -D warnings
+          cargo hack check -p crown --feature-powerset --no-dev-deps
+          cargo hack clippy -p crown --feature-powerset --no-dev-deps -- -D warnings

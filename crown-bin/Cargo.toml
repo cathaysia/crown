@@ -12,7 +12,6 @@ repository.workspace = true
 [features]
 default = []
 asm = ["crown/asm"]
-cuda = ["crown/cuda"]
 
 [[bin]]
 name = "crown"

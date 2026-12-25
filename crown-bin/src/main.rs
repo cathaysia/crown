@@ -1,5 +1,3 @@
-#[cfg(feature = "cuda")]
-mod cuda;
 mod size_parser;
 mod utils;
 
