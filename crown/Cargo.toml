@@ -36,6 +36,8 @@ document-features = "0.2.11"
 tinyvec = "1.10.0"
 block-padding = "0.4.2"
 rand = { version = "0.9", optional = true }
+subtle = { version = "2.4", default-features = false }
+zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 crown = { path = '.', features = ["unstable"] }

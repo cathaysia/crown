@@ -597,6 +597,7 @@ dependencies = [
  "sha3",
  "siphasher",
  "sm3",
+ "subtle",
  "tinyvec",
  "twofish",
  "typify",
@@ -604,6 +605,7 @@ dependencies = [
  "x25519-dalek",
  "xtea",
  "xts-mode",
+ "zeroize",
 ]
 
 [[package]]

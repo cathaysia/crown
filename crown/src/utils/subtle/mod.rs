@@ -1,18 +1,11 @@
 pub mod xor;
 
-/// constant_time_eq returns true if the two slices, x and y, have equal contents
-/// and false otherwise. The time taken is a function of the length of the slices and
-/// is independent of the contents.
-#[inline(always)]
+use subtle::ConstantTimeEq;
+
+/// Returns `true` if `x` and `y` have equal contents and `false` otherwise.
+///
+/// The time taken is a function of the slice lengths and is independent of
+/// their contents, backed by `subtle::ConstantTimeEq`'s optimization barrier.
 pub fn constant_time_eq(x: &[u8], y: &[u8]) -> bool {
-    if x.len() != y.len() {
-        return false;
-    }
-
-    let mut v = 0u8;
-    for i in 0..x.len() {
-        v |= x[i] ^ y[i];
-    }
-
-    v == 0
+    bool::from(x.ct_eq(y))
 }
