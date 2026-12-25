@@ -3,20 +3,29 @@
 
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/hash/sm3/x86_64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/hash/sm3/x86_64.s"
+    )),
     options(att_syntax)
 );
 
 #[cfg(crown_aarch64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/hash/sm3/aarch64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/hash/sm3/aarch64.s"
+    )),
     // The aarch64 operands carry `{v0.16b}`-style lane braces.
     options(raw)
 );
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/hash/sm3/riscv64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/hash/sm3/riscv64.s"
+    )),
     // The comments carry `{w7, ..., w0}`-style word runs.
     options(raw)
 );

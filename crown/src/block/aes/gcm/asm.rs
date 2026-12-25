@@ -9,32 +9,47 @@ use alloc::vec::Vec;
 
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/gcm/x86_64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/gcm/x86_64.s"
+    )),
     options(att_syntax)
 );
 
 #[cfg(crown_aarch64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/gcm/aarch64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/gcm/aarch64.s"
+    )),
     // The aarch64 operands carry `{v0.16b}`-style lane braces.
     options(raw)
 );
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/gcm/riscv64_zbc.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/gcm/riscv64_zbc.s"
+    )),
     options(raw)
 );
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/gcm/riscv64_zvkb_zvbc.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/gcm/riscv64_zvkb_zvbc.s"
+    )),
     options(raw)
 );
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/block/aes/gcm/riscv64_zvkg.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/block/aes/gcm/riscv64_zvkg.s"
+    )),
     options(raw)
 );
 

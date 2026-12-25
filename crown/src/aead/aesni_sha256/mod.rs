@@ -25,7 +25,10 @@ use crate::block::aes::aesni::AesKey;
 
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/aead/aesni_sha256/x86_64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/aead/aesni_sha256/x86_64.s"
+    )),
     options(att_syntax)
 );
 

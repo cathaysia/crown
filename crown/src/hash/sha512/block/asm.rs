@@ -6,20 +6,29 @@ use super::super::Sha512;
 
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/hash/sha512/block/x86_64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/hash/sha512/block/x86_64.s"
+    )),
     options(att_syntax)
 );
 
 #[cfg(crown_aarch64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/hash/sha512/block/aarch64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/hash/sha512/block/aarch64.s"
+    )),
     // The aarch64 operands carry `{v0.16b}`-style lane braces.
     options(raw)
 );
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/hash/sha512/block/riscv64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/hash/sha512/block/riscv64.s"
+    )),
     // The comments carry `{f,e,b,a}`-style state-vector runs.
     options(raw)
 );

@@ -1,0 +1,10 @@
+{
+  "imports": {
+    "jsasm/x86_64-xlate": "./lib/x86_64-xlate.ts"
+  },
+  "tasks": {
+    "gen": "deno run --allow-read --allow-write gen.ts",
+    "check": "deno run --allow-read gen.ts --check",
+    "test": "deno test --allow-read"
+  }
+}

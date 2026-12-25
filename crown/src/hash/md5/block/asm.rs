@@ -5,13 +5,19 @@ use super::Md5;
 
 #[cfg(all(feature = "asm", target_arch = "x86_64"))]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/hash/md5/block/x86_64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/hash/md5/block/x86_64.s"
+    )),
     options(att_syntax)
 );
 
 #[cfg(crown_aarch64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/hash/md5/block/aarch64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/hash/md5/block/aarch64.s"
+    )),
     // The aarch64 operands carry `{v0.16b}`-style lane braces.
     options(raw)
 );

@@ -7,9 +7,6 @@ pub use enc::*;
 mod kdf;
 pub use kdf::*;
 
-mod jsasm;
-pub use jsasm::*;
-
 mod wrap;
 pub use wrap::*;
 

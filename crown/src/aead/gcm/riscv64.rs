@@ -26,7 +26,10 @@
 
 #[cfg(crown_riscv64_asm)]
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/aead/gcm/riscv64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/aead/gcm/riscv64.s"
+    )),
     options(raw)
 );
 

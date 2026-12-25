@@ -6,7 +6,10 @@ use crate::{
 };
 
 core::arch::global_asm!(
-    crown_derive::jsasm_file!("crown/src/stream/rc4/xor_key_stream/x86_64.ts"),
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/asm/stream/rc4/xor_key_stream/x86_64.s"
+    )),
     options(att_syntax)
 );
 
