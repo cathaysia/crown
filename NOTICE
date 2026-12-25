@@ -1,0 +1,166 @@
+crown
+Copyright 2025-2026 The crown Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+Pursuant to Section 4(d) of the Apache License, Version 2.0, this NOTICE file
+provides attribution notices for third-party software and algorithmic
+references incorporated into or referenced by crown. The contents of this
+NOTICE file are for informational purposes only and do not modify the License.
+
+================================================================================
+1. crown
+================================================================================
+
+Repository: https://github.com/cathaysia/crown
+License:    Apache License, Version 2.0 (see LICENSE)
+Copyright:  Copyright 2025-2026 The crown Authors
+
+================================================================================
+2. OpenSSL (3.5.x)
+================================================================================
+
+Project:    OpenSSL (https://www.openssl.org/, https://github.com/openssl/openssl)
+License:    Apache License, Version 2.0 (https://www.openssl.org/source/license.html)
+Copyright:  Copyright 1998-2026 The OpenSSL Project Authors. All Rights Reserved.
+            Copyright (c) 2012, 2025, 2026 Intel Corporation. All Rights Reserved.
+            (for upstream RSAZ, SM4-NI, and ML-DSA NTT x86_64 assembly modules)
+
+Scope:
+  - Ported cryptographic algorithm implementations (symmetric ciphers, modes,
+    AEADs, hashes, MACs, KDFs, big-integer and RSA arithmetic, elliptic-curve
+    cryptography, post-quantum ML-KEM / ML-DSA / SLH-DSA) and PKI / ASN.1 /
+    X.509 / PKCS#7 / PKCS#12 / CMS / OCSP / CMP / CRMF / RFC 3161 TS references.
+  - Perlasm-derived assembly modules under `crown/asm/` and `jsasm/src/`
+    (x86_64, aarch64, and riscv64), CPU capability detection (`armcap` and
+    `riscvcap`), and the `x86_64-xlate` assembler translator
+    (`jsasm/lib/x86_64-xlate.ts`).
+
+================================================================================
+3. BoringSSL
+================================================================================
+
+Project:    BoringSSL (https://boringssl.googlesource.com/boringssl/)
+License:    ISC / OpenSSL / BoringSSL dual license (the upstream
+            `chacha20_poly1305_x86_64.pl` module is licensed under the
+            Apache License, Version 2.0)
+Copyright:  Copyright 2019 The BoringSSL Authors. All Rights Reserved.
+
+Scope:
+  - Stitched x86_64 ChaCha20-Poly1305 assembly module
+    (`crown/asm/aead/chacha20poly1305/x86_64.s` and
+    `jsasm/src/aead/chacha20poly1305/x86_64.ts`) and its ABI/dispatch bindings
+    in `crown/src/aead/chacha20poly1305/asm.rs`.
+
+ISC License Notice (BoringSSL):
+  Permission to use, copy, modify, and/or distribute this software for any
+  purpose with or without fee is hereby granted, provided that the above
+  copyright notice and this permission notice appear in all copies.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+  SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
+  OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+  CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+================================================================================
+4. CRYPTOGAMS
+================================================================================
+
+Project:    CRYPTOGAMS by Andy Polyakov (https://github.com/dot-asm/cryptogams)
+License:    Dual-licensed under the CRYPTOGAMS license and the Apache License,
+            Version 2.0 via OpenSSL 3.x
+Copyright:  Copyright (c) 2006-2025 Andy Polyakov. All Rights Reserved.
+
+Scope:
+  - Upstream origin of the OpenSSL and BoringSSL perlasm assembly routines
+    included under `crown/asm/` and `jsasm/src/` (including AES / AES-NI /
+    BSAES / VPAES, GHASH, AES-GCM, SHA-256 / SHA-512, Keccak-1600 / SHA-3,
+    ChaCha20, Poly1305, Montgomery big-integer multiplication, X25519, and
+    NIST P-256 `ecp_nistz256`).
+
+================================================================================
+5. Go Standard Library (`crypto/*`) and `golang.org/x/crypto`
+================================================================================
+
+Projects:   Go Standard Library (https://github.com/golang/go/tree/master/src/crypto)
+            Go supplementary cryptography libraries (https://github.com/golang/crypto)
+License:    BSD-3-Clause License
+Copyright:  Copyright (c) 2009 The Go Authors. All rights reserved.
+
+Scope:
+  - API design inspiration (`BlockCipher`, `StreamCipher`, `Hash`, `Aead`, and
+    `BlockMode` conventions) and ported pure-Rust software primitives, cipher
+    modes, hashes, MACs, KDFs, and password hashing schemes.
+
+BSD-3-Clause License Notice:
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of Google Inc. nor the names of its contributors may
+      be used to endorse or promote products derived from this software
+      without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
+
+================================================================================
+6. LibTomCrypt
+================================================================================
+
+Project:    LibTomCrypt (https://github.com/libtom/libtomcrypt)
+License:    The Unlicense / Public Domain
+
+Scope:
+  - Ported legacy and symmetric block and stream cipher implementations
+    (including Twofish, Serpent, Rabbit, SOBER-128, SOSEMANUK, Blowfish,
+    CAST5, IDEA, RC2, RC5, RC6, Anubis, KASUMI, Khazad, MULTI2, Noekeon,
+    SAFER, Skipjack, TEA, and XTEA) and reference test vectors.
+
+================================================================================
+7. BearSSL
+================================================================================
+
+Project:    BearSSL (https://bearssl.org/)
+License:    MIT License
+Copyright:  Copyright (c) 2016 Thomas Pornin <pornin@bolet.org>
+
+Scope:
+  - Algorithmic design references for constant-time 32-bit bitsliced AES
+    (`aes_ct` layout in `crown/src/block/aes/generic.rs`) and constant-time
+    Karatsuba carryless GHASH (`ghash_ctmul64` approach in
+    `crown/src/block/aes/ghash.rs`).
+
+MIT License Notice:
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+  THE SOFTWARE.

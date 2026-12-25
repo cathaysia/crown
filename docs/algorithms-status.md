@@ -11,6 +11,14 @@ dual-licensed under the CRYPTOGAMS license for the perlasm modules).
 
 ## 1. x86_64 perlasm → jsasm porting status
 
+The `crown_x86_64_asm` cfg (emitted by `crown/build.rs` for
+`feature = "asm"` + `target_arch = "x86_64"` on ELF / System V AMD64 OS
+targets — Linux, Android, and ELF BSDs — alongside `crown_aarch64_asm` and
+`crown_riscv64_asm` for Linux/Android) gates every x86_64 assembly module and
+dispatch site. Non-ELF / non-SysV targets (macOS, Windows, WASM, etc.)
+automatically fall back to the constant-time pure-Rust implementations even
+when `feature = "asm"` is enabled.
+
 ### Done (wired into crown, symbol parity with perl re-verified)
 
 | OpenSSL script | crown file |
@@ -214,6 +222,11 @@ them as lowercase `.s` (explicitly *not* preprocessed) and assembles them with
 integrated assembler (the one `jsasm_file!`/`global_asm!` uses), and
 `--lint-llvm` runs each module on its own because `crown-derive` tags the
 labels when it merges them.
+
+The `crown_riscv64_asm` cfg (emitted by `crown/build.rs` for
+`asm` + `target_arch="riscv64"` + Linux/Android) gates every riscv64 assembly
+module and dispatch site, parallel to `crown_x86_64_asm` and
+`crown_aarch64_asm`.
 
 Three generator behaviours are worth recording:
 
@@ -430,7 +443,7 @@ EVP_KDF's digest option. HKDF/PBKDF2/scrypt/argon2 already existed
 | X448 | `crypto/ec/curve448/` | implemented (`x448` + shared `curve448::fe`): Montgomery ladder over radix-2^56 (8×56-bit limbs) field ops for p = 2^448-2^224-1, software only; RFC 7748 §5.2 vectors 1-2, §5.2 iterative (1 iter), §6.2 Diffie-Hellman |
 | DSA/ECDSA digests | | ECDSA and DSA accept sha1, sha224, sha256, sha384, sha512, sha3-224/256/384/512, sm3, ripemd160 (ECDSA also ripemd160); OpenSSL CLI cross-checked both ways |
 | ML-KEM/ML-DSA/SLH-DSA/LMS | | ML-KEM (FIPS 203), ML-DSA (FIPS 204) and SLH-DSA (FIPS 205) implemented; LMS not started |
-| RAND | `crypto/rand` | not started; randomized RSA operations take a caller-supplied `Rng` instead |
+| RAND | `crypto/rand` | implemented (`rng` + `drbg`): `crown::rng::{OsRng, fill_os_random}` (`feature = "getrandom"`, enabled by `std`), `crown::rng::RandCoreAdapter` and `rand_core` 0.9 trait implementations (`feature = "rand-core"`), and NIST SP 800-90A `crown::drbg::{HmacDrbg, HashDrbg}` with `from_os_entropy` / `reseed_from_os`; randomized asymmetric operations continue to accept any `Rng` |
 
 ### crown gaps — PKI (`asn1`/`x509`/`pkcs7`/`pkcs12`) — CLOSED 2026-10-04 (software)
 
@@ -625,8 +638,9 @@ which the unit tests pin against OpenSSL's EVP vectors instead.
 
 | Algorithm | Module | Status |
 |---|---|---|
-| HMAC_DRBG (SP 800-90A §10.1.2, SHA-256) | `crown/src/drbg` | done — HMAC_DRBG_Update per spec; tests: determinism, reseed/additional change output, distinct entropy |
-| Hash_DRBG (SP 800-90A §10.1.1, SHA-256, seedlen 440) | `crown/src/drbg` | done — Hash_df/Hashgen + V update; tests: determinism, reseed/additional change output |
+| OS CSPRNG & `rand_core` | `crown/src/rng.rs` | done — `OsRng`, `fill_os_random` (`getrandom` feature, enabled by `std`), and `RandCoreAdapter` / `rand_core` 0.9 trait interop (`rand-core` feature) |
+| HMAC_DRBG (SP 800-90A §10.1.2, SHA-256) | `crown/src/drbg` | done — HMAC_DRBG_Update per spec plus `from_os_entropy` / `reseed_from_os` (`getrandom`); tests: determinism, reseed/additional change output, distinct entropy |
+| Hash_DRBG (SP 800-90A §10.1.1, SHA-256, seedlen 440) | `crown/src/drbg` | done — Hash_df/Hashgen + V update plus `from_os_entropy` / `reseed_from_os` (`getrandom`); tests: determinism, reseed/additional change output |
 | HOTP (RFC 4226) | `crown/src/otp` | done — dynamic truncation; tests: RFC 4226 Appendix D counters 0..9 |
 | TOTP (RFC 6238) | `crown/src/otp` | done — step/t0 parameters; tests: RFC 6238 Appendix B SHA-1 8-digit times 59..20000000000 |
 | PBES2 (PKCS #5 v2.1 / RFC 8018 §6.2) | `crown/src/password_hash/pbes2` | done — PBKDF2+AES-128/256-CBC + 3DES-EDE-CBC, IV from KDF output prepended to CT; tests: roundtrips, wrong-password reject, PBKDF2 split KAT. HKDF variant returns `InvalidParameterStr` (not implemented). |
