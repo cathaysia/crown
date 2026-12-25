@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Module mdc2 implements the MDC-2 (Modification Detection Code) hash
 //! based on DES, per ISO/IEC 10118-2 (with the OpenSSL pad-type extension).
 //!

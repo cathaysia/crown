@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Module blowfish implements Bruce Schneier's Blowfish encryption algorithm.
 //!
 //! # WARNING

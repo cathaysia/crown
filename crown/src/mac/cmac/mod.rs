@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! CMAC implementation according to NIST SP 800-38B (RFC 4493 for AES).
 //!
 //! CMAC is a CBC-MAC with security against variable-length messages: the last

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Module md4 implements the MD4 hash algorithm as defined in RFC 1320.
 //!
 //! MD4 is a widely-used cryptographic hash algorithm that produces a
@@ -23,7 +24,6 @@ use crate::{
     core::CoreWrite,
     error::CryptoResult,
     hash::{Hash, HashUser},
-    utils::erase_ownership,
 };
 
 const CHUNK: usize = 64;
@@ -60,8 +60,8 @@ impl CoreWrite for Md4 {
             self.x[self.nx..self.nx + n].copy_from_slice(&p[..n]);
             self.nx += n;
             if self.nx == CHUNK {
-                let src = unsafe { erase_ownership(&self.x) };
-                block::block(self, src);
+                let src = self.x;
+                block::block(self, &src);
                 self.nx = 0;
             }
             p = &p[n..];

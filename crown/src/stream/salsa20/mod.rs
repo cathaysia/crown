@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Module salsa20 implements the Salsa20 stream cipher as specified in <https://cr.yp.to/snuffle/spec.pdf>.
 //!
 //! Salsa20 differs from many other stream ciphers in that it is message orientated

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! NIST SP 800-90A DRBGs: HMAC-DRBG and Hash-DRBG (SHA-256).
 
 use crate::core::CoreWrite;

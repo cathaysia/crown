@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! EAX authenticated-encryption mode for 128-bit block ciphers.
 
 #[cfg(test)]

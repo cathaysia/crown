@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! TEA (Tiny Encryption Algorithm) implementation
 //!
 //! This module implements the TEA algorithm, as defined in Needham and

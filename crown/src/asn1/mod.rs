@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! ASN.1/DER support for the PKI modules ([`crate::x509`], [`crate::pkcs7`],
 //! [`crate::pkcs12`]).
 //!

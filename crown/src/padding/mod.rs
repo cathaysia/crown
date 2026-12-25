@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! # Padding Schemes
 //!
 //! This module defines padding schemes for buffer alignment in block cipher operations.

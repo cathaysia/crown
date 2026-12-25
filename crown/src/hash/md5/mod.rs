@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "cuda"), forbid(unsafe_code))]
 //! Module md5 implements the MD5 hash algorithm as defined in RFC 1321.
 //!
 //! MD5 is a widely-used cryptographic hash algorithm that produces a
@@ -25,7 +26,6 @@ use crate::{
     core::CoreWrite,
     error::CryptoResult,
     hash::{Hash, HashUser},
-    utils::erase_ownership,
 };
 
 #[cfg(test)]
@@ -84,8 +84,8 @@ impl CoreWrite for Md5 {
             self.x[self.nx..self.nx + n].copy_from_slice(&p[..n]);
             self.nx += n;
             if self.nx == Md5::BLOCK_SIZE {
-                let x = unsafe { erase_ownership(&self.x) };
-                block(self, x);
+                let x = self.x;
+                block(self, &x);
                 self.nx = 0;
             }
             p = &p[n..];

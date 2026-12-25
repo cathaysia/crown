@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 pub(crate) mod block;
 pub(crate) mod consts;
 

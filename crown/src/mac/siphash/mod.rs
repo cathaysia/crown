@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SipHash-2-4 implementation (the reference keyed hash by Aumasson and
 //! Bernstein), with the 64-bit and 128-bit output variants.
 //!

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 //! X25519 Diffie-Hellman (RFC 7748), ported from OpenSSL's
 //! `crypto/ec/curve25519.c` (`x25519_scalar_mult` / `X25519_public_from_private`).

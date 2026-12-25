@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! AES-GCM-SIV (RFC 8452) — nonce misuse-resistant AEAD.
 //!
 //! Construction summary (AES-128 variant):

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 //! X448 Diffie-Hellman (RFC 7748 §5), software only.
 //!

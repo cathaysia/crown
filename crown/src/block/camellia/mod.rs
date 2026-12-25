@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![allow(non_snake_case)]
 //! Module camellia implements the camellia block cipher
 //! algorithm as defined in RFC 3713.

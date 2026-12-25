@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! RSA (RFC 8017), ported from OpenSSL `crypto/rsa` (`rsa_ossl.c`,
 //! `rsa_pkcs1.c`, `rsa_pss.c`, `rsa_oaep.c`, `rsa_gen.c`) on top of the
 //! [`crate::bn`] big-number layer.

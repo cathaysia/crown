@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! CMP (RFC 4210 / RFC 9481 / RFC 9810) message structures and protection.
 //!
 //! This module implements the CMP message layer:

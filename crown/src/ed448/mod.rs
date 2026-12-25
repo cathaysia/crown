@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Ed448 digital signatures (RFC 8032 §5.2), software only.
 //!
 //! Pure Ed448 (phflag = 0) and Ed448ph (phflag = 1) with a required

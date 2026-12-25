@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Module cast5 implements CAST5, as defined in RFC 2144.
 //!
 //! # WARNING

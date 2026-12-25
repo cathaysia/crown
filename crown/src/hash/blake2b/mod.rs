@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 mod generic;
 mod noasm;
 

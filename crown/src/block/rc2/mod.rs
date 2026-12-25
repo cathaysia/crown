@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Module rc2 implements the RC2 cipher
 //! <https://www.ietf.org/rfc/rfc2268.txt>
 //! <http://people.csail.mit.edu/rivest/pubs/KRRR98.pdf>
