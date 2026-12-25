@@ -33,7 +33,7 @@ pub mod ikev2kdf;
 pub mod kbkdf;
 #[cfg(feature = "alloc")]
 pub mod krb5kdf;
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "legacy"))]
 pub mod pbkdf1;
 #[cfg(feature = "alloc")]
 pub mod pkcs12kdf;

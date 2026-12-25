@@ -90,7 +90,8 @@ fn test_wycheproof_hmac_test() {
 fn test_pyca_hmac_vectors() {
     const BASE_DIR: &str = "tests/cryptography/vectors/cryptography_vectors/HMAC";
     #[allow(clippy::type_complexity)]
-    let files: [(&str, fn(&[u8]) -> CryptoResult<EvpHash>); 7] = [
+    let files: &[(&str, fn(&[u8]) -> CryptoResult<EvpHash>)] = &[
+        #[cfg(feature = "legacy")]
         ("rfc-2202-md5.txt", EvpHash::new_md5_hmac),
         ("rfc-2202-sha1.txt", EvpHash::new_sha1_hmac),
         ("rfc-2286-ripemd160.txt", EvpHash::new_ripemd160_hmac),

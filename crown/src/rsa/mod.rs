@@ -377,6 +377,7 @@ fn digestinfo_prefix(hash: HashFactory) -> CryptoResult<Option<&'static [u8]>> {
     use crate::envelope::EvpHash;
 
     const TABLE: &[(HashFactory, &[u8])] = &[
+        #[cfg(feature = "legacy")]
         (
             EvpHash::new_md2,
             &[
@@ -384,6 +385,7 @@ fn digestinfo_prefix(hash: HashFactory) -> CryptoResult<Option<&'static [u8]>> {
                 0x05, 0x00, 0x04, 0x10,
             ],
         ),
+        #[cfg(feature = "legacy")]
         (
             EvpHash::new_md4,
             &[
@@ -391,6 +393,7 @@ fn digestinfo_prefix(hash: HashFactory) -> CryptoResult<Option<&'static [u8]>> {
                 0x05, 0x00, 0x04, 0x10,
             ],
         ),
+        #[cfg(feature = "legacy")]
         (
             EvpHash::new_md5,
             &[
@@ -499,6 +502,7 @@ fn digestinfo_prefix(hash: HashFactory) -> CryptoResult<Option<&'static [u8]>> {
             return Ok(Some(prefix));
         }
     }
+    #[cfg(feature = "legacy")]
     if core::ptr::fn_addr_eq(EvpHash::new_md5_sha1 as HashFactory, hash) {
         return Ok(None);
     }

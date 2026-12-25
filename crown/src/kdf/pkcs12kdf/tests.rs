@@ -20,11 +20,14 @@ fn openssl_vectors() {
     let out = derive(EvpHash::new_sha1, b"password", b"nacl", 1, 1000, 16).unwrap();
     assert_eq!(out, hex_to_bytes("967FB258873E217B52B7B802B28C5201"));
 
-    let out = derive(EvpHash::new_md5_sha1, b"password", b"salt", 2, 2048, 32).unwrap();
-    assert_eq!(
-        out,
-        hex_to_bytes("706440254F382843074997D824DAFB302F8F8EF653526E18B6F2FBC87BD648E3")
-    );
+    #[cfg(feature = "legacy")]
+    {
+        let out = derive(EvpHash::new_md5_sha1, b"password", b"salt", 2, 2048, 32).unwrap();
+        assert_eq!(
+            out,
+            hex_to_bytes("706440254F382843074997D824DAFB302F8F8EF653526E18B6F2FBC87BD648E3")
+        );
+    }
 }
 
 #[test]

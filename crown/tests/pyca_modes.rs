@@ -5,6 +5,7 @@ mod utils;
 
 use crown::block::aes::Aes;
 use crown::modes::xts::Xts;
+#[cfg(feature = "legacy")]
 use crown::stream::StreamCipher;
 use utils::{parse_vectors, read_pyca};
 
@@ -115,6 +116,7 @@ fn test_pyca_siv() {
 
 /// Raw ECB vectors, driven one block at a time (`Aes` deliberately has no
 /// `BlockCipherMarker`, so there is no AES `to_ecb`).
+#[cfg(feature = "legacy")]
 #[test]
 fn test_pyca_ecb() {
     use crown::block::des::TripleDes;
@@ -203,6 +205,7 @@ fn test_pyca_ecb() {
 }
 
 /// RC4: the vectors carry the keystream offset to discard first.
+#[cfg(feature = "legacy")]
 #[test]
 fn test_pyca_arc4() {
     use crown::stream::rc4::Rc4;

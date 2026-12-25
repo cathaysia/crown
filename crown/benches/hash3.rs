@@ -16,16 +16,22 @@ fn bench_hash(c: &mut Criterion) {
             };
         }
 
+        #[cfg(feature = "legacy")]
         one!("whirlpool", crown::hash::whirlpool::sum_whirlpool);
         one!("ripemd160", crown::hash::ripemd160::sum_ripemd160);
+        #[cfg(feature = "legacy")]
         one!("mdc2", crown::hash::mdc2::sum_mdc2);
+        #[cfg(feature = "legacy")]
         one!("md5_sha1", crown::hash::md5_sha1::sum_md5_sha1);
+        #[cfg(feature = "legacy")]
         one!("md2", crown::hash::md2::sum_md2);
+        #[cfg(feature = "legacy")]
         one!("md4", crown::hash::md4::sum_md4);
         one!("blake2s", crown::hash::blake2s::sum256);
         one!("sha1", crown::hash::sha1::sum);
 
         if size <= 1024 {
+            #[cfg(feature = "legacy")]
             group.bench_function("whirlpool_rustcrypto", |b| {
                 use whirlpool::Digest;
                 b.iter(|| {
@@ -42,6 +48,7 @@ fn bench_hash(c: &mut Criterion) {
                     black_box(Digest::finalize(h))
                 })
             });
+            #[cfg(feature = "legacy")]
             group.bench_function("md4_rustcrypto", |b| {
                 use md4::Digest;
                 b.iter(|| {

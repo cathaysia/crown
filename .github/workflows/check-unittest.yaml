@@ -30,9 +30,12 @@ jobs:
           RUSTC_WRAPPER: "sccache"
         run: |
           cargo test --all
+          cargo test -p crown --features legacy
           cargo test --no-default-features
           cargo test --no-default-features -F alloc
           cargo test --no-default-features -F std
+          cargo test -p crown --no-default-features -F legacy
+          cargo test -p crown --no-default-features -F "alloc,legacy"
       - name: check cargo.lock changes
         run: |
           if git diff --exit-code Cargo.lock; then
@@ -64,7 +67,7 @@ jobs:
           tool: cargo-tarpaulin
       - name: Run code coverage
         run: |
-          cargo tarpaulin -p crown --timeout 120 --out Html Xml --features "std,alloc,password,marshal,asm,unstable"
+          cargo tarpaulin -p crown --timeout 120 --out Html Xml --features "std,alloc,password,marshal,asm,unstable,legacy"
       - name: Generate Coverage Summary
         uses: irongut/CodeCoverageSummary@v1.3.0
         with:

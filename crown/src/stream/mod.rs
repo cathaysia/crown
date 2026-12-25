@@ -6,10 +6,16 @@
 use crate::error::CryptoResult;
 
 pub mod chacha20;
+#[cfg(feature = "legacy")]
 pub mod rabbit;
+#[cfg(feature = "legacy")]
 pub mod rc4;
+#[cfg(all(not(feature = "legacy"), feature = "alloc"))]
+pub(crate) mod rc4;
 pub mod salsa20;
+#[cfg(feature = "legacy")]
 pub mod sober128;
+#[cfg(feature = "legacy")]
 pub mod sosemanuk;
 
 /// A Stream represents a stream cipher.

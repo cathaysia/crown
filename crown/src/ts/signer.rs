@@ -200,6 +200,7 @@ fn signature_algorithm_for(algorithm: SignatureAlgorithm, hash: Hash) -> Signatu
             SignatureAlgorithm::RsaPss { hash, salt_len }
         }
         SignatureAlgorithm::Ecdsa(_) => SignatureAlgorithm::Ecdsa(hash),
+        #[cfg(feature = "legacy")]
         SignatureAlgorithm::Dsa(_) => SignatureAlgorithm::Dsa(hash),
         other => other,
     }

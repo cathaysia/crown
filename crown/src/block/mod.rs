@@ -8,27 +8,50 @@
 //! For most use cases, consider using the high-level interfaces in the [`crate::envelope`] module instead.
 
 pub mod aes;
+#[cfg(feature = "legacy")]
 pub mod anubis;
 pub mod aria;
+#[cfg(feature = "legacy")]
 pub mod blowfish;
+#[cfg(all(not(feature = "legacy"), feature = "password"))]
+pub(crate) mod blowfish;
 pub mod camellia;
+#[cfg(feature = "legacy")]
 pub mod cast5;
+#[cfg(feature = "legacy")]
 pub mod des;
+#[cfg(all(not(feature = "legacy"), feature = "alloc"))]
+pub(crate) mod des;
+#[cfg(feature = "legacy")]
 pub mod idea;
+#[cfg(feature = "legacy")]
 pub mod kasumi;
+#[cfg(feature = "legacy")]
 pub mod khazad;
+#[cfg(feature = "legacy")]
 pub mod kseed;
+#[cfg(feature = "legacy")]
 pub mod multi2;
+#[cfg(feature = "legacy")]
 pub mod noekeon;
+#[cfg(feature = "legacy")]
 pub mod rc2;
+#[cfg(all(not(feature = "legacy"), feature = "alloc"))]
+pub(crate) mod rc2;
+#[cfg(feature = "legacy")]
 pub mod rc5;
+#[cfg(feature = "legacy")]
 pub mod rc6;
+#[cfg(feature = "legacy")]
 pub mod safer;
 pub mod serpent;
+#[cfg(feature = "legacy")]
 pub mod skipjack;
 pub mod sm4;
+#[cfg(feature = "legacy")]
 pub mod tea;
 pub mod twofish;
+#[cfg(feature = "legacy")]
 pub mod xtea;
 
 pub const MAX_BLOCK_SIZE: usize = 144;

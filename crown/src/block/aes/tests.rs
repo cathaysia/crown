@@ -226,7 +226,10 @@ fn test_bitsliced_sbox_exhaustive() {
 
     fn fips_sbox(x: u8) -> u8 {
         let inv = gf_inv(x);
-        inv ^ inv.rotate_left(1) ^ inv.rotate_left(2) ^ inv.rotate_left(3) ^ inv.rotate_left(4)
+        inv ^ inv.rotate_left(1)
+            ^ inv.rotate_left(2)
+            ^ inv.rotate_left(3)
+            ^ inv.rotate_left(4)
             ^ 0x63
     }
 

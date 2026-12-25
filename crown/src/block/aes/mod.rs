@@ -59,7 +59,7 @@ mod x86_64;
 #[cfg(test)]
 mod tests;
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "legacy"))]
 use crate::modes::{cfb::CfbMarker, ofb::OfbMarker};
 
 use crate::{
@@ -101,10 +101,10 @@ pub struct Aes {
     dec_key: key::AesKey,
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "legacy"))]
 impl OfbMarker for Aes {}
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "legacy"))]
 impl CfbMarker for Aes {}
 
 impl Aes {

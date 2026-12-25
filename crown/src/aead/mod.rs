@@ -8,7 +8,7 @@
 
 pub mod ccm;
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "legacy"))]
 pub mod cbc_hmac;
 pub mod chacha20poly1305;
 pub mod eax;

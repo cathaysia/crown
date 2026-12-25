@@ -486,6 +486,7 @@ impl LegacyPbe {
     }
 
     /// PKCS#7-pad and encrypt `data`.
+    #[cfg(feature = "legacy")]
     pub fn encrypt(&self, data: &[u8], password: &[u8]) -> CryptoResult<Vec<u8>> {
         let bmp = pkcs12_password(password);
         match self.kind {

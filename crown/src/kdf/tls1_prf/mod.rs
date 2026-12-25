@@ -16,6 +16,7 @@
 mod tests;
 
 use crate::core::CoreWrite;
+#[cfg(feature = "legacy")]
 use crate::envelope::EvpHash;
 use crate::error::{CryptoError, CryptoResult};
 use crate::kdf::HmacFactory;
@@ -37,6 +38,7 @@ pub fn derive(
 
 /// TLS 1.0/1.1 PRF with the MD5/SHA-1 combination (OpenSSL digest
 /// `MD5-SHA1`): `P_MD5(S1) XOR P_SHA-1(S2)` over split secret halves.
+#[cfg(feature = "legacy")]
 pub fn derive_md5_sha1(secret: &[u8], seed: &[u8], key_len: usize) -> CryptoResult<Vec<u8>> {
     if key_len == 0 {
         return Err(CryptoError::InvalidLength);

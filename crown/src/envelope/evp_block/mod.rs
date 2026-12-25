@@ -3,33 +3,40 @@ mod block_mode;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "legacy")]
 use crate::block::anubis::Anubis;
 use crate::block::aria::Aria;
+#[cfg(feature = "legacy")]
 use crate::block::idea::Idea;
+#[cfg(feature = "legacy")]
 use crate::block::kasumi::Kasumi;
+#[cfg(feature = "legacy")]
 use crate::block::khazad::Khazad;
+#[cfg(feature = "legacy")]
 use crate::block::kseed::Kseed;
+#[cfg(feature = "legacy")]
 use crate::block::multi2::Multi2;
+#[cfg(feature = "legacy")]
 use crate::block::noekeon::Noekeon;
+#[cfg(feature = "legacy")]
 use crate::block::safer::Safer;
 use crate::block::serpent::Serpent;
+#[cfg(feature = "legacy")]
 use crate::block::skipjack::Skipjack;
 use crate::block::sm4::Sm4;
 use crate::block::BlockCipher;
 use crate::modes::cbc::{CbcDecryptor, CbcEncryptor};
+use crate::{block::aes::Aes, block::camellia::Camellia, block::twofish::Twofish, padding::Pkcs7};
+#[cfg(feature = "legacy")]
 use crate::{
-    block::aes::Aes,
     block::blowfish::Blowfish,
-    block::camellia::Camellia,
     block::cast5::Cast5,
     block::des::{Des, Desx, TripleDes},
     block::rc2::Rc2,
     block::rc5::Rc5,
     block::rc6::Rc6,
     block::tea::Tea,
-    block::twofish::Twofish,
     block::xtea::Xtea,
-    padding::Pkcs7,
 };
 use crate::{
     error::{CryptoError, CryptoResult},
@@ -67,64 +74,9 @@ macro_rules! impl_newer {
 
 impl EvpBlockCipher {
     impl_newer!(
-        basic: [Aes, Aria, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Idea, Rc6, Sm4, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad, Serpent],
-        rounds: [Rc2, Rc5, Camellia, Multi2]
+        basic: [Aes, Aria, Twofish, Sm4, Serpent],
+        rounds: [Camellia]
     );
-
-    pub fn new_safer_k64_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        Self::new_impl(
-            Safer::new_k64(key, rounds)?,
-            Safer::new_k64(key, rounds)?,
-            iv,
-            Box::new(Pkcs7),
-        )
-    }
-
-    pub fn new_safer_sk64_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        Self::new_impl(
-            Safer::new_sk64(key, rounds)?,
-            Safer::new_sk64(key, rounds)?,
-            iv,
-            Box::new(Pkcs7),
-        )
-    }
-
-    pub fn new_safer_k128_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        Self::new_impl(
-            Safer::new_k128(key, rounds)?,
-            Safer::new_k128(key, rounds)?,
-            iv,
-            Box::new(Pkcs7),
-        )
-    }
-
-    pub fn new_safer_sk128_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        Self::new_impl(
-            Safer::new_sk128(key, rounds)?,
-            Safer::new_sk128(key, rounds)?,
-            iv,
-            Box::new(Pkcs7),
-        )
-    }
-
-    /// DES-X CBC. Key is 24 bytes: k1 (8) || k2 (8) || DES key (8).
-    pub fn new_desx_cbc(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-        if key.len() != 24 {
-            return Err(CryptoError::InvalidKeySize {
-                expected: "24",
-                actual: key.len(),
-            });
-        }
-        let mut k1 = [0u8; 8];
-        let mut k2 = [0u8; 8];
-        let mut dk = [0u8; 8];
-        k1.copy_from_slice(&key[0..8]);
-        k2.copy_from_slice(&key[8..16]);
-        dk.copy_from_slice(&key[16..24]);
-        let enc = Desx::new(&k1, &k2, &dk)?;
-        let dec = Desx::new(&k1, &k2, &dk)?;
-        Self::new_impl(enc, dec, iv, Box::new(Pkcs7))
-    }
 
     fn new_impl<D: BlockCipher>(
         enc: impl CbcEncryptor<D> + BlockCipher + 'static,
@@ -220,5 +172,68 @@ impl EvpBlockCipher {
         let len = self.decrypt(inout)?;
         inout.truncate(len);
         Ok(())
+    }
+}
+
+#[cfg(feature = "legacy")]
+impl EvpBlockCipher {
+    impl_newer!(
+        basic: [Blowfish, Cast5, Des, TripleDes, Tea, Xtea, Idea, Rc6, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad],
+        rounds: [Rc2, Rc5, Multi2]
+    );
+
+    pub fn new_safer_k64_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
+        Self::new_impl(
+            Safer::new_k64(key, rounds)?,
+            Safer::new_k64(key, rounds)?,
+            iv,
+            Box::new(Pkcs7),
+        )
+    }
+
+    pub fn new_safer_sk64_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
+        Self::new_impl(
+            Safer::new_sk64(key, rounds)?,
+            Safer::new_sk64(key, rounds)?,
+            iv,
+            Box::new(Pkcs7),
+        )
+    }
+
+    pub fn new_safer_k128_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
+        Self::new_impl(
+            Safer::new_k128(key, rounds)?,
+            Safer::new_k128(key, rounds)?,
+            iv,
+            Box::new(Pkcs7),
+        )
+    }
+
+    pub fn new_safer_sk128_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
+        Self::new_impl(
+            Safer::new_sk128(key, rounds)?,
+            Safer::new_sk128(key, rounds)?,
+            iv,
+            Box::new(Pkcs7),
+        )
+    }
+
+    /// DES-X CBC. Key is 24 bytes: k1 (8) || k2 (8) || DES key (8).
+    pub fn new_desx_cbc(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+        if key.len() != 24 {
+            return Err(CryptoError::InvalidKeySize {
+                expected: "24",
+                actual: key.len(),
+            });
+        }
+        let mut k1 = [0u8; 8];
+        let mut k2 = [0u8; 8];
+        let mut dk = [0u8; 8];
+        k1.copy_from_slice(&key[0..8]);
+        k2.copy_from_slice(&key[8..16]);
+        dk.copy_from_slice(&key[16..24]);
+        let enc = Desx::new(&k1, &k2, &dk)?;
+        let dec = Desx::new(&k1, &k2, &dk)?;
+        Self::new_impl(enc, dec, iv, Box::new(Pkcs7))
     }
 }

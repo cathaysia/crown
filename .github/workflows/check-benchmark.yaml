@@ -72,9 +72,9 @@ jobs:
       # No sccache here on purpose so benchmarks always measure freshly built
       # objects from the checked-out commit.
       - name: Benchmark without asm
-        run: cargo bench -p crown $BENCH_ARGS -- --save-baseline no-asm
+        run: cargo bench -p crown --features legacy $BENCH_ARGS -- --save-baseline no-asm
       - name: Benchmark with asm
-        run: cargo bench -p crown $BENCH_ARGS --features asm -- --save-baseline asm
+        run: cargo bench -p crown --features "asm,legacy" $BENCH_ARGS -- --save-baseline asm
       - name: Export results
         if: always()
         run: |

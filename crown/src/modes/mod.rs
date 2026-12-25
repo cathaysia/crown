@@ -7,14 +7,14 @@
 
 #[cfg(feature = "alloc")]
 pub mod cbc;
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "legacy"))]
 pub mod cfb;
 #[cfg(feature = "alloc")]
 pub mod ctr;
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "legacy"))]
 pub mod ecb;
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", feature = "legacy"))]
 pub mod ofb;
 
 #[cfg(feature = "alloc")]

@@ -20,7 +20,7 @@ cbindgen = []
 asm = ["crown/asm"]
 
 [dependencies]
-crown = { workspace = true }
+crown = { workspace = true, features = ["legacy"] }
 paste.workspace = true
 
 [build-dependencies]

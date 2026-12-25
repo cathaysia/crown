@@ -9,6 +9,7 @@ use crown::aead::ascon::AsconAead128;
 use crown::aead::gcm_siv::AesGcmSiv;
 use crown::aead::Aead;
 use crown::block::aes::Aes;
+#[cfg(feature = "legacy")]
 use crown::block::des::Desx;
 use crown::block::BlockCipher;
 use crown::modes::cts::Cts;
@@ -295,6 +296,7 @@ fn test_golden_ff1() {
 
 // DESX — known vector + zero-whitening FIPS DES vector
 
+#[cfg(feature = "legacy")]
 #[test]
 fn test_golden_desx() {
     let mut checked = 0usize;
