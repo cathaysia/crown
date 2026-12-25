@@ -25,6 +25,7 @@ use crate::block::sm4::Sm4;
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
 use crate::utils::subtle::constant_time_eq;
+use zeroize::{Zeroize, Zeroizing};
 
 const BLOCK_SIZE: usize = 16;
 
@@ -157,6 +158,13 @@ pub struct Xts<C: BlockCipher> {
     k2: C,
 }
 
+impl Zeroize for Xts<Aes> {
+    fn zeroize(&mut self) {
+        self.k1.zeroize_secrets();
+        self.k2.zeroize_secrets();
+    }
+}
+
 impl<C: XtsCipher> Xts<C> {
     /// Create an XTS instance from the combined key: the first half keys the
     /// data cipher, the second half keys the tweak cipher. The halves must
@@ -270,7 +278,7 @@ fn xts_crypt<C: XtsCipher>(
     {
         // The assembly bodies implement the IEEE tweak doubling only.
         if standard == Standard::Ieee {
-            let mut iv = [0u8; BLOCK_SIZE];
+            let mut iv = Zeroizing::new([0u8; BLOCK_SIZE]);
             iv.copy_from_slice(tweak);
             if C::bulk_data_unit(k1, k2, &iv, inout, enc) {
                 return Ok(());
@@ -278,25 +286,25 @@ fn xts_crypt<C: XtsCipher>(
         }
     }
 
-    let mut t = [0u8; BLOCK_SIZE];
+    let mut t = Zeroizing::new([0u8; BLOCK_SIZE]);
     t.copy_from_slice(tweak);
-    k2.encrypt_block(&mut t);
+    k2.encrypt_block(&mut *t);
 
     let mut len = total;
     if !enc && !len.is_multiple_of(BLOCK_SIZE) {
         len -= BLOCK_SIZE;
     }
 
-    let mut scratch = [0u8; BLOCK_SIZE];
+    let mut scratch = Zeroizing::new([0u8; BLOCK_SIZE]);
     let mut pos = 0;
     while pos + BLOCK_SIZE <= len {
         for i in 0..BLOCK_SIZE {
             scratch[i] = inout[pos + i] ^ t[i];
         }
         if enc {
-            k1.encrypt_block(&mut scratch);
+            k1.encrypt_block(&mut *scratch);
         } else {
-            k1.decrypt_block(&mut scratch);
+            k1.decrypt_block(&mut *scratch);
         }
         for i in 0..BLOCK_SIZE {
             inout[pos + i] = scratch[i] ^ t[i];
@@ -324,24 +332,24 @@ fn xts_crypt<C: XtsCipher>(
         for i in 0..BLOCK_SIZE {
             scratch[i] = last[i] ^ t[i];
         }
-        k1.encrypt_block(&mut scratch);
+        k1.encrypt_block(&mut *scratch);
         for i in 0..BLOCK_SIZE {
             last[i] = scratch[i] ^ t[i];
         }
     } else {
         // The last full ciphertext block is decrypted under the doubled
         // tweak, yielding the tail plaintext and the stolen ciphertext.
-        let mut t1 = t;
+        let mut t1 = Zeroizing::new(*t);
         dbl(&mut t1, standard);
 
-        let mut stolen = [0u8; BLOCK_SIZE];
+        let mut stolen = Zeroizing::new([0u8; BLOCK_SIZE]);
         stolen[..tail].copy_from_slice(&inout[pos + BLOCK_SIZE..pos + BLOCK_SIZE + tail]);
 
         scratch.copy_from_slice(&inout[pos..pos + BLOCK_SIZE]);
         for i in 0..BLOCK_SIZE {
             scratch[i] ^= t1[i];
         }
-        k1.decrypt_block(&mut scratch);
+        k1.decrypt_block(&mut *scratch);
         for i in 0..BLOCK_SIZE {
             scratch[i] ^= t1[i];
         }
@@ -353,11 +361,30 @@ fn xts_crypt<C: XtsCipher>(
         for i in 0..BLOCK_SIZE {
             scratch[i] ^= t[i];
         }
-        k1.decrypt_block(&mut scratch);
+        k1.decrypt_block(&mut *scratch);
         for i in 0..BLOCK_SIZE {
             inout[pos + i] = scratch[i] ^ t[i];
         }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn xts_aes_zeroize_clears_both_key_schedules() {
+        let mut key = [0u8; 32];
+        key[..16].fill(0x11);
+        key[16..].fill(0x22);
+        let mut xts = Xts::<Aes>::new(&key).unwrap();
+        assert!(!xts.k1.is_zeroized());
+        assert!(!xts.k2.is_zeroized());
+
+        xts.zeroize();
+        assert!(xts.k1.is_zeroized());
+        assert!(xts.k2.is_zeroized());
+    }
 }

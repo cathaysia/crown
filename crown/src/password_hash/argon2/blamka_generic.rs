@@ -1,9 +1,10 @@
 use core::num::Wrapping;
+use zeroize::Zeroizing;
 
 use super::{Block, BLOCK_LENGTH};
 
 pub fn process_block_generic(out: &mut Block, in1: &Block, in2: &Block, xor: bool) {
-    let mut xored = [0u64; BLOCK_LENGTH];
+    let mut xored = Zeroizing::new([0u64; BLOCK_LENGTH]);
     for i in 0..BLOCK_LENGTH {
         xored[i] = in1[i] ^ in2[i];
     }
@@ -11,14 +12,15 @@ pub fn process_block_generic(out: &mut Block, in1: &Block, in2: &Block, xor: boo
 }
 
 pub fn process_block_xored_generic(out: &mut Block, xored: &Block, xor: bool) {
-    let mut t = *xored;
+    let mut t = Zeroizing::new(*xored);
 
     for row in t.as_chunks_mut::<16>().0 {
         blamka_generic(row);
     }
 
+    let mut col = Zeroizing::new([0u64; 16]);
     for i in (0..BLOCK_LENGTH / 8).step_by(2) {
-        let mut col = [
+        *col = [
             t[i],
             t[i + 1],
             t[16 + i],

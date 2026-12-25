@@ -41,9 +41,10 @@ use noasm::*;
 use crate::core::CoreWrite;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::blake2b::SIZE as BLAKE2B_SIZE;
-use crate::hash::HashVariable;
+use crate::hash::{HashUser, HashVariable};
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 use blake2_hash::blake2b_hash;
 
@@ -62,6 +63,49 @@ const BLOCK_LENGTH: usize = 128;
 const SYNC_POINTS: u32 = 4;
 
 type Block = [u64; BLOCK_LENGTH];
+
+pub(super) struct ResetOnDrop<H: HashUser>(pub(super) H);
+
+impl<H: HashUser> Drop for ResetOnDrop<H> {
+    fn drop(&mut self) {
+        self.0.reset();
+        core::hint::black_box(&self.0);
+    }
+}
+
+struct Argon2Memory {
+    blocks: Vec<Block>,
+}
+
+impl Argon2Memory {
+    fn new(num_blocks: usize) -> Self {
+        Self {
+            blocks: vec![[0u64; BLOCK_LENGTH]; num_blocks],
+        }
+    }
+
+    fn as_slice(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [Block] {
+        &mut self.blocks
+    }
+}
+
+impl Zeroize for Argon2Memory {
+    fn zeroize(&mut self) {
+        for block in &mut self.blocks {
+            block.zeroize();
+        }
+    }
+}
+
+impl Drop for Argon2Memory {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
 
 // Key derives a key from the password, salt, and cost parameters using Argon2i
 // returning a byte slice of length keyLen that can be used as cryptographic
@@ -185,8 +229,8 @@ fn derive_key(
     };
 
     let mut blocks = init_blocks(&mut h0, memory, threads as u32)?;
-    process_blocks(&mut blocks, time, memory, threads as u32, mode)?;
-    extract_key(&blocks, memory, threads as u32, key_len)
+    process_blocks(blocks.as_mut_slice(), time, memory, threads as u32, mode)?;
+    extract_key(blocks.as_slice(), memory, threads as u32, key_len)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -200,13 +244,16 @@ fn init_hash(
     threads: u32,
     key_len: u32,
     mode: ArgonMode,
-) -> CryptoResult<[u8; BLAKE2B_SIZE + 8]> {
-    let mut h0 = [0u8; BLAKE2B_SIZE + 8];
-    let mut params = [0u8; 24];
-    let mut tmp = [0u8; 4];
+) -> CryptoResult<Zeroizing<[u8; BLAKE2B_SIZE + 8]>> {
+    let mut h0 = Zeroizing::new([0u8; BLAKE2B_SIZE + 8]);
+    let mut params = Zeroizing::new([0u8; 24]);
+    let mut tmp = Zeroizing::new([0u8; 4]);
 
     // Create blake2b hasher
-    let mut b2 = crate::hash::blake2b::Blake2bVariable::new(None, BLAKE2B_SIZE)?;
+    let mut b2 = ResetOnDrop(crate::hash::blake2b::Blake2bVariable::new(
+        None,
+        BLAKE2B_SIZE,
+    )?);
 
     // Write parameters
     params[0..4].copy_from_slice(&threads.to_le_bytes());
@@ -216,25 +263,25 @@ fn init_hash(
     params[16..20].copy_from_slice(&VERSION.to_le_bytes());
     params[20..24].copy_from_slice(&(mode as u32).to_le_bytes());
 
-    b2.write_all(&params)?;
+    b2.0.write_all(&*params)?;
 
     tmp.copy_from_slice(&(password.len() as u32).to_le_bytes());
-    b2.write_all(&tmp)?;
-    b2.write_all(password)?;
+    b2.0.write_all(&*tmp)?;
+    b2.0.write_all(password)?;
 
     tmp.copy_from_slice(&(salt.len() as u32).to_le_bytes());
-    b2.write_all(&tmp)?;
-    b2.write_all(salt)?;
+    b2.0.write_all(&*tmp)?;
+    b2.0.write_all(salt)?;
 
     tmp.copy_from_slice(&(key.len() as u32).to_le_bytes());
-    b2.write_all(&tmp)?;
-    b2.write_all(key)?;
+    b2.0.write_all(&*tmp)?;
+    b2.0.write_all(key)?;
 
     tmp.copy_from_slice(&(data.len() as u32).to_le_bytes());
-    b2.write_all(&tmp)?;
-    b2.write_all(data)?;
+    b2.0.write_all(&*tmp)?;
+    b2.0.write_all(data)?;
 
-    let hash = b2.sum_vec();
+    let hash = Zeroizing::new(b2.0.sum_vec());
     h0[..BLAKE2B_SIZE].copy_from_slice(&hash);
 
     Ok(h0)
@@ -244,9 +291,9 @@ fn init_blocks(
     h0: &mut [u8; BLAKE2B_SIZE + 8],
     memory: u32,
     threads: u32,
-) -> CryptoResult<Vec<Block>> {
-    let mut block0 = [0u8; 1024];
-    let mut blocks = vec![[0u64; BLOCK_LENGTH]; memory as usize];
+) -> CryptoResult<Argon2Memory> {
+    let mut block0 = Zeroizing::new([0u8; 1024]);
+    let mut blocks = Argon2Memory::new(memory as usize);
 
     for lane in 0..threads {
         let j = (lane * (memory / threads)) as usize;
@@ -256,9 +303,9 @@ fn init_blocks(
 
         // Generate first block
         h0[BLAKE2B_SIZE..BLAKE2B_SIZE + 4].copy_from_slice(&0u32.to_le_bytes());
-        blake2b_hash(&mut block0, &*h0)?;
+        blake2b_hash(&mut *block0, &*h0)?;
         for i in 0..BLOCK_LENGTH {
-            blocks[j][i] = u64::from_le_bytes([
+            blocks.as_mut_slice()[j][i] = u64::from_le_bytes([
                 block0[i * 8],
                 block0[i * 8 + 1],
                 block0[i * 8 + 2],
@@ -272,9 +319,9 @@ fn init_blocks(
 
         // Generate second block
         h0[BLAKE2B_SIZE..BLAKE2B_SIZE + 4].copy_from_slice(&1u32.to_le_bytes());
-        blake2b_hash(&mut block0, &*h0)?;
+        blake2b_hash(&mut *block0, &*h0)?;
         for i in 0..BLOCK_LENGTH {
-            blocks[j + 1][i] = u64::from_le_bytes([
+            blocks.as_mut_slice()[j + 1][i] = u64::from_le_bytes([
                 block0[i * 8],
                 block0[i * 8 + 1],
                 block0[i * 8 + 2],
@@ -326,8 +373,10 @@ fn process_segment(
     segments: u32,
     threads: u32,
 ) {
-    let mut addresses = [0u64; BLOCK_LENGTH];
-    let mut input = [0u64; BLOCK_LENGTH];
+    let mut addresses = Zeroizing::new([0u64; BLOCK_LENGTH]);
+    let mut input = Zeroizing::new([0u64; BLOCK_LENGTH]);
+    let mut src = Zeroizing::new([0u64; BLOCK_LENGTH]);
+    let mut xored = Zeroizing::new([0u64; BLOCK_LENGTH]);
     let zero = [0u64; BLOCK_LENGTH];
 
     if mode == ArgonMode::ARGON2I
@@ -347,7 +396,7 @@ fn process_segment(
         if mode == ArgonMode::ARGON2I || mode == ArgonMode::ARGON2ID {
             input[6] += 1;
             process_block(&mut addresses, &input, &zero);
-            let src = addresses;
+            *src = *addresses;
             process_block(&mut addresses, &src, &zero);
         }
     }
@@ -367,7 +416,7 @@ fn process_segment(
             if index.is_multiple_of(BLOCK_LENGTH as u32) {
                 input[6] += 1;
                 process_block(&mut addresses, &input, &zero);
-                let src = addresses;
+                *src = *addresses;
                 process_block(&mut addresses, &src, &zero);
             }
             addresses[(index % BLOCK_LENGTH as u32) as usize]
@@ -377,7 +426,6 @@ fn process_segment(
 
         let new_offset =
             index_alpha(random, lanes, segments, threads, n, slice, lane, index) as usize;
-        let mut xored = [0u64; BLOCK_LENGTH];
         for i in 0..BLOCK_LENGTH {
             xored[i] = blocks[prev][i] ^ blocks[new_offset][i];
         }
@@ -390,7 +438,7 @@ fn process_segment(
 
 fn extract_key(blocks: &[Block], memory: u32, threads: u32, key_len: u32) -> CryptoResult<Vec<u8>> {
     let lanes = memory / threads;
-    let mut final_block = blocks[(memory - 1) as usize];
+    let mut final_block = Zeroizing::new(blocks[(memory - 1) as usize]);
 
     for lane in 0..(threads - 1) {
         let last_block = &blocks[((lane * lanes) + lanes - 1) as usize];
@@ -399,15 +447,15 @@ fn extract_key(blocks: &[Block], memory: u32, threads: u32, key_len: u32) -> Cry
         }
     }
 
-    let mut block_bytes = [0u8; 1024];
+    let mut block_bytes = Zeroizing::new([0u8; 1024]);
     for (i, &v) in final_block.iter().enumerate() {
         block_bytes[i * 8..(i + 1) * 8].copy_from_slice(&v.to_le_bytes());
     }
 
-    let mut key = vec![0u8; key_len as usize];
-    blake2b_hash(&mut key, &block_bytes)?;
+    let mut key = Zeroizing::new(vec![0u8; key_len as usize]);
+    blake2b_hash(&mut key, &*block_bytes)?;
 
-    Ok(key)
+    Ok(core::mem::take(&mut *key))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -455,4 +503,49 @@ fn phi(rand: u64, m: u64, s: u64, lane: u32, lanes: u32) -> u32 {
     let p = (p * p) >> 32;
     let p = (p * m) >> 32;
     lane * lanes + ((s + m - (p + 1)) % lanes as u64) as u32
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn argon2_memory_zeroize_clears_all_blocks() {
+        let memory = 8u32;
+        let threads = 1u32;
+        let mut h0 = init_hash(
+            b"secret-password",
+            b"argon2-salt-bytes",
+            b"pepper",
+            b"aad",
+            1,
+            memory,
+            threads,
+            32,
+            ArgonMode::ARGON2ID,
+        )
+        .unwrap();
+        let mut blocks = init_blocks(&mut h0, memory, threads).unwrap();
+        process_blocks(
+            blocks.as_mut_slice(),
+            1,
+            memory,
+            threads,
+            ArgonMode::ARGON2ID,
+        )
+        .unwrap();
+
+        assert_eq!(blocks.as_slice().len(), memory as usize);
+        assert!(blocks
+            .as_slice()
+            .iter()
+            .all(|block| block.iter().any(|&w| w != 0)));
+
+        blocks.zeroize();
+        assert_eq!(blocks.as_slice().len(), memory as usize);
+        assert!(blocks
+            .as_slice()
+            .iter()
+            .all(|block| block.iter().all(|&w| w == 0)));
+    }
 }

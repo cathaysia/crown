@@ -23,6 +23,7 @@ use crate::core::CoreWrite;
 use crate::error::{CryptoError, CryptoResult};
 use crate::kdf::HashFactory;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 const MAX_IN_LEN: usize = 1 << 30;
 
@@ -103,10 +104,10 @@ pub fn derive(
         0
     };
 
-    let mut out = Vec::with_capacity(key_len);
+    let mut out = Zeroizing::new(Vec::with_capacity(key_len));
     let mut counter = 1u32;
     while out.len() < key_len {
-        let other_info = encode_otherinfo(
+        let other_info = Zeroizing::new(encode_otherinfo(
             cek_alg,
             partyu,
             partyv,
@@ -114,16 +115,16 @@ pub fn derive(
             supp_priv,
             keylen_bits,
             counter,
-        );
+        ));
         let mut h = hash()?;
         h.write(secret)?;
         h.write(&other_info)?;
-        let block = h.sum();
+        let block = Zeroizing::new(h.sum());
         let remaining = key_len - out.len();
         out.extend_from_slice(&block[..core::cmp::min(remaining, block.len())]);
         counter += 1;
     }
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }
 
 /// DER-encode the X9.42 OtherInfo with the given counter value. The fields
@@ -138,7 +139,7 @@ fn encode_otherinfo(
     keylen_bits: u32,
     counter: u32,
 ) -> Vec<u8> {
-    let mut body = Vec::new();
+    let mut body = Zeroizing::new(Vec::new());
 
     // KeySpecificInfo ::= SEQUENCE { algorithm OID, counter OCTET STRING(4) }
     let mut keyinfo = cek_alg.der_oid().to_vec();
@@ -158,7 +159,8 @@ fn encode_otherinfo(
         body.extend(tagged_octet_string(0xa2, supp_pub));
     }
     if !supp_priv.is_empty() {
-        body.extend(tagged_octet_string(0xa3, supp_priv));
+        let priv_tagged = Zeroizing::new(tagged_octet_string(0xa3, supp_priv));
+        body.extend_from_slice(&priv_tagged);
     }
 
     tagged(0x30, &body)
@@ -175,7 +177,7 @@ fn tagged(tag: u8, data: &[u8]) -> Vec<u8> {
 
 /// Context tag wrapping an explicit OCTET STRING, e.g. `A0 08 04 06 <data>`.
 fn tagged_octet_string(tag: u8, data: &[u8]) -> Vec<u8> {
-    let inner = tagged(0x04, data);
+    let inner = Zeroizing::new(tagged(0x04, data));
     tagged(tag, &inner)
 }
 

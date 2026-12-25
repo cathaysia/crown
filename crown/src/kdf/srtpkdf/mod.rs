@@ -17,6 +17,7 @@ use crate::error::{CryptoError, CryptoResult};
 use crate::modes::ctr::Ctr;
 use crate::stream::StreamCipher;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 const SALT_LEN: usize = 14;
 const SRTP_IDX_LEN: usize = 6;
@@ -57,7 +58,7 @@ pub fn derive_aes_cm(
         SRTCP_IDX_LEN
     };
 
-    let mut salt = [0u8; SALT_LEN];
+    let mut salt = Zeroizing::new([0u8; SALT_LEN]);
     salt.copy_from_slice(master_salt);
 
     if kdr > 0 {
@@ -69,9 +70,9 @@ pub fn derive_aes_cm(
         }
 
         // iv = index >> log2(kdr), big-endian, right-aligned in the salt.
-        let mut value = [0u8; SRTP_IDX_LEN];
+        let mut value = Zeroizing::new([0u8; SRTP_IDX_LEN]);
         value[..idx_len].copy_from_slice(&index[..idx_len]);
-        shift_right(&mut value, kdr.trailing_zeros());
+        shift_right(&mut *value, kdr.trailing_zeros());
         for i in 0..idx_len {
             salt[SALT_LEN - idx_len + i] ^= value[i];
         }
@@ -82,12 +83,12 @@ pub fn derive_aes_cm(
     salt[SALT_LEN - 1 - idx_len] ^= label;
 
     // AES-CM keystream over a zero buffer with IV = salt || 0^2.
-    let mut iv = [0u8; 16];
-    iv[..SALT_LEN].copy_from_slice(&salt);
+    let mut iv = Zeroizing::new([0u8; 16]);
+    iv[..SALT_LEN].copy_from_slice(&*salt);
 
-    let mut out = alloc::vec![0u8; o_len];
-    cipher.to_ctr(&iv)?.xor_key_stream(&mut out)?;
-    Ok(out)
+    let mut out = Zeroizing::new(alloc::vec![0u8; o_len]);
+    cipher.to_ctr(&*iv)?.xor_key_stream(&mut out)?;
+    Ok(core::mem::take(&mut *out))
 }
 
 /// Big-endian right shift of a fixed-width big-endian integer by `bits`.

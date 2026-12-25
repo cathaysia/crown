@@ -21,6 +21,7 @@ use crate::{
 };
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 /// Key derives a key from the password, salt and iteration count, returning a
 /// []byte of length keylen that can be used as cryptographic key. The key is
 /// derived based on the method described as PBKDF2 with the HMAC variant using
@@ -55,8 +56,8 @@ where
     let num_blocks = key_len.div_ceil(hash_len);
 
     let mut buf = [0u8; 4];
-    let mut dk = Vec::with_capacity(num_blocks * hash_len);
-    let mut u = vec![0u8; hash_len];
+    let mut dk = Zeroizing::new(Vec::with_capacity(num_blocks * hash_len));
+    let mut u = Zeroizing::new(vec![0u8; hash_len]);
 
     for block in 1..=num_blocks {
         // N.B.: || means concatenation, ^ means XOR
@@ -72,8 +73,8 @@ where
         buf[3] = block as u8;
 
         prf.write_all(&buf).expect("HMAC write should not fail");
-        let sum = prf.sum();
-        dk.extend_from_slice(&sum);
+        let sum = Zeroizing::new(prf.sum());
+        dk.extend_from_slice(&*sum);
 
         // Get the last hash_len bytes as T
         let t_start = dk.len() - hash_len;
@@ -84,8 +85,8 @@ where
         for _ in 2..=iter {
             prf.reset();
             prf.write_all(&u).expect("HMAC write should not fail");
-            let sum = prf.sum();
-            u.copy_from_slice(&sum);
+            let sum = Zeroizing::new(prf.sum());
+            u.copy_from_slice(&*sum);
 
             // XOR with T
             for (t_byte, u_byte) in t.iter_mut().zip(u.iter()) {
@@ -94,7 +95,9 @@ where
         }
     }
 
-    // Return only the requested key length
+    // Zeroize any trailing digest bytes beyond the requested key length before
+    // truncating so unused derived material does not linger in spare capacity.
+    dk[key_len..].zeroize();
     dk.truncate(key_len);
-    dk
+    core::mem::take(&mut *dk)
 }

@@ -18,6 +18,7 @@ use crate::padding::Pkcs7;
 use crate::password_hash::pbkdf2;
 
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 /// Hash algorithm identifiers usable with the PBES2 KDFs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashId {
@@ -75,18 +76,20 @@ fn pbkdf2_derive(
     }
 }
 
+type DerivedKeyIv = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
+
 /// Derive `key_len + iv_len` bytes and split into (key, iv).
 fn derive_key_iv(
     pass: &[u8],
     salt: &[u8],
     kdf: &Pbes2Kdf,
     cipher: Pbes2Cipher,
-) -> CryptoResult<(Vec<u8>, Vec<u8>)> {
+) -> CryptoResult<DerivedKeyIv> {
     let key_len = cipher.key_len();
     let iv_len = cipher.block_size();
     let total = key_len + iv_len;
 
-    let mut dk = match kdf {
+    let dk = Zeroizing::new(match kdf {
         Pbes2Kdf::Pbkdf2 { hash, iterations } => {
             if *iterations == 0 {
                 return Err(CryptoError::InvalidParameterStr("iterations must be > 0"));
@@ -98,12 +101,11 @@ fn derive_key_iv(
                 "HKDF PBES2 is not implemented; use Pbkdf2",
             ));
         }
-    };
+    });
 
-    // One `split_off` moves the IV into its own allocation while the key
-    // keeps the original buffer; two range `to_vec`s would copy both halves.
-    let iv = dk.split_off(key_len);
-    Ok((dk, iv))
+    let key = Zeroizing::new(dk[..key_len].to_vec());
+    let iv = Zeroizing::new(dk[key_len..].to_vec());
+    Ok((key, iv))
 }
 
 fn pkcs7_unpad_len(buf: &[u8]) -> CryptoResult<usize> {
@@ -168,12 +170,13 @@ pub fn pbes2_encrypt(
 ) -> CryptoResult<Vec<u8>> {
     let iv_len = cipher.block_size();
     let pad_len = iv_len - (pt.len() % iv_len);
-    let (key, iv) = derive_key_iv(pass, salt, kdf, cipher)?;
+    let (key, mut iv) = derive_key_iv(pass, salt, kdf, cipher)?;
 
     // Build iv || pt in a single buffer, then pad and CBC-encrypt the
     // ciphertext region in place.
-    let mut out = iv;
-    out.reserve(pt.len() + pad_len);
+    let mut out = Vec::with_capacity(iv_len + pt.len() + pad_len);
+    out.extend_from_slice(&iv);
+    iv.zeroize();
     out.extend_from_slice(pt);
     out.resize(out.len() + pad_len, 0);
     let (iv_prefix, ct) = out.split_at_mut(iv_len);
@@ -199,13 +202,14 @@ pub fn pbes2_decrypt(
         return Err(CryptoError::InvalidLength);
     }
 
-    let (key, _) = derive_key_iv(pass, salt, kdf, cipher)?;
+    let (key, _iv) = derive_key_iv(pass, salt, kdf, cipher)?;
     let iv = &ct[..iv_len];
-    let mut buf = ct[iv_len..].to_vec();
+    let mut buf = Zeroizing::new(ct[iv_len..].to_vec());
     cbc_decrypt(&key, iv, cipher, &mut buf);
     let unpadded = pkcs7_unpad_len(&buf)?;
+    buf[unpadded..].zeroize();
     buf.truncate(unpadded);
-    Ok(buf)
+    Ok(core::mem::take(&mut *buf))
 }
 
 #[cfg(test)]
@@ -302,8 +306,8 @@ mod tests {
         };
         let (key, iv) = derive_key_iv(pass, salt, &kdf, Pbes2Cipher::Aes128Cbc).unwrap();
         let full = pbkdf2_derive(pass, salt, 2, HashId::Sha256, 32);
-        assert_eq!(key, &full[..16]);
-        assert_eq!(iv, &full[16..32]);
+        assert_eq!(&*key, &full[..16]);
+        assert_eq!(&*iv, &full[16..32]);
     }
 
     #[test]

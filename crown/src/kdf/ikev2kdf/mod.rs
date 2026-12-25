@@ -18,6 +18,7 @@ use crate::error::{CryptoError, CryptoResult};
 use crate::hash::HashUser;
 use crate::kdf::HmacFactory;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 const MIN_SECRET_LEN: usize = 28;
 const MAX_SECRET_LEN: usize = 1024;
@@ -36,22 +37,23 @@ fn check_nonce(nonce: &[u8]) -> CryptoResult<()> {
 }
 
 /// Zero-pad the shared secret on the left to the next well-known length.
-fn pad_secret(secret: &[u8]) -> CryptoResult<Vec<u8>> {
+fn pad_secret(secret: &[u8]) -> CryptoResult<Zeroizing<Vec<u8>>> {
     if secret.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Zeroizing::new(Vec::new()));
     }
     if secret.len() < MIN_SECRET_LEN || secret.len() > MAX_SECRET_LEN {
         return Err(CryptoError::StrError("ikev2kdf: invalid secret length"));
     }
     if SECRET_PAD_LENGTHS.contains(&secret.len()) {
-        return Ok(secret.to_vec());
+        return Ok(Zeroizing::new(secret.to_vec()));
     }
     let pad_len = SECRET_PAD_LENGTHS
         .iter()
         .find(|l| **l > secret.len())
         .map(|l| l - secret.len())
         .unwrap_or(0);
-    let mut padded = alloc::vec![0u8; pad_len];
+    let mut padded = Zeroizing::new(Vec::with_capacity(pad_len + secret.len()));
+    padded.resize(pad_len, 0);
     padded.extend_from_slice(secret);
     Ok(padded)
 }
@@ -71,7 +73,7 @@ pub fn seedkey_gen(
         return Err(CryptoError::StrError("ikev2kdf: missing secret"));
     }
 
-    let mut nonce = Vec::with_capacity(ni.len() + nr.len());
+    let mut nonce = Zeroizing::new(Vec::with_capacity(ni.len() + nr.len()));
     nonce.extend_from_slice(ni);
     nonce.extend_from_slice(nr);
 
@@ -187,9 +189,9 @@ fn dkm_chain(
     out_len: usize,
     md_size: usize,
 ) -> CryptoResult<Vec<u8>> {
-    let mut out = alloc::vec![0u8; out_len];
+    let mut out = Zeroizing::new(alloc::vec![0u8; out_len]);
     let mut counter = 1u8;
-    let mut prev_block: Vec<u8> = Vec::new();
+    let mut prev_block: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
     for chunk in out.chunks_mut(md_size) {
         let mut h = hmac(key)?;
         if !prev_block.is_empty() {
@@ -204,12 +206,11 @@ fn dkm_chain(
             h.write(spi_r)?;
         }
         h.write(&[counter])?;
-        let block = h.sum();
+        let block = Zeroizing::new(h.sum());
         let take = core::cmp::min(chunk.len(), block.len());
         chunk[..take].copy_from_slice(&block[..take]);
-        prev_block.clear();
-        prev_block.extend_from_slice(&block);
+        prev_block = block;
         counter = counter.wrapping_add(1);
     }
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }

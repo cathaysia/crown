@@ -10,6 +10,7 @@ use crate::error::{CryptoError, CryptoResult};
 use crate::stream::StreamCipher;
 use crate::utils::subtle::xor::xor_bytes;
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 const STREAM_BUFFER_SIZE: usize = 512;
 
@@ -55,6 +56,22 @@ struct CtrImpl<B: BlockCipher> {
     out_used: usize,
 }
 
+impl<B: BlockCipher> Zeroize for CtrImpl<B> {
+    fn zeroize(&mut self) {
+        self.ctr.as_mut_slice().zeroize();
+        let cap = self.out.capacity();
+        self.out.resize(cap, 0);
+        self.out.as_mut_slice().zeroize();
+        self.out_used.zeroize();
+    }
+}
+
+impl<B: BlockCipher> Drop for CtrImpl<B> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 struct AesCtrWrapper {
     c: aes::ctr::Ctr,
 }
@@ -90,6 +107,7 @@ impl<B: BlockCipher> CtrImpl<B> {
             }
         }
 
+        self.out[remain..].zeroize();
         self.out.truncate(remain);
         self.out_used = 0;
     }
@@ -108,5 +126,47 @@ impl<B: BlockCipher> StreamCipher for CtrImpl<B> {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use crate::block::sm4::Sm4;
+
+    #[test]
+    fn ctr_zeroize_clears_counter_and_keystream_buffer() {
+        let key = [0x42u8; 16];
+        let iv = [0x99u8; 16];
+        let cipher = Sm4::new(&key).unwrap();
+        let buf_size = STREAM_BUFFER_SIZE.max(cipher.block_size());
+        let mut ctr = CtrImpl {
+            b: cipher,
+            ctr: iv.to_vec(),
+            out: Vec::with_capacity(buf_size),
+            out_used: 0,
+        };
+
+        let mut probe = [0x55u8; 1];
+        ctr.xor_key_stream(&mut probe).unwrap();
+        let cap = ctr.out.capacity();
+        // Drain to a non-block-aligned remainder in the final block, then request
+        // 1 more byte to force a refill that truncates `out.len() < cap`.
+        let to_drain = ctr.out.len() - ctr.out_used - 11;
+        let mut drain = alloc::vec![0x55u8; to_drain];
+        ctr.xor_key_stream(&mut drain).unwrap();
+        ctr.xor_key_stream(&mut probe).unwrap();
+
+        assert!(ctr.ctr.iter().any(|&b| b != 0));
+        assert!(!ctr.out.is_empty());
+        assert!(ctr.out.len() < cap);
+        assert!(ctr.out.iter().any(|&b| b != 0));
+        assert_eq!(ctr.out_used, 1);
+
+        ctr.zeroize();
+        assert_eq!(ctr.ctr, alloc::vec![0u8; 16]);
+        assert_eq!(ctr.out.len(), cap);
+        assert!(ctr.out.iter().all(|&b| b == 0));
+        assert_eq!(ctr.out_used, 0);
     }
 }

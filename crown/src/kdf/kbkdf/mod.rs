@@ -24,6 +24,7 @@ use crate::kdf::HmacFactory;
 use crate::mac::cmac::Cmac;
 use crate::mac::kmac::{Kmac128, Kmac256};
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 /// SP 800-108 operation mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,9 +85,9 @@ pub fn derive_hmac(
     let h = hmac(ki)?.size();
     validate(mode, fi, h, out_len)?;
 
-    let mut out = Vec::with_capacity(out_len);
+    let mut out = Zeroizing::new(Vec::with_capacity(out_len));
     // K(0) for feedback mode; empty in counter mode.
-    let mut k_i: Vec<u8> = fi.iv.to_vec();
+    let mut k_i = Zeroizing::new(fi.iv.to_vec());
     let mut counter = 1u32;
     while out.len() < out_len {
         let mut mac = hmac(ki)?;
@@ -103,13 +104,13 @@ pub fn derive_hmac(
         if fi.use_l {
             mac.write(&(8 * out_len as u32).to_be_bytes())?;
         }
-        k_i = mac.sum();
+        k_i = Zeroizing::new(mac.sum());
 
         let remaining = out_len - out.len();
         out.extend_from_slice(&k_i[..core::cmp::min(remaining, k_i.len())]);
         counter = counter.wrapping_add(1);
     }
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }
 
 /// SP 800-108 counter/feedback mode with CMAC under a cipher keyed with KI.
@@ -122,15 +123,15 @@ pub fn derive_cmac<C: BlockCipher, const BLOCK_SIZE: usize>(
     validate(mode, fi, BLOCK_SIZE, out_len)?;
 
     let mut mac = Cmac::<C, BLOCK_SIZE>::new(cipher)?;
-    let mut out = Vec::with_capacity(out_len);
-    let mut k_i = [0u8; BLOCK_SIZE];
+    let mut out = Zeroizing::new(Vec::with_capacity(out_len));
+    let mut k_i = Zeroizing::new([0u8; BLOCK_SIZE]);
     k_i[..fi.iv.len()].copy_from_slice(fi.iv);
 
     let mut counter = 1u32;
     while out.len() < out_len {
         mac.reset();
         if mode == Mode::Feedback {
-            mac.write(&k_i);
+            mac.write(&*k_i);
         }
         let (be, n) = counter_slice(counter, fi.r);
         mac.write(&be[4 - n..]);
@@ -142,13 +143,13 @@ pub fn derive_cmac<C: BlockCipher, const BLOCK_SIZE: usize>(
         if fi.use_l {
             mac.write(&(8 * out_len as u32).to_be_bytes());
         }
-        k_i = mac.sum();
+        *k_i = mac.sum();
 
         let remaining = out_len - out.len();
         out.extend_from_slice(&k_i[..core::cmp::min(remaining, BLOCK_SIZE)]);
         counter = counter.wrapping_add(1);
     }
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }
 
 /// SP 800-108 with KMAC128: a single KMAC call over the context.
@@ -161,11 +162,11 @@ pub fn derive_kmac128(
     if out_len == 0 {
         return Err(CryptoError::InvalidLength);
     }
-    let mut out = alloc::vec![0u8; out_len];
     let mut mac = Kmac128::new(key, custom)?;
+    let mut out = Zeroizing::new(alloc::vec![0u8; out_len]);
     mac.write(context);
     mac.sum(&mut out);
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }
 
 /// SP 800-108 with KMAC256: a single KMAC call over the context.
@@ -178,9 +179,9 @@ pub fn derive_kmac256(
     if out_len == 0 {
         return Err(CryptoError::InvalidLength);
     }
-    let mut out = alloc::vec![0u8; out_len];
     let mut mac = Kmac256::new(key, custom)?;
+    let mut out = Zeroizing::new(alloc::vec![0u8; out_len]);
     mac.write(context);
     mac.sum(&mut out);
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }

@@ -11,6 +11,7 @@ mod tests;
 use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     block::blowfish::{expand_key, Blowfish as BlowfishCipher},
@@ -39,13 +40,61 @@ const MAGIC_CIPHER_DATA: [u8; 24] = [
 ];
 
 // Hashed password structure
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Hashed {
     hash: Vec<u8>,
     salt: Vec<u8>,
     cost: u32,
     major: u8,
     minor: u8,
+}
+
+impl core::fmt::Debug for Hashed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Hashed")
+            .field("hash", &"[REDACTED]")
+            .field("salt", &"[REDACTED]")
+            .field("cost", &self.cost)
+            .field("major", &self.major)
+            .field("minor", &self.minor)
+            .finish()
+    }
+}
+
+impl Zeroize for Hashed {
+    fn zeroize(&mut self) {
+        self.hash.as_mut_slice().zeroize();
+        self.salt.as_mut_slice().zeroize();
+        self.cost.zeroize();
+        self.major.zeroize();
+        self.minor.zeroize();
+    }
+}
+
+impl Drop for Hashed {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+struct BcryptCipher(BlowfishCipher);
+
+impl Zeroize for BcryptCipher {
+    fn zeroize(&mut self) {
+        // Overwrite the Blowfish P-array and S-boxes with a fixed,
+        // password-independent schedule so password-derived state does not
+        // linger in this slot on drop.
+        if let Ok(clean) = BlowfishCipher::new(&[0u8]) {
+            self.0 = clean;
+            core::hint::black_box(&self.0);
+        }
+    }
+}
+
+impl Drop for BcryptCipher {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl Hashed {
@@ -143,7 +192,10 @@ pub fn compare_hash_and_password(hashed_password: &[u8], password: &[u8]) -> Cry
         minor: p.minor,
     };
 
-    if constant_time_eq(&p.to_hash(), &other_p.to_hash()) {
+    let expected = Zeroizing::new(p.to_hash());
+    let actual = Zeroizing::new(other_p.to_hash());
+
+    if constant_time_eq(&expected, &actual) {
         Ok(())
     } else {
         Err(CryptoError::MismatchedHashAndPassword)
@@ -201,13 +253,13 @@ fn new_from_hash(hashed_secret: &[u8]) -> Result<Hashed, CryptoError> {
 }
 
 fn bcrypt(password: &[u8], cost: u32, salt: &[u8]) -> Result<Vec<u8>, CryptoError> {
-    let mut cipher_data = MAGIC_CIPHER_DATA.to_vec();
+    let mut cipher_data = Zeroizing::new(MAGIC_CIPHER_DATA);
 
     let c = expensive_blowfish_setup(password, cost, salt)?;
 
     for i in (0..24).step_by(8) {
         for _ in 0..64 {
-            c.encrypt_block(&mut cipher_data[i..i + 8]);
+            c.0.encrypt_block(&mut cipher_data[i..i + 8]);
         }
     }
 
@@ -219,19 +271,21 @@ fn expensive_blowfish_setup(
     key: &[u8],
     cost: u32,
     salt: &[u8],
-) -> Result<BlowfishCipher, CryptoError> {
-    let csalt = base64_decode(salt)?;
+) -> Result<BcryptCipher, CryptoError> {
+    let csalt = Zeroizing::new(base64_decode(salt)?);
 
-    let mut ckey = key.to_vec();
+    let mut ckey = Zeroizing::new(Vec::with_capacity(key.len() + 1));
+    ckey.extend_from_slice(key);
     ckey.push(0);
 
-    let mut c =
-        BlowfishCipher::new_salted(&ckey, &csalt).map_err(|_| CryptoError::InvalidCost(cost))?;
+    let mut c = BcryptCipher(
+        BlowfishCipher::new_salted(&ckey, &csalt).map_err(|_| CryptoError::InvalidCost(cost))?,
+    );
 
     let rounds = 1u64 << cost;
     for _ in 0..rounds {
-        expand_key(&ckey, &mut c);
-        expand_key(&csalt, &mut c);
+        expand_key(&ckey, &mut c.0);
+        expand_key(&csalt, &mut c.0);
     }
 
     Ok(c)
@@ -242,5 +296,56 @@ fn check_cost(cost: u32) -> CryptoResult<()> {
         Err(CryptoError::InvalidCost(cost))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn hashed_debug_redacts_secrets_and_zeroize_clears_fields() {
+        let mut h =
+            new_from_hash(b"$2a$10$XajjQvNhvvRt5GSeFk1xFeyqRrsxkhBkUiQeg0dt.wU1qD4aFDcga").unwrap();
+        let dbg = format!("{h:?}");
+        assert!(dbg.contains(r#"hash: "[REDACTED]""#));
+        assert!(dbg.contains(r#"salt: "[REDACTED]""#));
+        assert!(!dbg.contains(&format!("{:?}", h.hash)));
+        assert!(!dbg.contains(&format!("{:?}", h.salt)));
+
+        assert!(h.hash.iter().any(|&b| b != 0));
+        assert!(h.salt.iter().any(|&b| b != 0));
+        assert_eq!(h.cost, 10);
+        assert_eq!(h.major, b'2');
+        assert_eq!(h.minor, b'a');
+
+        let hash_len = h.hash.len();
+        let salt_len = h.salt.len();
+        h.zeroize();
+        assert_eq!(h.hash, vec![0u8; hash_len]);
+        assert_eq!(h.salt, vec![0u8; salt_len]);
+        assert_eq!(h.cost, 0);
+        assert_eq!(h.major, 0);
+        assert_eq!(h.minor, 0);
+    }
+
+    #[test]
+    fn bcrypt_cipher_zeroize_scrubs_blowfish_state() {
+        let mut c =
+            expensive_blowfish_setup(b"top-secret-password", MIN_COST, b"XajjQvNhvvRt5GSeFk1xFe")
+                .unwrap();
+        let baseline = BlowfishCipher::new(&[0u8]).unwrap();
+
+        let probe = *b"OrpheanB";
+        let mut before = probe;
+        c.0.encrypt_block(&mut before);
+        let mut clean_ct = probe;
+        baseline.encrypt_block(&mut clean_ct);
+        assert_ne!(before, clean_ct);
+
+        c.zeroize();
+        let mut after = probe;
+        c.0.encrypt_block(&mut after);
+        assert_eq!(after, clean_ct);
     }
 }

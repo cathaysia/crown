@@ -3,6 +3,7 @@ use crate::{
     modes::BlockMode,
     utils::{copy, subtle::xor::xor_bytes},
 };
+use zeroize::Zeroize;
 
 use super::CbcImpl;
 
@@ -32,7 +33,13 @@ impl CbcDecryptor<crate::block::aes::Aes> for crate::block::aes::Aes {
 }
 
 /// CBC decrypter
-struct CbcDecryptorImpl<B: BlockCipher>(CbcImpl<B>);
+pub(super) struct CbcDecryptorImpl<B: BlockCipher>(pub(super) CbcImpl<B>);
+
+impl<B: BlockCipher> Zeroize for CbcDecryptorImpl<B> {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl<B: BlockCipher> BlockMode for CbcDecryptorImpl<B> {
     fn block_size(&self) -> usize {
@@ -75,8 +82,10 @@ impl<B: BlockCipher> BlockMode for CbcDecryptorImpl<B> {
         self.0.b.decrypt_block(&mut inout[start..end]);
         xor_bytes(&mut inout[start..end], &self.0.iv);
 
-        // Set the new iv to the first block we copied earlier
+        // Set the new iv to the last ciphertext block we copied earlier, and
+        // scrub the old iv sitting in tmp.
         core::mem::swap(&mut self.0.iv, &mut self.0.tmp);
+        self.0.tmp.as_mut_slice().zeroize();
     }
 
     fn decrypt(&mut self, _inout: &mut [u8]) {

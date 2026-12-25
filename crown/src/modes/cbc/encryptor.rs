@@ -3,6 +3,7 @@ use crate::{
     modes::BlockMode,
     utils::subtle::xor::xor_bytes,
 };
+use zeroize::{Zeroize, Zeroizing};
 
 use super::CbcImpl;
 
@@ -20,7 +21,13 @@ pub trait CbcEncryptorMarker {}
 impl<T: BlockCipherMarker> CbcEncryptorMarker for T {}
 
 /// CBC encryptor
-struct CbcEncryptorImpl<B: BlockCipher>(CbcImpl<B>);
+pub(super) struct CbcEncryptorImpl<B: BlockCipher>(pub(super) CbcImpl<B>);
+
+impl<B: BlockCipher> Zeroize for CbcEncryptorImpl<B> {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl CbcEncryptor<crate::block::aes::Aes> for crate::block::aes::Aes {
     fn to_cbc_enc(self, iv: &[u8]) -> impl BlockMode + 'static {
@@ -51,7 +58,7 @@ impl<B: BlockCipher> BlockMode for CbcEncryptorImpl<B> {
             panic!("crypto/cipher: input not full blocks");
         }
 
-        let mut iv = self.0.iv.clone();
+        let mut iv = Zeroizing::new(self.0.iv.clone());
         let dst_chunks = inout.chunks_exact_mut(self.0.block_size);
 
         for dst_block in dst_chunks {

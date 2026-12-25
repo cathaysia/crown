@@ -19,6 +19,7 @@ use crate::error::{CryptoError, CryptoResult};
 use crate::hash::HashUser;
 use crate::kdf::HashFactory;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 /// Derive `key_len` bytes with PKCS #12's KDF for the given purpose `id`
 /// (1, 2 or 3), iteration count and digest.
@@ -57,7 +58,7 @@ pub fn derive(
     } else {
         v * pass.len().div_ceil(v)
     };
-    let mut i = Vec::with_capacity(slen + plen);
+    let mut i = Zeroizing::new(Vec::with_capacity(slen + plen));
     for k in 0..slen {
         i.push(salt[k % salt.len()]);
     }
@@ -65,7 +66,7 @@ pub fn derive(
         i.push(pass[k % pass.len()]);
     }
 
-    let mut out = Vec::with_capacity(key_len);
+    let mut out = Zeroizing::new(Vec::with_capacity(key_len));
     let mut n = key_len;
 
     loop {
@@ -75,11 +76,11 @@ pub fn derive(
             h.write(&[id])?;
         }
         h.write(&i)?;
-        let mut a = h.sum();
+        let mut a = Zeroizing::new(h.sum());
         for _ in 1..iter {
             let mut h = hash()?;
             h.write(&a)?;
-            a = h.sum();
+            a = Zeroizing::new(h.sum());
         }
 
         let take = core::cmp::min(u, n);
@@ -90,7 +91,7 @@ pub fn derive(
         n -= u;
 
         // B = A repeated to v bytes; I_j = I_j + B + 1 per v-byte chunk.
-        let b: Vec<u8> = (0..v).map(|k| a[k % u]).collect();
+        let b = Zeroizing::new((0..v).map(|k| a[k % u]).collect::<Vec<u8>>());
         for chunk_start in (0..i.len()).step_by(v) {
             let mut carry = 1u16;
             for k in (0..v).rev() {
@@ -101,5 +102,6 @@ pub fn derive(
         }
     }
 
-    Ok(out)
+    h.reset();
+    Ok(core::mem::take(&mut *out))
 }

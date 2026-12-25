@@ -12,6 +12,7 @@ use crate::core::CoreWrite;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::HashUser;
 use crate::kdf::HashFactory;
+use zeroize::Zeroizing;
 
 /// Derive `key_len` bytes from the password and salt, iterating the digest
 /// `iter` times. `key_len` must not exceed the digest output size.
@@ -41,14 +42,15 @@ pub fn derive(
 
     h.write(pass)?;
     h.write(salt)?;
-    let mut t = h.sum();
+    let mut t = Zeroizing::new(h.sum());
+    h.reset();
 
     for _ in 1..iter {
         let mut h = hash()?;
         h.write(&t)?;
-        t = h.sum();
+        t = Zeroizing::new(h.sum());
+        h.reset();
     }
 
-    t.truncate(key_len);
-    Ok(t)
+    Ok(t[..key_len].to_vec())
 }

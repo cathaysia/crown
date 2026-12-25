@@ -13,6 +13,7 @@ use crate::core::CoreWrite;
 use crate::error::{CryptoError, CryptoResult};
 use crate::kdf::HashFactory;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 /// The purpose of the derived key, encoded as the single character `X` in
 /// the KDF input (`A`–`F` per RFC 4253 / OpenSSL's SSHKDF types).
@@ -59,13 +60,13 @@ pub fn derive(
         return Err(CryptoError::InvalidLength);
     }
 
-    let mut out = Vec::with_capacity(key_len);
+    let mut out = Zeroizing::new(Vec::with_capacity(key_len));
     let mut h = hash()?;
     h.write(key)?;
     h.write(xcghash)?;
     h.write(&[ty.as_char()])?;
     h.write(session_id)?;
-    let mut block = h.sum();
+    let mut block = Zeroizing::new(h.sum());
     let dsize = block.len();
 
     out.extend_from_slice(&block[..core::cmp::min(key_len, dsize)]);
@@ -75,12 +76,12 @@ pub fn derive(
         h.write(key)?;
         h.write(xcghash)?;
         h.write(&block)?;
-        block = h.sum();
+        block = Zeroizing::new(h.sum());
 
         let take = core::cmp::min(dsize, key_len - have);
         out.extend_from_slice(&block[..take]);
         have += take;
     }
 
-    Ok(out)
+    Ok(core::mem::take(&mut *out))
 }
