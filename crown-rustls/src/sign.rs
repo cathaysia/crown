@@ -1,0 +1,1080 @@
+//! Private signing keys backed by `crown`.
+
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::fmt::{self, Debug, Formatter};
+
+use crown::asn1::der::{self, Reader};
+use crown::asn1::oid;
+use crown::bn::Bn;
+use crown::ec::{self, CurveId};
+use crown::ecdsa::DigestId;
+use crown::ed25519;
+use crown::envelope::EvpHash;
+use crown::kdf::HashFactory;
+use crown::ml_dsa::{self, MlDsaPrivateKey, MlDsaVariant};
+use crown::rng::{fill_os_random, Rng};
+use crown::rsa::{der as rsa_der, RsaPrivateKey};
+use crown::x509::{algorithm::encode_ecdsa_signature, PrivateKey, PrivateKeyInfo};
+use rustls::crypto::GetRandomFailed;
+use rustls::sign::{public_key_to_spki, Signer, SigningKey};
+use rustls::{Error, SignatureAlgorithm, SignatureScheme};
+use rustls_pki_types::{
+    alg_id, AlgorithmIdentifier, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer,
+    PrivateSec1KeyDer, SubjectPublicKeyInfoDer,
+};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::verify_alg::{parse_sec1_ec_point, validate_rsa_public_key};
+
+/// Parse `der` as any supported private key type (PKCS#8, SEC1, or PKCS#1).
+pub fn any_supported_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
+    match der {
+        PrivateKeyDer::Pkcs8(pkcs8) => load_pkcs8(pkcs8),
+        PrivateKeyDer::Pkcs1(pkcs1) => Ok(Arc::new(RsaSigningKey::from_pkcs1(pkcs1)?)),
+        PrivateKeyDer::Sec1(sec1) => Ok(Arc::new(EcdsaSigningKey::from_sec1(sec1)?)),
+        _ => Err(Error::General("unsupported private key DER format".into())),
+    }
+}
+
+/// Parse `der` as an ECDSA signing key (PKCS#8 or SEC1).
+pub fn any_ecdsa_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
+    match der {
+        PrivateKeyDer::Sec1(sec1) => Ok(Arc::new(EcdsaSigningKey::from_sec1(sec1)?)),
+        PrivateKeyDer::Pkcs8(pkcs8) => {
+            let info = PrivateKeyInfo::parse(pkcs8.secret_pkcs8_der())
+                .map_err(|_| Error::General("failed to parse PKCS#8 private key".into()))?;
+            let key = info
+                .decode()
+                .map_err(|_| Error::General("failed to decode PKCS#8 private key".into()))?;
+            match &key {
+                PrivateKey::Ec { curve, scalar } => Ok(Arc::new(EcdsaSigningKey::from_scalar(
+                    *curve,
+                    scalar.clone(),
+                )?)),
+                _ => Err(Error::General(
+                    "PKCS#8 private key is not an ECDSA key".into(),
+                )),
+            }
+        }
+        _ => Err(Error::General(
+            "failed to parse ECDSA private key as PKCS#8 or SEC1".into(),
+        )),
+    }
+}
+
+/// Parse `der` as an Ed25519 signing key (PKCS#8).
+pub fn any_eddsa_type(der: &PrivatePkcs8KeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
+    let info = PrivateKeyInfo::parse(der.secret_pkcs8_der())
+        .map_err(|_| Error::General("failed to parse PKCS#8 Ed25519 key".into()))?;
+    let key = info
+        .decode()
+        .map_err(|_| Error::General("failed to decode PKCS#8 Ed25519 key".into()))?;
+    match &key {
+        PrivateKey::Ed25519(seed) => Ok(Arc::new(Ed25519SigningKey::new(*seed))),
+        _ => Err(Error::General(
+            "PKCS#8 private key is not an Ed25519 key".into(),
+        )),
+    }
+}
+
+fn load_pkcs8(der: &PrivatePkcs8KeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error> {
+    let info = PrivateKeyInfo::parse(der.secret_pkcs8_der())
+        .map_err(|_| Error::General("failed to parse PKCS#8 private key".into()))?;
+    let key = info
+        .decode()
+        .map_err(|_| Error::General("failed to decode PKCS#8 private key".into()))?;
+
+    match &key {
+        PrivateKey::Rsa(rsa) => Ok(Arc::new(RsaSigningKey::from_rsa(rsa.clone())?)),
+        PrivateKey::Ec { curve, scalar } => Ok(Arc::new(EcdsaSigningKey::from_scalar(
+            *curve,
+            scalar.clone(),
+        )?)),
+        PrivateKey::Ed25519(seed) => Ok(Arc::new(Ed25519SigningKey::new(*seed))),
+        PrivateKey::MlDsa(sk) => Ok(Arc::new(MlDsaSigningKey::new(sk.clone())?)),
+        _ => Err(Error::General(
+            "unsupported PKCS#8 private key algorithm for TLS".into(),
+        )),
+    }
+}
+
+/// RNG adapter that records OS RNG failures instead of panicking inside
+/// `crown::rng::Rng::fill_bytes`.
+struct CheckedOsRng {
+    failed: bool,
+}
+
+impl CheckedOsRng {
+    fn new() -> Self {
+        Self { failed: false }
+    }
+}
+
+impl Rng for CheckedOsRng {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        if self.failed || fill_os_random(out).is_err() {
+            self.failed = true;
+            out.fill(0);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RsaScheme {
+    PssSha512,
+    PssSha384,
+    PssSha256,
+    Pkcs1Sha512,
+    Pkcs1Sha384,
+    Pkcs1Sha256,
+}
+
+impl RsaScheme {
+    const fn to_signature_scheme(self) -> SignatureScheme {
+        match self {
+            Self::PssSha512 => SignatureScheme::RSA_PSS_SHA512,
+            Self::PssSha384 => SignatureScheme::RSA_PSS_SHA384,
+            Self::PssSha256 => SignatureScheme::RSA_PSS_SHA256,
+            Self::Pkcs1Sha512 => SignatureScheme::RSA_PKCS1_SHA512,
+            Self::Pkcs1Sha384 => SignatureScheme::RSA_PKCS1_SHA384,
+            Self::Pkcs1Sha256 => SignatureScheme::RSA_PKCS1_SHA256,
+        }
+    }
+}
+
+static ALL_RSA_SCHEMES: &[RsaScheme] = &[
+    RsaScheme::PssSha512,
+    RsaScheme::PssSha384,
+    RsaScheme::PssSha256,
+    RsaScheme::Pkcs1Sha512,
+    RsaScheme::Pkcs1Sha384,
+    RsaScheme::Pkcs1Sha256,
+];
+
+struct RsaSigningKey {
+    key: Arc<RsaPrivateKey>,
+}
+
+impl RsaSigningKey {
+    fn from_rsa(rsa: RsaPrivateKey) -> Result<Self, Error> {
+        if !validate_rsa_public_key(rsa.public()) {
+            return Err(Error::General(
+                "RSA private key modulus size must be between 2048 and 8192 bits".into(),
+            ));
+        }
+        Ok(Self { key: Arc::new(rsa) })
+    }
+
+    fn from_pkcs1(der: &PrivatePkcs1KeyDer<'_>) -> Result<Self, Error> {
+        let mut reader = Reader::new(der.secret_pkcs1_der());
+        let mut seq = reader
+            .read_sequence()
+            .map_err(|_| Error::General("failed to parse PKCS#1 RSA private key".into()))?;
+        let version = seq
+            .read_integer_i64()
+            .map_err(|_| Error::General("invalid PKCS#1 RSA key version".into()))?;
+        if version != 0 {
+            return Err(Error::General("unsupported PKCS#1 RSA key version".into()));
+        }
+
+        let n = seq
+            .read_integer()
+            .map_err(|_| Error::General("invalid PKCS#1 RSA modulus".into()))?;
+        let e = seq
+            .read_integer()
+            .map_err(|_| Error::General("invalid PKCS#1 RSA public exponent".into()))?;
+        let d = seq
+            .read_integer()
+            .map_err(|_| Error::General("invalid PKCS#1 RSA private exponent".into()))?;
+        let p = seq
+            .read_integer()
+            .map_err(|_| Error::General("invalid PKCS#1 RSA prime1".into()))?;
+        let q = seq
+            .read_integer()
+            .map_err(|_| Error::General("invalid PKCS#1 RSA prime2".into()))?;
+        let dp = seq
+            .read_integer()
+            .map_err(|_| Error::General("invalid PKCS#1 RSA exponent1".into()))?;
+        let dq = seq
+            .read_integer()
+            .map_err(|_| Error::General("invalid PKCS#1 RSA exponent2".into()))?;
+        let qinv = seq
+            .read_integer()
+            .map_err(|_| Error::General("invalid PKCS#1 RSA coefficient".into()))?;
+        seq.expect_end()
+            .map_err(|_| Error::General("trailing data in PKCS#1 RSA private key".into()))?;
+        reader
+            .expect_end()
+            .map_err(|_| Error::General("trailing data after PKCS#1 RSA private key".into()))?;
+
+        let rsa = RsaPrivateKey::from_components(
+            n,
+            e,
+            d,
+            Some(p),
+            Some(q),
+            Some(dp),
+            Some(dq),
+            Some(qinv),
+        )
+        .map_err(|_| Error::General("invalid PKCS#1 RSA private key components".into()))?;
+
+        Self::from_rsa(rsa)
+    }
+}
+
+impl SigningKey for RsaSigningKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        ALL_RSA_SCHEMES
+            .iter()
+            .find(|scheme| offered.contains(&scheme.to_signature_scheme()))
+            .map(|&scheme| {
+                Box::new(RsaSigner {
+                    key: self.key.clone(),
+                    scheme,
+                }) as Box<dyn Signer>
+            })
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        let pub_der = rsa_der::rsa_public_key_der(&self.key.public().n(), &self.key.public().e());
+        Some(public_key_to_spki(&alg_id::RSA_ENCRYPTION, pub_der))
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::RSA
+    }
+}
+
+impl Debug for RsaSigningKey {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RsaSigningKey")
+            .field("algorithm", &self.algorithm())
+            .finish()
+    }
+}
+
+struct RsaSigner {
+    key: Arc<RsaPrivateKey>,
+    scheme: RsaScheme,
+}
+
+impl Signer for RsaSigner {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut rng = CheckedOsRng::new();
+        let res = match self.scheme {
+            RsaScheme::PssSha256 => {
+                self.key
+                    .sign_pss(EvpHash::new_sha256 as HashFactory, message, 32, &mut rng)
+            }
+            RsaScheme::PssSha384 => {
+                self.key
+                    .sign_pss(EvpHash::new_sha384 as HashFactory, message, 48, &mut rng)
+            }
+            RsaScheme::PssSha512 => {
+                self.key
+                    .sign_pss(EvpHash::new_sha512 as HashFactory, message, 64, &mut rng)
+            }
+            RsaScheme::Pkcs1Sha256 => self.key.sign_pkcs1v15_blinded(
+                EvpHash::new_sha256 as HashFactory,
+                message,
+                &mut rng,
+            ),
+            RsaScheme::Pkcs1Sha384 => self.key.sign_pkcs1v15_blinded(
+                EvpHash::new_sha384 as HashFactory,
+                message,
+                &mut rng,
+            ),
+            RsaScheme::Pkcs1Sha512 => self.key.sign_pkcs1v15_blinded(
+                EvpHash::new_sha512 as HashFactory,
+                message,
+                &mut rng,
+            ),
+        };
+        if rng.failed {
+            return Err(GetRandomFailed.into());
+        }
+        res.map_err(|_| Error::General("RSA signing failed".into()))
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        self.scheme.to_signature_scheme()
+    }
+}
+
+impl Debug for RsaSigner {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RsaSigner")
+            .field("scheme", &self.scheme())
+            .finish()
+    }
+}
+
+struct EcdsaSigningKey {
+    scalar: Arc<Zeroizing<Bn>>,
+    curve: CurveId,
+    scheme: SignatureScheme,
+    public_key_bytes: Vec<u8>,
+}
+
+impl EcdsaSigningKey {
+    fn from_scalar(curve: CurveId, scalar: Bn) -> Result<Self, Error> {
+        let scalar = Zeroizing::new(scalar);
+        let c = ec::curve(curve);
+        if scalar.is_zero() || !scalar.lt(&c.n) {
+            return Err(Error::General("ECDSA private scalar out of range".into()));
+        }
+
+        let scheme = match curve {
+            CurveId::P256 => SignatureScheme::ECDSA_NISTP256_SHA256,
+            CurveId::P384 => SignatureScheme::ECDSA_NISTP384_SHA384,
+            CurveId::P521 => SignatureScheme::ECDSA_NISTP521_SHA512,
+        };
+        let public_key_bytes = ec::mul_base(&c, &scalar).to_bytes_with(&c);
+
+        Ok(Self {
+            scalar: Arc::new(scalar),
+            curve,
+            scheme,
+            public_key_bytes,
+        })
+    }
+
+    /// Parse RFC 5915 `ECPrivateKey` (SEC1).
+    fn from_sec1(der: &PrivateSec1KeyDer<'_>) -> Result<Self, Error> {
+        let mut reader = Reader::new(der.secret_sec1_der());
+        let mut seq = reader
+            .read_sequence()
+            .map_err(|_| Error::General("failed to parse SEC1 EC private key".into()))?;
+        let version = seq
+            .read_integer_i64()
+            .map_err(|_| Error::General("invalid SEC1 EC key version".into()))?;
+        if version != 1 {
+            return Err(Error::General("unsupported SEC1 EC key version".into()));
+        }
+
+        let raw_scalar = seq
+            .read_octet_string()
+            .map_err(|_| Error::General("missing SEC1 EC private key octets".into()))?;
+        let mut curve_opt: Option<CurveId> = None;
+        let mut embedded_pub: Option<&[u8]> = None;
+
+        while !seq.is_empty() {
+            let tag = seq
+                .peek_tag()
+                .map_err(|_| Error::General("invalid SEC1 EC private key field".into()))?;
+            match (tag.class, tag.number) {
+                (der::Class::ContextSpecific, 0) => {
+                    let mut inner = seq
+                        .read_explicit(0)
+                        .map_err(|_| Error::General("invalid SEC1 curve parameters".into()))?;
+                    let curve_oid = inner
+                        .read_oid()
+                        .map_err(|_| Error::General("invalid SEC1 curve OID".into()))?;
+                    inner
+                        .expect_end()
+                        .map_err(|_| Error::General("trailing data in SEC1 parameters".into()))?;
+                    curve_opt =
+                        Some(curve_from_oid(&curve_oid).ok_or_else(|| {
+                            Error::General("unsupported SEC1 elliptic curve".into())
+                        })?);
+                }
+                (der::Class::ContextSpecific, 1) => {
+                    let mut inner = seq
+                        .read_explicit(1)
+                        .map_err(|_| Error::General("invalid SEC1 public key field".into()))?;
+                    embedded_pub = Some(
+                        inner
+                            .read_bit_string_bytes()
+                            .map_err(|_| Error::General("invalid SEC1 public key".into()))?,
+                    );
+                    inner
+                        .expect_end()
+                        .map_err(|_| Error::General("trailing data in SEC1 public key".into()))?;
+                }
+                _ => {
+                    return Err(Error::General(
+                        "unexpected field in SEC1 EC private key".into(),
+                    ));
+                }
+            }
+        }
+        reader
+            .expect_end()
+            .map_err(|_| Error::General("trailing data after SEC1 EC private key".into()))?;
+
+        let curve = match curve_opt {
+            Some(c) => c,
+            None => match raw_scalar.len() {
+                32 => CurveId::P256,
+                48 => CurveId::P384,
+                66 => CurveId::P521,
+                _ => {
+                    return Err(Error::General(
+                        "cannot determine SEC1 EC curve from key length".into(),
+                    ));
+                }
+            },
+        };
+
+        let key = Self::from_scalar(curve, Bn::from_be_bytes(raw_scalar))?;
+        if let Some(pub_bytes) = embedded_pub {
+            let parsed = parse_sec1_ec_point(curve, pub_bytes)
+                .ok_or_else(|| Error::General("invalid SEC1 embedded public key".into()))?;
+            let c = ec::curve(curve);
+            if parsed.to_bytes_with(&c) != key.public_key_bytes {
+                return Err(Error::General(
+                    "SEC1 public key does not match private scalar".into(),
+                ));
+            }
+        }
+
+        Ok(key)
+    }
+}
+
+fn curve_from_oid(oid: &oid::ObjectIdentifier) -> Option<CurveId> {
+    if oid.matches(oid::OID_SECP256R1) {
+        Some(CurveId::P256)
+    } else if oid.matches(oid::OID_SECP384R1) {
+        Some(CurveId::P384)
+    } else if oid.matches(oid::OID_SECP521R1) {
+        Some(CurveId::P521)
+    } else {
+        None
+    }
+}
+
+impl SigningKey for EcdsaSigningKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        if offered.contains(&self.scheme) {
+            Some(Box::new(EcdsaSigner {
+                scalar: self.scalar.clone(),
+                curve: self.curve,
+                scheme: self.scheme,
+            }))
+        } else {
+            None
+        }
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        let id = match self.curve {
+            CurveId::P256 => alg_id::ECDSA_P256,
+            CurveId::P384 => alg_id::ECDSA_P384,
+            CurveId::P521 => alg_id::ECDSA_P521,
+        };
+        Some(public_key_to_spki(&id, &self.public_key_bytes))
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::ECDSA
+    }
+}
+
+impl Debug for EcdsaSigningKey {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EcdsaSigningKey")
+            .field("algorithm", &self.algorithm())
+            .field("scheme", &self.scheme)
+            .finish()
+    }
+}
+
+struct EcdsaSigner {
+    scalar: Arc<Zeroizing<Bn>>,
+    curve: CurveId,
+    scheme: SignatureScheme,
+}
+
+impl Signer for EcdsaSigner {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        let digest = match self.curve {
+            CurveId::P256 => DigestId::Sha256,
+            CurveId::P384 => DigestId::Sha384,
+            CurveId::P521 => DigestId::Sha512,
+        };
+        let mut rng = CheckedOsRng::new();
+        let res = crown::ecdsa::sign(self.curve, digest, &self.scalar, message, &mut rng);
+        if rng.failed {
+            return Err(GetRandomFailed.into());
+        }
+        let (r, s) = res.map_err(|_| Error::General("ECDSA signing failed".into()))?;
+        Ok(encode_ecdsa_signature(&r, &s))
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        self.scheme
+    }
+}
+
+impl Debug for EcdsaSigner {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EcdsaSigner")
+            .field("scheme", &self.scheme)
+            .finish()
+    }
+}
+
+struct Ed25519SigningKey {
+    seed: Arc<Zeroizing<[u8; 32]>>,
+    public_key_bytes: [u8; 32],
+}
+
+impl Ed25519SigningKey {
+    fn new(mut seed: [u8; 32]) -> Self {
+        let public_key_bytes = ed25519::public_from_secret(&seed);
+        let stored = Zeroizing::new(seed);
+        seed.zeroize();
+        Self {
+            seed: Arc::new(stored),
+            public_key_bytes,
+        }
+    }
+}
+
+impl SigningKey for Ed25519SigningKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        if offered.contains(&SignatureScheme::ED25519) {
+            Some(Box::new(Ed25519Signer {
+                seed: self.seed.clone(),
+            }))
+        } else {
+            None
+        }
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        Some(public_key_to_spki(&alg_id::ED25519, self.public_key_bytes))
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::ED25519
+    }
+}
+
+impl Debug for Ed25519SigningKey {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ed25519SigningKey")
+            .field("algorithm", &self.algorithm())
+            .finish()
+    }
+}
+
+struct Ed25519Signer {
+    seed: Arc<Zeroizing<[u8; 32]>>,
+}
+
+impl Signer for Ed25519Signer {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        Ok(ed25519::sign(&self.seed, message).to_vec())
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        SignatureScheme::ED25519
+    }
+}
+
+impl Debug for Ed25519Signer {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Ed25519Signer")
+            .field("scheme", &SignatureScheme::ED25519)
+            .finish()
+    }
+}
+
+struct MlDsaSigningKey {
+    key: Arc<MlDsaPrivateKey>,
+    variant: MlDsaVariant,
+    public_key_bytes: Vec<u8>,
+}
+
+impl MlDsaSigningKey {
+    fn new(key: MlDsaPrivateKey) -> Result<Self, Error> {
+        let variant = key.variant();
+        let public_key_bytes = key
+            .public_key()
+            .map_err(|_| Error::General("failed to derive ML-DSA public key".into()))?
+            .to_bytes();
+        Ok(Self {
+            key: Arc::new(key),
+            variant,
+            public_key_bytes,
+        })
+    }
+
+    fn scheme(variant: MlDsaVariant) -> SignatureScheme {
+        match variant {
+            MlDsaVariant::MlDsa44 => SignatureScheme::ML_DSA_44,
+            MlDsaVariant::MlDsa65 => SignatureScheme::ML_DSA_65,
+            MlDsaVariant::MlDsa87 => SignatureScheme::ML_DSA_87,
+        }
+    }
+
+    fn alg_id(variant: MlDsaVariant) -> AlgorithmIdentifier {
+        match variant {
+            MlDsaVariant::MlDsa44 => alg_id::ML_DSA_44,
+            MlDsaVariant::MlDsa65 => alg_id::ML_DSA_65,
+            MlDsaVariant::MlDsa87 => alg_id::ML_DSA_87,
+        }
+    }
+}
+
+impl SigningKey for MlDsaSigningKey {
+    fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
+        let scheme = Self::scheme(self.variant);
+        if offered.contains(&scheme) {
+            Some(Box::new(MlDsaSigner {
+                key: self.key.clone(),
+                scheme,
+            }))
+        } else {
+            None
+        }
+    }
+
+    fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
+        Some(public_key_to_spki(
+            &Self::alg_id(self.variant),
+            &self.public_key_bytes,
+        ))
+    }
+
+    fn algorithm(&self) -> SignatureAlgorithm {
+        SignatureAlgorithm::Unknown(0)
+    }
+}
+
+impl Debug for MlDsaSigningKey {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MlDsaSigningKey")
+            .field("scheme", &Self::scheme(self.variant))
+            .finish()
+    }
+}
+
+struct MlDsaSigner {
+    key: Arc<MlDsaPrivateKey>,
+    scheme: SignatureScheme,
+}
+
+impl Signer for MlDsaSigner {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
+        let mut rnd = Zeroizing::new([0u8; 32]);
+        fill_os_random(&mut *rnd).map_err(|_| GetRandomFailed)?;
+        ml_dsa::sign(&self.key, message, b"", Some(&rnd))
+            .map_err(|_| Error::General("ML-DSA signing failed".into()))
+    }
+
+    fn scheme(&self) -> SignatureScheme {
+        self.scheme
+    }
+}
+
+impl Debug for MlDsaSigner {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MlDsaSigner")
+            .field("scheme", &self.scheme)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crown::asn1::oid::ObjectIdentifier;
+    use crown::x509::AlgorithmIdentifier as X509AlgId;
+    use rustls_pki_types::{InvalidSignature, SignatureVerificationAlgorithm};
+
+    use super::*;
+    use crate::verify_alg;
+
+    struct TestRng(u64);
+
+    impl TestRng {
+        const fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+    }
+
+    impl Rng for TestRng {
+        fn fill_bytes(&mut self, out: &mut [u8]) {
+            for chunk in out.chunks_mut(8) {
+                let bytes = self.next_u64().to_le_bytes();
+                chunk.copy_from_slice(&bytes[..chunk.len()]);
+            }
+        }
+    }
+
+    fn deterministic_rsa_prime_1024(e: u64, rng: &mut TestRng) -> Bn {
+        const SMALL_PRIMES: &[u64] = &[
+            3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83,
+            89, 97, 101, 103, 107, 109, 113, 127,
+        ];
+        fn is_probable_prime(n: &Bn, rng: &mut TestRng) -> bool {
+            let n_minus_1 = n.sub(&Bn::one()).unwrap();
+            let mut d = n_minus_1.clone();
+            let mut s = 0usize;
+            while !d.is_odd() {
+                d.shr1();
+                s += 1;
+            }
+            let two = Bn::from_u64(2);
+            let mut buf = [0u8; 16];
+            for _ in 0..16 {
+                rng.fill_bytes(&mut buf);
+                let mut a = Bn::from_be_bytes(&buf).modulus(&n_minus_1);
+                if a.lt(&two) {
+                    a = two.clone();
+                }
+                let mut x = a.mod_pow(&d, n).unwrap();
+                if x.is_one() || x == n_minus_1 {
+                    continue;
+                }
+                let mut witness = true;
+                for _ in 1..s {
+                    x = x.modmul(&x, n);
+                    if x == n_minus_1 {
+                        witness = false;
+                        break;
+                    }
+                }
+                if witness {
+                    return false;
+                }
+            }
+            true
+        }
+
+        let mut buf = [0u8; 128];
+        loop {
+            rng.fill_bytes(&mut buf);
+            buf[0] |= 0xc0;
+            buf[127] |= 0x01;
+            let cand = Bn::from_be_bytes(&buf);
+            if SMALL_PRIMES
+                .iter()
+                .any(|&p| cand.modulus(&Bn::from_u64(p)).is_zero())
+            {
+                continue;
+            }
+            let p_minus_1 = cand.sub(&Bn::one()).unwrap();
+            if p_minus_1.modulus(&Bn::from_u64(e)).is_zero() {
+                continue;
+            }
+            if is_probable_prime(&cand, rng) {
+                return cand;
+            }
+        }
+    }
+
+    fn deterministic_rsa2048_pkcs1(seed: u64) -> (RsaPrivateKey, Vec<u8>) {
+        const E: u64 = 65537;
+        let mut rng = TestRng::new(seed);
+        let p = deterministic_rsa_prime_1024(E, &mut rng);
+        let q = deterministic_rsa_prime_1024(E, &mut rng);
+        let n = p.mul(&q);
+        let e = Bn::from_u64(E);
+        let p1 = p.sub(&Bn::one()).unwrap();
+        let q1 = q.sub(&Bn::one()).unwrap();
+        let phi = p1.mul(&q1);
+        let d = e.mod_inverse(&phi).unwrap();
+        let dp = d.modulus(&p1);
+        let dq = d.modulus(&q1);
+        let qinv = q.mod_inverse(&p).unwrap();
+
+        let (nb, eb, db, pb, qb, dpb, dqb, qinvb) = (
+            n.to_be_bytes(),
+            e.to_be_bytes(),
+            d.to_be_bytes(),
+            p.to_be_bytes(),
+            q.to_be_bytes(),
+            dp.to_be_bytes(),
+            dq.to_be_bytes(),
+            qinv.to_be_bytes(),
+        );
+        let rsa = RsaPrivateKey::from_components(
+            &nb,
+            &eb,
+            &db,
+            Some(&pb),
+            Some(&qb),
+            Some(&dpb),
+            Some(&dqb),
+            Some(&qinvb),
+        )
+        .unwrap();
+
+        let pkcs1 = rsa_der::rsa_private_key_der(&nb, &eb, &db, &pb, &qb, &dpb, &dqb, &qinvb);
+        (rsa, pkcs1)
+    }
+
+    fn encode_sec1(
+        version: i64,
+        scalar: &[u8],
+        curve_oid: Option<&[u64]>,
+        pub_key: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let mut body = der::integer_i64(version);
+        body.extend_from_slice(&der::octet_string(scalar));
+        if let Some(curve) = curve_oid {
+            let oid_bytes = der::oid(&ObjectIdentifier::new(curve).unwrap());
+            body.extend_from_slice(&der::explicit(0, &oid_bytes));
+        }
+        if let Some(pk) = pub_key {
+            let bs = der::bit_string(0, pk);
+            body.extend_from_slice(&der::explicit(1, &bs));
+        }
+        der::sequence(&body)
+    }
+
+    #[test]
+    fn rsa_all_six_schemes_sign_verify_and_reject_tamper() {
+        let (rsa, pkcs1_der) = deterministic_rsa2048_pkcs1(0x5253_4132);
+        let pub_der = rsa_der::rsa_public_key_der(&rsa.public().n(), &rsa.public().e());
+
+        let key_der = PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(pkcs1_der.clone()));
+        let signing_key = any_supported_type(&key_der).unwrap();
+        assert_eq!(signing_key.algorithm(), SignatureAlgorithm::RSA);
+        assert!(signing_key
+            .choose_scheme(&[SignatureScheme::ED25519])
+            .is_none());
+
+        let msg = b"sign all six rsa schemes";
+        let cases: &[(SignatureScheme, &dyn SignatureVerificationAlgorithm)] = &[
+            (
+                SignatureScheme::RSA_PSS_SHA256,
+                verify_alg::RSA_PSS_2048_8192_SHA256,
+            ),
+            (
+                SignatureScheme::RSA_PSS_SHA384,
+                verify_alg::RSA_PSS_2048_8192_SHA384,
+            ),
+            (
+                SignatureScheme::RSA_PSS_SHA512,
+                verify_alg::RSA_PSS_2048_8192_SHA512,
+            ),
+            (
+                SignatureScheme::RSA_PKCS1_SHA256,
+                verify_alg::RSA_PKCS1_2048_8192_SHA256,
+            ),
+            (
+                SignatureScheme::RSA_PKCS1_SHA384,
+                verify_alg::RSA_PKCS1_2048_8192_SHA384,
+            ),
+            (
+                SignatureScheme::RSA_PKCS1_SHA512,
+                verify_alg::RSA_PKCS1_2048_8192_SHA512,
+            ),
+        ];
+
+        for &(scheme, alg) in cases {
+            let signer = signing_key.choose_scheme(&[scheme]).unwrap();
+            assert_eq!(signer.scheme(), scheme);
+            let mut sig = signer.sign(msg).unwrap();
+            assert!(alg.verify_signature(&pub_der, msg, &sig).is_ok());
+            assert!(matches!(
+                alg.verify_signature(&pub_der, b"wrong", &sig),
+                Err(InvalidSignature)
+            ));
+            sig[0] ^= 0x01;
+            assert!(matches!(
+                alg.verify_signature(&pub_der, msg, &sig),
+                Err(InvalidSignature)
+            ));
+        }
+
+        // PKCS#1 negative parser checks: trailing bytes, wrong version, weak 1024-bit RSA key.
+        let mut with_trailing = pkcs1_der;
+        with_trailing.push(0x00);
+        assert!(
+            any_supported_type(&PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(
+                with_trailing
+            )))
+            .is_err()
+        );
+
+        let mut bad_ver_body = der::integer_i64(1);
+        for _ in 0..8 {
+            bad_ver_body.extend_from_slice(&der::integer(&[1]));
+        }
+        assert!(
+            any_supported_type(&PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(
+                der::sequence(&bad_ver_body)
+            )))
+            .is_err()
+        );
+
+        let mut rng = TestRng::new(0x1024);
+        let weak = RsaPrivateKey::generate(1024, 65537, &mut rng).unwrap();
+        assert!(RsaSigningKey::from_rsa(weak).is_err());
+    }
+
+    #[test]
+    fn ecdsa_sec1_inference_validation_and_public_constructors() {
+        // Test SEC1 curve inference from scalar length (no [0] OID) across P-256, P-384, P-521.
+        for (curve, len, expected_scheme, alg) in [
+            (
+                CurveId::P256,
+                32,
+                SignatureScheme::ECDSA_NISTP256_SHA256,
+                verify_alg::ECDSA_P256_SHA256,
+            ),
+            (
+                CurveId::P384,
+                48,
+                SignatureScheme::ECDSA_NISTP384_SHA384,
+                verify_alg::ECDSA_P384_SHA384,
+            ),
+            (
+                CurveId::P521,
+                66,
+                SignatureScheme::ECDSA_NISTP521_SHA512,
+                verify_alg::ECDSA_P521_SHA512,
+            ),
+        ] {
+            let mut scalar = alloc::vec![0x11u8; len];
+            scalar[0] = 0x01;
+            let sec1 = encode_sec1(1, &scalar, None, None);
+            let key_der = PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(sec1));
+            let key = any_ecdsa_type(&key_der).unwrap();
+            assert_eq!(key.algorithm(), SignatureAlgorithm::ECDSA);
+            assert!(key.choose_scheme(&[SignatureScheme::ED25519]).is_none());
+
+            let signer = key.choose_scheme(&[expected_scheme]).unwrap();
+            let msg = b"sec1 inferred curve";
+            let sig = signer.sign(msg).unwrap();
+            let c = ec::curve(curve);
+            let pub_bytes = ec::mul_base(&c, &Bn::from_be_bytes(&scalar)).to_bytes_with(&c);
+            assert!(alg.verify_signature(&pub_bytes, msg, &sig).is_ok());
+        }
+
+        // Negative SEC1 cases: bad version, zero scalar, scalar >= n, mismatched embedded pubkey.
+        let good_scalar = [0x22u8; 32];
+        assert!(
+            any_ecdsa_type(&PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(encode_sec1(
+                2,
+                &good_scalar,
+                Some(oid::OID_SECP256R1),
+                None,
+            ))))
+            .is_err()
+        );
+        assert!(
+            any_ecdsa_type(&PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(encode_sec1(
+                1,
+                &[0u8; 32],
+                Some(oid::OID_SECP256R1),
+                None,
+            ))))
+            .is_err()
+        );
+        assert!(
+            any_ecdsa_type(&PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(encode_sec1(
+                1,
+                &[0xffu8; 32],
+                Some(oid::OID_SECP256R1),
+                None,
+            ))))
+            .is_err()
+        );
+
+        let c256 = ec::curve(CurveId::P256);
+        let wrong_pub = ec::mul_base(&c256, &Bn::from_u64(7)).to_bytes_with(&c256);
+        assert!(
+            any_ecdsa_type(&PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(encode_sec1(
+                1,
+                &good_scalar,
+                Some(oid::OID_SECP256R1),
+                Some(&wrong_pub),
+            ))))
+            .is_err()
+        );
+
+        // Cross-type rejection for any_ecdsa_type & any_eddsa_type.
+        let ed_pkcs8 = PrivateKeyInfo {
+            algorithm: X509AlgId::new(ObjectIdentifier::new(oid::OID_ED25519).unwrap(), None),
+            private_key: der::octet_string(&[0x33u8; 32]),
+            attributes: None,
+            public_key: None,
+        }
+        .encode();
+        let ec_pkcs8 = PrivateKeyInfo {
+            algorithm: X509AlgId::new(
+                ObjectIdentifier::new(oid::OID_EC_PUBLIC_KEY).unwrap(),
+                Some(der::oid(
+                    &ObjectIdentifier::new(oid::OID_SECP256R1).unwrap(),
+                )),
+            ),
+            private_key: encode_sec1(1, &good_scalar, Some(oid::OID_SECP256R1), None),
+            attributes: None,
+            public_key: None,
+        }
+        .encode();
+
+        assert!(any_eddsa_type(&PrivatePkcs8KeyDer::from(ed_pkcs8.clone())).is_ok());
+        assert!(any_eddsa_type(&PrivatePkcs8KeyDer::from(ec_pkcs8.clone())).is_err());
+        assert!(any_ecdsa_type(&PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(ec_pkcs8))).is_ok());
+        assert!(any_ecdsa_type(&PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(ed_pkcs8))).is_err());
+    }
+
+    #[test]
+    fn mldsa_all_variants_sign_verify_and_choose_scheme() {
+        let seed = [0x77u8; 32];
+        let msg = b"ml-dsa all variants";
+
+        for (variant, oid_arcs, expected_scheme, alg) in [
+            (
+                MlDsaVariant::MlDsa44,
+                oid::OID_ML_DSA_44,
+                SignatureScheme::ML_DSA_44,
+                verify_alg::ML_DSA_44,
+            ),
+            (
+                MlDsaVariant::MlDsa65,
+                oid::OID_ML_DSA_65,
+                SignatureScheme::ML_DSA_65,
+                verify_alg::ML_DSA_65,
+            ),
+            (
+                MlDsaVariant::MlDsa87,
+                oid::OID_ML_DSA_87,
+                SignatureScheme::ML_DSA_87,
+                verify_alg::ML_DSA_87,
+            ),
+        ] {
+            let (pk, sk) = ml_dsa::keygen(variant, &seed).unwrap();
+            let pkcs8 = PrivateKeyInfo {
+                algorithm: X509AlgId::new(ObjectIdentifier::new(oid_arcs).unwrap(), None),
+                private_key: sk.to_bytes(),
+                attributes: None,
+                public_key: None,
+            }
+            .encode();
+            let key =
+                any_supported_type(&PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8))).unwrap();
+
+            assert!(key.choose_scheme(&[SignatureScheme::ED25519]).is_none());
+            let signer = key.choose_scheme(&[expected_scheme]).unwrap();
+            assert_eq!(signer.scheme(), expected_scheme);
+
+            let mut sig = signer.sign(msg).unwrap();
+            let pk_bytes = pk.to_bytes();
+            assert!(alg.verify_signature(&pk_bytes, msg, &sig).is_ok());
+            sig[0] ^= 0x01;
+            assert!(matches!(
+                alg.verify_signature(&pk_bytes, msg, &sig),
+                Err(InvalidSignature)
+            ));
+        }
+    }
+}
