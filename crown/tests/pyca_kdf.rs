@@ -114,8 +114,13 @@ fn test_pyca_hkdf() {
     assert!(checked >= 8, "only {checked} HKDF vectors were verified");
 }
 
-#[test]
-fn test_pyca_pbkdf2() {
+/// Maximum PBKDF2 iteration count run in default (debug / coverage) tests.
+/// RFC 6070 includes a 16,777,216-iteration vector that exceeds `cargo tarpaulin`'s
+/// 120s timeout in unoptimized builds without SHA-1 assembly; it is covered by
+/// `test_pyca_pbkdf2_high_iterations`.
+const PBKDF2_FAST_MAX_ITERATIONS: u64 = 100_000;
+
+fn check_pyca_pbkdf2(include: impl Fn(u64) -> bool) -> usize {
     use crown::password_hash::pbkdf2;
 
     let mut checked = 0usize;
@@ -130,22 +135,42 @@ fn test_pyca_pbkdf2() {
             continue;
         };
 
+        if !include(iterations) {
+            continue;
+        }
+
         let out = pbkdf2::key::<20, _, _>(
             &password,
             &salt,
-            iterations as u32,
-            length as usize,
+            u32::try_from(iterations).expect("PBKDF2 iteration count fits in u32"),
+            usize::try_from(length).expect("PBKDF2 derived key length fits in usize"),
             crown::hash::sha1::new,
         );
         assert_eq!(
             hex::encode(&out),
             hex::encode(expected),
-            "PBKDF2-SHA1 with {iterations} iterations"
+            "PBKDF2-SHA1 with iterations={iterations} length={length}"
         );
         checked += 1;
     }
 
-    assert!(checked >= 6, "only {checked} PBKDF2 vectors were verified");
+    checked
+}
+
+#[test]
+fn test_pyca_pbkdf2() {
+    let checked = check_pyca_pbkdf2(|iterations| iterations <= PBKDF2_FAST_MAX_ITERATIONS);
+    assert!(checked >= 5, "only {checked} PBKDF2 vectors were verified");
+}
+
+#[test]
+#[ignore = "16,777,216 PBKDF2-SHA1 iterations; slow in debug builds (run with --release -- --ignored)"]
+fn test_pyca_pbkdf2_high_iterations() {
+    let checked = check_pyca_pbkdf2(|iterations| iterations > PBKDF2_FAST_MAX_ITERATIONS);
+    assert!(
+        checked >= 1,
+        "only {checked} high-iteration PBKDF2 vectors were verified"
+    );
 }
 
 #[test]
