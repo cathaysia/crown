@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! RSA prime generation, following OpenSSL `crypto/bn/bn_prime.c`
 //! (`BN_generate_prime_ex2`) and the RSA key generator's checks:
 //!
@@ -11,6 +12,7 @@ use super::Rng;
 use crate::bn::Bn;
 use crate::error::{CryptoError, CryptoResult};
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 /// Miller-Rabin rounds per `bn_mr_min_checks`.
 fn mr_rounds(bits: usize) -> usize {
@@ -57,7 +59,7 @@ pub fn generate_prime(bits: usize, e: u64, rng: &mut impl Rng) -> CryptoResult<B
     loop {
         // Random candidate: top two bits set, bottom bit odd
         // (BN_RAND_TOP_TWO | BN_RAND_BOTTOM_ODD).
-        let mut bytes = alloc::vec![0u8; bits.div_ceil(8)];
+        let mut bytes = Zeroizing::new(alloc::vec![0u8; bits.div_ceil(8)]);
         rng.fill_bytes(&mut bytes);
         let extra = bytes.len() * 8 - bits;
         if extra > 0 {
@@ -65,10 +67,10 @@ pub fn generate_prime(bits: usize, e: u64, rng: &mut impl Rng) -> CryptoResult<B
         }
         bytes[0] |= 0xc0 >> extra;
         *bytes.last_mut().unwrap() |= 1;
-        let cand = Bn::from_be_bytes(&bytes);
+        let mut cand = Zeroizing::new(Bn::from_be_bytes(&bytes));
 
         // The RSA exponent must be invertible modulo p - 1.
-        let cand1 = cand.sub(&Bn::one())?;
+        let cand1 = Zeroizing::new(cand.sub(&Bn::one())?);
         if cand1.rem_small(e) == 0 {
             continue;
         }
@@ -79,7 +81,7 @@ pub fn generate_prime(bits: usize, e: u64, rng: &mut impl Rng) -> CryptoResult<B
         }
 
         if is_probable_prime(&cand, mr_rounds(bits), rng)? {
-            return Ok(cand);
+            return Ok(core::mem::replace(&mut *cand, Bn::zero()));
         }
     }
 }
@@ -90,42 +92,44 @@ pub fn is_probable_prime(n: &Bn, rounds: usize, rng: &mut impl Rng) -> CryptoRes
         return Ok(false);
     }
 
-    let n1 = n.sub(&Bn::one())?;
+    let n1 = Zeroizing::new(n.sub(&Bn::one())?);
     // n1 = 2^s * d with d odd.
     let mut s = 0usize;
-    let mut d = n1.clone();
+    let mut d = Zeroizing::new((*n1).clone());
     while d.is_even() {
         d.shr1();
         s += 1;
     }
     // Witness range: [2, n - 2].
-    let range = n1.sub(&Bn::one())?.sub(&Bn::one())?; // n - 3
+    let range = Zeroizing::new(n1.sub(&Bn::one())?.sub(&Bn::one())?); // n - 3
 
     // Montgomery setup depends only on the public modulus, so it is
     // hoisted out of the witness loop.
     let mont = crate::bn::Montgomery::new(n)?;
-    let one_m = mont.to_mont(&Bn::one());
-    let n1_m = mont.to_mont(&n1);
+    let one_m = Zeroizing::new(mont.to_mont(&Bn::one()));
+    let n1_m = Zeroizing::new(mont.to_mont(&n1));
 
     'rounds: for _ in 0..rounds {
-        let mut buf = alloc::vec![0u8; n.byte_len() + 8];
+        let mut buf = Zeroizing::new(alloc::vec![0u8; n.byte_len() + 8]);
         rng.fill_bytes(&mut buf);
-        let witness = Bn::from_be_bytes(&buf)
-            .modulus(&range)
-            .add(&Bn::from_u64(2));
+        let witness = Zeroizing::new(
+            Bn::from_be_bytes(&buf)
+                .modulus(&range)
+                .add(&Bn::from_u64(2)),
+        );
 
         // Run the whole exponentiation in Montgomery form so the
         // squarings avoid general division.
-        let mut x = mont.pow(&mont.to_mont(&witness), &d);
-        if x == one_m || x == n1_m {
+        let mut x = Zeroizing::new(mont.pow(&mont.to_mont(&witness), &d));
+        if *x == *one_m || *x == *n1_m {
             continue;
         }
         for _ in 0..s.saturating_sub(1) {
-            x = mont.mul(&x, &x);
-            if x == n1_m {
+            *x = mont.mul(&x, &x);
+            if *x == *n1_m {
                 continue 'rounds;
             }
-            if x == one_m {
+            if *x == *one_m {
                 return Ok(false);
             }
         }

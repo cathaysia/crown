@@ -20,6 +20,8 @@ mod tests;
 
 use crate::error::{CryptoError, CryptoResult};
 use alloc::vec::Vec;
+use subtle::{ConditionallySelectable, ConstantTimeEq};
+use zeroize::Zeroize;
 
 /// An unsigned arbitrary-precision integer, little-endian 64-bit limbs
 /// with no trailing zero limbs.
@@ -513,16 +515,69 @@ impl Bn {
     }
 
     /// Constant-time modular exponentiation for odd moduli (private-key
-    /// paths). Uses the mont5 5-bit window table when the asm accepts the
-    /// limb count.
+    /// paths). Uses hardware-accelerated mont5/RSAZ on x86_64 with `asm`
+    /// enabled (falling back to constant-time software when the limb count
+    /// is out of range) and the constant-time 4-bit software window on all
+    /// other targets.
     pub fn mod_pow_odd_consttime(&self, exp: &Bn, modulus: &Bn) -> CryptoResult<Bn> {
         let mont = Montgomery::new(modulus)?;
-        let base = mont.to_mont(&self.modulus(modulus));
-        #[cfg(all(feature = "asm", target_arch = "x86_64"))]
-        let res = mont.pow_consttime(&base, exp);
-        #[cfg(any(not(feature = "asm"), not(target_arch = "x86_64")))]
-        let res = mont.pow(&base, exp);
-        Ok(mont.from_mont(&res))
+        let mut reduced = self.modulus(modulus);
+        let mut base = mont.to_mont(&reduced);
+        reduced.zeroize();
+        let mut res = mont.pow_consttime(&base, exp);
+        let out = mont.reduce_from_mont_consttime(&res);
+        base.zeroize();
+        res.zeroize();
+        Ok(out)
+    }
+
+    /// Constant-time modular subtraction `(self - other) mod modulus` for
+    /// `self < modulus` and `other < modulus` (`modulus > 0`).
+    #[cfg(any(feature = "alloc", test))]
+    pub(crate) fn sub_mod_consttime(&self, other: &Bn, modulus: &Bn) -> Bn {
+        debug_assert!(!modulus.is_zero());
+        debug_assert!(self.lt(modulus));
+        debug_assert!(other.lt(modulus));
+
+        let s = modulus.limbs.len();
+        let mut a = alloc::vec![0u64; s];
+        let mut b = alloc::vec![0u64; s];
+        for (dst, &src) in a.iter_mut().zip(self.limbs.iter()) {
+            *dst = src;
+        }
+        for (dst, &src) in b.iter_mut().zip(other.limbs.iter()) {
+            *dst = src;
+        }
+
+        let mut diff = alloc::vec![0u64; s];
+        let mut borrow = 0u64;
+        for j in 0..s {
+            let (d1, b1) = a[j].overflowing_sub(b[j]);
+            let (d2, b2) = d1.overflowing_sub(borrow);
+            diff[j] = d2;
+            borrow = (b1 as u64) | (b2 as u64);
+        }
+
+        let mut plus_m = alloc::vec![0u64; s];
+        let mut carry = 0u64;
+        for j in 0..s {
+            let v = (diff[j] as u128) + (modulus.limbs[j] as u128) + (carry as u128);
+            plus_m[j] = v as u64;
+            carry = (v >> 64) as u64;
+        }
+
+        let underflow = !borrow.ct_eq(&0u64);
+        for j in 0..s {
+            diff[j] = u64::conditional_select(&diff[j], &plus_m[j], underflow);
+        }
+
+        a.zeroize();
+        b.zeroize();
+        plus_m.zeroize();
+
+        let mut res = Bn { limbs: diff };
+        res.normalize();
+        res
     }
 
     /// Modular exponentiation for any modulus: square-and-multiply via
@@ -835,6 +890,31 @@ impl Montgomery {
         }
     }
 
+    /// Constant-time reduction of a raw `limbs + 1`-word CIOS result (< 2n)
+    /// in place to `[0, n)`. Always computes `diff = raw - n` and selects
+    /// branchlessly via `subtle::Choice`.
+    fn mont_finish_s1_ct(&self, raw: &mut [u64], diff: &mut [u64]) {
+        let s = self.limbs;
+        debug_assert!(raw.len() > s);
+        debug_assert!(diff.len() >= s);
+        let n = &self.n.limbs[..s];
+
+        let mut borrow = 0u64;
+        for j in 0..s {
+            let (d1, b1) = raw[j].overflowing_sub(n[j]);
+            let (d2, b2) = d1.overflowing_sub(borrow);
+            diff[j] = d2;
+            borrow = (b1 as u64) | (b2 as u64);
+        }
+
+        // raw >= n iff raw[s] != 0 || borrow == 0 (for raw < 2n).
+        let do_sub = (!raw[s].ct_eq(&0u64)) | borrow.ct_eq(&0u64);
+        for j in 0..s {
+            raw[j] = u64::conditional_select(&raw[j], &diff[j], do_sub);
+        }
+        raw[s] = 0;
+    }
+
     /// Convert into Montgomery form: `a * R mod n`.
     pub fn to_mont(&self, a: &Bn) -> Bn {
         self.mont_mul(a, &self.r2)
@@ -844,6 +924,33 @@ impl Montgomery {
     pub fn from_mont(&self, a: &Bn) -> Bn {
         let one = Bn::one();
         self.mont_mul(a, &one)
+    }
+
+    /// Convert out of Montgomery form (`a / R mod n`) using constant-time
+    /// conditional reduction.
+    fn reduce_from_mont_consttime(&self, a: &Bn) -> Bn {
+        let s = self.limbs;
+        let mut ap = alloc::vec![0u64; s];
+        let mut one = alloc::vec![0u64; s];
+        let mut scratch = alloc::vec![0u64; 2 * s + 1];
+        let mut diff = alloc::vec![0u64; s];
+        for (dst, &src) in ap.iter_mut().zip(a.limbs.iter()) {
+            *dst = src;
+        }
+        one[0] = 1;
+
+        self.mont_mul_core(&ap, &one, &mut scratch);
+        self.mont_finish_s1_ct(&mut scratch[s..2 * s + 1], &mut diff);
+        let out_limbs = scratch[s..2 * s].to_vec();
+
+        ap.zeroize();
+        one.zeroize();
+        scratch.zeroize();
+        diff.zeroize();
+
+        let mut res = Bn { limbs: out_limbs };
+        res.normalize();
+        res
     }
 
     pub fn mul(&self, a: &Bn, b: &Bn) -> Bn {
@@ -871,8 +978,11 @@ impl Montgomery {
         let bits = e.bit_len();
         let mut acc = alloc::vec![0u64; s];
         if bits == 0 {
-            acc.copy_from_slice(&one_m.limbs[..s.min(one_m.limbs.len())]);
-            return Bn { limbs: acc };
+            let top = &one_m.limbs[..s.min(one_m.limbs.len())];
+            acc[..top.len()].copy_from_slice(top);
+            let mut res = Bn { limbs: acc };
+            res.normalize();
+            return res;
         }
 
         if bits <= 64 {
@@ -890,7 +1000,9 @@ impl Montgomery {
                     acc.copy_from_slice(&scratch[s..2 * s]);
                 }
             }
-            return Bn { limbs: acc };
+            let mut res = Bn { limbs: acc };
+            res.normalize();
+            return res;
         }
 
         // 4-bit window table of precomputed powers a^0..a^15 (Montgomery
@@ -929,24 +1041,117 @@ impl Montgomery {
             acc.copy_from_slice(&scratch[s..2 * s]);
             i -= w;
         }
-        Bn { limbs: acc }
+        let mut res = Bn { limbs: acc };
+        res.normalize();
+        res
+    }
+
+    /// Pure-Rust constant-time `a^e mod n` with `a` in Montgomery form.
+    ///
+    /// Uses a fixed exponent bit-width derived from `self.n.bit_len()` (or
+    /// `e.bit_len()` when `e` exceeds the modulus), a 4-bit precomputed power
+    /// table scanned exhaustively via `subtle::ConditionallySelectable`, and
+    /// branchless Montgomery reduction (`mont_finish_s1_ct`). All local
+    /// buffers are zeroized before returning.
+    pub fn pow_consttime_soft(&self, a_mont: &Bn, e: &Bn) -> Bn {
+        let s = self.limbs;
+        debug_assert_eq!(self.n.limbs.len(), s);
+
+        // For all RSA private exponents (d, dp, dq < modulus), `bits` depends
+        // strictly on the public modulus bit-length even when `e` has leading
+        // zeros.
+        let bits = self.n.bit_len().max(e.bit_len());
+        let e_limbs_len = bits.div_ceil(64);
+        let mut e_padded = alloc::vec![0u64; e_limbs_len];
+        for (dst, &src) in e_padded.iter_mut().zip(e.limbs.iter()) {
+            *dst = src;
+        }
+
+        let mut scratch = alloc::vec![0u64; 2 * s + 1];
+        let mut diff = alloc::vec![0u64; s];
+        let mut base = alloc::vec![0u64; s];
+        for (dst, &src) in base.iter_mut().zip(a_mont.limbs.iter()) {
+            *dst = src;
+        }
+        let mut one_m = self.to_mont(&Bn::one());
+
+        // 4-bit window table of precomputed powers a^0..a^15 in Montgomery form.
+        let mut table = alloc::vec![0u64; 16 * s];
+        let top = &one_m.limbs[..s.min(one_m.limbs.len())];
+        table[..top.len()].copy_from_slice(top);
+        table[s..2 * s].copy_from_slice(&base);
+        for i in 2..16 {
+            self.mont_mul_core(&table[(i - 1) * s..i * s], &base, &mut scratch);
+            self.mont_finish_s1_ct(&mut scratch[s..2 * s + 1], &mut diff);
+            table[i * s..(i + 1) * s].copy_from_slice(&scratch[s..2 * s]);
+        }
+
+        let mut acc = alloc::vec![0u64; s];
+        acc.copy_from_slice(&table[..s]);
+        let mut entry = alloc::vec![0u64; s];
+
+        let mut i = bits;
+        while i > 0 {
+            let w = 4usize.min(i);
+            for _ in 0..w {
+                self.mont_mul_core(&acc, &acc, &mut scratch);
+                self.mont_finish_s1_ct(&mut scratch[s..2 * s + 1], &mut diff);
+                acc.copy_from_slice(&scratch[s..2 * s]);
+            }
+
+            let mut nib = 0u8;
+            for k in 0..w {
+                let bit_idx = i - w + k;
+                let bit = ((e_padded[bit_idx / 64] >> (bit_idx % 64)) & 1) as u8;
+                nib |= bit << k;
+            }
+
+            // Constant-time lookup: unconditionally scan all 16 table entries.
+            entry.fill(0);
+            for idx in 0..16u8 {
+                let mask = nib.ct_eq(&idx);
+                let slot = &table[idx as usize * s..(idx as usize + 1) * s];
+                for j in 0..s {
+                    entry[j] = u64::conditional_select(&entry[j], &slot[j], mask);
+                }
+            }
+
+            self.mont_mul_core(&acc, &entry, &mut scratch);
+            self.mont_finish_s1_ct(&mut scratch[s..2 * s + 1], &mut diff);
+            acc.copy_from_slice(&scratch[s..2 * s]);
+            i -= w;
+        }
+
+        e_padded.zeroize();
+        table.zeroize();
+        entry.zeroize();
+        scratch.zeroize();
+        diff.zeroize();
+        base.zeroize();
+        one_m.zeroize();
+
+        let mut res = Bn { limbs: acc };
+        res.normalize();
+        res
     }
 
     /// Constant-time `a^e mod n` via the mont5 5-bit-window power table
     /// (`bn_scatter5` / `bn_power5` / `bn_mul_mont_gather5`). Falls back to
-    /// the 4-bit window when the asm is unavailable or the limb count is
-    /// unsupported.
+    /// [`Self::pow_consttime_soft`] when the asm is unavailable or the limb
+    /// count is unsupported.
     #[cfg(all(feature = "asm", target_arch = "x86_64"))]
     pub fn pow_consttime(&self, a_mont: &Bn, e: &Bn) -> Bn {
         let num = self.limbs;
         if !(2..=64).contains(&num) {
-            return self.pow(a_mont, e);
+            return self.pow_consttime_soft(a_mont, e);
         }
 
         // RSAZ owns 512- and 1024-bit moduli (RSA-1024/2048 CRT halves)
         // when the CPU supports it; everything else stays on mont5.
-        if let Some(result) = crate::bn::rsaz::mod_exp(self, a_mont, e) {
-            return result;
+        if e.limbs.len() <= num {
+            if let Some(result) = crate::bn::rsaz::mod_exp(self, a_mont, e) {
+                return result;
+            }
         }
 
         let pad = |b: &Bn| -> alloc::vec::Vec<u64> {
@@ -957,7 +1162,7 @@ impl Montgomery {
             }
             v
         };
-        let a = pad(a_mont);
+        let mut a = pad(a_mont);
         let n0 = self.n0;
 
         // scatter5 places limb i of entry idx at tbl[i*32 + idx]; the asm
@@ -965,7 +1170,7 @@ impl Montgomery {
         let mut powerbuf = alloc::vec![0u64; num * 32 + 32];
 
         // Montgomery 1 is R mod n = to_mont(1); a^1 = a.
-        let one_m = pad(&self.to_mont(&Bn::one()));
+        let mut one_m = pad(&self.to_mont(&Bn::one()));
         asm::scatter5(&one_m, &mut powerbuf, 0);
         asm::scatter5(&a, &mut powerbuf, 1);
 
@@ -981,10 +1186,14 @@ impl Montgomery {
         asm::scatter5(&tmp, &mut powerbuf, 2);
         let mut i = 4;
         while i < 32 {
-            tmp = sq(&tmp);
+            let next = sq(&tmp);
+            tmp.zeroize();
+            tmp = next;
             asm::scatter5(&tmp, &mut powerbuf, i);
             i *= 2;
         }
+        tmp.zeroize();
+
         i = 3;
         while i < 32 {
             let g = match asm::mul_mont_gather5(&a, &powerbuf, &self.n.limbs, n0, i - 1) {
@@ -992,34 +1201,40 @@ impl Montgomery {
                     v.resize(num, 0);
                     v
                 }
-                None => return self.pow(a_mont, e),
+                None => {
+                    a.zeroize();
+                    one_m.zeroize();
+                    powerbuf.zeroize();
+                    return self.pow_consttime_soft(a_mont, e);
+                }
             };
             asm::scatter5(&g, &mut powerbuf, i);
             let mut cur = g;
             let mut j = 2 * i;
             while j < 32 {
-                cur = sq(&cur);
+                let next = sq(&cur);
+                cur.zeroize();
+                cur = next;
                 asm::scatter5(&cur, &mut powerbuf, j);
                 j *= 2;
             }
+            cur.zeroize();
             i += 2;
         }
 
-        let bit = |b: usize| -> bool {
-            let limb = b / 64;
-            limb < e.limbs.len() && ((e.limbs[limb] >> (b % 64)) & 1) == 1
-        };
-
-        let mut bi = e.bit_len() as i64 - 1;
-        if bi < 0 {
-            // a^0 = 1 in Montgomery form
-            return self.from_mont(&self.to_mont(&Bn::one()));
+        let bits = self.n.bit_len().max(e.bit_len());
+        let e_limbs_len = bits.div_ceil(64);
+        let mut e_padded = alloc::vec![0u64; e_limbs_len];
+        for (dst, &src) in e_padded.iter_mut().zip(e.limbs.iter()) {
+            *dst = src;
         }
+        let bit = |b: usize| -> usize { ((e_padded[b / 64] >> (b % 64)) & 1) as usize };
 
+        let mut bi = bits as i64 - 1;
         let first = (bi % 5 + 1) as usize;
         let mut w = 0usize;
         for _ in 0..first {
-            w = (w << 1) | (bit(bi as usize) as usize);
+            w = (w << 1) | bit(bi as usize);
             bi -= 1;
         }
         let mut acc = alloc::vec![0u64; num];
@@ -1029,34 +1244,67 @@ impl Montgomery {
         while bi >= 0 {
             let mut w = 0usize;
             for _ in 0..5 {
-                w = (w << 1) | (bit(bi as usize) as usize);
+                w = (w << 1) | bit(bi as usize);
                 bi -= 1;
             }
             if use_power5 {
                 let mut v = match asm::power5(&acc, &powerbuf, &self.n.limbs, n0, w) {
                     Some(v) => v,
-                    None => return self.pow(a_mont, e),
+                    None => {
+                        a.zeroize();
+                        one_m.zeroize();
+                        e_padded.zeroize();
+                        powerbuf.zeroize();
+                        acc.zeroize();
+                        return self.pow_consttime_soft(a_mont, e);
+                    }
                 };
                 v.resize(num, 0);
+                acc.zeroize();
                 acc = v;
             } else {
                 for _ in 0..5 {
-                    acc = sq(&acc);
+                    let next = sq(&acc);
+                    acc.zeroize();
+                    acc = next;
                 }
                 let mut v = match asm::mul_mont_gather5(&acc, &powerbuf, &self.n.limbs, n0, w) {
                     Some(v) => v,
-                    None => return self.pow(a_mont, e),
+                    None => {
+                        a.zeroize();
+                        one_m.zeroize();
+                        e_padded.zeroize();
+                        powerbuf.zeroize();
+                        acc.zeroize();
+                        return self.pow_consttime_soft(a_mont, e);
+                    }
                 };
                 v.resize(num, 0);
+                acc.zeroize();
                 acc = v;
             }
         }
 
+        a.zeroize();
+        one_m.zeroize();
+        e_padded.zeroize();
+        powerbuf.zeroize();
+
+        // Constant-time final reduction below modulus.
+        acc.push(0);
+        let mut diff = alloc::vec![0u64; num];
+        self.mont_finish_s1_ct(&mut acc, &mut diff);
+        diff.zeroize();
+        acc.pop();
+
         let mut res = Bn { limbs: acc };
         res.normalize();
-        if !res.lt(&self.n) {
-            res = res.sub(&self.n).unwrap_or(res);
-        }
         res
+    }
+
+    /// Constant-time `a^e mod n` via the pure-Rust 4-bit window implementation.
+    #[cfg(not(all(feature = "asm", target_arch = "x86_64")))]
+    pub fn pow_consttime(&self, a_mont: &Bn, e: &Bn) -> Bn {
+        self.pow_consttime_soft(a_mont, e)
     }
 }

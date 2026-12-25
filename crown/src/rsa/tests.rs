@@ -268,3 +268,399 @@ fn der_roundtrip() {
     let again = der::parse_rsa_private_key(&re).unwrap();
     assert_eq!(again, (n, e, d, p, q, dp, dq, qinv));
 }
+
+#[test]
+fn private_key_debug_redacted() {
+    let key = private_key();
+    let dbg = alloc::format!("{key:?}");
+
+    assert!(dbg.contains("RsaPrivateKey"));
+    assert!(dbg.contains("public"));
+    assert!(dbg.contains(".."));
+
+    // Secret field names must not be printed.
+    for forbidden in [" d:", " p:", " q:", " dp:", " dq:", " qinv:"] {
+        assert!(
+            !dbg.contains(forbidden),
+            "Debug output leaked field name {forbidden}: {dbg}"
+        );
+    }
+
+    // None of the secret limb values may appear in the formatted output.
+    let secret_bns = [
+        Some(&key.d),
+        key.p.as_ref(),
+        key.q.as_ref(),
+        key.dp.as_ref(),
+        key.dq.as_ref(),
+        key.qinv.as_ref(),
+    ];
+    for bn in secret_bns.into_iter().flatten() {
+        for &limb in &bn.limbs {
+            let dec = alloc::format!("{limb}");
+            let hex_lo = alloc::format!("{limb:x}");
+            assert!(
+                !dbg.contains(&dec),
+                "Debug output leaked decimal limb {dec}"
+            );
+            assert!(
+                !dbg.contains(&hex_lo),
+                "Debug output leaked hex limb {hex_lo}"
+            );
+        }
+    }
+}
+
+#[test]
+fn eme_pkcs1_decode_valid_and_invalid() {
+    // Valid: minimum length (11 bytes) with empty message.
+    let mut min_em = alloc::vec![0x00, 0x02, 1, 2, 3, 4, 5, 6, 7, 8, 0x00];
+    assert_eq!(eme_pkcs1_decode(&min_em).unwrap(), alloc::vec![]);
+
+    // Valid: max-length message for a 128-byte block (117 bytes).
+    let max_msg: Vec<u8> = (0u8..117).collect();
+    let mut max_em = alloc::vec![0x00, 0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x11, 0x22, 0x00];
+    max_em.extend_from_slice(&max_msg);
+    assert_eq!(max_em.len(), 128);
+    assert_eq!(eme_pkcs1_decode(&max_em).unwrap(), max_msg);
+
+    // Valid: message containing leading, interior, and trailing 0x00 bytes.
+    let msg_with_zeros = [0x00, 0x00, 0x42, 0x00, 0x99, 0x00];
+    let mut em_zeros = alloc::vec![0x00, 0x02];
+    em_zeros.extend_from_slice(&[0x55; 12]);
+    em_zeros.push(0x00);
+    em_zeros.extend_from_slice(&msg_with_zeros);
+    assert_eq!(eme_pkcs1_decode(&em_zeros).unwrap(), msg_with_zeros);
+
+    let expected_err = Err(CryptoError::StrError("rsa: decryption error"));
+
+    // Invalid: too short (< 11).
+    assert_eq!(eme_pkcs1_decode(&[]), expected_err);
+    assert_eq!(eme_pkcs1_decode(&min_em[..10]), expected_err);
+
+    // Invalid: wrong em[0].
+    for bad0 in [0x01u8, 0x02, 0xff] {
+        let mut bad = min_em.clone();
+        bad[0] = bad0;
+        assert_eq!(
+            eme_pkcs1_decode(&bad),
+            expected_err,
+            "accepted bad em[0]={bad0:#x}"
+        );
+    }
+
+    // Invalid: wrong em[1].
+    for bad1 in [0x00u8, 0x01, 0x03, 0xff] {
+        let mut bad = min_em.clone();
+        bad[1] = bad1;
+        assert_eq!(
+            eme_pkcs1_decode(&bad),
+            expected_err,
+            "accepted bad em[1]={bad1:#x}"
+        );
+    }
+
+    // Invalid: 0x00 inside PS at every index 2..=9 (fewer than 8 non-zero PS bytes).
+    for zero_pos in 2..=9 {
+        let mut bad = alloc::vec![0x00, 0x02, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x00, 0x41, 0x42];
+        bad[zero_pos] = 0x00;
+        assert_eq!(
+            eme_pkcs1_decode(&bad),
+            expected_err,
+            "accepted 0x00 in PS at index {zero_pos}"
+        );
+    }
+
+    // Invalid: no 0x00 separator anywhere after index 1.
+    min_em[10] = 0x09;
+    assert_eq!(eme_pkcs1_decode(&min_em), expected_err);
+    let no_sep = [0x00, 0x02, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    assert_eq!(eme_pkcs1_decode(&no_sep), expected_err);
+}
+
+#[test]
+fn eme_oaep_decode_valid_and_invalid() {
+    let hash = sha256();
+    let h_len = 32usize;
+    let k = 128usize;
+    let mut rng = TestRng(0x0ae9_1234_5678);
+
+    // Helper to mask raw (em0, seed, db) into an OAEP EM block for testing
+    // malformed padding after unmasking.
+    let mask_oaep = |em0: u8, raw_seed: &[u8], raw_db: &[u8]| -> Vec<u8> {
+        let mut em = alloc::vec![0u8; 1 + raw_seed.len() + raw_db.len()];
+        em[0] = em0;
+        let (seed, db) = em[1..].split_at_mut(raw_seed.len());
+        seed.copy_from_slice(raw_seed);
+        db.copy_from_slice(raw_db);
+        let db_mask = mgf1(hash, seed, db.len()).unwrap();
+        for (b, m) in db.iter_mut().zip(db_mask.iter()) {
+            *b ^= m;
+        }
+        let seed_mask = mgf1(hash, db, seed.len()).unwrap();
+        for (b, m) in seed.iter_mut().zip(seed_mask.iter()) {
+            *b ^= m;
+        }
+        em
+    };
+
+    // Valid: empty message at exact minimum block size (2*h_len + 2).
+    let min_k = 2 * h_len + 2;
+    let em_empty_min = eme_oaep_encode(hash, &mut rng, &[], min_k, &[]).unwrap();
+    assert_eq!(eme_oaep_decode(hash, &em_empty_min, &[]).unwrap(), &[]);
+
+    // Valid: max-length message for k = 128 (62 bytes).
+    let max_msg: Vec<u8> = (0u8..(k - 2 * h_len - 2) as u8).collect();
+    let em_max = eme_oaep_encode(hash, &mut rng, &max_msg, k, &[]).unwrap();
+    assert_eq!(eme_oaep_decode(hash, &em_max, &[]).unwrap(), max_msg);
+
+    // Valid: message containing 0x00 and 0x01 bytes, plus non-empty label.
+    let tricky_msg = [0x00, 0x01, 0x00, 0x01, 0x42, 0x00];
+    let label = b"oaep-test-label";
+    let em_tricky = eme_oaep_encode(hash, &mut rng, &tricky_msg, k, label).unwrap();
+    assert_eq!(
+        eme_oaep_decode(hash, &em_tricky, label).unwrap(),
+        tricky_msg
+    );
+
+    let expected_err = Err(CryptoError::StrError("rsa: decryption error"));
+
+    // Invalid: too short (< 2*h_len + 2).
+    assert_eq!(
+        eme_oaep_decode(hash, &em_empty_min[..min_k - 1], &[]),
+        expected_err
+    );
+
+    // Invalid: em[0] != 0x00.
+    let mut bad_em0 = em_max.clone();
+    bad_em0[0] = 0x01;
+    assert_eq!(eme_oaep_decode(hash, &bad_em0, &[]), expected_err);
+
+    // Invalid: corrupted l_hash (wrong label and directly corrupted l_hash byte).
+    assert_eq!(
+        eme_oaep_decode(hash, &em_tricky, b"wrong-label"),
+        expected_err
+    );
+    let l_hash = digest(hash, &[&[]]).unwrap();
+    let seed = [0x33u8; 32];
+    let db_len = k - 1 - h_len;
+    let mut bad_lhash_db = alloc::vec![0u8; db_len];
+    bad_lhash_db[..h_len].copy_from_slice(&l_hash);
+    bad_lhash_db[0] ^= 0x01;
+    bad_lhash_db[h_len + 5] = 0x01;
+    let em_bad_lhash = mask_oaep(0x00, &seed, &bad_lhash_db);
+    assert_eq!(eme_oaep_decode(hash, &em_bad_lhash, &[]), expected_err);
+
+    // Invalid: non-zero, non-one byte before 0x01 separator.
+    for (pos, byte) in [(h_len, 0x02u8), (h_len + 4, 0xffu8)] {
+        let mut bad_ps_db = alloc::vec![0u8; db_len];
+        bad_ps_db[..h_len].copy_from_slice(&l_hash);
+        bad_ps_db[pos] = byte;
+        bad_ps_db[h_len + 5] = 0x01;
+        bad_ps_db[h_len + 6..h_len + 10].copy_from_slice(b"data");
+        let em_bad_ps = mask_oaep(0x00, &seed, &bad_ps_db);
+        assert_eq!(
+            eme_oaep_decode(hash, &em_bad_ps, &[]),
+            expected_err,
+            "accepted non-zero PS byte {byte:#x} at {pos}"
+        );
+    }
+
+    // Invalid: missing 0x01 separator (all zeros after l_hash).
+    let mut no_sep_db = alloc::vec![0u8; db_len];
+    no_sep_db[..h_len].copy_from_slice(&l_hash);
+    let em_no_sep = mask_oaep(0x00, &seed, &no_sep_db);
+    assert_eq!(eme_oaep_decode(hash, &em_no_sep, &[]), expected_err);
+}
+
+#[test]
+fn blinded_crt_vs_non_crt_equivalence() {
+    let (n, e, d, p, q, dp, dq, qinv) =
+        der::parse_pkcs8_rsa_private_key(&hex_bytes(PRIV_DER)).unwrap();
+
+    let crt_key = RsaPrivateKey::from_components(
+        &n,
+        &e,
+        &d,
+        Some(&p),
+        Some(&q),
+        Some(&dp),
+        Some(&dq),
+        Some(&qinv),
+    )
+    .unwrap();
+    let no_crt_key =
+        RsaPrivateKey::from_components(&n, &e, &d, None, None, None, None, None).unwrap();
+
+    // Also build a CRT key with p < q (swapped factors) to exercise m2 >= p
+    // reduction before constant-time modular subtraction.
+    let p_bn = Bn::from_be_bytes(&p);
+    let q_bn = Bn::from_be_bytes(&q);
+    let swapped_qinv = p_bn.mod_inverse(&q_bn).unwrap().to_be_bytes();
+    let swapped_crt_key = RsaPrivateKey::from_components(
+        &n,
+        &e,
+        &d,
+        Some(&q),
+        Some(&p),
+        Some(&dq),
+        Some(&dp),
+        Some(&swapped_qinv),
+    )
+    .unwrap();
+
+    let msg = hex_bytes(MSG);
+    let ct_pkcs1 = hex_bytes(CT_PKCS1);
+    let ct_oaep = hex_bytes(CT_OAEP);
+    let expected_sig = hex_bytes(SIG256);
+
+    let mut rng = TestRng(0x611d_cafe_1234);
+
+    for key in [&crt_key, &no_crt_key, &swapped_crt_key] {
+        assert_eq!(key.decrypt_pkcs1v15(&ct_pkcs1).unwrap(), msg);
+        assert_eq!(
+            key.decrypt_pkcs1v15_blinded(&ct_pkcs1, &mut rng).unwrap(),
+            msg
+        );
+
+        assert_eq!(key.decrypt_oaep(sha256(), &ct_oaep).unwrap(), msg);
+        assert_eq!(
+            key.decrypt_oaep_blinded(sha256(), &ct_oaep, &mut rng)
+                .unwrap(),
+            msg
+        );
+
+        assert_eq!(key.sign_pkcs1v15(sha256(), &msg).unwrap(), expected_sig);
+        assert_eq!(
+            key.sign_pkcs1v15_blinded(sha256(), &msg, &mut rng).unwrap(),
+            expected_sig
+        );
+    }
+
+    let raw_crt = crt_key.decrypt_raw(&ct_pkcs1).unwrap();
+    let raw_no_crt = no_crt_key.decrypt_raw(&ct_pkcs1).unwrap();
+    let raw_swapped = swapped_crt_key.decrypt_raw(&ct_pkcs1).unwrap();
+    let raw_blinded = crt_key.decrypt_raw_blinded(&ct_pkcs1, &mut rng).unwrap();
+    let raw_no_crt_blinded = no_crt_key.decrypt_raw_blinded(&ct_pkcs1, &mut rng).unwrap();
+    assert_eq!(raw_crt, raw_no_crt);
+    assert_eq!(raw_crt, raw_swapped);
+    assert_eq!(raw_crt, raw_blinded);
+    assert_eq!(raw_crt, raw_no_crt_blinded);
+
+    // Corrupt `d` on CRT keys so Bellcore fallback would fail if triggered:
+    // proves the CRT path succeeds on its own rather than silently falling back.
+    let mut crt_only = crt_key.clone();
+    crt_only.d.limbs[0] ^= 1;
+    let mut swapped_crt_only = swapped_crt_key.clone();
+    swapped_crt_only.d.limbs[0] ^= 1;
+    for key in [&crt_only, &swapped_crt_only] {
+        assert_eq!(key.decrypt_pkcs1v15(&ct_pkcs1).unwrap(), msg);
+        assert_eq!(
+            key.decrypt_pkcs1v15_blinded(&ct_pkcs1, &mut rng).unwrap(),
+            msg
+        );
+        assert_eq!(key.decrypt_oaep(sha256(), &ct_oaep).unwrap(), msg);
+        assert_eq!(key.sign_pkcs1v15(sha256(), &msg).unwrap(), expected_sig);
+    }
+
+    // Deterministically exercise `m2 >= p` reduction in `crt_mod_pow` on the
+    // swapped CRT key (where `p_swap < q_swap`).
+    let p_swap = swapped_crt_key.p.as_ref().unwrap();
+    let q_swap = swapped_crt_key.q.as_ref().unwrap();
+    let dp_swap = swapped_crt_key.dp.as_ref().unwrap();
+    let dq_swap = swapped_crt_key.dq.as_ref().unwrap();
+    let qinv_swap = swapped_crt_key.qinv.as_ref().unwrap();
+    let target_m = p_swap.add(&Bn::one());
+    assert!(target_m.lt(q_swap));
+    let c_work = target_m
+        .mod_pow(&swapped_crt_key.public.e, &swapped_crt_key.public.n)
+        .unwrap();
+    let got_m =
+        RsaPrivateKey::crt_mod_pow(&c_work, p_swap, q_swap, dp_swap, dq_swap, qinv_swap).unwrap();
+    assert_eq!(*got_m, target_m);
+}
+
+#[test]
+fn bellcore_crt_fault_detection_and_fallback() {
+    let ct_pkcs1 = hex_bytes(CT_PKCS1);
+    let msg = hex_bytes(MSG);
+    let mut rng = TestRng(0xfa01_7000_1111);
+    let expected_err = Err(CryptoError::StrError("rsa: decryption error"));
+
+    // Intact CRT with faulted d must succeed via CRT without invoking fallback.
+    let mut intact_crt_faulted_d = private_key();
+    intact_crt_faulted_d.d.limbs[0] ^= 1;
+    assert_eq!(
+        intact_crt_faulted_d.decrypt_pkcs1v15(&ct_pkcs1).unwrap(),
+        msg
+    );
+
+    // Fault injected into dp, dq, or qinv while d remains intact: Bellcore
+    // verification must detect the CRT fault and transparently fall back to d.
+    for mutate in [
+        (|k: &mut RsaPrivateKey| k.dp.as_mut().unwrap().limbs[0] ^= 1) as fn(&mut RsaPrivateKey),
+        |k: &mut RsaPrivateKey| k.dq.as_mut().unwrap().limbs[0] ^= 1,
+        |k: &mut RsaPrivateKey| k.qinv.as_mut().unwrap().limbs[0] ^= 1,
+    ] {
+        let mut faulted_crt = private_key();
+        mutate(&mut faulted_crt);
+        assert_eq!(faulted_crt.decrypt_pkcs1v15(&ct_pkcs1).unwrap(), msg);
+        assert_eq!(
+            faulted_crt
+                .decrypt_pkcs1v15_blinded(&ct_pkcs1, &mut rng)
+                .unwrap(),
+            msg
+        );
+    }
+
+    // Fault injected into both dp and d: fallback verification also fails and
+    // must return the uniform decryption error instead of leaking a faulty result.
+    let mut both_faulted = private_key();
+    both_faulted.dp.as_mut().unwrap().limbs[0] ^= 1;
+    both_faulted.d.limbs[0] ^= 1;
+    assert_eq!(both_faulted.decrypt_raw(&ct_pkcs1), expected_err);
+    assert_eq!(
+        both_faulted.decrypt_raw_blinded(&ct_pkcs1, &mut rng),
+        expected_err
+    );
+}
+
+#[test]
+fn decrypt_raw_tiny_modulus_and_blinding_rng_fallback() {
+    // Degenerate tiny odd modulus n = 3 (<= 3): skips blinding cleanly for both
+    // deterministic and RNG-blinded paths.
+    let tiny =
+        RsaPrivateKey::from_components(&[3], &[1], &[1], None, None, None, None, None).unwrap();
+    let mut rng = TestRng(0x1234);
+    assert_eq!(tiny.decrypt_raw(&[2]).unwrap(), alloc::vec![2]);
+    assert_eq!(
+        tiny.decrypt_raw_blinded(&[2], &mut rng).unwrap(),
+        alloc::vec![2]
+    );
+
+    // Exhausting RNG_ATTEMPTS with an all-zero RNG falls back to deterministic
+    // HMAC blinding instead of failing (non-identity operation on n = 15, e = 3, d = 3).
+    struct ZeroRng;
+    impl Rng for ZeroRng {
+        fn fill_bytes(&mut self, out: &mut [u8]) {
+            out.fill(0);
+        }
+    }
+    let small = RsaPrivateKey::from_components(
+        &[15],
+        &[3],
+        &[3],
+        Some(&[5]),
+        Some(&[3]),
+        Some(&[3]),
+        Some(&[1]),
+        Some(&[2]), // 3^-1 mod 5 = 2
+    )
+    .unwrap();
+    let mut zero_rng = ZeroRng;
+    // 2^3 mod 15 = 8; 8^3 mod 15 = 2 (non-identity).
+    assert_eq!(
+        small.decrypt_raw_blinded(&[8], &mut zero_rng).unwrap(),
+        alloc::vec![2]
+    );
+}

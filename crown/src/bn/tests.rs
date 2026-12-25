@@ -623,3 +623,236 @@ fn rsaz_mod_exp_driver_matches_windowed() {
         }
     }
 }
+
+#[test]
+fn mont_finish_s1_ct_boundaries() {
+    // Modulus with top bit set (so 2n - 1 overflows into raw[s] = 1) and
+    // modulus with top bit clear (so 2n - 1 fits with raw[s] = 0).
+    let moduli = [
+        Bn::from_u64(1),
+        Bn::from_u64(3),
+        Bn::from_u64(0x7fff_ffff_ffff_fffd),
+        Bn::from_u64(0xffff_ffff_ffff_fffd),
+        hex_to_bn(ODD_N),
+        hex_to_bn("007fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff01"),
+    ];
+
+    for n in &moduli {
+        let mont = Montgomery::new(n).unwrap();
+        let s = mont.limbs;
+        let two_n_minus_1 = n.add(n).sub(&Bn::one()).unwrap();
+        let candidates = [
+            Bn::zero(),
+            n.sub(&Bn::one()).unwrap(),
+            n.clone(),
+            if n.is_one() {
+                Bn::one()
+            } else {
+                n.add(&Bn::one())
+            },
+            two_n_minus_1,
+        ];
+
+        for cand in &candidates {
+            let mut raw = alloc::vec![0u64; s + 1];
+            for (dst, &src) in raw.iter_mut().zip(cand.limbs.iter()) {
+                *dst = src;
+            }
+            let mut diff = alloc::vec![0u64; s];
+            mont.mont_finish_s1_ct(&mut raw, &mut diff);
+            assert_eq!(raw[s], 0, "top limb must be cleared");
+            let mut got = Bn {
+                limbs: raw[..s].to_vec(),
+            };
+            got.normalize();
+            assert_eq!(got, cand.modulus(n));
+        }
+    }
+}
+
+#[test]
+fn pow_consttime_soft_edge_cases() {
+    let mut two64_plus_1 = Bn::zero();
+    two64_plus_1.set_bit(64);
+    let two64_plus_1 = two64_plus_1.add(&Bn::one());
+
+    let moduli = [
+        Bn::from_u64(1),
+        Bn::from_u64(3),
+        Bn::from_u64(17),
+        Bn::from_u64(0xffff_ffff_ffff_fffd),
+        two64_plus_1,
+        hex_to_bn(ODD_N),
+    ];
+
+    for n in &moduli {
+        let mont = Montgomery::new(n).unwrap();
+        let n_minus_1 = n.sub(&Bn::one()).unwrap();
+        let bases = [
+            Bn::zero(),
+            Bn::one().modulus(n),
+            Bn::from_u64(2).modulus(n),
+            hex_to_bn("123456789abcdef0fedcba9876543210").modulus(n),
+            n_minus_1.clone(),
+        ];
+        let exponents = [
+            Bn::zero(),
+            Bn::one(),
+            Bn::from_u64(2),
+            Bn::from_u64(3),
+            Bn::from_u64(15),
+            Bn::from_u64(16),
+            Bn::from_u64(17),
+            Bn::from_u64(65537),
+            // Leading-zero exponent relative to 512-bit modulus.
+            hex_to_bn("000000000000000000000000000000010203040506070809"),
+            // Full-width exponent (~modulus).
+            n_minus_1,
+            // Exponent larger than the modulus.
+            n.add(&Bn::from_u64(12345)),
+            n.add(n).add(&Bn::from_u64(7)),
+        ];
+
+        for a in &bases {
+            let a_mont = mont.to_mont(a);
+            for e in &exponents {
+                let got = mont.pow_consttime_soft(&a_mont, e);
+                let want = mont.pow(&a_mont, e);
+                assert_eq!(got, want, "n={n:?} a={a:?} e={e:?}");
+
+                let got_norm = a.mod_pow_odd_consttime(e, n).unwrap();
+                let want_norm = a.mod_pow(e, n).unwrap();
+                assert_eq!(got_norm, want_norm, "mod_pow_odd_consttime mismatch");
+            }
+        }
+    }
+
+    // Zero and even moduli must be rejected cleanly.
+    let expected_odd_err = Err(CryptoError::StrError(
+        "bn: montgomery requires an odd modulus",
+    ));
+    assert_eq!(
+        Bn::from_u64(3).mod_pow_odd_consttime(&Bn::from_u64(5), &Bn::zero()),
+        expected_odd_err
+    );
+    assert_eq!(
+        Bn::from_u64(3).mod_pow_odd_consttime(&Bn::from_u64(5), &Bn::from_u64(2)),
+        expected_odd_err
+    );
+    assert_eq!(
+        Bn::from_u64(3).mod_pow_odd_consttime(&Bn::from_u64(5), &Bn::from_u64(16)),
+        expected_odd_err
+    );
+
+    // Unreduced bases (a >= n) must reduce cleanly and match mod_pow.
+    let n = hex_to_bn(ODD_N);
+    let e = Bn::from_u64(65537);
+    for unreduced in [
+        n.clone(),
+        n.add(&Bn::one()),
+        n.add(&n).add(&Bn::from_u64(5)),
+    ] {
+        assert_eq!(
+            unreduced.mod_pow_odd_consttime(&e, &n).unwrap(),
+            unreduced.mod_pow(&e, &n).unwrap()
+        );
+    }
+}
+
+#[test]
+fn pow_consttime_soft_large_moduli() {
+    let mut rng = 0x91a2_b3c4_d5e6_f708u64;
+    let mut fill_bytes = |buf: &mut [u8]| {
+        for b in buf.iter_mut() {
+            rng = rng
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add(0xbf58_476d_1ce4_e5b9);
+            *b = (rng >> 32) as u8;
+        }
+    };
+
+    for byte_len in [64usize, 128, 256] {
+        let mut n_be = alloc::vec![0u8; byte_len];
+        fill_bytes(&mut n_be);
+        n_be[0] |= 0x80;
+        n_be[byte_len - 1] |= 1;
+        let n = Bn::from_be_bytes(&n_be);
+        let mont = Montgomery::new(&n).unwrap();
+
+        let mut a_be = alloc::vec![0u8; byte_len];
+        fill_bytes(&mut a_be);
+        let a = Bn::from_be_bytes(&a_be).modulus(&n);
+        let a_mont = mont.to_mont(&a);
+
+        // Build exponents with varying bit widths: 0, 1, 17, many leading zeros,
+        // full modulus width, and larger than modulus.
+        let mut short_e_be = alloc::vec![0u8; byte_len / 4];
+        fill_bytes(&mut short_e_be);
+        short_e_be[0] |= 0x80;
+
+        let mut full_e_be = alloc::vec![0u8; byte_len];
+        fill_bytes(&mut full_e_be);
+        full_e_be[0] |= 0x80;
+
+        let mut wide_e_be = alloc::vec![0u8; byte_len + 5];
+        fill_bytes(&mut wide_e_be);
+        wide_e_be[0] |= 0x80;
+
+        let exponents = [
+            Bn::zero(),
+            Bn::one(),
+            Bn::from_u64(65537),
+            Bn::from_be_bytes(&short_e_be),
+            Bn::from_be_bytes(&full_e_be).modulus(&n),
+            Bn::from_be_bytes(&wide_e_be),
+        ];
+
+        for (idx, e) in exponents.iter().enumerate() {
+            let got = mont.pow_consttime_soft(&a_mont, e);
+            let want = mont.pow(&a_mont, e);
+            assert_eq!(got, want, "bits={} case={idx}", byte_len * 8);
+
+            let got_norm = a.mod_pow_odd_consttime(e, &n).unwrap();
+            assert_eq!(
+                got_norm,
+                mont.from_mont(&want),
+                "bits={} case={idx}",
+                byte_len * 8
+            );
+        }
+    }
+}
+
+#[test]
+fn sub_mod_consttime_cases() {
+    let mut two64_plus_5 = Bn::zero();
+    two64_plus_5.set_bit(64);
+    let two64_plus_5 = two64_plus_5.add(&Bn::from_u64(5));
+
+    let moduli = [
+        Bn::from_u64(11),
+        Bn::from_u64(u64::MAX),
+        two64_plus_5,
+        hex_to_bn(ODD_N),
+    ];
+
+    for m in &moduli {
+        let m1 = m.sub(&Bn::one()).unwrap();
+        let m2 = m1.sub(&Bn::one()).unwrap();
+        let vals = [
+            Bn::zero(),
+            Bn::one(),
+            Bn::from_u64(2),
+            hex_to_bn("0123456789abcdef0123456789abcdef").modulus(m),
+            m2,
+            m1,
+        ];
+        for a in &vals {
+            for b in &vals {
+                let got = a.sub_mod_consttime(b, m);
+                let want = sub_mod(a, b, m);
+                assert_eq!(got, want, "m={m:?} a={a:?} b={b:?}");
+            }
+        }
+    }
+}

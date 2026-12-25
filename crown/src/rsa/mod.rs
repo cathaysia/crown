@@ -24,9 +24,12 @@ mod tests;
 use crate::bn::Bn;
 use crate::core::CoreWrite;
 use crate::error::{CryptoError, CryptoResult};
-use crate::hash::HashUser;
+use crate::hash::{Hash, HashUser};
 use crate::kdf::HashFactory;
+use crate::utils::subtle::constant_time_eq;
 use alloc::vec::Vec;
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq, ConstantTimeLess};
+use zeroize::{Zeroize, Zeroizing};
 
 pub use crate::rng::Rng;
 
@@ -52,7 +55,7 @@ pub struct RsaPublicKey {
 }
 
 /// RSA private key with optional CRT parameters.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct RsaPrivateKey {
     public: RsaPublicKey,
     d: Bn,
@@ -61,6 +64,35 @@ pub struct RsaPrivateKey {
     dp: Option<Bn>,
     dq: Option<Bn>,
     qinv: Option<Bn>,
+}
+
+impl core::fmt::Debug for RsaPrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RsaPrivateKey")
+            .field("public", &self.public)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for RsaPrivateKey {
+    fn drop(&mut self) {
+        self.d.zeroize();
+        if let Some(p) = self.p.as_mut() {
+            p.zeroize();
+        }
+        if let Some(q) = self.q.as_mut() {
+            q.zeroize();
+        }
+        if let Some(dp) = self.dp.as_mut() {
+            dp.zeroize();
+        }
+        if let Some(dq) = self.dq.as_mut() {
+            dq.zeroize();
+        }
+        if let Some(qinv) = self.qinv.as_mut() {
+            qinv.zeroize();
+        }
+    }
 }
 
 impl RsaPublicKey {
@@ -100,7 +132,7 @@ impl RsaPublicKey {
 
     /// PKCS#1 v1.5 encryption (EME-PKCS1-v1_5).
     pub fn encrypt_pkcs1v15(&self, rng: &mut impl Rng, msg: &[u8]) -> CryptoResult<Vec<u8>> {
-        let em = eme_pkcs1_encode(rng, msg, self.size())?;
+        let em = Zeroizing::new(eme_pkcs1_encode(rng, msg, self.size())?);
         self.encrypt_raw(&em)
     }
 
@@ -111,7 +143,7 @@ impl RsaPublicKey {
         rng: &mut impl Rng,
         msg: &[u8],
     ) -> CryptoResult<Vec<u8>> {
-        let em = eme_oaep_encode(hash, rng, msg, self.size(), &[])?;
+        let em = Zeroizing::new(eme_oaep_encode(hash, rng, msg, self.size(), &[])?);
         self.encrypt_raw(&em)
     }
 
@@ -201,43 +233,136 @@ impl RsaPrivateKey {
         let half = bits / 2;
         let e_bn = Bn::from_u64(e);
 
-        let p = prime::generate_prime(half, e, rng)?;
+        let p = Zeroizing::new(prime::generate_prime(half, e, rng)?);
         // FIPS 186-4 B.3.3: |p - q| must be large.
         let q = loop {
-            let q = prime::generate_prime(half, e, rng)?;
-            let (lo, hi) = if p.lt(&q) { (&p, &q) } else { (&q, &p) };
-            let diff = hi.sub(lo)?;
+            let q = Zeroizing::new(prime::generate_prime(half, e, rng)?);
+            let (lo, hi) = if p.lt(&q) { (&*p, &*q) } else { (&*q, &*p) };
+            let diff = Zeroizing::new(hi.sub(lo)?);
             if diff.bit_len() >= half - 100 {
                 break q;
             }
         };
 
         // Keep p > q like OpenSSL's key generator.
-        let (p, q) = if p.lt(&q) { (q, p) } else { (p, q) };
+        let (mut p, mut q) = if p.lt(&q) { (q, p) } else { (p, q) };
 
         let n = p.mul(&q);
-        let p1 = p.sub(&Bn::one())?;
-        let q1 = q.sub(&Bn::one())?;
-        let phi = p1.mul(&q1);
-        let d = e_bn.mod_inverse(&phi)?;
-        let dp = d.modulus(&p1);
-        let dq = d.modulus(&q1);
-        let qinv = q.mod_inverse(&p)?;
+        let p1 = Zeroizing::new(p.sub(&Bn::one())?);
+        let q1 = Zeroizing::new(q.sub(&Bn::one())?);
+        let phi = Zeroizing::new(p1.mul(&q1));
+        let mut d = Zeroizing::new(e_bn.mod_inverse(&phi)?);
+        let mut dp = Zeroizing::new(d.modulus(&p1));
+        let mut dq = Zeroizing::new(d.modulus(&q1));
+        let mut qinv = Zeroizing::new(q.mod_inverse(&p)?);
 
         Ok(RsaPrivateKey {
             public: RsaPublicKey { n, e: e_bn },
-            d,
-            p: Some(p),
-            q: Some(q),
-            dp: Some(dp),
-            dq: Some(dq),
-            qinv: Some(qinv),
+            d: core::mem::replace(&mut *d, Bn::zero()),
+            p: Some(core::mem::replace(&mut *p, Bn::zero())),
+            q: Some(core::mem::replace(&mut *q, Bn::zero())),
+            dp: Some(core::mem::replace(&mut *dp, Bn::zero())),
+            dq: Some(core::mem::replace(&mut *dq, Bn::zero())),
+            qinv: Some(core::mem::replace(&mut *qinv, Bn::zero())),
         })
     }
 
-    /// Raw RSA private primitive. Uses CRT when the factors are present
-    /// (mirroring `rsa_ossl_private_encrypt`'s CRT path), otherwise `d`.
-    pub fn decrypt_raw(&self, c: &[u8]) -> CryptoResult<Vec<u8>> {
+    /// Derive an invertible blinding factor `(r, r^-1 mod n)` with `1 < r < n`.
+    /// Uses `rng` when provided; otherwise derives deterministic blinding bytes
+    /// via HMAC-SHA256 keyed with private key material over domain separator
+    /// and ciphertext. Returns `Ok(None)` for degenerate tiny moduli (`n <= 3`).
+    fn derive_blinding_factor(
+        &self,
+        c: &[u8],
+        rng: Option<&mut dyn Rng>,
+    ) -> CryptoResult<Option<(Zeroizing<Bn>, Zeroizing<Bn>)>> {
+        if self.public.n.lt(&Bn::from_u64(4)) {
+            return Ok(None);
+        }
+        let k = self.public.size();
+
+        if let Some(r_gen) = rng {
+            const RNG_ATTEMPTS: u32 = 64;
+            let mut buf = Zeroizing::new(alloc::vec![0u8; k]);
+            for _ in 0..RNG_ATTEMPTS {
+                r_gen.fill_bytes(&mut buf);
+                let r = Zeroizing::new(Bn::from_be_bytes(&buf).modulus(&self.public.n));
+                if !r.is_zero() && !r.is_one() {
+                    if let Ok(r_inv) = r.mod_inverse(&self.public.n) {
+                        return Ok(Some((r, Zeroizing::new(r_inv))));
+                    }
+                }
+            }
+        }
+
+        // Deterministic blinding via HMAC-SHA256 keyed with private key material.
+        const DOMAIN: &[u8] = b"crown-rsa-blind-v1";
+        const MAX_ATTEMPTS: u32 = 256;
+        let d_bytes = Zeroizing::new(self.d.to_be_bytes());
+        let mut mac = crate::mac::hmac::new(crate::hash::sha256::new256, &d_bytes);
+        let mut buf = Zeroizing::new(alloc::vec![0u8; k]);
+
+        for attempt in 0u32..MAX_ATTEMPTS {
+            let mut off = 0usize;
+            let mut block_idx = 0u32;
+            while off < k {
+                if attempt > 0 || block_idx > 0 {
+                    mac.reset();
+                }
+                mac.write_all(DOMAIN)?;
+                mac.write_all(&attempt.to_be_bytes())?;
+                mac.write_all(&block_idx.to_be_bytes())?;
+                mac.write_all(c)?;
+                let mut tag = Hash::sum(&mut mac);
+                let take = core::cmp::min(tag.len(), k - off);
+                buf[off..off + take].copy_from_slice(&tag[..take]);
+                tag.zeroize();
+                off += take;
+                block_idx += 1;
+            }
+            let r = Zeroizing::new(Bn::from_be_bytes(&buf).modulus(&self.public.n));
+            if !r.is_zero() && !r.is_one() {
+                if let Ok(r_inv) = r.mod_inverse(&self.public.n) {
+                    return Ok(Some((r, Zeroizing::new(r_inv))));
+                }
+            }
+        }
+
+        Err(CryptoError::StrError(
+            "rsa: failed to derive blinding factor",
+        ))
+    }
+
+    /// CRT modular exponentiation using constant-time exponentiation and
+    /// constant-time modular subtraction (`m1 - m2 mod p`).
+    fn crt_mod_pow(
+        c_work: &Bn,
+        p: &Bn,
+        q: &Bn,
+        dp: &Bn,
+        dq: &Bn,
+        qinv: &Bn,
+    ) -> CryptoResult<Zeroizing<Bn>> {
+        let c_p = Zeroizing::new(c_work.modulus(p));
+        let c_q = Zeroizing::new(c_work.modulus(q));
+        let m1 = Zeroizing::new(c_p.mod_pow_odd_consttime(dp, p)?);
+        let m2 = Zeroizing::new(c_q.mod_pow_odd_consttime(dq, q)?);
+
+        // Reduce m2 mod p first so both operands are in [0, p) even when p < q.
+        let m2_mod_p = Zeroizing::new(m2.modulus(p));
+        let diff = Zeroizing::new(m1.sub_mod_consttime(&m2_mod_p, p));
+        let h = Zeroizing::new(qinv.modmul(&diff, p));
+        let hq = Zeroizing::new(h.mul(q));
+        Ok(Zeroizing::new(m2.add(&hq)))
+    }
+
+    /// Raw RSA private primitive with multiplicative blinding and Bellcore CRT
+    /// fault verification.
+    fn decrypt_raw_with_blinding(
+        &self,
+        c: &[u8],
+        rng: Option<&mut dyn Rng>,
+    ) -> CryptoResult<Vec<u8>> {
         let k = self.public.size();
         if c.len() != k {
             return Err(CryptoError::StrError("rsa: ciphertext length mismatch"));
@@ -247,41 +372,112 @@ impl RsaPrivateKey {
             return Err(CryptoError::StrError("rsa: ciphertext out of range"));
         }
 
-        let m = match (&self.p, &self.q, &self.dp, &self.dq, &self.qinv) {
-            (Some(p), Some(q), Some(dp), Some(dq), Some(qinv)) => {
-                let m1 = c_bn.modulus(p).mod_pow_odd_consttime(dp, p)?;
-                let m2 = c_bn.modulus(q).mod_pow_odd_consttime(dq, q)?;
-                // h = qinv * (m1 - m2) mod p; add p to stay positive.
-                let diff = if m1.lt(&m2) {
-                    let t = m2.sub(&m1)?;
-                    p.sub(&t)?
-                } else {
-                    m1.sub(&m2)?
-                };
-                let h = qinv.mul(&diff).modulus(p);
-                m2.add(&h.mul(q))
+        let (c_work, r_inv) = match self.derive_blinding_factor(c, rng)? {
+            Some((r, r_inv)) => {
+                let r_e = Zeroizing::new(r.mod_pow(&self.public.e, &self.public.n)?);
+                let c_blind = Zeroizing::new(c_bn.modmul(&r_e, &self.public.n));
+                (c_blind, Some(r_inv))
             }
-            _ => c_bn.mod_pow_odd_consttime(&self.d, &self.public.n)?,
+            None => (Zeroizing::new(c_bn.clone()), None),
         };
+
+        let (used_crt, m_blind) = match (&self.p, &self.q, &self.dp, &self.dq, &self.qinv) {
+            (Some(p), Some(q), Some(dp), Some(dq), Some(qinv)) => {
+                (true, Self::crt_mod_pow(&c_work, p, q, dp, dq, qinv)?)
+            }
+            _ => (
+                false,
+                Zeroizing::new(c_work.mod_pow_odd_consttime(&self.d, &self.public.n)?),
+            ),
+        };
+
+        let mut m = match &r_inv {
+            Some(inv) => Zeroizing::new(m_blind.modmul(inv, &self.public.n)),
+            None => m_blind,
+        };
+
+        // Bellcore CRT fault check: verify m^e == c (mod n) whenever the CRT
+        // path ran. On mismatch, fall back to blinded direct exponentiation
+        // with `d` and re-verify before returning an error.
+        if used_crt {
+            let check = m.mod_pow(&self.public.e, &self.public.n)?;
+            let check_bytes = check.to_be_bytes_padded(k)?;
+            if !constant_time_eq(&check_bytes, c) {
+                let fb_blind =
+                    Zeroizing::new(c_work.mod_pow_odd_consttime(&self.d, &self.public.n)?);
+                let fb = match &r_inv {
+                    Some(inv) => Zeroizing::new(fb_blind.modmul(inv, &self.public.n)),
+                    None => fb_blind,
+                };
+                let fb_check = fb.mod_pow(&self.public.e, &self.public.n)?;
+                let fb_check_bytes = fb_check.to_be_bytes_padded(k)?;
+                if !constant_time_eq(&fb_check_bytes, c) {
+                    return Err(CryptoError::StrError("rsa: decryption error"));
+                }
+                m = fb;
+            }
+        }
+
         m.to_be_bytes_padded(k)
+    }
+
+    /// Raw RSA private primitive. Uses CRT with blinding and Bellcore fault
+    /// verification when the factors are present, otherwise `d`.
+    pub fn decrypt_raw(&self, c: &[u8]) -> CryptoResult<Vec<u8>> {
+        self.decrypt_raw_with_blinding(c, None)
+    }
+
+    /// Raw RSA private primitive with fresh randomized blinding from `rng`.
+    pub fn decrypt_raw_blinded(&self, c: &[u8], rng: &mut impl Rng) -> CryptoResult<Vec<u8>> {
+        self.decrypt_raw_with_blinding(c, Some(rng))
     }
 
     /// PKCS#1 v1.5 decryption.
     pub fn decrypt_pkcs1v15(&self, ct: &[u8]) -> CryptoResult<Vec<u8>> {
-        let em = self.decrypt_raw(ct)?;
+        let em = Zeroizing::new(self.decrypt_raw_with_blinding(ct, None)?);
+        eme_pkcs1_decode(&em)
+    }
+
+    /// PKCS#1 v1.5 decryption with fresh randomized blinding from `rng`.
+    pub fn decrypt_pkcs1v15_blinded(&self, ct: &[u8], rng: &mut impl Rng) -> CryptoResult<Vec<u8>> {
+        let em = Zeroizing::new(self.decrypt_raw_with_blinding(ct, Some(rng))?);
         eme_pkcs1_decode(&em)
     }
 
     /// OAEP decryption with the given hash and empty label.
     pub fn decrypt_oaep(&self, hash: HashFactory, ct: &[u8]) -> CryptoResult<Vec<u8>> {
-        let em = self.decrypt_raw(ct)?;
+        let em = Zeroizing::new(self.decrypt_raw_with_blinding(ct, None)?);
+        eme_oaep_decode(hash, &em, &[])
+    }
+
+    /// OAEP decryption with the given hash, empty label, and fresh randomized
+    /// blinding from `rng`.
+    pub fn decrypt_oaep_blinded(
+        &self,
+        hash: HashFactory,
+        ct: &[u8],
+        rng: &mut impl Rng,
+    ) -> CryptoResult<Vec<u8>> {
+        let em = Zeroizing::new(self.decrypt_raw_with_blinding(ct, Some(rng))?);
         eme_oaep_decode(hash, &em, &[])
     }
 
     /// PKCS#1 v1.5 signature over `msg` (EMSA-PKCS1-v1_5).
     pub fn sign_pkcs1v15(&self, hash: HashFactory, msg: &[u8]) -> CryptoResult<Vec<u8>> {
-        let em = emsa_pkcs1_encode(hash, msg, self.public.size())?;
-        self.decrypt_raw(&em)
+        let em = Zeroizing::new(emsa_pkcs1_encode(hash, msg, self.public.size())?);
+        self.decrypt_raw_with_blinding(&em, None)
+    }
+
+    /// PKCS#1 v1.5 signature over `msg` with fresh randomized blinding from
+    /// `rng`.
+    pub fn sign_pkcs1v15_blinded(
+        &self,
+        hash: HashFactory,
+        msg: &[u8],
+        rng: &mut impl Rng,
+    ) -> CryptoResult<Vec<u8>> {
+        let em = Zeroizing::new(emsa_pkcs1_encode(hash, msg, self.public.size())?);
+        self.decrypt_raw_with_blinding(&em, Some(rng))
     }
 
     /// PSS signature over `msg` with the given salt length.
@@ -293,20 +489,9 @@ impl RsaPrivateKey {
         rng: &mut impl Rng,
     ) -> CryptoResult<Vec<u8>> {
         let em_bits = self.public.n.bit_len() - 1;
-        let em = emsa_pss_encode(hash, msg, em_bits, salt_len, rng)?;
-        self.decrypt_raw(&em)
+        let em = Zeroizing::new(emsa_pss_encode(hash, msg, em_bits, salt_len, rng)?);
+        self.decrypt_raw_with_blinding(&em, Some(rng))
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 // MGF1 and the PKCS#1 padding encodings (rsa_pkcs1.c / rsa_pss.c /
@@ -319,7 +504,7 @@ fn mgf1(hash: HashFactory, seed: &[u8], mask_len: usize) -> CryptoResult<Vec<u8>
     let mut counter = 0u32;
     while out.len() < mask_len {
         let c = counter.to_be_bytes();
-        let block = digest(hash, &[seed, &c])?;
+        let block = Zeroizing::new(digest(hash, &[seed, &c])?);
         let take = core::cmp::min(h_len, mask_len - out.len());
         out.extend_from_slice(&block[..take]);
         counter += 1;
@@ -352,19 +537,32 @@ fn eme_pkcs1_encode(rng: &mut impl Rng, msg: &[u8], k: usize) -> CryptoResult<Ve
     Ok(em)
 }
 
-/// EME-PKCS1-v1_5 decoding with structural checks.
+/// EME-PKCS1-v1_5 decoding with constant-time structural checks to mitigate
+/// Bleichenbacher / Marvin padding-oracle side channels.
 fn eme_pkcs1_decode(em: &[u8]) -> CryptoResult<Vec<u8>> {
-    if em.len() < 11 || em[0] != 0x00 || em[1] != 0x02 {
+    if em.len() < 11 || em.len() > u32::MAX as usize {
         return Err(CryptoError::StrError("rsa: decryption error"));
     }
-    let sep = em[2..]
-        .iter()
-        .position(|b| *b == 0x00)
-        .ok_or(CryptoError::StrError("rsa: decryption error"))?;
-    if sep < 8 {
+
+    let first_byte_ok = em[0].ct_eq(&0x00);
+    let second_byte_ok = em[1].ct_eq(&0x02);
+
+    let mut found_zero = Choice::from(0u8);
+    let mut zero_idx = 0u32;
+    for (i, &b) in em.iter().enumerate().skip(2) {
+        let is_zero = b.ct_eq(&0x00);
+        zero_idx = u32::conditional_select(&zero_idx, &(i as u32), is_zero & !found_zero);
+        found_zero |= is_zero;
+    }
+
+    // At least 8 non-zero PS bytes at indices 2..10 means the first 0x00
+    // separator must occur at index >= 10.
+    let ps_len_ok = !zero_idx.ct_lt(&10u32);
+    let valid = first_byte_ok & second_byte_ok & found_zero & ps_len_ok;
+    if !bool::from(valid) {
         return Err(CryptoError::StrError("rsa: decryption error"));
     }
-    Ok(em[3 + sep..].to_vec())
+    Ok(em[(zero_idx as usize) + 1..].to_vec())
 }
 
 /// DigestInfo prefixes for the digests usable with PKCS#1 v1.5
@@ -554,7 +752,7 @@ fn emsa_pss_encode(
         return Err(CryptoError::StrError("rsa: encoding error (salt too long)"));
     }
 
-    let mut salt = alloc::vec![0u8; salt_len];
+    let mut salt = Zeroizing::new(alloc::vec![0u8; salt_len]);
     rng.fill_bytes(&mut salt);
 
     // M' = 0x00 * 8 || mHash || salt
@@ -570,7 +768,7 @@ fn emsa_pss_encode(
     let db_len = db.len();
     db[db_len - salt_len - 1] = 0x01;
     db[db_len - salt_len..].copy_from_slice(&salt);
-    let db_mask = mgf1(hash, &m_prime_hash, db.len())?;
+    let db_mask = Zeroizing::new(mgf1(hash, &m_prime_hash, db.len())?);
     for (b, m) in db.iter_mut().zip(db_mask.iter()) {
         *b ^= m;
     }
@@ -670,49 +868,57 @@ fn eme_oaep_encode(
 
     rng.fill_bytes(seed);
 
-    let db_mask = mgf1(hash, seed, db_len)?;
+    let db_mask = Zeroizing::new(mgf1(hash, seed, db_len)?);
     for (b, m) in db.iter_mut().zip(db_mask.iter()) {
         *b ^= m;
     }
-    let seed_mask = mgf1(hash, db, h_len)?;
+    let seed_mask = Zeroizing::new(mgf1(hash, db, h_len)?);
     for (b, m) in seed.iter_mut().zip(seed_mask.iter()) {
         *b ^= m;
     }
     Ok(em)
 }
 
-/// EME-OAEP decoding with the given label.
+/// EME-OAEP decoding with the given label, scanning and validating in constant
+/// time to mitigate Manger oracle side channels.
 fn eme_oaep_decode(hash: HashFactory, em: &[u8], label: &[u8]) -> CryptoResult<Vec<u8>> {
     let h_len = hash()?.size();
-    if em.len() < 2 * h_len + 2 || em[0] != 0x00 {
+    if em.len() < 2 * h_len + 2 || em.len() > u32::MAX as usize {
         return Err(CryptoError::StrError("rsa: decryption error"));
     }
     let masked_seed = &em[1..1 + h_len];
     let masked_db = &em[1 + h_len..];
 
-    let seed_mask = mgf1(hash, masked_db, h_len)?;
-    let mut seed = masked_seed.to_vec();
+    let seed_mask = Zeroizing::new(mgf1(hash, masked_db, h_len)?);
+    let mut seed = Zeroizing::new(masked_seed.to_vec());
     for (b, m) in seed.iter_mut().zip(seed_mask.iter()) {
         *b ^= m;
     }
-    let db_mask = mgf1(hash, &seed, masked_db.len())?;
-    let mut db = masked_db.to_vec();
+    let db_mask = Zeroizing::new(mgf1(hash, &seed, masked_db.len())?);
+    let mut db = Zeroizing::new(masked_db.to_vec());
     for (b, m) in db.iter_mut().zip(db_mask.iter()) {
         *b ^= m;
     }
 
     let l_hash = digest(hash, &[label])?;
-    if !constant_time_eq(&db[..h_len], &l_hash) {
+    let first_byte_ok = em[0].ct_eq(&0x00);
+    let l_hash_ok = db[..h_len].ct_eq(&l_hash);
+
+    // Constant-time scan over DB[h_len..] for 0x00* || 0x01 || M.
+    let mut looking_done = Choice::from(0u8);
+    let mut bad_pad = Choice::from(0u8);
+    let mut sep_idx = 0u32;
+    for (i, &b) in db.iter().enumerate().skip(h_len) {
+        let is_zero = b.ct_eq(&0x00);
+        let is_one = b.ct_eq(&0x01);
+        sep_idx = u32::conditional_select(&sep_idx, &(i as u32), is_one & !looking_done);
+        bad_pad |= !looking_done & !is_zero & !is_one;
+        looking_done |= is_one;
+    }
+
+    let valid = first_byte_ok & l_hash_ok & looking_done & !bad_pad;
+    if !bool::from(valid) {
         return Err(CryptoError::StrError("rsa: decryption error"));
     }
-    // Locate the 0x01 separator after the zero padding.
-    let idx = db[h_len..]
-        .iter()
-        .position(|b| *b == 0x01)
-        .ok_or(CryptoError::StrError("rsa: decryption error"))?;
-    if db[h_len..h_len + idx].iter().any(|b| *b != 0x00) {
-        return Err(CryptoError::StrError("rsa: decryption error"));
-    }
-    db.drain(..h_len + idx + 1);
-    Ok(db)
+    Ok(db[(sep_idx as usize) + 1..].to_vec())
 }
