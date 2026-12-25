@@ -144,6 +144,21 @@ pub fn ctr32_encrypt_blocks(
     }
 }
 
+/// In-place CTR32 over `blocks` 16-byte blocks.
+#[allow(dead_code)]
+pub fn ctr32_encrypt_blocks_in_place(
+    inout: &mut [u8],
+    blocks: usize,
+    key: &AesKey,
+    ivec: &[u8; 16],
+) {
+    debug_assert!(inout.len() >= blocks * 16);
+    let ptr = inout.as_mut_ptr();
+    unsafe {
+        aesni_ctr32_encrypt_blocks(ptr, ptr, blocks, key, ivec.as_ptr());
+    }
+}
+
 /// In-place CBC encrypt/decrypt over full blocks (`enc != 0` encrypts).
 /// Updates `ivec` to the last ciphertext block, like OpenSSL.
 pub fn cbc_encrypt(inout: &mut [u8], key: &AesKey, ivec: &mut [u8; 16], enc: bool) {

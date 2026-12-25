@@ -21,24 +21,17 @@ fn ctr32_xor(b: &Aes, inout: &mut [u8], ivlo: u64, ivhi: u64, n: usize) -> bool 
     ivec[..8].copy_from_slice(&ivhi.to_be_bytes());
     ivec[8..].copy_from_slice(&ivlo.to_be_bytes());
     let (key, sched_ok) = b.enc_schedule();
-    let ptr = inout.as_mut_ptr();
     let len = n * 16;
-    // SAFETY: `ptr`/`len` alias the same buffer the CTR32 routine xors in place.
-    let (ip, op) = unsafe {
-        (
-            core::slice::from_raw_parts(ptr as *const u8, len),
-            core::slice::from_raw_parts_mut(ptr, len),
-        )
-    };
+    let buf = &mut inout[..len];
 
     #[cfg(all(feature = "asm", target_arch = "x86_64"))]
     {
         if sched_ok {
-            crate::block::aes::aesni::ctr32_encrypt_blocks(ip, op, n, &key, &ivec);
+            crate::block::aes::aesni::ctr32_encrypt_blocks_in_place(buf, n, &key, &ivec);
             return true;
         }
         if crate::block::aes::bsaes::supported() {
-            crate::block::aes::bsaes::ctr32_encrypt_blocks(ip, op, &key, &ivec);
+            crate::block::aes::bsaes::ctr32_encrypt_blocks_in_place(buf, &key, &ivec);
             return true;
         }
     }
@@ -46,7 +39,7 @@ fn ctr32_xor(b: &Aes, inout: &mut [u8], ivlo: u64, ivhi: u64, n: usize) -> bool 
     #[cfg(crown_aarch64_asm)]
     {
         if sched_ok {
-            crate::block::aes::aesv8::ctr32_encrypt_blocks(ip, op, n, &key, &ivec);
+            crate::block::aes::aesv8::ctr32_encrypt_blocks_in_place(buf, n, &key, &ivec);
             return true;
         }
     }
@@ -55,7 +48,9 @@ fn ctr32_xor(b: &Aes, inout: &mut [u8], ivlo: u64, ivhi: u64, n: usize) -> bool 
     {
         // The Zvkb+Zvkned CTR32 routine; the other tiers have no bulk CTR
         // body and stay on the portable path.
-        if sched_ok && crate::block::aes::riscv64::ctr32_encrypt_blocks(ip, op, n, &key, &ivec) {
+        if sched_ok
+            && crate::block::aes::riscv64::ctr32_encrypt_blocks_in_place(buf, n, &key, &ivec)
+        {
             return true;
         }
     }

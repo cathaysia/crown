@@ -186,3 +186,131 @@ fn test_encrypt_short_output() {
     let mut dst = vec![0u8; 15]; // Too short
     cipher.encrypt_block(&mut dst);
 }
+
+#[test]
+fn test_bitsliced_sbox_exhaustive() {
+    // Verify the constant-time tower-field S-box and InvS-box are exact
+    // inverses and match FIPS-197 values computed directly in GF(2^8).
+    fn gf_mul(mut a: u8, mut b: u8) -> u8 {
+        let mut r = 0u8;
+        for _ in 0..8 {
+            if b & 1 != 0 {
+                r ^= a;
+            }
+            let hi = a & 0x80;
+            a <<= 1;
+            if hi != 0 {
+                a ^= 0x1b;
+            }
+            b >>= 1;
+        }
+        r
+    }
+
+    fn gf_inv(a: u8) -> u8 {
+        if a == 0 {
+            return 0;
+        }
+        let mut r = 1u8;
+        let mut base = a;
+        let mut exp = 254u8;
+        while exp != 0 {
+            if exp & 1 != 0 {
+                r = gf_mul(r, base);
+            }
+            base = gf_mul(base, base);
+            exp >>= 1;
+        }
+        r
+    }
+
+    fn fips_sbox(x: u8) -> u8 {
+        let inv = gf_inv(x);
+        inv ^ inv.rotate_left(1) ^ inv.rotate_left(2) ^ inv.rotate_left(3) ^ inv.rotate_left(4)
+            ^ 0x63
+    }
+
+    for x in 0u8..=255 {
+        let expected = fips_sbox(x);
+        let actual = generic::sbox_byte(x);
+        assert_eq!(actual, expected, "S-box mismatch at {x:#04x}");
+        assert_eq!(
+            generic::inv_sbox_byte(actual),
+            x,
+            "InvS-box mismatch at {actual:#04x}"
+        );
+    }
+}
+
+#[test]
+fn test_generic_bitsliced_fips197_kat() {
+    // Exercise the constant-time bitsliced software fallback directly even
+    // when hardware `asm` is enabled.
+    for (i, test) in ENCRYPT_TESTS.iter().enumerate() {
+        let mut block = BlockExpanded::default();
+        block.expand(test.key);
+
+        let mut ct = test.input.to_vec();
+        generic::encrypt_block_generic(&block, &mut ct);
+        assert_eq!(ct, test.output, "bitsliced encrypt KAT #{i}");
+
+        let mut pt = ct;
+        generic::decrypt_block_generic(&block, &mut pt);
+        assert_eq!(pt, test.input, "bitsliced decrypt KAT #{i}");
+    }
+}
+
+#[test]
+fn test_generic_bitsliced_differential_rustcrypto() {
+    use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
+    use aes::{Aes128, Aes192, Aes256};
+
+    for &key_len in &[16usize, 24, 32] {
+        for _ in 0..64 {
+            let mut key = vec![0u8; key_len];
+            let mut pt = [0u8; 16];
+            rand::fill(&mut key[..]);
+            rand::fill(&mut pt);
+
+            let mut block = BlockExpanded::default();
+            block.expand(&key);
+
+            let mut got_ct = pt;
+            generic::encrypt_block_generic(&block, &mut got_ct);
+
+            let mut ref_ct = aes::Block::from(pt);
+            match key_len {
+                16 => Aes128::new_from_slice(&key)
+                    .unwrap()
+                    .encrypt_block(&mut ref_ct),
+                24 => Aes192::new_from_slice(&key)
+                    .unwrap()
+                    .encrypt_block(&mut ref_ct),
+                32 => Aes256::new_from_slice(&key)
+                    .unwrap()
+                    .encrypt_block(&mut ref_ct),
+                _ => unreachable!(),
+            }
+            assert_eq!(got_ct.as_slice(), &ref_ct[..]);
+
+            let mut got_pt = got_ct;
+            generic::decrypt_block_generic(&block, &mut got_pt);
+            assert_eq!(got_pt, pt);
+
+            let mut ref_pt = ref_ct;
+            match key_len {
+                16 => Aes128::new_from_slice(&key)
+                    .unwrap()
+                    .decrypt_block(&mut ref_pt),
+                24 => Aes192::new_from_slice(&key)
+                    .unwrap()
+                    .decrypt_block(&mut ref_pt),
+                32 => Aes256::new_from_slice(&key)
+                    .unwrap()
+                    .decrypt_block(&mut ref_pt),
+                _ => unreachable!(),
+            }
+            assert_eq!(got_pt.as_slice(), &ref_pt[..]);
+        }
+    }
+}

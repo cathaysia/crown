@@ -316,10 +316,11 @@ pub(crate) fn ecb_encrypt(inout: &mut [u8], key: &AesKey, enc: bool) -> bool {
     true
 }
 
-/// In-place CTR32 over `blocks` 16-byte blocks. `ivec` is the counter block,
+/// CTR32 over `blocks` 16-byte blocks. `ivec` is the counter block,
 /// read but not written back; the 32-bit counter lives in its last four
 /// bytes. Returns false when the tier lacks the Zvkb CTR32 routine, which is
 /// what `cipher_aes_hw_rv64i.inc` installs.
+#[allow(dead_code)]
 pub(crate) fn ctr32_encrypt_blocks(
     inp: &[u8],
     out: &mut [u8],
@@ -339,6 +340,25 @@ pub(crate) fn ctr32_encrypt_blocks(
             key,
             ivec.as_ptr(),
         );
+    }
+    true
+}
+
+/// In-place CTR32 over `blocks` 16-byte blocks.
+#[allow(dead_code)]
+pub(crate) fn ctr32_encrypt_blocks_in_place(
+    inout: &mut [u8],
+    blocks: usize,
+    key: &AesKey,
+    ivec: &[u8; 16],
+) -> bool {
+    if tier() != Tier::Zvkned || !crate::utils::cpuid::has_zvkb() {
+        return false;
+    }
+    debug_assert!(blocks > 0 && inout.len() >= blocks * 16);
+    let ptr = inout.as_mut_ptr();
+    unsafe {
+        rv64i_zvkb_zvkned_ctr32_encrypt_blocks(ptr, ptr, blocks, key, ivec.as_ptr());
     }
     true
 }

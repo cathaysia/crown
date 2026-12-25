@@ -123,6 +123,7 @@ pub fn ecb_encrypt(inout: &mut [u8], key: &AesKey, enc: bool) {
 
 /// In-place CTR32 over `blocks` 16-byte blocks. `ivec` is the counter block,
 /// read but not written back; the 32-bit counter lives in its last four bytes.
+#[allow(dead_code)]
 pub fn ctr32_encrypt_blocks(
     inp: &[u8],
     out: &mut [u8],
@@ -134,6 +135,19 @@ pub fn ctr32_encrypt_blocks(
     unsafe {
         aes_v8_ctr32_encrypt_blocks(inp.as_ptr(), out.as_mut_ptr(), blocks, key, ivec.as_ptr())
     }
+}
+
+/// In-place CTR32 over `blocks` 16-byte blocks.
+#[allow(dead_code)]
+pub fn ctr32_encrypt_blocks_in_place(
+    inout: &mut [u8],
+    blocks: usize,
+    key: &AesKey,
+    ivec: &[u8; 16],
+) {
+    debug_assert!(blocks > 0 && inout.len() >= blocks * 16);
+    let ptr = inout.as_mut_ptr();
+    unsafe { aes_v8_ctr32_encrypt_blocks(ptr, ptr, blocks, key, ivec.as_ptr()) }
 }
 
 /// In-place XTS over one data unit, ciphertext stealing included. `key1` is
