@@ -53,13 +53,6 @@ class Module:
 
 MODULES: tuple[Module, ...] = (
     Module(
-        "sha1",
-        "crypto/sha/asm/sha1-armv8.pl",
-        "sha1-armv8",
-        "jsasm/src/hash/sha1/block/aarch64.ts",
-        "SHA-1 block transform (ARMv8 crypto extensions + NEON fallback)",
-    ),
-    Module(
         "sha256",
         "crypto/sha/asm/sha512-armv8.pl",
         "sha256-armv8",
@@ -72,13 +65,6 @@ MODULES: tuple[Module, ...] = (
         "sha512-armv8",
         "jsasm/src/hash/sha512/block/aarch64.ts",
         "SHA-512 block transform (ARMv8.2 crypto extensions + NEON fallback)",
-    ),
-    Module(
-        "md5",
-        "crypto/md5/asm/md5-aarch64.pl",
-        "md5-aarch64",
-        "jsasm/src/hash/md5/block/aarch64.ts",
-        "MD5 block transform (ARMv8 NEON)",
     ),
     Module(
         "sm3",

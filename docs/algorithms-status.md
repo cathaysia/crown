@@ -23,50 +23,55 @@ dual-licensed under the CRYPTOGAMS license for the perlasm modules).
 | `crypto/bn/asm/x86_64-mont5.pl` | `crown/src/bn/mont5_x86_64.ts` (`bn_power5`/gather5 + the `bn_sqr8x_internal`/`bn_sqrx8x_internal` continuations mont.pl needs) |
 | `crypto/bn/asm/rsaz-x86_64.pl` | `crown/src/bn/rsaz_x86_64.ts` (512-bit RSAZ helpers; `$addx=1` pin) |
 | `crypto/bn/asm/rsaz-avx2.pl` | `crown/src/bn/rsaz_avx2_x86_64.ts` (1024-bit AVX2 RSAZ helpers; `$avx>1`/`$addx=1` pins; + NOTES.md) |
-| `crypto/camellia/asm/cmll-x86_64.pl` | `crown/src/block/camellia/x86_64.ts` |
 | `crypto/chacha/asm/chacha-x86_64.pl` | `crown/src/stream/chacha20/x86_64.ts` |
 | `boringSSL crypto/cipher/asm/chacha20_poly1305_x86_64.pl` | `crown/src/aead/chacha20poly1305/x86_64.ts` (`_CET_ENDBR` expanded, SSE4.1+AVX2 dispatch in Rust) |
 | `crypto/ec/asm/x25519-x86_64.pl` | `crown/src/ed25519/x86_64.ts` (fe51 for ed25519, fe64 for x25519; `$addx=1` pin) |
 | `crypto/ec/asm/ecp_nistz256-x86_64.pl` | `crown/src/ec/nistz256/x86_64.ts` (+ NOTES.md; `driver.rs` dispatches P-256 scalar mult, w5 + precomputed w7) |
-| `crypto/md5/asm/md5-x86_64.pl` | `crown/src/hash/md5/block/x86_64.ts` |
 | `crypto/modes/asm/aesni-gcm-x86_64.pl` | `crown/src/aead/gcm/x86_64.ts` (stitch; wired into AES-GCM seal/open for the bulk) |
 | `crypto/modes/asm/ghash-x86_64.pl` | `crown/src/block/aes/gcm/x86_64.ts` (dispatch live in `block::aes::gcm::ghash`; `gcm_init_avx` + `gcm_ghash_avx` ported and wired; `gcm_gmult_avx` is the upstream alias of the clmul body) |
 | `crypto/poly1305/asm/poly1305-x86_64.pl` | `crown/src/mac/poly1305/x86_64.ts` |
-| `crypto/rc4/asm/rc4-x86_64.pl` | `crown/src/stream/rc4/xor_key_stream/x86_64.ts` |
-| `crypto/rc4/asm/rc4-md5-x86_64.pl` | `crown/src/stream/rc4/md5_enc/x86_64.ts` (+ NOTES.md) |
-| `crypto/sha/asm/sha1-x86_64.pl` | `crown/src/hash/sha1/block/x86_64.ts` |
 | `crypto/sha/asm/sha512-x86_64.pl` | `crown/src/hash/sha256/block/x86_64.ts` + `sha512/block/x86_64.ts` |
 | `crypto/sha/asm/keccak1600-x86_64.pl` | `crown/src/hash/sha3/x86_64.ts` |
 | `crypto/sm3/asm/sm3-x86_64.pl` | `crown/src/hash/sm3/x86_64.ts` |
 | `crypto/sm4/asm/sm4-x86_64.pl` | `crown/src/block/sm4/x86_64.ts` |
-| `crypto/whrlpool/asm/wp-x86_64.pl` | `crown/src/hash/whirlpool/x86_64.ts` (+ NOTES.md) |
 | `crypto/ml_dsa/asm/ml_dsa_ntt-x86_64.pl` (upstream master) | `crown/src/ml_dsa/ntt_x86_64.ts` (frozen perl output; AVX2 dispatches `ntt`/`ntt_inverse`/`ntt_mult`) |
 | `crypto/aes/asm/aesni-xts-avx512.pl` | `crown/src/block/aes/xts_avx512/x86_64.ts` (VAES+AVX512 XTS; `aesni_xts_avx512_eligible` gates the 128/256-bit bodies, wired into `modes::xts`) |
 
 The ports whose perl probe used to be evaluated without `$ENV{CC}` (so
 `$avx`/`$addx`/`$shaext` never fired) have been regenerated from the stock
 configuration and now carry the full tier set: `chacha-x86_64.pl` (8x AVX2,
-8x AVX512VL, 16x AVX512F, 4x XOP), `sha1-x86_64.pl` (AVX, AVX2),
-`sha512-x86_64.pl` (AVX/AVX2/XOP for both SHA-256 and SHA-512),
-`ecp_nistz256-x86_64.pl` (`$addx=1` ADX/BMI2 bodies and `$avx=2` AVX2
-gathers), `poly1305-x86_64.pl` (AVX, AVX2, AVX512F+VL+BW with VPMADD52) and
-`aesni-sha256-x86_64.pl` (shaext, XOP, AVX2). Their `.ts` files are
-byte-comparable with the upstream perlasm output; the entry points
-self-dispatch on `OPENSSL_ia32cap_P` except poly1305, which uses
-`poly1305_init`'s function table like `crypto/poly1305/poly1305.c`.
+8x AVX512VL, 16x AVX512F, 4x XOP), `sha512-x86_64.pl` (AVX/AVX2/XOP for both
+SHA-256 and SHA-512), `ecp_nistz256-x86_64.pl` (`$addx=1` ADX/BMI2 bodies and
+`$avx=2` AVX2 gathers), and `poly1305-x86_64.pl` (AVX, AVX2, AVX512F+VL+BW
+with VPMADD52). Their `.ts` files are byte-comparable with the upstream
+perlasm output; the entry points self-dispatch on `OPENSSL_ia32cap_P` except
+poly1305, which uses `poly1305_init`'s function table like
+`crypto/poly1305/poly1305.c`.
+
+### Pruned legacy / low-ROI assembly backends
+
+To keep the `unsafe` / assembly audit surface focused on Tier 1 modern
+primitives, the following legacy or unused assembly backends were pruned in
+favour of pure safe Rust implementations (and `bn::gf2m` was removed since
+crown has no binary-curve EC consumer):
+
+- `rc4-x86_64.pl`, `rc4-md5-x86_64.pl` (`stream::rc4`)
+- `aesni-sha1-x86_64.pl`, `aesni-sha256-x86_64.pl` (`aead::cbc_hmac` uses pure safe Rust)
+- `sha1-mb-x86_64.pl`, `sha256-mb-x86_64.pl` (unwired multi-buffer pipelines)
+- `md5-x86_64.pl`, `md5-aarch64.pl` (`hash::md5`)
+- `sha1-x86_64.pl`, `sha1-armv8.pl` (`hash::sha1`)
+- `wp-x86_64.pl` (`hash::whirlpool`)
+- `cmll-x86_64.pl` (`block::camellia`)
+- `x86_64-gf2m.pl` (`bn::gf2m`)
 
 ### Remaining, by bucket
 
-- **hash bucket: complete.** Everything with a crown-side consumer is translated.
-  Re-generated each perl and compared exported symbols against the `.ts` files;
-  all match.
-- **aead-related:** `aesni-gcm`, `chacha20_poly1305`, `aesni-sha1-x86_64.pl`
-  and `aesni-sha256-x86_64.pl` are ported and wired: the TLS
-  `AES-CBC-HMAC-SHA{1,256}` AEADs live in `aead::cbc_hmac` (software path on
-  all targets, stitched bulk on x86_64+AES-NI). `sha1-mb-x86_64.pl` and
-  `sha256-mb-x86_64.pl` are translated (`hash/sha1/mb`, `hash/sha256/mb`)
-  but unwired: the multi-block ciphers are only consumed by the TLS
-  CBC-HMAC stitched ciphers' pipelined path, which crown does not implement.
+- **hash bucket: complete.** Tier 1 hashes (`sha256`, `sha512`, `sha3`, `sm3`)
+  retain assembly; legacy/interop hashes (`sha1`, `md5`, `whirlpool`, etc.)
+  run in pure safe Rust.
+- **aead-related:** `aesni-gcm` and `chacha20_poly1305` are ported and wired.
+  The legacy TLS `AES-CBC-HMAC-SHA{1,256}` AEADs live in `aead::cbc_hmac`
+  (gated behind `feature = "legacy"`, pure safe Rust on all targets).
 - **not ported, crown consumer exists:**
   `crypto/modes/asm/aes-gcm-avx512.pl` (VAES+VPCLMULQDQ+AVX512 GCM; 4985-line
   script plus the `cipher_aes_gcm_hw_vaes_avx512.inc` driver, which needs a
@@ -86,24 +91,19 @@ self-dispatch on `OPENSSL_ia32cap_P` except poly1305, which uses
 - **no crown consumer:** `keccak1600x4-avx512vl.pl` (4-way SHA3; crown sha3 is single-stream;
   `keccak1600-avx2/avx512/avx512vl.pl` are not even referenced by this
   OpenSSL's `build.info`).
-- **remaining:** `bn/` `gf2m` (the `mul_2x2` primitive is translated and
-  tested, but binary-field EC — the only consumer — is not implemented;
-  see `crown/src/bn/gf2m.rs`). Everything else is now translated and
-  dispatched: `ec/` (`x25519-x86_64.pl`, `ecp_nistz256-x86_64.pl` via
+- **remaining:** Tier 1 `ec/` (`x25519-x86_64.pl`, `ecp_nistz256-x86_64.pl` via
   `ec::nistz256::driver`), `bn/` (`mont`, `mont5`, `rsaz-x86_64` and
   `rsaz-avx2` via `bn::rsaz::mod_exp`), `aes/` (`aesni-xts-avx512.pl` via
-  `modes::xts`) and `ml_dsa/` (`ml_dsa_ntt`).
+  `modes::xts`) and `ml_dsa/` (`ml_dsa_ntt`) are translated and dispatched.
 
 ### Wiring status
 
-All of the previously "dispatch pending" asm is wired: `bn_mul_mont`
+All of the Tier 1 asm is wired: `bn_mul_mont`
 and the mont5 `bn_power5`/gather5 family drive `Montgomery::pow_consttime`
 (RSA private-key paths); fe51/fe64 feed ed25519 and x25519; the
 chacha20-poly1305 and aesni-gcm stitches back their AEADs; ghash's
 `gcm_ghash_avx` is live; vpaes/bsaes sit in the AES block/CBC/XTS dispatch;
-rc4 and aes-ctr32 are live. `wp-x86_64.pl` is ported and wired into
-`hash/whirlpool` behind `feature="asm"` (software `block_soft` remains the
-fallback and the test oracle).
+and aes-ctr32 is live.
 
 The AES-NI bulk routines that only had Rust per-block loops behind them are
 now wired: CCM and OCB3 exchange their message-body loops for
@@ -155,9 +155,7 @@ The `crown_aarch64_asm` cfg (emitted by `crown/build.rs` for
 
 | OpenSSL script | crown file | entry points wired |
 |---|---|---|
-| `crypto/sha/asm/sha1-armv8.pl` | `crown/src/hash/sha1/block/aarch64.ts` | `sha1_block_data_order` (self-dispatches SHA1+NEON/scalar) |
 | `crypto/sha/asm/sha512-armv8.pl` | `crown/src/hash/sha256/block/aarch64.ts`, `.../sha512/block/aarch64.ts` | `sha256_block_data_order`, `sha512_block_data_order` |
-| `crypto/md5/asm/md5-aarch64.pl` | `crown/src/hash/md5/block/aarch64.ts` | `ossl_md5_block_asm_data_order` |
 | `crypto/sm3/asm/sm3-armv8.pl` | `crown/src/hash/sm3/aarch64.ts` | `ossl_hwsm3_block_data_order` (behind `ARMV8_SM3`, like `HWSM3_CAPABLE`) |
 | `crypto/sha/asm/keccak1600-armv8.pl` | `crown/src/hash/sha3/aarch64.ts` | `SHA3_absorb`/`SHA3_squeeze` + the `_cext` absorb used when `ARMV8_HAVE_SHA3_AND_WORTH_USING` (exactly `sha3_prov.c`'s choice); the bare permute has no aarch64 entry point, so it stays portable |
 | `crypto/aes/asm/aesv8-armx.pl` | `crown/src/block/aes/aesv8/aarch64.ts` | `aes_v8_set_{encrypt,decrypt}_key`, `aes_v8_{encrypt,decrypt}`, `aes_v8_ecb_encrypt`, `aes_v8_cbc_encrypt`, `aes_v8_ctr32_encrypt_blocks`, `aes_v8_xts_{encrypt,decrypt}` (all behind `ARMV8_AES`) |
@@ -354,7 +352,7 @@ fifth for it.
 | algorithm | openssl source | crown status |
 |---|---|---|
 | RIPEMD-160 | `crypto/ripemd` (no x86_64 asm upstream) | implemented (`hash/ripemd160`), RFC 2289 vectors |
-| Whirlpool | `crypto/whrlpool` + `wp-x86_64.pl` | implemented (`hash/whirlpool`), ISO/IEC 10118-3 vectors verified against a locally compiled OpenSSL reference; `wp-x86_64.pl` ported and wired under `feature="asm"` |
+| Whirlpool | `crypto/whrlpool` | implemented (`hash/whirlpool`, pure safe Rust, gated behind `feature = "legacy"`), ISO/IEC 10118-3 vectors verified against OpenSSL |
 | MDC-2 | `crypto/mdc2` (DES-based) | implemented (`hash/mdc2`), both pad types (PAD_1/PAD_2) with OpenSSL vectors |
 | MD5-SHA1 | `md5_sha1_prov.c` (TLS composite) | implemented (`hash/md5_sha1`) |
 
@@ -512,8 +510,8 @@ Still not ported (OpenSSL-only PKI surface):
 - CFB1/CFB8 (1-/8-bit feedback, OpenSSL `AES-*-CFB1/CFB8` et al.) are
   implemented in `modes::cfb` alongside CFB128; vectors from a locally
   built OpenSSL 3.5.8.
-- TLS `AES-CBC-HMAC-SHA1/SHA256` AEADs: `aead::cbc_hmac` (software +
-  stitched x86_64 asm); OpenSSL-generated golden vectors.
+- TLS `AES-CBC-HMAC-SHA1/SHA256` AEADs: `aead::cbc_hmac` (pure safe Rust,
+  gated behind `feature = "legacy"`); OpenSSL-generated golden vectors.
 
 ### AEAD/modes additions (this round, software only)
 
