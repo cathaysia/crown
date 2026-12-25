@@ -23,6 +23,11 @@
           "jsonpath": "$.workspace.dependencies.crown-derive.version"
         },
         {
+          "path": "crown-rustls/Cargo.toml",
+          "type": "toml",
+          "jsonpath": "$.dependencies.crown.version"
+        },
+        {
           "path": "Cargo.lock",
           "type": "toml",
           "jsonpath": "$.package[?(@.name.value=='crown')].version"
@@ -46,6 +51,11 @@
           "path": "Cargo.lock",
           "type": "toml",
           "jsonpath": "$.package[?(@.name.value=='crown-cabi')].version"
+        },
+        {
+          "path": "Cargo.lock",
+          "type": "toml",
+          "jsonpath": "$.package[?(@.name.value=='crown-rustls')].version"
         },
         {
           "path": "crown-wasm/jsr.json",
