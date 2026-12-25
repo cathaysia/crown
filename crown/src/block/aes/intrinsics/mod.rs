@@ -303,15 +303,27 @@ mod tests {
         }
     }
 
+    fn require_supported() -> bool {
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        {
+            assert!(supported(), "Apple Silicon must support ARMv8 AES");
+            true
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+        {
+            supported()
+        }
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     #[test]
     fn apple_silicon_supports_aes_intrinsics() {
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         assert!(supported(), "Apple Silicon must support ARMv8 AES");
     }
 
     #[test]
     fn intrinsics_fips197_kat_and_trailing_bytes() {
-        if !supported() {
+        if !require_supported() {
             return;
         }
         for &(key, pt, ct) in FIPS197_VECTORS {
@@ -333,7 +345,7 @@ mod tests {
 
     #[test]
     fn intrinsics_single_block_matches_generic() {
-        if !supported() {
+        if !require_supported() {
             return;
         }
         let mut seed = 0xae51_2345_6789_abcd_u64;
@@ -366,7 +378,7 @@ mod tests {
 
     #[test]
     fn intrinsics_ecb_cbc_ctr_match_generic() {
-        if !supported() {
+        if !require_supported() {
             return;
         }
         let mut seed = 0x55aa_0102_0304_0506_u64;
@@ -463,7 +475,7 @@ mod tests {
 
     #[test]
     fn aes_high_level_modes_match_generic() {
-        if !supported() {
+        if !require_supported() {
             return;
         }
         for key_len in [16usize, 24, 32] {
@@ -534,28 +546,58 @@ mod tests {
                 dec.encrypt(&mut recovered[5 * 16..]);
                 assert_eq!(recovered, plain, "CBC decrypt key_len={key_len}");
 
-                // CTR streaming with unaligned chunk splits
+                // ECB bulk_crypt dispatch vs software reference
+                let mut ecb_plain = vec![0u8; 9 * 16];
+                next_bytes(&mut seed, &mut ecb_plain);
+                let mut sw_ecb = ecb_plain.clone();
+                for blk in sw_ecb.as_chunks_mut::<16>().0 {
+                    generic::encrypt_block_generic(&sw, blk);
+                }
+                let aes_ecb = Aes::new(&key).unwrap();
+                let mut hw_ecb = ecb_plain.clone();
+                assert!(aes_ecb.bulk_crypt(&mut hw_ecb, true));
+                assert_eq!(hw_ecb, sw_ecb, "ECB bulk_crypt enc key_len={key_len}");
+                assert!(aes_ecb.bulk_crypt(&mut hw_ecb, false));
+                assert_eq!(hw_ecb, ecb_plain, "ECB bulk_crypt dec key_len={key_len}");
+
+                // CTR streaming with unaligned chunk splits cross-checked against software CTR
                 let mut ctr_msg = vec![0u8; 203];
                 next_bytes(&mut seed, &mut ctr_msg);
+                let mut sw_ctr = ctr_msg.clone();
+                let mut chi = u64::from_be_bytes(iv[..8].try_into().unwrap());
+                let mut clo = u64::from_be_bytes(iv[8..].try_into().unwrap());
+                for chunk in sw_ctr.chunks_mut(16) {
+                    let mut mask = counter_block(clo, chi);
+                    generic::encrypt_block_generic(&sw, &mut mask);
+                    for (b, m) in chunk.iter_mut().zip(mask.iter()) {
+                        *b ^= *m;
+                    }
+                    (clo, chi) = add128(clo, chi, 1);
+                }
+
                 let mut ctr_ct = ctr_msg.clone();
                 let mut ctr_enc = Ctr::new(Aes::new(&key).unwrap(), &iv).unwrap();
                 ctr_enc.xor_key_stream(&mut ctr_ct[..7]).unwrap();
                 ctr_enc.xor_key_stream(&mut ctr_ct[7..140]).unwrap();
                 ctr_enc.xor_key_stream(&mut ctr_ct[140..]).unwrap();
+                assert_eq!(
+                    ctr_ct, sw_ctr,
+                    "CTR streaming vs software key_len={key_len}"
+                );
 
                 let mut ctr_oneshot = ctr_msg.clone();
                 let mut ctr_dec = Ctr::new(Aes::new(&key).unwrap(), &iv).unwrap();
                 ctr_dec.xor_key_stream(&mut ctr_oneshot).unwrap();
                 assert_eq!(
-                    ctr_ct, ctr_oneshot,
-                    "CTR streaming vs oneshot key_len={key_len}"
+                    ctr_oneshot, sw_ctr,
+                    "CTR oneshot vs software key_len={key_len}"
                 );
 
                 ctr_dec = Ctr::new(Aes::new(&key).unwrap(), &iv).unwrap();
                 ctr_dec.xor_key_stream(&mut ctr_ct).unwrap();
                 assert_eq!(ctr_ct, ctr_msg, "CTR roundtrip key_len={key_len}");
 
-                // AES-GCM seal + open across multiple payload sizes
+                // AES-GCM seal + open across multiple payload sizes (cross-checked for all 3 key sizes)
                 let gcm = Gcm::<12, 16>::new(Aes::new(&key).unwrap()).unwrap();
                 let mut nonce = [0u8; 12];
                 next_bytes(&mut seed, &mut nonce);
@@ -568,7 +610,6 @@ mod tests {
                         .seal_in_place_separate_tag(&mut buf, &nonce, aad)
                         .unwrap();
 
-                    // Also cross-check AES-128 / AES-256 against RustCrypto `aes-gcm`
                     if key_len == 16 {
                         use aes_gcm::{AeadInPlace, KeyInit};
                         let rc = aes_gcm::Aes128Gcm::new_from_slice(&key).unwrap();
@@ -578,6 +619,40 @@ mod tests {
                             .unwrap();
                         assert_eq!(buf, rc_buf, "GCM-128 ct len={len}");
                         assert_eq!(&tag[..], &rc_tag[..], "GCM-128 tag len={len}");
+                    } else if key_len == 24 {
+                        let mut h = [0u8; 16];
+                        generic::encrypt_block_generic(&sw, &mut h);
+                        let mut j0 = [0u8; 16];
+                        j0[..12].copy_from_slice(&nonce);
+                        j0[15] = 1;
+                        let mut tag_mask = j0;
+                        generic::encrypt_block_generic(&sw, &mut tag_mask);
+
+                        let mut sw_ct = msg.clone();
+                        let mut ctr32 = 2u32;
+                        for chunk in sw_ct.chunks_mut(16) {
+                            let mut blk = j0;
+                            blk[12..].copy_from_slice(&ctr32.to_be_bytes());
+                            ctr32 = ctr32.wrapping_add(1);
+                            generic::encrypt_block_generic(&sw, &mut blk);
+                            for (b, m) in chunk.iter_mut().zip(blk.iter()) {
+                                *b ^= *m;
+                            }
+                        }
+                        let mut len_blk = [0u8; 16];
+                        len_blk[..8].copy_from_slice(&((aad.len() as u64) * 8).to_be_bytes());
+                        len_blk[8..].copy_from_slice(&((sw_ct.len() as u64) * 8).to_be_bytes());
+                        let mut sw_tag = [0u8; 16];
+                        crate::block::aes::ghash::generic_ghash(
+                            &mut sw_tag,
+                            &h,
+                            &[aad, &sw_ct, &len_blk],
+                        );
+                        for i in 0..16 {
+                            sw_tag[i] ^= tag_mask[i];
+                        }
+                        assert_eq!(buf, sw_ct, "GCM-192 ct len={len}");
+                        assert_eq!(tag, sw_tag, "GCM-192 tag len={len}");
                     } else if key_len == 32 {
                         use aes_gcm::{AeadInPlace, KeyInit};
                         let rc = aes_gcm::Aes256Gcm::new_from_slice(&key).unwrap();
@@ -589,6 +664,16 @@ mod tests {
                         assert_eq!(&tag[..], &rc_tag[..], "GCM-256 tag len={len}");
                     }
 
+                    // Tampered tag must be rejected and zeroize output buffer.
+                    let mut bad_tag = tag;
+                    bad_tag[0] ^= 0x01;
+                    let mut tampered = buf.clone();
+                    assert_eq!(
+                        gcm.open_in_place_separate_tag(&mut tampered, &bad_tag, &nonce, aad),
+                        Err(crate::error::CryptoError::AuthenticationFailed)
+                    );
+                    assert!(tampered.iter().all(|&b| b == 0));
+
                     gcm.open_in_place_separate_tag(&mut buf, &tag, &nonce, aad)
                         .unwrap();
                     assert_eq!(buf, msg, "GCM roundtrip key_len={key_len} len={len}");
@@ -599,7 +684,7 @@ mod tests {
 
     #[test]
     fn intrinsics_key_zeroize_clears_all_rounds() {
-        if !supported() {
+        if !require_supported() {
             return;
         }
         let mut hw = expand_key(&[0x5au8; 32]);

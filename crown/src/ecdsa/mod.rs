@@ -974,4 +974,54 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn rfc6979_bits2octets_reduces_digest_mod_n_and_handles_empty_digest() {
+        let d = bn_hex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
+        let c = curve(CurveId::P256);
+        let pub_key = mul_base(&c, &d);
+
+        // 2^256 - 1 > P256_N: RFC 6979 §2.3.4 bits2octets must reduce bits2int(h1) mod n.
+        let digest_ge_n = [0xffu8; 32];
+        let reduced_bn = Bn::from_be_bytes(&digest_ge_n).modulus(&c.n);
+        let digest_reduced = reduced_bn.to_be_bytes_padded(32).unwrap();
+        assert_ne!(digest_ge_n.as_slice(), digest_reduced.as_slice());
+
+        let sig_hi =
+            sign_digest_deterministic(CurveId::P256, DigestId::Sha256, &d, &digest_ge_n).unwrap();
+        let sig_red =
+            sign_digest_deterministic(CurveId::P256, DigestId::Sha256, &d, &digest_reduced)
+                .unwrap();
+        assert_eq!(sig_hi, sig_red, "bits2octets must reduce h1 >= n mod n");
+        assert!(
+            verify_digest(CurveId::P256, &pub_key, &digest_ge_n, &sig_hi.0, &sig_hi.1).unwrap()
+        );
+
+        // Overlong 64-byte digest with leftmost 256 bits == 2^256 - 1 (> n) must
+        // truncate to 256 bits and reduce identically under SHA-512.
+        let digest_overlong = [0xffu8; 64];
+        let sig_over =
+            sign_digest_deterministic(CurveId::P256, DigestId::Sha512, &d, &digest_overlong)
+                .unwrap();
+        let sig_over_red =
+            sign_digest_deterministic(CurveId::P256, DigestId::Sha512, &d, &digest_reduced)
+                .unwrap();
+        assert_eq!(sig_over, sig_over_red);
+        assert!(verify_digest(
+            CurveId::P256,
+            &pub_key,
+            &digest_overlong,
+            &sig_over.0,
+            &sig_over.1
+        )
+        .unwrap());
+
+        // Empty digest encodes to 0 and matches an all-zero 32-byte digest.
+        let sig_empty =
+            sign_digest_deterministic(CurveId::P256, DigestId::Sha256, &d, &[]).unwrap();
+        let sig_zero =
+            sign_digest_deterministic(CurveId::P256, DigestId::Sha256, &d, &[0u8; 32]).unwrap();
+        assert_eq!(sig_empty, sig_zero);
+        assert!(verify_digest(CurveId::P256, &pub_key, &[], &sig_empty.0, &sig_empty.1).unwrap());
+    }
 }

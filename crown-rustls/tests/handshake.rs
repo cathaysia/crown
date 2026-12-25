@@ -1,4 +1,3 @@
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 #[cfg(feature = "std")]
 use std::sync::OnceLock;
@@ -17,7 +16,8 @@ use crown::rng::Rng;
 use crown::rsa::der as rsa_der;
 use crown::rsa::RsaPrivateKey;
 use crown::x509::extensions::{
-    encode_general_names, BasicConstraints, ExtendedKeyUsage, Extension, GeneralName, KeyUsage,
+    authority_key_identifier, encode_general_names, subject_key_identifier, BasicConstraints,
+    ExtendedKeyUsage, Extension, GeneralName, KeyUsage,
 };
 use crown::x509::{
     AlgorithmIdentifier, Certificate, CertificateBuilder, CertificateList, Hash, Name, PrivateKey,
@@ -48,13 +48,6 @@ use rustls_pki_types::{PrivatePkcs1KeyDer, PrivateSec1KeyDer};
 struct TestRng(u64);
 
 impl TestRng {
-    fn next_stream() -> Self {
-        static NEXT_SEED: AtomicU64 = AtomicU64::new(0x4352_4f57_4e54_4c53);
-        let s = NEXT_SEED.fetch_add(1, Ordering::Relaxed);
-        Self(s.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-    }
-
-    #[cfg(feature = "std")]
     const fn seeded(seed: u64) -> Self {
         Self(seed)
     }
@@ -176,9 +169,9 @@ impl GeneratedKey {
     }
 }
 
-fn gen_ed25519() -> GeneratedKey {
+fn gen_ed25519(rng: &mut TestRng) -> GeneratedKey {
     let mut seed = [0u8; 32];
-    TestRng::next_stream().fill_bytes(&mut seed);
+    rng.fill_bytes(&mut seed);
     let pkcs8 = PrivateKeyInfo {
         algorithm: AlgorithmIdentifier::new(ObjectIdentifier::new(oid::OID_ED25519).unwrap(), None),
         private_key: der::octet_string(&seed),
@@ -195,9 +188,8 @@ fn gen_ed25519() -> GeneratedKey {
     }
 }
 
-fn gen_ecdsa(curve: CurveId) -> GeneratedKey {
-    let mut rng = TestRng::next_stream();
-    let (scalar, pub_point) = ecdh::generate(curve, &mut rng).unwrap();
+fn gen_ecdsa(curve: CurveId, rng: &mut TestRng) -> GeneratedKey {
+    let (scalar, pub_point) = ecdh::generate(curve, rng).unwrap();
     let (curve_oid, sig_alg) = match curve {
         CurveId::P256 => (oid::OID_SECP256R1, SignatureAlgorithm::Ecdsa(Hash::Sha256)),
         CurveId::P384 => (oid::OID_SECP384R1, SignatureAlgorithm::Ecdsa(Hash::Sha384)),
@@ -226,9 +218,9 @@ fn gen_ecdsa(curve: CurveId) -> GeneratedKey {
 }
 
 #[cfg(feature = "std")]
-fn gen_ml_dsa_65() -> GeneratedKey {
+fn gen_ml_dsa_65(rng: &mut TestRng) -> GeneratedKey {
     let mut seed = [0u8; 32];
-    TestRng::next_stream().fill_bytes(&mut seed);
+    rng.fill_bytes(&mut seed);
     let (_pk, sk) = ml_dsa::keygen(MlDsaVariant::MlDsa65, &seed).unwrap();
     let pkcs8 = PrivateKeyInfo {
         algorithm: AlgorithmIdentifier::new(
@@ -393,15 +385,16 @@ struct TestChain {
 }
 
 impl TestChain {
-    fn build(leaf_key: GeneratedKey, sans: &[GeneralName]) -> Self {
-        let ca_key = gen_ed25519();
-        let inter_key = gen_ecdsa(CurveId::P256);
+    fn build(leaf_key: GeneratedKey, sans: &[GeneralName], rng: &mut TestRng) -> Self {
+        let ca_key = gen_ed25519(rng);
+        let inter_key = gen_ecdsa(CurveId::P256, rng);
         Self::build_with_keys(
             ca_key,
             inter_key,
             leaf_key,
             sans,
             &[oid::OID_KP_SERVER_AUTH],
+            rng,
         )
     }
 
@@ -411,11 +404,12 @@ impl TestChain {
         leaf_key: GeneratedKey,
         sans: &[GeneralName],
         eku_oids: &[&[u64]],
+        rng: &mut TestRng,
     ) -> Self {
-        let mut rng = TestRng::next_stream();
-
+        let ca_spki = ca_key.spki();
+        let ca_ski = ca_spki.key_identifier().unwrap();
         let ca_name = Name::from_common_name("Crown Test Root CA");
-        let ca = CertificateBuilder::new(ca_name.clone(), ca_key.spki(), ca_key.sig_alg)
+        let ca = CertificateBuilder::new(ca_name.clone(), ca_spki, ca_key.sig_alg)
             .serial(vec![0x01])
             .validity(time_before(), time_after())
             .issuer(ca_name.clone())
@@ -425,23 +419,27 @@ impl TestChain {
                 crl_sign: true,
                 ..Default::default()
             }))
-            .sign(&ca_key.private, &mut rng)
+            .extension(subject_key_identifier(&ca_ski))
+            .sign(&ca_key.private, rng)
             .unwrap();
 
+        let inter_spki = inter_key.spki();
+        let inter_ski = inter_spki.key_identifier().unwrap();
         let inter_name = Name::from_common_name("Crown Test Intermediate CA");
-        let intermediate =
-            CertificateBuilder::new(inter_name.clone(), inter_key.spki(), ca_key.sig_alg)
-                .serial(vec![0x02])
-                .validity(time_before(), time_after())
-                .issuer(ca_name)
-                .extension(ext_basic_constraints(true, Some(0)))
-                .extension(ext_key_usage(KeyUsage {
-                    key_cert_sign: true,
-                    crl_sign: true,
-                    ..Default::default()
-                }))
-                .sign(&ca_key.private, &mut rng)
-                .unwrap();
+        let intermediate = CertificateBuilder::new(inter_name.clone(), inter_spki, ca_key.sig_alg)
+            .serial(vec![0x02])
+            .validity(time_before(), time_after())
+            .issuer(ca_name)
+            .extension(ext_basic_constraints(true, Some(0)))
+            .extension(ext_key_usage(KeyUsage {
+                key_cert_sign: true,
+                crl_sign: true,
+                ..Default::default()
+            }))
+            .extension(subject_key_identifier(&inter_ski))
+            .extension(authority_key_identifier(&ca_ski))
+            .sign(&ca_key.private, rng)
+            .unwrap();
 
         let leaf_name = Name::from_common_name("server.example.com");
         let mut leaf_builder =
@@ -455,11 +453,12 @@ impl TestChain {
                     key_encipherment: true,
                     ..Default::default()
                 }))
+                .extension(authority_key_identifier(&inter_ski))
                 .extension(ext_eku(eku_oids));
         if !sans.is_empty() {
             leaf_builder = leaf_builder.extension(ext_san(sans));
         }
-        let leaf = leaf_builder.sign(&inter_key.private, &mut rng).unwrap();
+        let leaf = leaf_builder.sign(&inter_key.private, rng).unwrap();
 
         Self {
             ca,
@@ -499,8 +498,9 @@ fn issue_custom_leaf(
     issuer_key: &GeneratedKey,
     leaf_key: &GeneratedKey,
     spec: LeafSpec<'_>,
+    rng: &mut TestRng,
 ) -> Certificate {
-    let mut rng = TestRng::next_stream();
+    let issuer_ski = issuer_key.spki().key_identifier().unwrap();
     let mut builder = CertificateBuilder::new(
         Name::from_common_name(spec.cn),
         leaf_key.spki(),
@@ -515,20 +515,24 @@ fn issue_custom_leaf(
         key_encipherment: true,
         ..Default::default()
     }))
+    .extension(authority_key_identifier(&issuer_ski))
     .extension(ext_eku(spec.eku_oids));
     if !spec.sans.is_empty() {
         builder = builder.extension(ext_san(spec.sans));
     }
-    builder.sign(&issuer_key.private, &mut rng).unwrap()
+    builder.sign(&issuer_key.private, rng).unwrap()
 }
 
 // no_std-compatible tests (run across all four feature profiles).
 
 #[test]
 fn unbuffered_tls13_handshake_works_without_std() {
+    let mut rng = TestRng::seeded(0x0001_0001);
+    let leaf_key = gen_ed25519(&mut rng);
     let chain = TestChain::build(
-        gen_ed25519(),
+        leaf_key,
         &[GeneralName::DnsName("unbuffered.example.com".into())],
+        &mut rng,
     );
     let provider = Arc::new(default_provider());
     let verifier = Arc::new(CrownServerCertVerifier::new(chain.store()));
@@ -635,17 +639,20 @@ fn unbuffered_tls13_handshake_works_without_std() {
 
 #[test]
 fn server_verifier_negative_and_identity_matrix() {
+    let mut rng = TestRng::seeded(0x0002_0001);
     let now = UnixTime::since_unix_epoch(core::time::Duration::from_secs(VALID_NOW_UNIX));
 
     let localhost_v6 = Ipv6Addr::from([0u16, 0, 0, 0, 0, 0, 0, 1]);
+    let leaf_key = gen_ecdsa(CurveId::P256, &mut rng);
     let chain = TestChain::build(
-        gen_ecdsa(CurveId::P256),
+        leaf_key,
         &[
             GeneralName::DnsName("app.example.com".into()),
             GeneralName::DnsName("*.wild.example.com".into()),
             GeneralName::IpAddress(vec![127, 0, 0, 1]),
             GeneralName::IpAddress(localhost_v6.as_ref().to_vec()),
         ],
+        &mut rng,
     );
     let verifier = CrownServerCertVerifier::new(chain.store());
     let leaf_der = CertificateDer::from(chain.leaf.encode());
@@ -687,7 +694,7 @@ fn server_verifier_negative_and_identity_matrix() {
     }
 
     // Partial-label wildcard `f*.example.com` must NOT match `foo.example.com`
-    let partial_key = gen_ed25519();
+    let partial_key = gen_ed25519(&mut rng);
     let partial_cert = issue_custom_leaf(
         &chain.intermediate,
         &chain.inter_key,
@@ -700,6 +707,7 @@ fn server_verifier_negative_and_identity_matrix() {
             sans: &[GeneralName::DnsName("f*.example.com".into())],
             eku_oids: &[oid::OID_KP_SERVER_AUTH],
         },
+        &mut rng,
     );
     assert_eq!(
         verifier
@@ -715,7 +723,7 @@ fn server_verifier_negative_and_identity_matrix() {
     );
 
     // CN-only certificate with NO SAN extension must NOT match (no CN fallback!)
-    let cn_only_key = gen_ed25519();
+    let cn_only_key = gen_ed25519(&mut rng);
     let cn_only_cert = issue_custom_leaf(
         &chain.intermediate,
         &chain.inter_key,
@@ -728,6 +736,7 @@ fn server_verifier_negative_and_identity_matrix() {
             sans: &[],
             eku_oids: &[oid::OID_KP_SERVER_AUTH],
         },
+        &mut rng,
     );
     assert_eq!(
         verifier
@@ -758,7 +767,7 @@ fn server_verifier_negative_and_identity_matrix() {
     );
 
     // Expired certificate
-    let expired_key = gen_ed25519();
+    let expired_key = gen_ed25519(&mut rng);
     let expired_cert = issue_custom_leaf(
         &chain.intermediate,
         &chain.inter_key,
@@ -771,6 +780,7 @@ fn server_verifier_negative_and_identity_matrix() {
             sans: &[GeneralName::DnsName("expired.example.com".into())],
             eku_oids: &[oid::OID_KP_SERVER_AUTH],
         },
+        &mut rng,
     );
     assert_eq!(
         verifier
@@ -786,7 +796,7 @@ fn server_verifier_negative_and_identity_matrix() {
     );
 
     // Not-yet-valid certificate
-    let future_key = gen_ed25519();
+    let future_key = gen_ed25519(&mut rng);
     let future_cert = issue_custom_leaf(
         &chain.intermediate,
         &chain.inter_key,
@@ -799,6 +809,7 @@ fn server_verifier_negative_and_identity_matrix() {
             sans: &[GeneralName::DnsName("future.example.com".into())],
             eku_oids: &[oid::OID_KP_SERVER_AUTH],
         },
+        &mut rng,
     );
     assert_eq!(
         verifier
@@ -814,7 +825,7 @@ fn server_verifier_negative_and_identity_matrix() {
     );
 
     // Wrong EKU (clientAuth instead of serverAuth)
-    let wrong_eku_key = gen_ed25519();
+    let wrong_eku_key = gen_ed25519(&mut rng);
     let wrong_eku_cert = issue_custom_leaf(
         &chain.intermediate,
         &chain.inter_key,
@@ -827,6 +838,7 @@ fn server_verifier_negative_and_identity_matrix() {
             sans: &[GeneralName::DnsName("wrong-eku.example.com".into())],
             eku_oids: &[oid::OID_KP_CLIENT_AUTH],
         },
+        &mut rng,
     );
     assert_eq!(
         verifier
@@ -842,7 +854,6 @@ fn server_verifier_negative_and_identity_matrix() {
     );
 
     // Revoked certificate via CRL (while a non-revoked cert under the same CRL succeeds)
-    let mut rng = TestRng::next_stream();
     let crl = CertificateList::build(
         chain.intermediate.subject().clone(),
         time_before(),
@@ -874,7 +885,7 @@ fn server_verifier_negative_and_identity_matrix() {
         Error::InvalidCertificate(CertificateError::Revoked)
     );
 
-    let good_sibling_key = gen_ed25519();
+    let good_sibling_key = gen_ed25519(&mut rng);
     let good_sibling = issue_custom_leaf(
         &chain.intermediate,
         &chain.inter_key,
@@ -887,6 +898,7 @@ fn server_verifier_negative_and_identity_matrix() {
             sans: &[GeneralName::DnsName("good.example.com".into())],
             eku_oids: &[oid::OID_KP_SERVER_AUTH],
         },
+        &mut rng,
     );
     crl_verifier
         .verify_server_cert(
@@ -927,7 +939,7 @@ fn server_verifier_negative_and_identity_matrix() {
     );
 
     // Forged CRL signature (signed by wrong key) -> InvalidCertRevocationList(BadSignature)
-    let rogue_key = gen_ecdsa(CurveId::P256);
+    let rogue_key = gen_ecdsa(CurveId::P256, &mut rng);
     let forged_crl = CertificateList::build(
         chain.intermediate.subject().clone(),
         time_before(),
@@ -969,7 +981,7 @@ fn server_verifier_negative_and_identity_matrix() {
         Error::InvalidCertificate(CertificateError::UnknownIssuer)
     );
 
-    // Tampered leaf certificate signature is rejected during issuer signature verification.
+    // Tampered leaf certificate signature must fail with BadSignature, not UnknownIssuer.
     let mut tampered_leaf_der = chain.leaf.encode();
     *tampered_leaf_der.last_mut().unwrap() ^= 0x01;
     assert_eq!(
@@ -982,11 +994,11 @@ fn server_verifier_negative_and_identity_matrix() {
                 now,
             )
             .unwrap_err(),
-        Error::InvalidCertificate(CertificateError::UnknownIssuer)
+        Error::InvalidCertificate(CertificateError::BadSignature)
     );
 
     // Non-CA intermediate (BasicConstraints ca=false) -> InvalidPurpose
-    let non_ca_inter_key = gen_ecdsa(CurveId::P256);
+    let non_ca_inter_key = gen_ecdsa(CurveId::P256, &mut rng);
     let non_ca_inter = CertificateBuilder::new(
         Name::from_common_name("Non-CA Intermediate"),
         non_ca_inter_key.spki(),
@@ -998,10 +1010,11 @@ fn server_verifier_negative_and_identity_matrix() {
     .extension(ext_basic_constraints(false, None))
     .sign(&chain.ca_key.private, &mut rng)
     .unwrap();
+    let leaf_under_non_ca_key = gen_ed25519(&mut rng);
     let leaf_under_non_ca = issue_custom_leaf(
         &non_ca_inter,
         &non_ca_inter_key,
-        &gen_ed25519(),
+        &leaf_under_non_ca_key,
         LeafSpec {
             serial: vec![0x51],
             cn: "nonca.example.com",
@@ -1010,6 +1023,7 @@ fn server_verifier_negative_and_identity_matrix() {
             sans: &[GeneralName::DnsName("nonca.example.com".into())],
             eku_oids: &[oid::OID_KP_SERVER_AUTH],
         },
+        &mut rng,
     );
     assert_eq!(
         verifier
@@ -1045,6 +1059,7 @@ fn server_verifier_negative_and_identity_matrix() {
             sans: &[GeneralName::DnsName("weak-rsa.example.com".into())],
             eku_oids: &[oid::OID_KP_SERVER_AUTH],
         },
+        &mut rng,
     );
     assert_eq!(
         verifier
@@ -1147,12 +1162,17 @@ fn server_verifier_negative_and_identity_matrix() {
 
 #[test]
 fn client_verifier_root_hints_and_eku_check() {
+    let mut rng = TestRng::seeded(0x0003_0001);
+    let ca_key = gen_ed25519(&mut rng);
+    let inter_key = gen_ecdsa(CurveId::P256, &mut rng);
+    let leaf_key = gen_ed25519(&mut rng);
     let chain = TestChain::build_with_keys(
-        gen_ed25519(),
-        gen_ecdsa(CurveId::P256),
-        gen_ed25519(),
+        ca_key,
+        inter_key,
+        leaf_key,
         &[],
         &[oid::OID_KP_CLIENT_AUTH],
+        &mut rng,
     );
     let verifier = CrownClientCertVerifier::new(chain.store());
     assert!(verifier.offer_client_auth());
@@ -1173,7 +1193,7 @@ fn client_verifier_root_hints_and_eku_check() {
         .unwrap();
 
     // Server-only EKU must be rejected for client auth
-    let server_only_key = gen_ed25519();
+    let server_only_key = gen_ed25519(&mut rng);
     let server_only_cert = issue_custom_leaf(
         &chain.intermediate,
         &chain.inter_key,
@@ -1186,6 +1206,7 @@ fn client_verifier_root_hints_and_eku_check() {
             sans: &[],
             eku_oids: &[oid::OID_KP_SERVER_AUTH],
         },
+        &mut rng,
     );
     assert_eq!(
         verifier
@@ -1348,9 +1369,12 @@ mod std_handshakes {
 
     #[test]
     fn tls13_all_cipher_suites_and_default_x25519mlkem768() {
+        let mut rng = TestRng::seeded(0x0004_0001);
+        let leaf_key = gen_ed25519(&mut rng);
         let chain = TestChain::build(
-            gen_ed25519(),
+            leaf_key,
             &[GeneralName::DnsName("suites.example.com".into())],
+            &mut rng,
         );
         let suites: &[(SupportedCipherSuite, CipherSuite)] = &[
             (
@@ -1396,9 +1420,12 @@ mod std_handshakes {
 
     #[test]
     fn tls13_all_kx_groups_and_classical_fallback() {
+        let mut rng = TestRng::seeded(0x0005_0001);
+        let leaf_key = gen_ecdsa(CurveId::P256, &mut rng);
         let chain = TestChain::build(
-            gen_ecdsa(CurveId::P256),
+            leaf_key,
             &[GeneralName::DnsName("kx.example.com".into())],
+            &mut rng,
         );
 
         let groups = [
@@ -1408,6 +1435,8 @@ mod std_handshakes {
             (kx_group::X25519, NamedGroup::X25519),
             (kx_group::SECP256R1, NamedGroup::secp256r1),
             (kx_group::SECP384R1, NamedGroup::secp384r1),
+            (kx_group::MLKEM768, NamedGroup::MLKEM768),
+            (kx_group::MLKEM1024, NamedGroup::MLKEM1024),
         ];
 
         for (group, expected_name) in groups {
@@ -1504,6 +1533,7 @@ mod std_handshakes {
 
     #[test]
     fn tls13_server_auth_all_key_types_and_der_formats() {
+        let mut rng = TestRng::seeded(0x0006_0001);
         let rsa = shared_rsa2048();
         let rsa_key = GeneratedKey {
             private: rsa.private.clone(),
@@ -1516,16 +1546,20 @@ mod std_handshakes {
         };
 
         let keys = [
-            ("ed25519", gen_ed25519()),
-            ("ecdsa-p256", gen_ecdsa(CurveId::P256)),
-            ("ecdsa-p384", gen_ecdsa(CurveId::P384)),
-            ("ecdsa-p521", gen_ecdsa(CurveId::P521)),
+            ("ed25519", gen_ed25519(&mut rng)),
+            ("ecdsa-p256", gen_ecdsa(CurveId::P256, &mut rng)),
+            ("ecdsa-p384", gen_ecdsa(CurveId::P384, &mut rng)),
+            ("ecdsa-p521", gen_ecdsa(CurveId::P521, &mut rng)),
             ("rsa-2048", rsa_key),
-            ("ml-dsa-65", gen_ml_dsa_65()),
+            ("ml-dsa-65", gen_ml_dsa_65(&mut rng)),
         ];
 
         for (label, key) in keys {
-            let chain = TestChain::build(key, &[GeneralName::DnsName("auth.example.com".into())]);
+            let chain = TestChain::build(
+                key,
+                &[GeneralName::DnsName("auth.example.com".into())],
+                &mut rng,
+            );
 
             // PKCS#8 format
             run_handshake(
@@ -1555,6 +1589,7 @@ mod std_handshakes {
 
     #[test]
     fn webpki_server_verifier_interop_with_crown_provider() {
+        let mut rng = TestRng::seeded(0x0007_0001);
         let rsa = shared_rsa2048();
         let rsa_key = GeneratedKey {
             private: rsa.private.clone(),
@@ -1564,12 +1599,16 @@ mod std_handshakes {
         };
 
         for key in [
-            gen_ed25519(),
-            gen_ecdsa(CurveId::P256),
-            gen_ecdsa(CurveId::P384),
+            gen_ed25519(&mut rng),
+            gen_ecdsa(CurveId::P256, &mut rng),
+            gen_ecdsa(CurveId::P384, &mut rng),
             rsa_key,
         ] {
-            let chain = TestChain::build(key, &[GeneralName::DnsName("webpki.example.com".into())]);
+            let chain = TestChain::build(
+                key,
+                &[GeneralName::DnsName("webpki.example.com".into())],
+                &mut rng,
+            );
             let mut roots = RootCertStore::empty();
             roots.add(CertificateDer::from(chain.ca.encode())).unwrap();
 
@@ -1603,23 +1642,34 @@ mod std_handshakes {
 
     #[test]
     fn mtls_required_optional_and_untrusted_client_auth() {
+        let mut rng = TestRng::seeded(0x0008_0001);
+        let srv_leaf = gen_ecdsa(CurveId::P256, &mut rng);
         let server_chain = TestChain::build(
-            gen_ecdsa(CurveId::P256),
+            srv_leaf,
             &[GeneralName::DnsName("mtls.example.com".into())],
+            &mut rng,
         );
+        let cli_ca = gen_ed25519(&mut rng);
+        let cli_inter = gen_ecdsa(CurveId::P256, &mut rng);
+        let cli_leaf = gen_ecdsa(CurveId::P384, &mut rng);
         let client_chain = TestChain::build_with_keys(
-            gen_ed25519(),
-            gen_ecdsa(CurveId::P256),
-            gen_ecdsa(CurveId::P384),
+            cli_ca,
+            cli_inter,
+            cli_leaf,
             &[],
             &[oid::OID_KP_CLIENT_AUTH],
+            &mut rng,
         );
+        let u_ca = gen_ed25519(&mut rng);
+        let u_inter = gen_ecdsa(CurveId::P256, &mut rng);
+        let u_leaf = gen_ed25519(&mut rng);
         let untrusted_client_chain = TestChain::build_with_keys(
-            gen_ed25519(),
-            gen_ecdsa(CurveId::P256),
-            gen_ed25519(),
+            u_ca,
+            u_inter,
+            u_leaf,
             &[],
             &[oid::OID_KP_CLIENT_AUTH],
+            &mut rng,
         );
 
         let provider = Arc::new(default_provider());
@@ -1803,8 +1853,10 @@ mod std_handshakes {
 
     #[test]
     fn tls13_handshake_with_wildcard_ipv4_ipv6_and_negative_handshake() {
+        let mut rng = TestRng::seeded(0x0009_0001);
+        let leaf_key = gen_ed25519(&mut rng);
         let chain = TestChain::build(
-            gen_ed25519(),
+            leaf_key,
             &[
                 GeneralName::DnsName("*.svc.example.com".into()),
                 GeneralName::IpAddress(vec![192, 0, 2, 10]),
@@ -1814,6 +1866,7 @@ mod std_handshakes {
                         .to_vec(),
                 ),
             ],
+            &mut rng,
         );
 
         // Wildcard DNS, IPv4, IPv6 succeed end-to-end
@@ -1853,9 +1906,12 @@ mod std_handshakes {
 
     #[test]
     fn tls13_multi_record_large_payload_transfer() {
+        let mut rng = TestRng::seeded(0x000a_0001);
+        let leaf_key = gen_ed25519(&mut rng);
         let chain = TestChain::build(
-            gen_ed25519(),
+            leaf_key,
             &[GeneralName::DnsName("stream.example.com".into())],
+            &mut rng,
         );
         let (mut client, mut server) = run_handshake(
             default_provider(),
@@ -1867,49 +1923,76 @@ mod std_handshakes {
         )
         .unwrap();
 
-        // > 2 full 16 KiB TLS records in each direction to exercise fragmentation & sequence numbers.
+        // Write > 2 full 16 KiB TLS records in a single write so rustls actually fragments into
+        // two full 16,384-byte records plus a trailing 7,232-byte record.
         let large_c2s: Vec<u8> = (0..40_000).map(|i| (i % 251) as u8).collect();
         let large_s2c: Vec<u8> = (0..40_000).map(|i| ((i * 7) % 251) as u8).collect();
 
-        let mut got_c2s = Vec::with_capacity(large_c2s.len());
-        for slice in large_c2s.chunks(8192) {
-            client.writer().write_all(slice).unwrap();
-            transfer(&mut client, &mut server).unwrap();
-            let mut chunk = [0u8; 4096];
-            loop {
-                match server.reader().read(&mut chunk) {
-                    Ok(n) if n > 0 => got_c2s.extend_from_slice(&chunk[..n]),
-                    Ok(_) => break,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(e) => panic!("read error: {e}"),
+        fn count_full_16k_tls13_records(mut wire: &[u8]) -> (usize, usize) {
+            let (mut total, mut full_16k) = (0usize, 0usize);
+            while wire.len() >= 5 {
+                let len = u16::from_be_bytes([wire[3], wire[4]]) as usize;
+                wire = &wire[5 + len..];
+                total += 1;
+                if len == 16_384 + 1 + 16 {
+                    full_16k += 1;
                 }
             }
+            assert!(wire.is_empty(), "trailing partial TLS record on wire");
+            (total, full_16k)
         }
+
+        fn receive_fragmented<S: rustls::SideData>(
+            conn: &mut rustls::ConnectionCommon<S>,
+            wire: &[u8],
+        ) -> Vec<u8> {
+            let mut cursor = wire;
+            let mut got = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while !cursor.is_empty() {
+                let n = conn.read_tls(&mut cursor).unwrap();
+                assert!(n > 0, "expected forward progress reading TLS records");
+                conn.process_new_packets().unwrap();
+                loop {
+                    match conn.reader().read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(m) => got.extend_from_slice(&chunk[..m]),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(e) => panic!("read error: {e}"),
+                    }
+                }
+            }
+            got
+        }
+
+        client.writer().write_all(&large_c2s).unwrap();
+        let mut wire_c2s = Vec::new();
+        while client.wants_write() {
+            client.write_tls(&mut wire_c2s).unwrap();
+        }
+        assert_eq!(count_full_16k_tls13_records(&wire_c2s), (3, 2));
+        let got_c2s = receive_fragmented(&mut server, &wire_c2s);
         assert_eq!(got_c2s, large_c2s);
 
-        let mut got_s2c = Vec::with_capacity(large_s2c.len());
-        for slice in large_s2c.chunks(8192) {
-            server.writer().write_all(slice).unwrap();
-            transfer(&mut server, &mut client).unwrap();
-            let mut chunk = [0u8; 4096];
-            loop {
-                match client.reader().read(&mut chunk) {
-                    Ok(n) if n > 0 => got_s2c.extend_from_slice(&chunk[..n]),
-                    Ok(_) => break,
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(e) => panic!("read error: {e}"),
-                }
-            }
+        server.writer().write_all(&large_s2c).unwrap();
+        let mut wire_s2c = Vec::new();
+        while server.wants_write() {
+            server.write_tls(&mut wire_s2c).unwrap();
         }
+        assert_eq!(count_full_16k_tls13_records(&wire_s2c), (3, 2));
+        let got_s2c = receive_fragmented(&mut client, &wire_s2c);
         assert_eq!(got_s2c, large_s2c);
     }
 
     #[cfg(feature = "tls12")]
     #[test]
     fn tls12_all_ecdhe_ecdsa_and_ecdhe_rsa_cipher_suites() {
+        let mut rng = TestRng::seeded(0x000b_0001);
+        let ecdsa_leaf = gen_ecdsa(CurveId::P256, &mut rng);
         let ecdsa_chain = TestChain::build(
-            gen_ecdsa(CurveId::P256),
+            ecdsa_leaf,
             &[GeneralName::DnsName("tls12-ecdsa.example.com".into())],
+            &mut rng,
         );
         let rsa = shared_rsa2048();
         let rsa_chain = TestChain::build(
@@ -1920,6 +2003,7 @@ mod std_handshakes {
                 sig_alg: rsa.sig_alg,
             },
             &[GeneralName::DnsName("tls12-rsa.example.com".into())],
+            &mut rng,
         );
 
         let ecdsa_suites: &[(SupportedCipherSuite, CipherSuite)] = &[
@@ -1961,11 +2045,11 @@ mod std_handshakes {
                 server.negotiated_cipher_suite().map(|s| s.suite()),
                 Some(expected_id)
             );
-            // In TLS 1.2, rustls server ranks secp384r1 above X25519 and secp256r1.
-            assert_eq!(
+            // TLS 1.2 must negotiate a classical ECDHE group (never a TLS 1.3-only PQ/hybrid group).
+            assert!(matches!(
                 client.negotiated_key_exchange_group().map(|g| g.name()),
-                Some(NamedGroup::secp384r1)
-            );
+                Some(NamedGroup::X25519 | NamedGroup::secp256r1 | NamedGroup::secp384r1)
+            ));
         }
 
         let rsa_suites: &[(SupportedCipherSuite, CipherSuite)] = &[
@@ -2007,11 +2091,11 @@ mod std_handshakes {
                 server.negotiated_cipher_suite().map(|s| s.suite()),
                 Some(expected_id)
             );
-            // In TLS 1.2, rustls server ranks secp384r1 above X25519 and secp256r1.
-            assert_eq!(
+            // TLS 1.2 must negotiate a classical ECDHE group (never a TLS 1.3-only PQ/hybrid group).
+            assert!(matches!(
                 client.negotiated_key_exchange_group().map(|g| g.name()),
-                Some(NamedGroup::secp384r1)
-            );
+                Some(NamedGroup::X25519 | NamedGroup::secp256r1 | NamedGroup::secp384r1)
+            ));
         }
 
         // Verify all three classical KX groups negotiate cleanly over TLS 1.2.

@@ -256,14 +256,20 @@ mod tests {
     use super::*;
 
     fn verify_enc_dec(mut enc: Box<dyn MessageEncrypter>, mut dec: Box<dyn MessageDecrypter>) {
+        let payload = b"tls13 record payload";
         let plain = OutboundPlainMessage {
-            typ: ContentType::ApplicationData,
-            version: ProtocolVersion::TLSv1_2,
-            payload: OutboundChunks::Single(b"tls13 record payload"),
+            typ: ContentType::Handshake,
+            version: ProtocolVersion::TLSv1_3,
+            payload: OutboundChunks::Single(payload),
         };
         let ct = enc.encrypt(plain, 7).unwrap();
+        // RFC 8446 §5.1: outer record must mask inner ContentType and force legacy TLS 1.2 version.
         assert_eq!(ct.typ, ContentType::ApplicationData);
         assert_eq!(ct.version, ProtocolVersion::TLSv1_2);
+        assert_eq!(
+            ct.payload.as_ref().len(),
+            enc.encrypted_payload_len(payload.len())
+        );
 
         // Wrong sequence number -> DecryptError
         let mut bad_seq = ct.payload.as_ref().to_vec();
@@ -308,13 +314,38 @@ mod tests {
             Error::DecryptError
         );
 
-        // Valid decrypt recovers plaintext and inner content type.
+        // Valid decrypt recovers plaintext and original inner content type (Handshake != outer ApplicationData).
         let mut good = ct.payload.as_ref().to_vec();
         let out = dec
             .decrypt(InboundOpaqueMessage::new(ct.typ, ct.version, &mut good), 7)
             .unwrap();
-        assert_eq!(out.typ, ContentType::ApplicationData);
-        assert_eq!(out.payload, b"tls13 record payload");
+        assert_eq!(out.typ, ContentType::Handshake);
+        assert_eq!(out.payload, payload);
+
+        // Empty plaintext boundary also round-trips cleanly.
+        let empty_ct = enc
+            .encrypt(
+                OutboundPlainMessage {
+                    typ: ContentType::Alert,
+                    version: ProtocolVersion::TLSv1_3,
+                    payload: OutboundChunks::Single(b""),
+                },
+                8,
+            )
+            .unwrap();
+        assert_eq!(
+            empty_ct.payload.as_ref().len(),
+            enc.encrypted_payload_len(0)
+        );
+        let mut empty_buf = empty_ct.payload.as_ref().to_vec();
+        let empty_out = dec
+            .decrypt(
+                InboundOpaqueMessage::new(empty_ct.typ, empty_ct.version, &mut empty_buf),
+                8,
+            )
+            .unwrap();
+        assert_eq!(empty_out.typ, ContentType::Alert);
+        assert!(empty_out.payload.is_empty());
     }
 
     #[test]
@@ -322,23 +353,43 @@ mod tests {
         let iv_bytes = [0x22u8; NONCE_LEN];
         let key32 = [0x11u8; 32];
 
+        assert_eq!(Aes128GcmAead.key_len(), 16);
+        assert_eq!(Aes256GcmAead.key_len(), 32);
+        assert_eq!(ChaCha20Poly1305Aead.key_len(), 32);
+
+        match Aes256GcmAead.extract_keys(AeadKey::from(key32), Iv::from(iv_bytes)) {
+            Ok(ConnectionTrafficSecrets::Aes256Gcm { key, iv }) => {
+                assert_eq!(key.as_ref(), &key32);
+                assert_eq!(iv.as_ref(), &iv_bytes);
+            }
+            _ => panic!("expected ConnectionTrafficSecrets::Aes256Gcm"),
+        }
+        match ChaCha20Poly1305Aead.extract_keys(AeadKey::from(key32), Iv::from(iv_bytes)) {
+            Ok(ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv }) => {
+                assert_eq!(key.as_ref(), &key32);
+                assert_eq!(iv.as_ref(), &iv_bytes);
+            }
+            _ => panic!("expected ConnectionTrafficSecrets::Chacha20Poly1305"),
+        }
+        match Aes128GcmAead.extract_keys(AeadKey::from(key32), Iv::from(iv_bytes)) {
+            Ok(ConnectionTrafficSecrets::Aes128Gcm { key, iv }) => {
+                assert_eq!(key.as_ref(), &key32);
+                assert_eq!(iv.as_ref(), &iv_bytes);
+            }
+            _ => panic!("expected ConnectionTrafficSecrets::Aes128Gcm"),
+        }
+
         for alg in [
             &Aes256GcmAead as &dyn Tls13AeadAlgorithm,
             &ChaCha20Poly1305Aead,
         ] {
-            assert!(alg
-                .extract_keys(AeadKey::from(key32), Iv::from(iv_bytes))
-                .is_ok());
             verify_enc_dec(
                 alg.encrypter(AeadKey::from(key32), Iv::from(iv_bytes)),
                 alg.decrypter(AeadKey::from(key32), Iv::from(iv_bytes)),
             );
         }
 
-        // AES-128-GCM (16-byte key) + extract_keys
-        assert!(Aes128GcmAead
-            .extract_keys(AeadKey::from(key32), Iv::from(iv_bytes))
-            .is_ok());
+        // rustls 0.23 does not expose a public 16-byte AeadKey constructor; verify AES-128 framing directly.
         let enc128 = Box::new(Tls13MessageEncrypter {
             aead: Aes::new(&[0x11u8; 16]).unwrap().to_gcm().unwrap(),
             iv: iv_to_zeroizing(Iv::from(iv_bytes)),

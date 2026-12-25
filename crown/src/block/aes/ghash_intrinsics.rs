@@ -264,15 +264,27 @@ mod tests {
         decode_hex(s).try_into().unwrap()
     }
 
+    fn require_supported() -> bool {
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        {
+            assert!(supported(), "Apple Silicon must support ARMv8 PMULL");
+            true
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+        {
+            supported()
+        }
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     #[test]
     fn apple_silicon_supports_pmull_ghash() {
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         assert!(supported(), "Apple Silicon must support ARMv8 PMULL");
     }
 
     #[test]
     fn intrinsics_ghash_matches_generic_across_lengths() {
-        if !supported() {
+        if !require_supported() {
             return;
         }
         let keys: [[u8; 16]; 6] = [
@@ -303,7 +315,7 @@ mod tests {
 
     #[test]
     fn intrinsics_ghash_chained_and_nonzero_initial_state() {
-        if !supported() {
+        if !require_supported() {
             return;
         }
         let h = decode_hex_16("b83b533708bf535d0aa6e52980d53b78");
@@ -343,7 +355,7 @@ mod tests {
 
     #[test]
     fn intrinsics_ghash_nist_sp800_38d_vectors() {
-        if !supported() {
+        if !require_supported() {
             return;
         }
         // Test Case 2
@@ -355,7 +367,13 @@ mod tests {
         ghash_absorb(&mut got, &h1, &[&[], &c2, &len2]);
         assert_eq!(got, expect2);
 
-        // Test Case 4 (20-byte AAD + 60-byte ciphertext + length block)
+        // Test Case 4 (20-byte AAD + 60-byte ciphertext + length block).
+        // Published NIST SP 800-38D Test Case 4 tag T4 = 5bc94fbc3221a5db94fae95ae7121a47.
+        let k3 = decode_hex_16("feffe9928665731c6d6a8f9467308308");
+        let mut sw = crate::block::aes::BlockExpanded::default();
+        sw.expand(&k3);
+        let mut e_k_j0 = decode_hex_16("cafebabefacedbaddecaf88800000001");
+        crate::block::aes::generic::encrypt_block_generic(&sw, &mut e_k_j0);
         let h3 = decode_hex_16("b83b533708bf535d0aa6e52980d53b78");
         let a4 = decode_hex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
         let c4 = decode_hex(
@@ -365,14 +383,19 @@ mod tests {
              1ba30b396a0aac973d58e091",
         );
         let len4 = decode_hex_16("00000000000000a000000000000001e0");
+        let t4 = decode_hex_16("5bc94fbc3221a5db94fae95ae7121a47");
         let mut expect4 = [0u8; 16];
-        generic_ghash(&mut expect4, &h3, &[&a4, &c4, &len4]);
+        for i in 0..16 {
+            expect4[i] = t4[i] ^ e_k_j0[i];
+        }
         let mut got4 = [0u8; 16];
         ghash_absorb(&mut got4, &h3, &[&a4, &c4, &len4]);
         assert_eq!(got4, expect4);
 
-        // Large 1024-byte pseudo-random buffer
-        let large = vec![0x7bu8; 1024];
+        // Large 1024-byte non-repeating buffer
+        let large: Vec<u8> = (0..1024)
+            .map(|i| (i as u8).wrapping_mul(73).wrapping_add(19))
+            .collect();
         let mut expect_large = [0u8; 16];
         generic_ghash(&mut expect_large, &h3, &[&large]);
         let mut got_large = [0u8; 16];

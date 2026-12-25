@@ -876,5 +876,58 @@ mod tests {
             .unwrap_err(),
             Error::InvalidCertificate(CertificateError::BadSignature)
         );
+
+        // 4. RSA-2048 PKCS#1 v1.5: TLS 1.2 accepts SHA-256/384/512 & rejects tampered;
+        //    TLS 1.3 rejects even a valid RSA-PKCS1 signature as unadvertised.
+        let rsa_sk = crown::rsa::RsaPrivateKey::generate(2048, 65537, &mut rng).unwrap();
+        let rsa_cert = self_signed_cert(
+            &PrivateKey::Rsa(rsa_sk.clone()),
+            X509SigAlg::RsaPkcs1v15(X509Hash::Sha256),
+        );
+        for (scheme, hash_fn) in [
+            (
+                SignatureScheme::RSA_PKCS1_SHA256,
+                crown::envelope::EvpHash::new_sha256 as crown::kdf::HashFactory,
+            ),
+            (
+                SignatureScheme::RSA_PKCS1_SHA384,
+                crown::envelope::EvpHash::new_sha384 as crown::kdf::HashFactory,
+            ),
+            (
+                SignatureScheme::RSA_PKCS1_SHA512,
+                crown::envelope::EvpHash::new_sha512 as crown::kdf::HashFactory,
+            ),
+        ] {
+            let mut sig = rsa_sk
+                .sign_pkcs1v15_blinded(hash_fn, msg, &mut rng)
+                .unwrap();
+            assert!(verify_handshake_signature_parts(msg, &rsa_cert, scheme, &sig, false).is_ok());
+            assert_eq!(
+                verify_handshake_signature_parts(msg, &rsa_cert, scheme, &sig, true).unwrap_err(),
+                Error::PeerMisbehaved(PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme)
+            );
+            sig[0] ^= 0x01;
+            assert_eq!(
+                verify_handshake_signature_parts(msg, &rsa_cert, scheme, &sig, false).unwrap_err(),
+                Error::InvalidCertificate(CertificateError::BadSignature)
+            );
+        }
+
+        // Malformed certificate DER rejected as BadEncoding; VerifyError::CertificateSignatureFailure maps to BadSignature.
+        assert_eq!(
+            verify_handshake_signature_parts(
+                msg,
+                &CertificateDer::from(alloc::vec![0xde, 0xad]),
+                SignatureScheme::ED25519,
+                &[0u8; 64],
+                true,
+            )
+            .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadEncoding)
+        );
+        assert_eq!(
+            map_verify_error(VerifyError::CertificateSignatureFailure),
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        );
     }
 }
