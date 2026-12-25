@@ -1,0 +1,761 @@
+use crown::asn1::der::{self, Reader};
+use crown::bn::Bn;
+use crown::ec::{self, CurveId, Point};
+use crown::ecdsa::DigestId;
+use crown::ed25519;
+use crown::envelope::EvpHash;
+use crown::kdf::HashFactory;
+use crown::ml_dsa::{self, MlDsaPublicKey, MlDsaVariant};
+use crown::rsa::RsaPublicKey;
+use rustls::crypto::WebPkiSupportedAlgorithms;
+use rustls::SignatureScheme;
+use rustls_pki_types::{
+    alg_id, AlgorithmIdentifier, InvalidSignature, SignatureVerificationAlgorithm,
+};
+
+const MIN_RSA_BITS: usize = 2048;
+const MAX_RSA_BITS: usize = 8192;
+
+// RFC 4055 Section 5: sha{256,384,512}WithRSAEncryption OIDs without the NULL parameter.
+const RSA_PKCS1_SHA256_ABSENT_PARAMS_ID: AlgorithmIdentifier = AlgorithmIdentifier::from_slice(&[
+    0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b,
+]);
+const RSA_PKCS1_SHA384_ABSENT_PARAMS_ID: AlgorithmIdentifier = AlgorithmIdentifier::from_slice(&[
+    0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c,
+]);
+const RSA_PKCS1_SHA512_ABSENT_PARAMS_ID: AlgorithmIdentifier = AlgorithmIdentifier::from_slice(&[
+    0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0d,
+]);
+
+/// Signature verification algorithms supported by `crown-rustls` for both
+/// `rustls-webpki` certificate chains and TLS handshakes.
+pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+    all: &[
+        ECDSA_P256_SHA256,
+        ECDSA_P256_SHA384,
+        ECDSA_P256_SHA512,
+        ECDSA_P384_SHA256,
+        ECDSA_P384_SHA384,
+        ECDSA_P384_SHA512,
+        ECDSA_P521_SHA256,
+        ECDSA_P521_SHA384,
+        ECDSA_P521_SHA512,
+        ED25519,
+        RSA_PSS_2048_8192_SHA256,
+        RSA_PSS_2048_8192_SHA384,
+        RSA_PSS_2048_8192_SHA512,
+        RSA_PKCS1_2048_8192_SHA256,
+        RSA_PKCS1_2048_8192_SHA384,
+        RSA_PKCS1_2048_8192_SHA512,
+        RSA_PKCS1_2048_8192_SHA256_ABSENT_PARAMS,
+        RSA_PKCS1_2048_8192_SHA384_ABSENT_PARAMS,
+        RSA_PKCS1_2048_8192_SHA512_ABSENT_PARAMS,
+        ML_DSA_44,
+        ML_DSA_65,
+        ML_DSA_87,
+    ],
+    mapping: &[
+        // For TLS 1.3 only the first entry is tried (binding curve to scheme).
+        // For TLS 1.2 all entries are tried in order.
+        (
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            &[ECDSA_P384_SHA384, ECDSA_P256_SHA384, ECDSA_P521_SHA384],
+        ),
+        (
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            &[ECDSA_P256_SHA256, ECDSA_P384_SHA256, ECDSA_P521_SHA256],
+        ),
+        (
+            SignatureScheme::ECDSA_NISTP521_SHA512,
+            &[ECDSA_P521_SHA512, ECDSA_P384_SHA512, ECDSA_P256_SHA512],
+        ),
+        (SignatureScheme::ED25519, &[ED25519]),
+        (SignatureScheme::RSA_PSS_SHA512, &[RSA_PSS_2048_8192_SHA512]),
+        (SignatureScheme::RSA_PSS_SHA384, &[RSA_PSS_2048_8192_SHA384]),
+        (SignatureScheme::RSA_PSS_SHA256, &[RSA_PSS_2048_8192_SHA256]),
+        (
+            SignatureScheme::RSA_PKCS1_SHA512,
+            &[RSA_PKCS1_2048_8192_SHA512],
+        ),
+        (
+            SignatureScheme::RSA_PKCS1_SHA384,
+            &[RSA_PKCS1_2048_8192_SHA384],
+        ),
+        (
+            SignatureScheme::RSA_PKCS1_SHA256,
+            &[RSA_PKCS1_2048_8192_SHA256],
+        ),
+        (SignatureScheme::ML_DSA_44, &[ML_DSA_44]),
+        (SignatureScheme::ML_DSA_65, &[ML_DSA_65]),
+        (SignatureScheme::ML_DSA_87, &[ML_DSA_87]),
+    ],
+};
+
+#[derive(Debug)]
+struct CrownVerifyAlgorithm {
+    public_key_alg_id: AlgorithmIdentifier,
+    signature_alg_id: AlgorithmIdentifier,
+    kind: VerifyKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum VerifyKind {
+    Ecdsa { curve: CurveId, digest: DigestId },
+    Ed25519,
+    RsaPkcs1 { hash: RsaHash },
+    RsaPss { hash: RsaHash },
+    MlDsa(MlDsaVariant),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RsaHash {
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl RsaHash {
+    pub(crate) fn factory(self) -> HashFactory {
+        match self {
+            Self::Sha256 => EvpHash::new_sha256,
+            Self::Sha384 => EvpHash::new_sha384,
+            Self::Sha512 => EvpHash::new_sha512,
+        }
+    }
+
+    pub(crate) const fn salt_len(self) -> usize {
+        match self {
+            Self::Sha256 => 32,
+            Self::Sha384 => 48,
+            Self::Sha512 => 64,
+        }
+    }
+}
+
+impl SignatureVerificationAlgorithm for CrownVerifyAlgorithm {
+    fn public_key_alg_id(&self) -> AlgorithmIdentifier {
+        self.public_key_alg_id
+    }
+
+    fn signature_alg_id(&self) -> AlgorithmIdentifier {
+        self.signature_alg_id
+    }
+
+    fn verify_signature(
+        &self,
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), InvalidSignature> {
+        match self.kind {
+            VerifyKind::Ecdsa { curve, digest } => {
+                let point = parse_sec1_ec_point(curve, public_key).ok_or(InvalidSignature)?;
+                verify_ecdsa_point(curve, digest, &point, message, signature)
+            }
+            VerifyKind::Ed25519 => verify_ed25519_bytes(public_key, message, signature),
+            VerifyKind::RsaPkcs1 { hash } => {
+                let key = parse_and_validate_rsa_public_key(public_key).ok_or(InvalidSignature)?;
+                verify_rsa_pkcs1(&key, hash, message, signature)
+            }
+            VerifyKind::RsaPss { hash } => {
+                let key = parse_and_validate_rsa_public_key(public_key).ok_or(InvalidSignature)?;
+                verify_rsa_pss(&key, hash, message, signature)
+            }
+            VerifyKind::MlDsa(variant) => {
+                let pk = MlDsaPublicKey::from_bytes(variant, public_key)
+                    .map_err(|_| InvalidSignature)?;
+                verify_ml_dsa(&pk, message, signature)
+            }
+        }
+    }
+}
+
+pub static ECDSA_P256_SHA256: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ECDSA_P256,
+    signature_alg_id: alg_id::ECDSA_SHA256,
+    kind: VerifyKind::Ecdsa {
+        curve: CurveId::P256,
+        digest: DigestId::Sha256,
+    },
+};
+
+pub static ECDSA_P256_SHA384: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ECDSA_P256,
+    signature_alg_id: alg_id::ECDSA_SHA384,
+    kind: VerifyKind::Ecdsa {
+        curve: CurveId::P256,
+        digest: DigestId::Sha384,
+    },
+};
+
+pub static ECDSA_P256_SHA512: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ECDSA_P256,
+    signature_alg_id: alg_id::ECDSA_SHA512,
+    kind: VerifyKind::Ecdsa {
+        curve: CurveId::P256,
+        digest: DigestId::Sha512,
+    },
+};
+
+pub static ECDSA_P384_SHA256: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ECDSA_P384,
+    signature_alg_id: alg_id::ECDSA_SHA256,
+    kind: VerifyKind::Ecdsa {
+        curve: CurveId::P384,
+        digest: DigestId::Sha256,
+    },
+};
+
+pub static ECDSA_P384_SHA384: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ECDSA_P384,
+    signature_alg_id: alg_id::ECDSA_SHA384,
+    kind: VerifyKind::Ecdsa {
+        curve: CurveId::P384,
+        digest: DigestId::Sha384,
+    },
+};
+
+pub static ECDSA_P384_SHA512: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ECDSA_P384,
+    signature_alg_id: alg_id::ECDSA_SHA512,
+    kind: VerifyKind::Ecdsa {
+        curve: CurveId::P384,
+        digest: DigestId::Sha512,
+    },
+};
+
+pub static ECDSA_P521_SHA256: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ECDSA_P521,
+    signature_alg_id: alg_id::ECDSA_SHA256,
+    kind: VerifyKind::Ecdsa {
+        curve: CurveId::P521,
+        digest: DigestId::Sha256,
+    },
+};
+
+pub static ECDSA_P521_SHA384: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ECDSA_P521,
+    signature_alg_id: alg_id::ECDSA_SHA384,
+    kind: VerifyKind::Ecdsa {
+        curve: CurveId::P521,
+        digest: DigestId::Sha384,
+    },
+};
+
+pub static ECDSA_P521_SHA512: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ECDSA_P521,
+    signature_alg_id: alg_id::ECDSA_SHA512,
+    kind: VerifyKind::Ecdsa {
+        curve: CurveId::P521,
+        digest: DigestId::Sha512,
+    },
+};
+
+pub static ED25519: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ED25519,
+    signature_alg_id: alg_id::ED25519,
+    kind: VerifyKind::Ed25519,
+};
+
+pub static RSA_PSS_2048_8192_SHA256: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::RSA_ENCRYPTION,
+    signature_alg_id: alg_id::RSA_PSS_SHA256,
+    kind: VerifyKind::RsaPss {
+        hash: RsaHash::Sha256,
+    },
+};
+
+pub static RSA_PSS_2048_8192_SHA384: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::RSA_ENCRYPTION,
+    signature_alg_id: alg_id::RSA_PSS_SHA384,
+    kind: VerifyKind::RsaPss {
+        hash: RsaHash::Sha384,
+    },
+};
+
+pub static RSA_PSS_2048_8192_SHA512: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::RSA_ENCRYPTION,
+    signature_alg_id: alg_id::RSA_PSS_SHA512,
+    kind: VerifyKind::RsaPss {
+        hash: RsaHash::Sha512,
+    },
+};
+
+pub static RSA_PKCS1_2048_8192_SHA256: &dyn SignatureVerificationAlgorithm =
+    &CrownVerifyAlgorithm {
+        public_key_alg_id: alg_id::RSA_ENCRYPTION,
+        signature_alg_id: alg_id::RSA_PKCS1_SHA256,
+        kind: VerifyKind::RsaPkcs1 {
+            hash: RsaHash::Sha256,
+        },
+    };
+
+pub static RSA_PKCS1_2048_8192_SHA384: &dyn SignatureVerificationAlgorithm =
+    &CrownVerifyAlgorithm {
+        public_key_alg_id: alg_id::RSA_ENCRYPTION,
+        signature_alg_id: alg_id::RSA_PKCS1_SHA384,
+        kind: VerifyKind::RsaPkcs1 {
+            hash: RsaHash::Sha384,
+        },
+    };
+
+pub static RSA_PKCS1_2048_8192_SHA512: &dyn SignatureVerificationAlgorithm =
+    &CrownVerifyAlgorithm {
+        public_key_alg_id: alg_id::RSA_ENCRYPTION,
+        signature_alg_id: alg_id::RSA_PKCS1_SHA512,
+        kind: VerifyKind::RsaPkcs1 {
+            hash: RsaHash::Sha512,
+        },
+    };
+
+pub static RSA_PKCS1_2048_8192_SHA256_ABSENT_PARAMS: &dyn SignatureVerificationAlgorithm =
+    &CrownVerifyAlgorithm {
+        public_key_alg_id: alg_id::RSA_ENCRYPTION,
+        signature_alg_id: RSA_PKCS1_SHA256_ABSENT_PARAMS_ID,
+        kind: VerifyKind::RsaPkcs1 {
+            hash: RsaHash::Sha256,
+        },
+    };
+
+pub static RSA_PKCS1_2048_8192_SHA384_ABSENT_PARAMS: &dyn SignatureVerificationAlgorithm =
+    &CrownVerifyAlgorithm {
+        public_key_alg_id: alg_id::RSA_ENCRYPTION,
+        signature_alg_id: RSA_PKCS1_SHA384_ABSENT_PARAMS_ID,
+        kind: VerifyKind::RsaPkcs1 {
+            hash: RsaHash::Sha384,
+        },
+    };
+
+pub static RSA_PKCS1_2048_8192_SHA512_ABSENT_PARAMS: &dyn SignatureVerificationAlgorithm =
+    &CrownVerifyAlgorithm {
+        public_key_alg_id: alg_id::RSA_ENCRYPTION,
+        signature_alg_id: RSA_PKCS1_SHA512_ABSENT_PARAMS_ID,
+        kind: VerifyKind::RsaPkcs1 {
+            hash: RsaHash::Sha512,
+        },
+    };
+
+pub static ML_DSA_44: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ML_DSA_44,
+    signature_alg_id: alg_id::ML_DSA_44,
+    kind: VerifyKind::MlDsa(MlDsaVariant::MlDsa44),
+};
+
+pub static ML_DSA_65: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ML_DSA_65,
+    signature_alg_id: alg_id::ML_DSA_65,
+    kind: VerifyKind::MlDsa(MlDsaVariant::MlDsa65),
+};
+
+pub static ML_DSA_87: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorithm {
+    public_key_alg_id: alg_id::ML_DSA_87,
+    signature_alg_id: alg_id::ML_DSA_87,
+    kind: VerifyKind::MlDsa(MlDsaVariant::MlDsa87),
+};
+
+/// Enforce rustls-webpki RSA key policy: odd modulus in `[2048, 8192]` bits
+/// and odd public exponent `>= 3`.
+pub(crate) fn validate_rsa_public_key(key: &RsaPublicKey) -> bool {
+    let n = Bn::from_be_bytes(&key.n());
+    let e = Bn::from_be_bytes(&key.e());
+    let bits = n.bit_len();
+    (MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits)
+        && n.is_odd()
+        && e.is_odd()
+        && !e.lt(&Bn::from_u64(3))
+}
+
+fn parse_and_validate_rsa_public_key(der: &[u8]) -> Option<RsaPublicKey> {
+    let mut reader = Reader::new(der);
+    let mut seq = reader.read_sequence().ok()?;
+    let n = read_strict_positive_integer(&mut seq)?;
+    let e = read_strict_positive_integer(&mut seq)?;
+    seq.expect_end().ok()?;
+    reader.expect_end().ok()?;
+
+    let key = RsaPublicKey::from_components(n, e).ok()?;
+    if !validate_rsa_public_key(&key) {
+        return None;
+    }
+    Some(key)
+}
+
+pub(crate) fn verify_rsa_pkcs1(
+    key: &RsaPublicKey,
+    hash: RsaHash,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), InvalidSignature> {
+    if !validate_rsa_public_key(key) {
+        return Err(InvalidSignature);
+    }
+    match key.verify_pkcs1v15(hash.factory(), message, signature) {
+        Ok(true) => Ok(()),
+        _ => Err(InvalidSignature),
+    }
+}
+
+pub(crate) fn verify_rsa_pss(
+    key: &RsaPublicKey,
+    hash: RsaHash,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), InvalidSignature> {
+    if !validate_rsa_public_key(key) {
+        return Err(InvalidSignature);
+    }
+    match key.verify_pss(hash.factory(), message, signature, hash.salt_len()) {
+        Ok(true) => Ok(()),
+        _ => Err(InvalidSignature),
+    }
+}
+
+pub(crate) fn verify_ed25519_bytes(
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), InvalidSignature> {
+    let pk: &[u8; 32] = public_key.try_into().map_err(|_| InvalidSignature)?;
+    let sig: &[u8; 64] = signature.try_into().map_err(|_| InvalidSignature)?;
+    if ed25519::verify(pk, sig, message) {
+        Ok(())
+    } else {
+        Err(InvalidSignature)
+    }
+}
+
+pub(crate) fn verify_ecdsa_point(
+    curve: CurveId,
+    digest: DigestId,
+    point: &Point,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), InvalidSignature> {
+    let (r, s) = decode_strict_ecdsa_signature(signature).ok_or(InvalidSignature)?;
+    match crown::ecdsa::verify(curve, digest, point, message, &r, &s) {
+        Ok(true) => Ok(()),
+        _ => Err(InvalidSignature),
+    }
+}
+
+pub(crate) fn verify_ml_dsa(
+    pk: &MlDsaPublicKey,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), InvalidSignature> {
+    match ml_dsa::verify(pk, message, b"", signature) {
+        Ok(true) => Ok(()),
+        _ => Err(InvalidSignature),
+    }
+}
+
+/// Parse an RFC 5480 SEC1 point: uncompressed (`0x04 || x || y`) or compressed
+/// (`0x02`/`0x03 || x`), rejecting infinity (`0x00`) and non-canonical values.
+pub(crate) fn parse_sec1_ec_point(curve_id: CurveId, bytes: &[u8]) -> Option<Point> {
+    let first = *bytes.first()?;
+    if first == 0x04 {
+        return crate::kx::parse_uncompressed_ec_point(curve_id, bytes);
+    }
+    if first != 0x02 && first != 0x03 {
+        return None;
+    }
+
+    let curve = ec::curve(curve_id);
+    let n = ec::field_bytes(&curve);
+    if bytes.len() != 1 + n {
+        return None;
+    }
+
+    let x = Bn::from_be_bytes(&bytes[1..]);
+    if !x.lt(&curve.p) {
+        return None;
+    }
+
+    // All three NIST primes satisfy p == 3 (mod 4), so sqrt(rhs) = rhs^((p + 1) / 4) mod p.
+    let x2 = x.modmul(&x, &curve.p);
+    let x3 = x2.modmul(&x, &curve.p);
+    let ax = curve.a.modmul(&x, &curve.p);
+    let rhs = x3.add(&ax).add(&curve.b).modulus(&curve.p);
+
+    let mut exp = curve.p.add(&Bn::one());
+    exp.shr1();
+    exp.shr1();
+    let y_root = rhs.mod_pow(&exp, &curve.p).ok()?;
+    if y_root.modmul(&y_root, &curve.p) != rhs {
+        return None;
+    }
+
+    let want_odd = first == 0x03;
+    let y = if y_root.is_odd() == want_odd {
+        y_root
+    } else if y_root.is_zero() {
+        return None;
+    } else {
+        curve.p.sub(&y_root).ok()?
+    };
+
+    let point = Point {
+        x,
+        y,
+        infinity: false,
+    };
+    if !point.is_on_curve(&curve) {
+        return None;
+    }
+    Some(point)
+}
+
+fn decode_strict_ecdsa_signature(der_sig: &[u8]) -> Option<(Bn, Bn)> {
+    let mut reader = Reader::new(der_sig);
+    let mut seq = reader.read_sequence().ok()?;
+    let r = Bn::from_be_bytes(read_strict_positive_integer(&mut seq)?);
+    let s = Bn::from_be_bytes(read_strict_positive_integer(&mut seq)?);
+    seq.expect_end().ok()?;
+    reader.expect_end().ok()?;
+    Some((r, s))
+}
+
+/// Strictly read a canonical DER positive INTEGER (rejecting negative values,
+/// zero, and non-minimal leading zero octets).
+fn read_strict_positive_integer<'a>(reader: &mut Reader<'a>) -> Option<&'a [u8]> {
+    let content = reader.read_expected(der::INTEGER).ok()?;
+    match content {
+        [] | [0] => None,
+        [0, next, ..] if next & 0x80 == 0 => None,
+        [0, rest @ ..] => Some(rest),
+        [first, ..] if first & 0x80 != 0 => None,
+        _ => Some(content),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::collections::BTreeSet;
+
+    use crown::rng::Rng;
+    use crown::rsa::{der as rsa_der, RsaPrivateKey};
+
+    use super::*;
+
+    struct TestRng(u64);
+
+    impl TestRng {
+        const fn new(seed: u64) -> Self {
+            Self(seed)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+    }
+
+    impl Rng for TestRng {
+        fn fill_bytes(&mut self, out: &mut [u8]) {
+            for chunk in out.chunks_mut(8) {
+                let bytes = self.next_u64().to_le_bytes();
+                chunk.copy_from_slice(&bytes[..chunk.len()]);
+            }
+        }
+    }
+
+    #[test]
+    fn supported_sig_algs_has_no_duplicates_and_mapping_is_consistent() {
+        let unique: BTreeSet<_> = SUPPORTED_SIG_ALGS
+            .all
+            .iter()
+            .map(|alg| {
+                (
+                    alg.public_key_alg_id().as_ref().to_vec(),
+                    alg.signature_alg_id().as_ref().to_vec(),
+                )
+            })
+            .collect();
+        assert_eq!(unique.len(), SUPPORTED_SIG_ALGS.all.len());
+
+        for &(_, algs) in SUPPORTED_SIG_ALGS.mapping {
+            assert!(!algs.is_empty());
+            for alg in algs {
+                let key = (
+                    alg.public_key_alg_id().as_ref().to_vec(),
+                    alg.signature_alg_id().as_ref().to_vec(),
+                );
+                assert!(unique.contains(&key));
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_rsa_keys_under_2048_bits_and_bad_policy_params() {
+        let mut rng = TestRng::new(0x5253_4131);
+        let weak_sk = RsaPrivateKey::generate(1024, 65537, &mut rng).unwrap();
+        let msg = b"weak rsa key must be rejected";
+        let sig_pkcs1 = weak_sk
+            .sign_pkcs1v15_blinded(EvpHash::new_sha256, msg, &mut rng)
+            .unwrap();
+        let sig_pss = weak_sk
+            .sign_pss(EvpHash::new_sha256, msg, 32, &mut rng)
+            .unwrap();
+
+        // Confirm the signatures themselves are valid so rejection is due to policy.
+        assert!(weak_sk
+            .public()
+            .verify_pkcs1v15(EvpHash::new_sha256, msg, &sig_pkcs1)
+            .unwrap());
+        assert!(weak_sk
+            .public()
+            .verify_pss(EvpHash::new_sha256, msg, &sig_pss, 32)
+            .unwrap());
+
+        let pub_der = rsa_der::rsa_public_key_der(&weak_sk.public().n(), &weak_sk.public().e());
+        assert!(matches!(
+            RSA_PKCS1_2048_8192_SHA256.verify_signature(&pub_der, msg, &sig_pkcs1),
+            Err(InvalidSignature)
+        ));
+        assert!(matches!(
+            RSA_PSS_2048_8192_SHA256.verify_signature(&pub_der, msg, &sig_pss),
+            Err(InvalidSignature)
+        ));
+
+        // Policy boundaries: even modulus, e = 1, e = 2, and >8192-bit modulus.
+        let mut odd_2048 = alloc::vec![0u8; 256];
+        odd_2048[0] = 0x80;
+        odd_2048[255] = 0x01;
+        let mut even_2048 = odd_2048.clone();
+        even_2048[255] = 0x00;
+        assert!(validate_rsa_public_key(
+            &RsaPublicKey::from_components(&odd_2048, &[0x01, 0x00, 0x01]).unwrap()
+        ));
+        assert!(!validate_rsa_public_key(
+            &RsaPublicKey::from_components(&even_2048, &[0x01, 0x00, 0x01]).unwrap()
+        ));
+        assert!(!validate_rsa_public_key(
+            &RsaPublicKey::from_components(&odd_2048, &[0x01]).unwrap()
+        ));
+        assert!(!validate_rsa_public_key(
+            &RsaPublicKey::from_components(&odd_2048, &[0x02]).unwrap()
+        ));
+
+        let mut oversize = alloc::vec![0u8; 1025]; // 8193 bits
+        oversize[0] = 0x01;
+        oversize[1024] = 0x01;
+        assert!(!validate_rsa_public_key(
+            &RsaPublicKey::from_components(&oversize, &[0x01, 0x00, 0x01]).unwrap()
+        ));
+    }
+
+    #[test]
+    fn compressed_ec_point_both_parities_and_tamper_rejection() {
+        let mut rng = TestRng::new(0x4543_4453);
+        let msg = b"compressed sec1 ec point";
+
+        for (curve_id, digest, alg) in [
+            (CurveId::P256, DigestId::Sha256, ECDSA_P256_SHA256),
+            (CurveId::P384, DigestId::Sha384, ECDSA_P384_SHA384),
+            (CurveId::P521, DigestId::Sha512, ECDSA_P521_SHA512),
+        ] {
+            let curve = ec::curve(curve_id);
+            let field_len = ec::field_bytes(&curve);
+            let mut seen = [false; 2];
+
+            for k in 1u64..32 {
+                let d = Bn::from_u64(k);
+                let pt = ec::mul_base(&curve, &d);
+                let parity = usize::from(pt.y.is_odd());
+                if seen[parity] {
+                    continue;
+                }
+                seen[parity] = true;
+
+                let mut compressed = alloc::vec![if pt.y.is_odd() { 0x03 } else { 0x02 }];
+                compressed.extend_from_slice(&pt.x.to_be_bytes_padded(field_len).unwrap());
+
+                let (r, s) = crown::ecdsa::sign(curve_id, digest, &d, msg, &mut rng).unwrap();
+                let sig = crown::x509::algorithm::encode_ecdsa_signature(&r, &s);
+
+                assert!(alg.verify_signature(&compressed, msg, &sig).is_ok());
+
+                // Flipped parity bit -> wrong y -> rejected.
+                let mut flipped_parity = compressed.clone();
+                flipped_parity[0] ^= 0x01;
+                assert!(matches!(
+                    alg.verify_signature(&flipped_parity, msg, &sig),
+                    Err(InvalidSignature)
+                ));
+
+                // Tampered message & tampered signature -> rejected.
+                assert!(matches!(
+                    alg.verify_signature(&compressed, b"tampered", &sig),
+                    Err(InvalidSignature)
+                ));
+                let mut bad_sig = sig;
+                *bad_sig.last_mut().unwrap() ^= 0x01;
+                assert!(matches!(
+                    alg.verify_signature(&compressed, msg, &bad_sig),
+                    Err(InvalidSignature)
+                ));
+            }
+            assert_eq!(seen, [true, true]);
+        }
+    }
+
+    #[test]
+    fn strict_der_ecdsa_and_ed25519_mldsa_tamper_rejection() {
+        // Strict DER rejection: r == 0, negative r, non-minimal leading 0x00, trailing data.
+        for bad_sig in [
+            &[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01][..],
+            &[0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01][..],
+            &[0x30, 0x07, 0x02, 0x02, 0x00, 0x7f, 0x02, 0x01, 0x01][..],
+            &[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00][..],
+        ] {
+            assert!(decode_strict_ecdsa_signature(bad_sig).is_none());
+        }
+
+        let seed = [0x42u8; 32];
+        let msg = b"verify tamper rejection";
+
+        // Ed25519 valid + tampered signature + wrong message + wrong key.
+        let pk = ed25519::public_from_secret(&seed);
+        let other_pk = ed25519::public_from_secret(&[0x43u8; 32]);
+        let sig = ed25519::sign(&seed, msg);
+        assert!(ED25519.verify_signature(&pk, msg, &sig).is_ok());
+        assert!(matches!(
+            ED25519.verify_signature(&pk, b"wrong", &sig),
+            Err(InvalidSignature)
+        ));
+        assert!(matches!(
+            ED25519.verify_signature(&other_pk, msg, &sig),
+            Err(InvalidSignature)
+        ));
+        let mut bad_sig = sig;
+        bad_sig[0] ^= 0x80;
+        assert!(matches!(
+            ED25519.verify_signature(&pk, msg, &bad_sig),
+            Err(InvalidSignature)
+        ));
+
+        // ML-DSA-44 / 65 / 87 valid + tampered signature + wrong message.
+        for (variant, alg) in [
+            (MlDsaVariant::MlDsa44, ML_DSA_44),
+            (MlDsaVariant::MlDsa65, ML_DSA_65),
+            (MlDsaVariant::MlDsa87, ML_DSA_87),
+        ] {
+            let (pk, sk) = ml_dsa::keygen(variant, &seed).unwrap();
+            let pk_bytes = pk.to_bytes();
+            let mut sig = ml_dsa::sign(&sk, msg, b"", None).unwrap();
+            assert!(alg.verify_signature(&pk_bytes, msg, &sig).is_ok());
+            assert!(matches!(
+                alg.verify_signature(&pk_bytes, b"wrong", &sig),
+                Err(InvalidSignature)
+            ));
+            sig[0] ^= 0x01;
+            assert!(matches!(
+                alg.verify_signature(&pk_bytes, msg, &sig),
+                Err(InvalidSignature)
+            ));
+        }
+    }
+}
