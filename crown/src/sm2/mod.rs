@@ -24,7 +24,7 @@ use crate::rng::Rng;
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 /// Default user identity used for ZA in the GM/T sample vectors.
 pub const DEFAULT_ID: &[u8] = b"1234567812345678";
 
@@ -89,10 +89,11 @@ pub(crate) fn sample_k(n: &Bn, rng: &mut impl Rng) -> CryptoResult<Bn> {
     let mut buf = Zeroizing::new([0u8; 32]);
     for _ in 0..128 {
         rng.fill_bytes(&mut *buf);
-        let k = Bn::from_be_bytes(&*buf);
-        if !k.is_zero() && k.lt(n) {
+        let mut k = Bn::from_be_bytes(&*buf);
+        if k.ct_in_range_1_to(n) {
             return Ok(k);
         }
+        k.zeroize();
     }
     Err(CryptoError::StrError("sm2: failed to sample nonce"))
 }
@@ -101,15 +102,16 @@ pub(crate) fn sample_k(n: &Bn, rng: &mut impl Rng) -> CryptoResult<Bn> {
 pub fn sign(d: &Bn, msg: &[u8], id: &[u8], rng: &mut impl Rng) -> CryptoResult<(Bn, Bn)> {
     let c = sm2_curve();
     let n = &c.n;
-    let d = Zeroizing::new(d.modulus(n));
-    if d.is_zero() {
+    let d_reduced = Zeroizing::new(d.mod_mul_odd_consttime(&Bn::one(), n)?);
+    if d_reduced.is_zero() {
         return Err(CryptoError::StrError("sm2: private key out of range"));
     }
-    let pub_key = crate::ec::mul_base(&c, &d);
+    let one_plus_d = Zeroizing::new(d_reduced.add_mod_consttime(&Bn::one(), n));
+    let inv = Zeroizing::new(one_plus_d.mod_inv_prime_consttime(n)?);
+
+    let pub_key = crate::ec::mul_base(&c, &d_reduced);
     let za = compute_za(id, &pub_key);
     let e = digest_e(&za, msg);
-    let one_plus_d = Zeroizing::new(d.add(&Bn::one()).modulus(n));
-    let inv = Zeroizing::new(one_plus_d.mod_inverse(n)?);
 
     for _ in 0..128 {
         let k = Zeroizing::new(sample_k(n, rng)?);
@@ -123,19 +125,14 @@ pub fn sign(d: &Bn, msg: &[u8], id: &[u8], rng: &mut impl Rng) -> CryptoResult<(
             continue;
         }
         // t = r + k mod n == 0  =>  restart
-        let t = r.add(&k).modulus(n);
+        let t = Zeroizing::new(r.add_mod_consttime(&k, n));
         if t.is_zero() {
             continue;
         }
         // s = (1+d)^-1 * (k - r d) mod n
-        let rd = Zeroizing::new(r.modmul(&d, n));
-        // k - r d (mod n)
-        let k_minus_rd = Zeroizing::new(if k.lt(&rd) {
-            n.sub(&rd.sub(&k)?)?
-        } else {
-            k.sub(&rd)?
-        });
-        let s = inv.modmul(&k_minus_rd, n);
+        let rd = Zeroizing::new(r.mod_mul_odd_consttime(&d_reduced, n)?);
+        let k_minus_rd = Zeroizing::new(k.sub_mod_consttime(&rd, n));
+        let s = inv.mod_mul_odd_consttime(&k_minus_rd, n)?;
         if s.is_zero() {
             continue;
         }
@@ -359,5 +356,93 @@ mod tests {
             assert_eq!(boundary_enc.calls, 128);
             assert_eq!(crypt::decrypt_sm2_curve(&d, &ct).unwrap(), msg);
         }
+    }
+
+    #[test]
+    fn sign_k_minus_rd_wrap_and_nowrap_cases() {
+        let c = sm2_curve();
+        let n = &c.n;
+        let d = bn_hex("3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8");
+        let pub_key = crate::ec::mul_base(&c, &d);
+        let msg = b"sm2 wrap-around regression message";
+        let za = compute_za(DEFAULT_ID, &pub_key);
+        let e = digest_e(&za, msg);
+        let inv_ref = d.add(&Bn::one()).modulus(n).mod_inverse(n).unwrap();
+
+        // Case 1: tiny k = 1 guarantees k < (r * d mod n) wrap-around.
+        let k_wrap = Bn::one();
+        // Case 2: huge k = n - 2 guarantees k >= (r * d mod n) without wrap-around.
+        let k_nowrap = n.sub(&Bn::from_u64(2)).unwrap();
+
+        for (expect_wrap, k) in [(true, k_wrap), (false, k_nowrap)] {
+            let kg = crate::ec::mul_base(&c, &k);
+            let expect_r = e.add(&kg.x.modulus(n)).modulus(n);
+            let rd = expect_r.modmul(&d, n);
+            assert_eq!(k.lt(&rd), expect_wrap, "wrap predicate mismatch");
+
+            let k_minus_rd = if k.lt(&rd) {
+                n.sub(&rd.sub(&k).unwrap()).unwrap()
+            } else {
+                k.sub(&rd).unwrap()
+            };
+            let expect_s = inv_ref.modmul(&k_minus_rd, n);
+
+            let mut rng = FixedK {
+                k: k.to_be_bytes_padded(32).unwrap(),
+                used: false,
+            };
+            let (r, s) = sign_default_id(&d, msg, &mut rng).unwrap();
+            assert_eq!(r, expect_r, "r mismatch (wrap={expect_wrap})");
+            assert_eq!(s, expect_s, "s mismatch (wrap={expect_wrap})");
+            assert!(verify_default_id(&pub_key, msg, &r, &s).unwrap());
+        }
+    }
+
+    #[test]
+    fn sign_rejects_one_plus_d_eq_n_and_zero_keys() {
+        let c = sm2_curve();
+        let n = &c.n;
+        let msg = b"invalid private key test";
+        let k = bn_hex("59276E27D506861A16680F3AD9C02DCCEF3CC1FA3CDBE4CE6D54B80DEAC1BC21");
+
+        // d = n - 1 and d = 2n - 1 => 1 + d == 0 (mod n), so (1 + d)^-1 does not exist.
+        let d_n_minus_1 = n.sub(&Bn::one()).unwrap();
+        for d_bad in [d_n_minus_1.clone(), n.add(&d_n_minus_1)] {
+            let mut rng = FixedK {
+                k: k.to_be_bytes_padded(32).unwrap(),
+                used: false,
+            };
+            assert_eq!(
+                sign_default_id(&d_bad, msg, &mut rng).unwrap_err(),
+                CryptoError::StrError("bn: no modular inverse")
+            );
+        }
+
+        // d = 0, n, 2n are out of range.
+        for bad_d in [Bn::zero(), n.clone(), n.add(n)] {
+            let mut rng = FixedK {
+                k: k.to_be_bytes_padded(32).unwrap(),
+                used: false,
+            };
+            assert_eq!(
+                sign_default_id(&bad_d, msg, &mut rng).unwrap_err(),
+                CryptoError::StrError("sm2: private key out of range")
+            );
+        }
+
+        // Unreduced valid key d + n must produce the exact same signature as d.
+        let d = bn_hex("3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8");
+        let mut r1 = FixedK {
+            k: k.to_be_bytes_padded(32).unwrap(),
+            used: false,
+        };
+        let mut r2 = FixedK {
+            k: k.to_be_bytes_padded(32).unwrap(),
+            used: false,
+        };
+        assert_eq!(
+            sign_default_id(&d, msg, &mut r1).unwrap(),
+            sign_default_id(&d.add(n), msg, &mut r2).unwrap()
+        );
     }
 }

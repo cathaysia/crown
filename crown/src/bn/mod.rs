@@ -521,9 +521,7 @@ impl Bn {
     /// other targets.
     pub fn mod_pow_odd_consttime(&self, exp: &Bn, modulus: &Bn) -> CryptoResult<Bn> {
         let mont = Montgomery::new(modulus)?;
-        let mut reduced = self.modulus(modulus);
-        let mut base = mont.to_mont(&reduced);
-        reduced.zeroize();
+        let mut base = mont.to_mont_consttime(self);
         let mut res = mont.pow_consttime(&base, exp);
         let out = mont.reduce_from_mont_consttime(&res);
         base.zeroize();
@@ -531,9 +529,153 @@ impl Bn {
         Ok(out)
     }
 
+    /// Constant-time modular multiplication `(self * other) mod modulus` for
+    /// odd moduli `modulus > 1` using fixed-width CIOS Montgomery arithmetic
+    /// and branchless reduction (`mont_finish_s1_ct`).
+    ///
+    /// Performs no variable-time division (`divrem`) on either operand:
+    /// inputs with `limbs.len() <= modulus.limbs.len()` (which includes all
+    /// reduced scalars in `[0, modulus)`) complete in two constant-time
+    /// Montgomery multiplications (`a * R^2 * R^-1 = a * R`, then
+    /// `(a * R) * b * R^-1 = a * b mod modulus`), and wider inputs are folded
+    /// in base `R` via Montgomery multiplication and constant-time addition.
+    pub fn mod_mul_odd_consttime(&self, other: &Bn, modulus: &Bn) -> CryptoResult<Bn> {
+        if !modulus.is_odd() || modulus.is_one() {
+            return Err(CryptoError::StrError(
+                "bn: constant-time modular multiplication requires an odd modulus > 1",
+            ));
+        }
+
+        let mont = Montgomery::new(modulus)?;
+        let s = mont.limbs;
+
+        let mut a_mont = alloc::vec![0u64; s];
+        mont.to_mont_limbs_ct(self, &mut a_mont);
+
+        let mut scratch = alloc::vec![0u64; 2 * s + 1];
+        let mut diff = alloc::vec![0u64; s];
+        let mut out = alloc::vec![0u64; s];
+
+        if other.limbs.len() <= s {
+            let mut b_limbs = alloc::vec![0u64; s];
+            for j in 0..s {
+                b_limbs[j] = other.limbs.get(j).copied().unwrap_or(0);
+            }
+            mont.mont_mul_limbs_ct(&a_mont, &b_limbs, &mut out, &mut scratch, &mut diff);
+            b_limbs.zeroize();
+        } else {
+            let mut b_mont = alloc::vec![0u64; s];
+            mont.to_mont_limbs_ct(other, &mut b_mont);
+            let mut ab_mont = alloc::vec![0u64; s];
+            mont.mont_mul_limbs_ct(&a_mont, &b_mont, &mut ab_mont, &mut scratch, &mut diff);
+            let mut one = alloc::vec![0u64; s];
+            one[0] = 1;
+            mont.mont_mul_limbs_ct(&ab_mont, &one, &mut out, &mut scratch, &mut diff);
+            b_mont.zeroize();
+            ab_mont.zeroize();
+            one.zeroize();
+        }
+
+        a_mont.zeroize();
+        scratch.zeroize();
+        diff.zeroize();
+
+        let mut res = Bn { limbs: out };
+        res.normalize();
+        Ok(res)
+    }
+
+    /// Constant-time modular inversion `self^(-1) mod prime` for an odd prime
+    /// `prime > 2`, computed as `self^(prime - 2) mod prime` via Fermat's
+    /// little theorem and constant-time Montgomery exponentiation.
+    ///
+    /// Rejects even or `<= 2` moduli and returns an error when
+    /// `self mod prime == 0`.
+    pub fn mod_inv_prime_consttime(&self, prime: &Bn) -> CryptoResult<Bn> {
+        if !prime.is_odd() || prime.is_one() {
+            return Err(CryptoError::StrError(
+                "bn: constant-time prime inverse requires an odd modulus > 2",
+            ));
+        }
+
+        let mont = Montgomery::new(prime)?;
+        let s = mont.limbs;
+        let mut base_limbs = alloc::vec![0u64; s];
+        mont.to_mont_limbs_ct(self, &mut base_limbs);
+
+        let mut nonzero = 0u64;
+        for &w in &base_limbs {
+            nonzero |= w;
+        }
+        if bool::from(nonzero.ct_eq(&0u64)) {
+            base_limbs.zeroize();
+            return Err(CryptoError::StrError("bn: no modular inverse"));
+        }
+
+        let mut base = Bn { limbs: base_limbs };
+        base.normalize();
+
+        let mut exp = prime.sub(&Bn::from_u64(2))?;
+        let mut res = mont.pow_consttime(&base, &exp);
+        let out = mont.reduce_from_mont_consttime(&res);
+
+        base.zeroize();
+        exp.zeroize();
+        res.zeroize();
+        Ok(out)
+    }
+
+    /// Constant-time range check `0 < self < modulus` (fixed limb scan over
+    /// `modulus.limbs.len()` limbs).
+    pub(crate) fn ct_in_range_1_to(&self, modulus: &Bn) -> bool {
+        let s = modulus.limbs.len();
+        if s == 0 || self.limbs.len() > s {
+            return false;
+        }
+        let mut nonzero = 0u64;
+        let mut borrow = 0u64;
+        for j in 0..s {
+            let xj = self.limbs.get(j).copied().unwrap_or(0);
+            nonzero |= xj;
+            let (d1, b1) = xj.overflowing_sub(modulus.limbs[j]);
+            let (_, b2) = d1.overflowing_sub(borrow);
+            borrow = (b1 as u64) | (b2 as u64);
+        }
+        let is_nonzero = !nonzero.ct_eq(&0u64);
+        let is_lt = !borrow.ct_eq(&0u64);
+        bool::from(is_nonzero & is_lt)
+    }
+
+    /// Constant-time modular addition `(self + other) mod modulus` for
+    /// `self < modulus` and `other < modulus` (`modulus > 0`).
+    pub(crate) fn add_mod_consttime(&self, other: &Bn, modulus: &Bn) -> Bn {
+        debug_assert!(!modulus.is_zero());
+        debug_assert!(self.lt(modulus));
+        debug_assert!(other.lt(modulus));
+
+        let s = modulus.limbs.len();
+        let mut a = alloc::vec![0u64; s];
+        let mut b = alloc::vec![0u64; s];
+        for j in 0..s {
+            a[j] = self.limbs.get(j).copied().unwrap_or(0);
+            b[j] = other.limbs.get(j).copied().unwrap_or(0);
+        }
+
+        let mut sum = alloc::vec![0u64; s];
+        let mut diff = alloc::vec![0u64; s];
+        add_mod_limbs_ct(&a, &b, &modulus.limbs, &mut sum, &mut diff);
+
+        a.zeroize();
+        b.zeroize();
+        diff.zeroize();
+
+        let mut res = Bn { limbs: sum };
+        res.normalize();
+        res
+    }
+
     /// Constant-time modular subtraction `(self - other) mod modulus` for
     /// `self < modulus` and `other < modulus` (`modulus > 0`).
-    #[cfg(any(feature = "alloc", test))]
     pub(crate) fn sub_mod_consttime(&self, other: &Bn, modulus: &Bn) -> Bn {
         debug_assert!(!modulus.is_zero());
         debug_assert!(self.lt(modulus));
@@ -604,6 +746,36 @@ impl Bn {
             }
         }
         Ok(result)
+    }
+}
+
+/// Constant-time modular addition over fixed-width limb slices:
+/// `out = (a + b) mod m`, assuming `a < m` and `b < m`.
+fn add_mod_limbs_ct(a: &[u64], b: &[u64], m: &[u64], out: &mut [u64], diff: &mut [u64]) {
+    let s = m.len();
+    debug_assert_eq!(a.len(), s);
+    debug_assert_eq!(b.len(), s);
+    debug_assert_eq!(out.len(), s);
+    debug_assert_eq!(diff.len(), s);
+
+    let mut carry = 0u64;
+    for j in 0..s {
+        let v = (a[j] as u128) + (b[j] as u128) + (carry as u128);
+        out[j] = v as u64;
+        carry = (v >> 64) as u64;
+    }
+
+    let mut borrow = 0u64;
+    for j in 0..s {
+        let (d1, b1) = out[j].overflowing_sub(m[j]);
+        let (d2, b2) = d1.overflowing_sub(borrow);
+        diff[j] = d2;
+        borrow = (b1 as u64) | (b2 as u64);
+    }
+
+    let do_sub = (!carry.ct_eq(&0u64)) | borrow.ct_eq(&0u64);
+    for j in 0..s {
+        out[j] = u64::conditional_select(&out[j], &diff[j], do_sub);
     }
 }
 
@@ -913,6 +1085,91 @@ impl Montgomery {
             raw[j] = u64::conditional_select(&raw[j], &diff[j], do_sub);
         }
         raw[s] = 0;
+    }
+
+    /// Constant-time CIOS Montgomery multiplication over fixed-width limb
+    /// slices: `out = a * b * R^-1 mod n` in `[0, n)`.
+    ///
+    /// At least one of `a`, `b` must be `< self.n` (the other may be any
+    /// `self.limbs`-limb value `< R`), which guarantees the raw CIOS result is
+    /// `< 2n` and reduced to `[0, n)` by a single `mont_finish_s1_ct`.
+    fn mont_mul_limbs_ct(
+        &self,
+        a: &[u64],
+        b: &[u64],
+        out: &mut [u64],
+        scratch: &mut [u64],
+        diff: &mut [u64],
+    ) {
+        let s = self.limbs;
+        debug_assert_eq!(a.len(), s);
+        debug_assert_eq!(b.len(), s);
+        debug_assert_eq!(out.len(), s);
+        self.mont_mul_core(a, b, scratch);
+        self.mont_finish_s1_ct(&mut scratch[s..2 * s + 1], diff);
+        out.copy_from_slice(&scratch[s..2 * s]);
+    }
+
+    /// Constant-time conversion into Montgomery form (`a * R mod n`) into a
+    /// fixed-width `self.limbs` slice, without calling `divrem`.
+    fn to_mont_limbs_ct(&self, a: &Bn, out: &mut [u64]) {
+        let s = self.limbs;
+        debug_assert_eq!(out.len(), s);
+
+        let mut r2 = alloc::vec![0u64; s];
+        for j in 0..s {
+            r2[j] = self.r2.limbs.get(j).copied().unwrap_or(0);
+        }
+        let mut scratch = alloc::vec![0u64; 2 * s + 1];
+        let mut diff = alloc::vec![0u64; s];
+        let mut chunk = alloc::vec![0u64; s];
+
+        if a.limbs.len() <= s {
+            for j in 0..s {
+                chunk[j] = a.limbs.get(j).copied().unwrap_or(0);
+            }
+            // r2 < n and chunk < R => CIOS output < n + r2 < 2n.
+            self.mont_mul_limbs_ct(&r2, &chunk, out, &mut scratch, &mut diff);
+        } else {
+            // Horner evaluation in base R = 2^(64*s):
+            // a = sum_{c} A_c * R^c  =>  a * R mod n without divrem.
+            let chunks = a.limbs.len().div_ceil(s);
+            let mut acc = alloc::vec![0u64; s];
+            let mut shifted = alloc::vec![0u64; s];
+            let mut term = alloc::vec![0u64; s];
+
+            let top_start = (chunks - 1) * s;
+            for j in 0..s {
+                chunk[j] = a.limbs.get(top_start + j).copied().unwrap_or(0);
+            }
+            self.mont_mul_limbs_ct(&r2, &chunk, &mut acc, &mut scratch, &mut diff);
+
+            for c in (0..chunks - 1).rev() {
+                self.mont_mul_limbs_ct(&acc, &r2, &mut shifted, &mut scratch, &mut diff);
+                let start = c * s;
+                chunk.copy_from_slice(&a.limbs[start..start + s]);
+                self.mont_mul_limbs_ct(&r2, &chunk, &mut term, &mut scratch, &mut diff);
+                add_mod_limbs_ct(&shifted, &term, &self.n.limbs, &mut acc, &mut diff);
+            }
+            out.copy_from_slice(&acc);
+            acc.zeroize();
+            shifted.zeroize();
+            term.zeroize();
+        }
+
+        r2.zeroize();
+        scratch.zeroize();
+        diff.zeroize();
+        chunk.zeroize();
+    }
+
+    /// Constant-time conversion into Montgomery form (`a * R mod n`).
+    fn to_mont_consttime(&self, a: &Bn) -> Bn {
+        let mut out = alloc::vec![0u64; self.limbs];
+        self.to_mont_limbs_ct(a, &mut out);
+        let mut res = Bn { limbs: out };
+        res.normalize();
+        res
     }
 
     /// Convert into Montgomery form: `a * R mod n`.

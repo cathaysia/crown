@@ -856,3 +856,254 @@ fn sub_mod_consttime_cases() {
         }
     }
 }
+
+const P256_N: &str = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551";
+const P384_N: &str =
+    "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+const P521_N: &str = "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409";
+const SM2_N: &str = "fffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54123";
+
+#[test]
+fn add_mod_consttime_cases() {
+    let mut two64 = Bn::zero();
+    two64.set_bit(64);
+    let two64_plus_5 = two64.add(&Bn::from_u64(5));
+
+    let moduli = [
+        Bn::one(),
+        Bn::from_u64(2),
+        Bn::from_u64(3),
+        Bn::from_u64(11),
+        Bn::from_u64(0x7fff_ffff_ffff_fffd),
+        Bn::from_u64(u64::MAX),
+        two64,
+        two64_plus_5,
+        hex_to_bn(ODD_N),
+        hex_to_bn(P256_N),
+        hex_to_bn(P384_N),
+        hex_to_bn(P521_N),
+        hex_to_bn(SM2_N),
+    ];
+
+    for m in &moduli {
+        let m1 = m.sub(&Bn::one()).unwrap();
+        let m2 = if m1.is_zero() {
+            Bn::zero()
+        } else {
+            m1.sub(&Bn::one()).unwrap()
+        };
+        let mut half = m.clone();
+        half.shr1();
+        let vals = [
+            Bn::zero(),
+            Bn::one().modulus(m),
+            Bn::from_u64(2).modulus(m),
+            half,
+            hex_to_bn("0123456789abcdef0123456789abcdef").modulus(m),
+            m2,
+            m1,
+        ];
+        for a in &vals {
+            for b in &vals {
+                let got = a.add_mod_consttime(b, m);
+                let want = a.add(b).modulus(m);
+                assert_eq!(got, want, "m={m:?} a={a:?} b={b:?}");
+                assert!(got.lt(m));
+            }
+        }
+    }
+}
+
+#[test]
+fn mod_mul_odd_consttime_cases() {
+    let expected_err = Err(CryptoError::StrError(
+        "bn: constant-time modular multiplication requires an odd modulus > 1",
+    ));
+    // Even, zero, and one moduli must be rejected cleanly.
+    for bad_m in [
+        Bn::zero(),
+        Bn::one(),
+        Bn::from_u64(2),
+        Bn::from_u64(4),
+        hex_to_bn("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550"),
+    ] {
+        assert_eq!(
+            Bn::from_u64(3).mod_mul_odd_consttime(&Bn::from_u64(5), &bad_m),
+            expected_err,
+            "bad modulus {bad_m:?} must fail"
+        );
+    }
+
+    let mut two64_plus_1 = Bn::zero();
+    two64_plus_1.set_bit(64);
+    let two64_plus_1 = two64_plus_1.add(&Bn::one());
+
+    let moduli = [
+        Bn::from_u64(3),
+        Bn::from_u64(5),
+        Bn::from_u64(11),
+        Bn::from_u64(0x7fff_ffff_ffff_fffd),
+        Bn::from_u64(u64::MAX),
+        two64_plus_1,
+        hex_to_bn(ODD_N),
+        hex_to_bn(P256_N),
+        hex_to_bn(P384_N),
+        hex_to_bn(P521_N),
+        hex_to_bn(SM2_N),
+    ];
+
+    for m in &moduli {
+        let s = m.limbs.len();
+        let m1 = m.sub(&Bn::one()).unwrap();
+        let m2 = m1.sub(&Bn::one()).unwrap();
+        // Maximum s-limb operand (R - 1), exercising the exact upper bound of CIOS.
+        let r_minus_1 = Bn {
+            limbs: alloc::vec![u64::MAX; s],
+        };
+        // Wide operand spanning >= 3 chunks (> 2s limbs) to exercise multi-iteration Horner folding.
+        let mut wide_3 = Bn {
+            limbs: alloc::vec![0xdead_beef_cafe_babe; 2 * s + 1],
+        };
+        wide_3.normalize();
+        let vals = [
+            Bn::zero(),
+            Bn::one(),
+            Bn::from_u64(2),
+            hex_to_bn("0123456789abcdef0123456789abcdef0123456789abcdef").modulus(m),
+            m2,
+            m1,
+            m.clone(),
+            m.add(&Bn::one()),
+            r_minus_1,
+            wide_3,
+        ];
+        for a in &vals {
+            for b in &vals {
+                let got = a.mod_mul_odd_consttime(b, m).unwrap();
+                let want = a.modmul(b, m);
+                assert_eq!(got, want, "m={m:?} a={a:?} b={b:?}");
+                assert!(got.lt(m));
+            }
+        }
+    }
+}
+
+#[test]
+fn mod_inv_prime_consttime_cases() {
+    let expected_mod_err = Err(CryptoError::StrError(
+        "bn: constant-time prime inverse requires an odd modulus > 2",
+    ));
+    let expected_zero_err = Err(CryptoError::StrError("bn: no modular inverse"));
+
+    // Zero, one, two, and even moduli must be rejected cleanly.
+    for bad_p in [
+        Bn::zero(),
+        Bn::one(),
+        Bn::from_u64(2),
+        Bn::from_u64(4),
+        Bn::from_u64(16),
+        hex_to_bn("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550"),
+    ] {
+        assert_eq!(
+            Bn::from_u64(1).mod_inv_prime_consttime(&bad_p),
+            expected_mod_err,
+            "bad prime {bad_p:?} must fail"
+        );
+    }
+
+    let primes = [
+        Bn::from_u64(3),
+        Bn::from_u64(5),
+        Bn::from_u64(11),
+        Bn::from_u64(65537),
+        Bn::from_u64(0x1fff_ffff_ffff_ffff), // 2^61 - 1
+        Bn::from_u64(0xffff_ffff_ffff_ffc5), // 2^64 - 59
+        hex_to_bn(P256_N),
+        hex_to_bn(P384_N),
+        hex_to_bn(P521_N),
+        hex_to_bn(SM2_N),
+    ];
+
+    for p in &primes {
+        // Multiples of p (0 mod p) must return an error.
+        for zero_mod in [Bn::zero(), p.clone(), p.add(p), p.mul(&Bn::from_u64(3))] {
+            assert_eq!(
+                zero_mod.mod_inv_prime_consttime(p),
+                expected_zero_err,
+                "zero mod p must fail for p={p:?} a={zero_mod:?}"
+            );
+        }
+
+        let p_minus_1 = p.sub(&Bn::one()).unwrap();
+        let candidates = [
+            Bn::one(),
+            Bn::from_u64(2),
+            p_minus_1.clone(),
+            p.add(&Bn::one()),
+            p.add(&p_minus_1),
+            hex_to_bn("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721"),
+            hex_to_bn(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            ),
+        ];
+
+        for a in &candidates {
+            if a.modulus(p).is_zero() {
+                continue;
+            }
+            let inv = a.mod_inv_prime_consttime(p).unwrap();
+            let want = a.mod_inverse(p).unwrap();
+            assert_eq!(inv, want, "p={p:?} a={a:?}");
+            assert!(inv.lt(p));
+            assert_eq!(a.mod_mul_odd_consttime(&inv, p).unwrap(), Bn::one());
+        }
+
+        // Edge checks: 1^-1 = 1 and (p - 1)^-1 = p - 1.
+        assert_eq!(Bn::one().mod_inv_prime_consttime(p).unwrap(), Bn::one());
+        assert_eq!(p_minus_1.mod_inv_prime_consttime(p).unwrap(), p_minus_1);
+    }
+}
+
+#[test]
+fn ct_in_range_1_to_cases() {
+    assert!(!Bn::zero().ct_in_range_1_to(&Bn::zero()));
+    assert!(!Bn::one().ct_in_range_1_to(&Bn::zero()));
+    assert!(!Bn::zero().ct_in_range_1_to(&Bn::one()));
+    assert!(!Bn::one().ct_in_range_1_to(&Bn::one()));
+    assert!(!Bn::zero().ct_in_range_1_to(&Bn::from_u64(2)));
+    assert!(Bn::one().ct_in_range_1_to(&Bn::from_u64(2)));
+    assert!(!Bn::from_u64(2).ct_in_range_1_to(&Bn::from_u64(2)));
+
+    let mut two64 = Bn::zero();
+    two64.set_bit(64);
+
+    for hex_n in [P256_N, P384_N, P521_N, SM2_N] {
+        let n = hex_to_bn(hex_n);
+        assert!(!Bn::zero().ct_in_range_1_to(&n));
+        assert!(Bn::one().ct_in_range_1_to(&n));
+        assert!(Bn::from_u64(u64::MAX).ct_in_range_1_to(&n));
+        assert!(n.sub(&Bn::one()).unwrap().ct_in_range_1_to(&n));
+        assert!(!n.ct_in_range_1_to(&n));
+        assert!(!n.add(&Bn::one()).ct_in_range_1_to(&n));
+
+        // Same limb count, self < n, but low limb > n.limbs[0] (upper limb must drive borrow).
+        let mut lt_mixed = n.sub(&two64).unwrap();
+        lt_mixed.limbs[0] = u64::MAX;
+        assert!(lt_mixed.lt(&n));
+        assert!(lt_mixed.ct_in_range_1_to(&n));
+
+        // Same limb count, self > n, but low limb < n.limbs[0] (upper limb must clear borrow).
+        let mut gt_mixed = n.clone();
+        let bump = (1..gt_mixed.limbs.len())
+            .rfind(|&j| gt_mixed.limbs[j] < u64::MAX)
+            .unwrap();
+        gt_mixed.limbs[bump] += 1;
+        gt_mixed.limbs[0] = 0;
+        assert!(n.lt(&gt_mixed));
+        assert!(!gt_mixed.ct_in_range_1_to(&n));
+
+        let mut wide = n.clone();
+        wide.set_bit(n.bit_len() + 64);
+        assert!(!wide.ct_in_range_1_to(&n));
+    }
+}
