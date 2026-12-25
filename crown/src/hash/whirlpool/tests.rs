@@ -108,27 +108,43 @@ fn reset_reuses_state() {
 }
 
 #[test]
-fn block_matches_software() {
-    // Compare the dispatching `block` against the portable implementation
-    // on the same single-block inputs (exercises the asm path when
-    // feature="asm" on x86_64).
-    let mut inputs: [[u8; 64]; 11] = [[0u8; 64]; 11];
-    inputs[1] = [0xffu8; 64];
-    inputs[2][0] = 0x80;
+fn matches_rustcrypto_whirlpool() {
+    use whirlpool::Digest;
+
+    let mut cases: alloc::vec::Vec<alloc::vec::Vec<u8>> = alloc::vec![
+        alloc::vec![],
+        alloc::vec![0x00],
+        alloc::vec![0xff],
+        alloc::vec![0x00; 31],
+        alloc::vec![0xaa; 32],
+        alloc::vec![0x55; 33],
+        alloc::vec![0x00; 63],
+        alloc::vec![0x00; 64],
+        alloc::vec![0xff; 64],
+        alloc::vec![0x80; 65],
+        (0..128u8).collect(),
+        (0..1000u32).map(|i| (i * 31 + 7) as u8).collect(),
+    ];
+
     let mut prng = 0x1234_5678_9abc_def0u64;
-    for (case, b) in inputs[3..].iter_mut().enumerate() {
-        for slot in b.iter_mut() {
+    for len in [16usize, 64, 95, 192, 513] {
+        let mut buf = alloc::vec![0u8; len];
+        for slot in &mut buf {
             prng = prng.wrapping_mul(6364136223846793005).wrapping_add(1);
             *slot = (prng >> 33) as u8;
         }
-        b[63] ^= case as u8;
+        cases.push(buf);
     }
 
-    for data in &inputs {
-        let mut h_asm = [0u64; 8];
-        let mut h_soft = [0u64; 8];
-        super::block(&mut h_asm, data);
-        super::block_soft(&mut h_soft, data);
-        assert_eq!(h_asm, h_soft, "data[..8]={:02x?}", &data[..8]);
+    for (idx, data) in cases.iter().enumerate() {
+        let got = sum_whirlpool(data);
+        let expected = whirlpool::Whirlpool::digest(data);
+        assert_eq!(
+            got.as_slice(),
+            &expected[..],
+            "case #{idx} len={} prefix={:02x?}",
+            data.len(),
+            &data[..data.len().min(8)]
+        );
     }
 }

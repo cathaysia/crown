@@ -172,7 +172,7 @@ fn des3_wrap_roundtrip() {
         0xa1, 0xae, 0x83, 0x38, 0xf4, 0xdc, 0xc1, 0x76, 0xa8,
     ])
     .unwrap();
-    let mut cek = [0x01u8; 24];
+    let cek = [0x01u8; 24];
     let iv = [0x0fu8; 8];
     let ct = des3_key_wrap(&kek, &cek, &iv).unwrap();
     assert_eq!(ct.len(), 40);

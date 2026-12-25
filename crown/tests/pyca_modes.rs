@@ -116,27 +116,33 @@ fn test_pyca_siv() {
 
 /// Raw ECB vectors, driven one block at a time (`Aes` deliberately has no
 /// `BlockCipherMarker`, so there is no AES `to_ecb`).
-#[cfg(feature = "legacy")]
 #[test]
 fn test_pyca_ecb() {
+    #[cfg(feature = "legacy")]
     use crown::block::des::TripleDes;
     use crown::block::sm4::Sm4;
     use crown::block::BlockCipher;
+    #[cfg(feature = "legacy")]
     use crown::modes::ecb::Ecb;
+    #[cfg(feature = "legacy")]
     use crown::modes::BlockMode;
 
-    fn aes_ecb(key: &[u8], pt: &[u8]) -> Vec<u8> {
-        let cipher = Aes::new(key).unwrap();
-        let mut out = pt.to_vec();
-        for block in out.chunks_mut(16) {
-            cipher.encrypt_block(block);
+    fn block_ecb(cipher: &impl BlockCipher, input: &[u8], encrypt: bool) -> Vec<u8> {
+        let bs = cipher.block_size();
+        let mut out = input.to_vec();
+        for block in out.chunks_mut(bs) {
+            if encrypt {
+                cipher.encrypt_block(block);
+            } else {
+                cipher.decrypt_block(block);
+            }
         }
         out
     }
 
     let mut checked = 0usize;
 
-    for (file, tripledes) in [
+    let files: &[(&str, bool)] = &[
         ("ciphers/AES/ECB/ECBGFSbox128.rsp", false),
         ("ciphers/AES/ECB/ECBGFSbox192.rsp", false),
         ("ciphers/AES/ECB/ECBGFSbox256.rsp", false),
@@ -152,16 +158,26 @@ fn test_pyca_ecb() {
         ("ciphers/AES/ECB/ECBMMT128.rsp", false),
         ("ciphers/AES/ECB/ECBMMT192.rsp", false),
         ("ciphers/AES/ECB/ECBMMT256.rsp", false),
+        #[cfg(feature = "legacy")]
         ("ciphers/3DES/ECB/TECBinvperm.rsp", true),
+        #[cfg(feature = "legacy")]
         ("ciphers/3DES/ECB/TECBpermop.rsp", true),
+        #[cfg(feature = "legacy")]
         ("ciphers/3DES/ECB/TECBsubtab.rsp", true),
+        #[cfg(feature = "legacy")]
         ("ciphers/3DES/ECB/TECBvarkey.rsp", true),
+        #[cfg(feature = "legacy")]
         ("ciphers/3DES/ECB/TECBvartext.rsp", true),
+        #[cfg(feature = "legacy")]
         ("ciphers/3DES/ECB/TECBMMT1.rsp", true),
+        #[cfg(feature = "legacy")]
         ("ciphers/3DES/ECB/TECBMMT2.rsp", true),
+        #[cfg(feature = "legacy")]
         ("ciphers/3DES/ECB/TECBMMT3.rsp", true),
         ("ciphers/SM4/draft-ribose-cfrg-sm4-10-ecb.txt", false),
-    ] {
+    ];
+
+    for &(file, tripledes) in files {
         for v in parse_vectors(&read_pyca(file)) {
             let Some(key) = v.concat(&["key", "keys"]) else {
                 continue;
@@ -170,38 +186,65 @@ fn test_pyca_ecb() {
                 continue;
             };
 
-            let computed = if tripledes {
-                let key = match key.len() {
-                    16 => [&key[..8], &key[8..], &key[..8]].concat(),
-                    8 => [&key[..], &key[..], &key[..]].concat(),
-                    _ => key.clone(),
-                };
-                let cipher = TripleDes::new(&key).unwrap();
-                let mut mode = cipher.to_ecb().unwrap();
-                let mut buf = pt.to_vec();
-                mode.encrypt(&mut buf);
-                buf
+            let (computed_ct, computed_pt) = if tripledes {
+                #[cfg(feature = "legacy")]
+                {
+                    let key = match key.len() {
+                        16 => [&key[..8], &key[8..], &key[..8]].concat(),
+                        8 => [&key[..], &key[..], &key[..]].concat(),
+                        _ => key.clone(),
+                    };
+                    let cipher = TripleDes::new(&key).unwrap();
+                    let mut mode = cipher.to_ecb().unwrap();
+                    let mut enc = pt.to_vec();
+                    mode.encrypt(&mut enc);
+                    let mut dec = ct.to_vec();
+                    mode.decrypt(&mut dec);
+                    (enc, dec)
+                }
+                #[cfg(not(feature = "legacy"))]
+                unreachable!()
             } else if pt.len() % 16 == 0 && file.contains("SM4") {
                 let cipher = Sm4::new(&key).unwrap();
-                let mut mode = cipher.to_ecb().unwrap();
-                let mut buf = pt.to_vec();
-                mode.encrypt(&mut buf);
-                buf
+                #[cfg(feature = "legacy")]
+                {
+                    let mut mode = cipher.to_ecb().unwrap();
+                    let mut enc = pt.to_vec();
+                    mode.encrypt(&mut enc);
+                    let mut dec = ct.to_vec();
+                    mode.decrypt(&mut dec);
+                    (enc, dec)
+                }
+                #[cfg(not(feature = "legacy"))]
+                {
+                    (block_ecb(&cipher, pt, true), block_ecb(&cipher, ct, false))
+                }
             } else {
-                aes_ecb(&key, pt)
+                let cipher = Aes::new(&key).unwrap();
+                (block_ecb(&cipher, pt, true), block_ecb(&cipher, ct, false))
             };
 
             assert_eq!(
-                hex::encode(&computed),
+                hex::encode(&computed_ct),
                 hex::encode(ct),
-                "{file}: ECB with key {}",
+                "{file}: ECB encrypt with key {}",
+                hex::encode(&key)
+            );
+            assert_eq!(
+                hex::encode(&computed_pt),
+                hex::encode(pt),
+                "{file}: ECB decrypt with key {}",
                 hex::encode(&key)
             );
             checked += 1;
         }
     }
 
-    assert!(checked > 1500, "only {checked} ECB vectors were verified");
+    let min_expected = if cfg!(feature = "legacy") { 1500 } else { 1000 };
+    assert!(
+        checked > min_expected,
+        "only {checked} ECB vectors were verified"
+    );
 }
 
 /// RC4: the vectors carry the keystream offset to discard first.
