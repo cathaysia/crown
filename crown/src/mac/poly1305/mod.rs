@@ -18,6 +18,7 @@ mod sum;
 pub use sum::*;
 
 use crate::utils::subtle::constant_time_eq;
+use zeroize::Zeroize;
 
 /// Sum generates an authenticator for msg using a one-time key and puts the
 /// 16-byte result into out. Authenticating two different messages with the same
@@ -49,6 +50,13 @@ pub struct Poly1305 {
 impl Poly1305 {
     /// TagSize is the size, in bytes, of a poly1305 authenticator.
     pub const TAG_SIZE: usize = 16;
+
+    fn zeroize_secrets(&mut self) {
+        self.mac = Mac::new(&[0u8; 32]);
+        self.finalized.zeroize();
+        core::hint::black_box(&self.mac);
+    }
+
     /// New returns a new MAC computing an authentication
     /// tag of all data written to it with the given key.
     /// This allows writing the message progressively instead
@@ -94,5 +102,29 @@ impl Poly1305 {
         let mac = self.mac.sum();
         self.finalized = true;
         constant_time_eq(&mac, expected)
+    }
+}
+
+impl Drop for Poly1305 {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn poly1305_zeroize_clears_mac_state() {
+        let key = [0x42u8; 32];
+        let mut mac = Poly1305::new(&key);
+        mac.write(b"secret payload");
+        assert_ne!(mac.sum(), [0u8; Poly1305::TAG_SIZE]);
+
+        mac.zeroize_secrets();
+        assert!(!mac.finalized);
+        // Zero-keyed Poly1305 over empty input evaluates to 0.
+        assert_eq!(mac.sum(), [0u8; Poly1305::TAG_SIZE]);
     }
 }

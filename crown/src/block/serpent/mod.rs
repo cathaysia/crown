@@ -7,6 +7,7 @@ use crate::{
     block::{BlockCipher, BlockCipherMarker},
     error::{CryptoError, CryptoResult},
 };
+use zeroize::Zeroize;
 
 const PHI: u32 = 0x9e3779b9;
 const ROUNDS: usize = 32;
@@ -21,6 +22,12 @@ impl Ocb3Marker for Serpent {}
 
 impl Serpent {
     pub const BLOCK_SIZE: usize = 16;
+
+    fn zeroize_secrets(&mut self) {
+        for rk in &mut self.round_keys {
+            rk.zeroize();
+        }
+    }
 
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         let len = key.len();
@@ -69,7 +76,16 @@ impl Serpent {
             round_keys[i] = apply_s(sbox_index, [a, b, c, d]);
         }
 
+        k.zeroize();
+        words.zeroize();
+
         Ok(Serpent { round_keys })
+    }
+}
+
+impl Drop for Serpent {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -596,4 +612,17 @@ const fn sbox_d7([mut w1, mut w2, mut w3, mut w4]: [u32; 4]) -> [u32; 4] {
     w4 ^= w3;
     t0 ^= w3;
     [w4, w1, w2, t0]
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn serpent_zeroize_clears_round_keys() {
+        let mut cipher = Serpent::new(&[0x44u8; 16]).unwrap();
+        assert_ne!(cipher.round_keys, [[0u32; 4]; ROUNDS + 1]);
+        cipher.zeroize_secrets();
+        assert_eq!(cipher.round_keys, [[0u32; 4]; ROUNDS + 1]);
+    }
 }

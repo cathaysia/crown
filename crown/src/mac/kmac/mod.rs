@@ -18,11 +18,15 @@
 mod tests;
 
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 use crate::{
     core::{CoreRead, CoreWrite},
     error::CryptoResult,
-    hash::sha3::{new_cshake128, new_cshake256, Shake},
+    hash::{
+        sha3::{new_cshake128, new_cshake256, Shake},
+        HashUser,
+    },
     utils::subtle::constant_time_eq,
 };
 
@@ -85,8 +89,11 @@ fn encode_string(s: &[u8]) -> Vec<u8> {
 }
 
 fn absorb_key<const N: usize>(shake: &mut Shake<N>, key: &[u8], rate: usize) {
-    let encoded = bytepad(&encode_string(key), rate);
+    let mut key_str = encode_string(key);
+    let mut encoded = bytepad(&key_str, rate);
     shake.write_all(&encoded).unwrap();
+    key_str.zeroize();
+    encoded.zeroize();
 }
 
 /// KMAC128: cSHAKE128 based KMAC.
@@ -98,6 +105,13 @@ pub struct Kmac128 {
 impl Kmac128 {
     /// The cSHAKE128 rate in bytes (1344 bits).
     const RATE: usize = 168;
+
+    fn zeroize_secrets(&mut self) {
+        self.shake.init_block.zeroize();
+        self.shake.reset();
+        self.finalized.zeroize();
+        core::hint::black_box(&self.shake);
+    }
 
     /// Create a new KMAC128 instance with the given key and customization
     /// string `custom` (the SP 800-185 parameter `S`; may be empty).
@@ -149,6 +163,12 @@ impl Kmac128 {
     }
 }
 
+impl Drop for Kmac128 {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 /// KMAC256: cSHAKE256 based KMAC.
 pub struct Kmac256 {
     shake: Shake<64>,
@@ -158,6 +178,13 @@ pub struct Kmac256 {
 impl Kmac256 {
     /// The cSHAKE256 rate in bytes (1088 bits).
     const RATE: usize = 136;
+
+    fn zeroize_secrets(&mut self) {
+        self.shake.init_block.zeroize();
+        self.shake.reset();
+        self.finalized.zeroize();
+        core::hint::black_box(&self.shake);
+    }
 
     /// Create a new KMAC256 instance with the given key and customization
     /// string `custom` (the SP 800-185 parameter `S`; may be empty).
@@ -209,6 +236,12 @@ impl Kmac256 {
     }
 }
 
+impl Drop for Kmac256 {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 #[cfg(test)]
 mod encode_tests {
     use super::*;
@@ -236,5 +269,34 @@ mod encode_tests {
         let padded = bytepad(&encode_string(&key), 168);
         assert_eq!(padded.len(), 168);
         assert_eq!(&padded[..7], &[0x01, 0xa8, 0x02, 0x01, 0x00, 0x40, 0x41]);
+    }
+
+    #[test]
+    fn kmac_zeroize_clears_sponge_state() {
+        let mut mac128 = Kmac128::new(b"secret-key", b"custom").unwrap();
+        mac128.write(b"msg");
+        mac128.zeroize_secrets();
+        assert!(mac128.shake.init_block.is_empty());
+        assert!(!mac128.finalized);
+        let mut squeezed = [0u8; 32];
+        mac128.sum_xof(&mut squeezed);
+        let mut expected = [0u8; 32];
+        crate::hash::sha3::new_keccak_kmac128()
+            .read(&mut expected)
+            .unwrap();
+        assert_eq!(squeezed, expected);
+
+        let mut mac256 = Kmac256::new(b"secret-key", b"custom").unwrap();
+        mac256.write(b"msg");
+        mac256.zeroize_secrets();
+        assert!(mac256.shake.init_block.is_empty());
+        assert!(!mac256.finalized);
+        let mut squeezed = [0u8; 64];
+        mac256.sum_xof(&mut squeezed);
+        let mut expected = [0u8; 64];
+        crate::hash::sha3::new_keccak_kmac256()
+            .read(&mut expected)
+            .unwrap();
+        assert_eq!(squeezed, expected);
     }
 }

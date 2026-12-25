@@ -32,6 +32,7 @@ use crate::hash::sha3;
 use crate::utils::subtle::constant_time_eq;
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 use ntt::{add_assign, intt, mul_pointwise, ntt, sub_assign, zero, Poly, N, Q};
 
@@ -120,6 +121,20 @@ pub struct MlKemPrivateKey {
     bytes: Vec<u8>,
 }
 
+impl core::fmt::Debug for MlKemPrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MlKemPrivateKey")
+            .field("variant", &self.variant)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for MlKemPrivateKey {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl MlKemPublicKey {
     /// Serialized encapsulation key (`384·k + 32` bytes).
     pub fn to_bytes(&self) -> &[u8] {
@@ -156,6 +171,10 @@ impl MlKemPublicKey {
 }
 
 impl MlKemPrivateKey {
+    fn zeroize_secrets(&mut self) {
+        self.bytes.zeroize();
+    }
+
     /// Serialized decapsulation key (`768·k + 96` bytes).
     pub fn to_bytes(&self) -> &[u8] {
         &self.bytes
@@ -344,6 +363,8 @@ fn sample_cbd(seed: &[u8], nonce: u8, eta: u8) -> Poly {
         let mask = (diff >> 15) as u16; // 0xffff if negative
         f[i] = ((diff as u16) & !mask) | ((diff as u16).wrapping_add(Q) & mask);
     }
+    input.zeroize();
+    buf.zeroize();
     f
 }
 
@@ -369,7 +390,8 @@ fn k_pke_keygen(d: &[u8; 32], p: &Params) -> (Vec<u8>, Vec<u8>) {
     let mut g_in = [0u8; 33];
     g_in[..32].copy_from_slice(d);
     g_in[32] = k as u8;
-    let g = sha3_512(&g_in);
+    let mut g = sha3_512(&g_in);
+    g_in.zeroize();
     let mut rho = [0u8; 32];
     rho.copy_from_slice(&g[..32]);
     let sigma = &g[32..];
@@ -388,6 +410,7 @@ fn k_pke_keygen(d: &[u8; 32], p: &Params) -> (Vec<u8>, Vec<u8>) {
         ntt(&mut p_i);
         e.push(p_i);
     }
+    g.zeroize();
 
     // t̂ = Â ◦ ŝ + ê
     let mut t = e;
@@ -407,6 +430,9 @@ fn k_pke_keygen(d: &[u8; 32], p: &Params) -> (Vec<u8>, Vec<u8>) {
     let mut dk = vec![0u8; 384 * k];
     for i in 0..k {
         encode_poly(&s[i], 12, &mut dk[i * 384..(i + 1) * 384]);
+    }
+    for poly in &mut s {
+        poly.zeroize();
     }
     (dk, ek)
 }
@@ -432,7 +458,7 @@ fn k_pke_encrypt(ek: &[u8], m: &[u8; 32], r: &[u8; 32], p: &Params) -> Vec<u8> {
     for i in 0..k {
         e1.push(sample_cbd(r, (k + i) as u8, p.eta2));
     }
-    let e2 = sample_cbd(r, (2 * k) as u8, p.eta2);
+    let mut e2 = sample_cbd(r, (2 * k) as u8, p.eta2);
 
     // u = NTT⁻¹(Âᵀ ◦ ŷ) + e1
     let mut u: Vec<Poly> = Vec::with_capacity(k);
@@ -457,11 +483,20 @@ fn k_pke_encrypt(ek: &[u8], m: &[u8; 32], r: &[u8; 32], p: &Params) -> Vec<u8> {
     intt(&mut v);
     add_assign(&mut v, &e2);
     // μ = Decompress₁(ByteDecode₁(m)): add ⌈q/2⌉ for each set message bit.
-    let mu = decode_poly(m, 1);
+    let mut mu = decode_poly(m, 1);
     for i in 0..N {
         let mask = 0u16.wrapping_sub(mu[i] & 1); // 0xffff if bit set
         v[i] = ntt::add(v[i], mask & Q.div_ceil(2));
     }
+
+    for poly in &mut y {
+        poly.zeroize();
+    }
+    for poly in &mut e1 {
+        poly.zeroize();
+    }
+    e2.zeroize();
+    mu.zeroize();
 
     let mut ct = vec![0u8; p.du as usize * 32 * k + p.dv as usize * 32];
     for i in 0..k {
@@ -525,6 +560,11 @@ fn k_pke_decrypt(dk: &[u8], ct: &[u8], p: &Params) -> [u8; 32] {
     for i in 0..N {
         m[i / 8] |= ((compress(v[i], 1) & 1) as u8) << (i % 8);
     }
+    for poly in &mut s {
+        poly.zeroize();
+    }
+    acc.zeroize();
+    v.zeroize();
     m
 }
 
@@ -544,10 +584,12 @@ pub fn keygen(
     let p = variant.params();
     let mut d = [0u8; 32];
     d.copy_from_slice(&seed[..32]);
-    let (dk_pke, ek) = k_pke_keygen(&d, &p);
+    let (mut dk_pke, ek) = k_pke_keygen(&d, &p);
+    d.zeroize();
     let h = sha3_256(&ek);
     let mut sk_bytes = Vec::with_capacity(variant.private_key_len());
     sk_bytes.extend_from_slice(&dk_pke);
+    dk_pke.zeroize();
     sk_bytes.extend_from_slice(&ek);
     sk_bytes.extend_from_slice(&h);
     sk_bytes.extend_from_slice(&seed[32..]);
@@ -570,12 +612,15 @@ pub fn encapsulate(pk: &MlKemPublicKey, m: &[u8; 32]) -> CryptoResult<(Vec<u8>, 
     let mut g_in = [0u8; 64];
     g_in[..32].copy_from_slice(m);
     g_in[32..].copy_from_slice(&h);
-    let g = sha3_512(&g_in);
+    let mut g = sha3_512(&g_in);
+    g_in.zeroize();
     let mut k = [0u8; 32];
     k.copy_from_slice(&g[..32]);
     let mut r = [0u8; 32];
     r.copy_from_slice(&g[32..]);
+    g.zeroize();
     let ct = k_pke_encrypt(ek, m, &r, &p);
+    r.zeroize();
     Ok((ct, k))
 }
 
@@ -595,17 +640,21 @@ pub fn decapsulate(sk: &MlKemPrivateKey, ct: &[u8]) -> CryptoResult<[u8; 32]> {
     let h = &bytes[vec_bytes + ek_len(p.k)..vec_bytes + ek_len(p.k) + 32];
     let z = &bytes[vec_bytes + ek_len(p.k) + 32..];
 
-    let m_prime = k_pke_decrypt(dk_pke, ct, &p);
+    let mut m_prime = k_pke_decrypt(dk_pke, ct, &p);
     let mut g_in = [0u8; 64];
     g_in[..32].copy_from_slice(&m_prime);
     g_in[32..].copy_from_slice(h);
-    let g = sha3_512(&g_in);
+    let mut g = sha3_512(&g_in);
+    g_in.zeroize();
     let mut k_prime = [0u8; 32];
     k_prime.copy_from_slice(&g[..32]);
     let mut r_prime = [0u8; 32];
     r_prime.copy_from_slice(&g[32..]);
+    g.zeroize();
 
     let ct_prime = k_pke_encrypt(ek, &m_prime, &r_prime, &p);
+    m_prime.zeroize();
+    r_prime.zeroize();
 
     // J(z ‖ c) — implicit rejection, computed unconditionally.
     let mut j_in = Vec::with_capacity(32 + ct.len());
@@ -613,6 +662,7 @@ pub fn decapsulate(sk: &MlKemPrivateKey, ct: &[u8]) -> CryptoResult<[u8; 32]> {
     j_in.extend_from_slice(ct);
     let mut k_fail = [0u8; 32];
     shake256(&j_in, &mut k_fail);
+    j_in.zeroize();
 
     // Constant-time select: equal ciphertexts yield k_prime, else k_fail.
     let eq = constant_time_eq(ct, &ct_prime);
@@ -621,9 +671,33 @@ pub fn decapsulate(sk: &MlKemPrivateKey, ct: &[u8]) -> CryptoResult<[u8; 32]> {
     for i in 0..32 {
         out[i] = (k_prime[i] & mask) | (k_fail[i] & !mask);
     }
+    k_prime.zeroize();
+    k_fail.zeroize();
     Ok(out)
 }
 
 fn ek_len(k: usize) -> usize {
     384 * k + 32
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use alloc::format;
+
+    #[test]
+    fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
+        let seed = [0x5au8; 64];
+        let (_pk, mut sk) = keygen(MlKemVariant::MlKem512, &seed).unwrap();
+        let dbg = format!("{sk:?}");
+        assert!(dbg.contains("MlKemPrivateKey"));
+        assert!(dbg.contains("MlKem512"));
+        assert!(dbg.contains(".."));
+        assert!(!dbg.contains("bytes"));
+        assert!(!dbg.contains("90, 90, 90"));
+
+        assert!(!sk.bytes.is_empty());
+        sk.zeroize_secrets();
+        assert!(sk.bytes.is_empty());
+    }
 }

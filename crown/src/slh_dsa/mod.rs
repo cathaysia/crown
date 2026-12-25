@@ -46,8 +46,10 @@ pub use params::SlhDsaVariant;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 use crate::error::{CryptoError, CryptoResult};
+use crate::utils::subtle::constant_time_eq;
 
 use adrs::{Adrs, TYPE_FORS_TREE};
 use params::{Params, MAX_N};
@@ -69,10 +71,32 @@ pub struct SlhDsaPublicKey {
 /// The wire format is `SK.seed || SK.prf || PK.seed || PK.root`, `4n` bytes
 /// (FIPS 205 Figure 15). The public components are stored inside the private
 /// key because `PK.root` cannot be recomputed without them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct SlhDsaPrivateKey {
     variant: SlhDsaVariant,
     bytes: Vec<u8>,
+}
+
+impl PartialEq for SlhDsaPrivateKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.variant == other.variant && constant_time_eq(&self.bytes, &other.bytes)
+    }
+}
+
+impl Eq for SlhDsaPrivateKey {}
+
+impl core::fmt::Debug for SlhDsaPrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SlhDsaPrivateKey")
+            .field("variant", &self.variant)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for SlhDsaPrivateKey {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
 }
 
 impl SlhDsaPublicKey {
@@ -113,6 +137,10 @@ impl SlhDsaPublicKey {
 }
 
 impl SlhDsaPrivateKey {
+    fn zeroize_secrets(&mut self) {
+        self.bytes.zeroize();
+    }
+
     /// Construct a private key from its `4n`-byte encoding
     /// `SK.seed || SK.prf || PK.seed || PK.root`.
     pub fn from_bytes(variant: SlhDsaVariant, bytes: &[u8]) -> CryptoResult<Self> {
@@ -482,4 +510,30 @@ pub fn verify(
     }
     let m_prime = encode_message(p, message, ctx, prehash)?;
     Ok(verify_internal(p, pk, &m_prime, sig))
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use alloc::format;
+
+    #[test]
+    fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
+        let seed = [0x2au8; 48];
+        let (_pk, mut sk) = keygen(SlhDsaVariant::Sha2_128f, &seed).unwrap();
+        let sk_clone = sk.clone();
+        assert_eq!(sk, sk_clone);
+
+        let dbg = format!("{sk:?}");
+        assert!(dbg.contains("SlhDsaPrivateKey"));
+        assert!(dbg.contains("Sha2_128f"));
+        assert!(dbg.contains(".."));
+        assert!(!dbg.contains("bytes"));
+        assert!(!dbg.contains("42, 42, 42"));
+
+        assert!(!sk.bytes.is_empty());
+        sk.zeroize_secrets();
+        assert!(sk.bytes.is_empty());
+        assert_ne!(sk, sk_clone);
+    }
 }

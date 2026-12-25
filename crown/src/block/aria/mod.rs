@@ -5,6 +5,7 @@ mod tests;
 use crate::aead::ocb3::Ocb3Marker;
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
+use zeroize::Zeroize;
 
 /// ARIA block cipher (RFC 5794).
 ///
@@ -238,6 +239,16 @@ fn fe(d: &[u8; 16], rk: &[u8; 16]) -> [u8; 16] {
 }
 
 impl Aria {
+    fn zeroize_secrets(&mut self) {
+        for rk in &mut self.ek {
+            rk.zeroize();
+        }
+        for rk in &mut self.dk {
+            rk.zeroize();
+        }
+        self.rounds.zeroize();
+    }
+
     /// Create a new ARIA cipher instance.
     ///
     /// Key must be 16, 24, or 32 bytes for ARIA-128, ARIA-192, or ARIA-256.
@@ -274,7 +285,7 @@ impl Aria {
         }
 
         // W0 = KL
-        let w0 = kl;
+        let mut w0 = kl;
         // W1 = FO(W0, CK1) ^ KR
         let mut w1 = fo(&w0, ck1);
         xor_block(&mut w1, &kr);
@@ -339,6 +350,13 @@ impl Aria {
             dk[i] = [0u8; 16];
         }
 
+        kl.zeroize();
+        kr.zeroize();
+        w0.zeroize();
+        w1.zeroize();
+        w2.zeroize();
+        w3.zeroize();
+
         Ok(Self { ek, dk, rounds })
     }
 
@@ -389,6 +407,12 @@ impl Aria {
     }
 }
 
+impl Drop for Aria {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl BlockCipher for Aria {
     fn block_size(&self) -> usize {
         16
@@ -400,5 +424,20 @@ impl BlockCipher for Aria {
 
     fn decrypt_block(&self, inout: &mut [u8]) {
         Self::crypt_block(inout, &self.dk, self.rounds);
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    #[test]
+    fn aria_zeroize_clears_round_keys() {
+        let mut cipher = Aria::new(&[0x22u8; 16]).unwrap();
+        assert_ne!(cipher.ek, [[0u8; 16]; 17]);
+        cipher.zeroize_secrets();
+        assert_eq!(cipher.ek, [[0u8; 16]; 17]);
+        assert_eq!(cipher.dk, [[0u8; 16]; 17]);
+        assert_eq!(cipher.rounds, 0);
     }
 }

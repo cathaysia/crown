@@ -37,6 +37,7 @@ mod sign;
 mod tests;
 
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 use crate::error::{CryptoError, CryptoResult};
 pub use params::{MlDsaVariant, MAX_CONTEXT_STRING_LEN};
@@ -75,6 +76,20 @@ pub struct MlDsaPrivateKey {
     bytes: Vec<u8>,
 }
 
+impl core::fmt::Debug for MlDsaPrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MlDsaPrivateKey")
+            .field("variant", &self.variant)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for MlDsaPrivateKey {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl MlDsaPublicKey {
     /// The parameter set this key belongs to.
     pub fn variant(&self) -> MlDsaVariant {
@@ -106,6 +121,10 @@ impl MlDsaPublicKey {
 }
 
 impl MlDsaPrivateKey {
+    fn zeroize_secrets(&mut self) {
+        self.bytes.zeroize();
+    }
+
     /// The parameter set this key belongs to.
     pub fn variant(&self) -> MlDsaVariant {
         self.variant
@@ -194,8 +213,10 @@ pub fn sign_prehashed(
 ) -> CryptoResult<Vec<u8>> {
     let p = lookup_params(sk.variant);
     let priv_exp = sign::expand_priv(&p, &sk.bytes)?;
-    let rnd = rnd.copied().unwrap_or([0u8; 32]);
-    sign::sign_internal(&p, &priv_exp, m_prime, &rnd, false)
+    let mut rnd = rnd.copied().unwrap_or([0u8; 32]);
+    let res = sign::sign_internal(&p, &priv_exp, m_prime, &rnd, false);
+    rnd.zeroize();
+    res
 }
 
 /// Verify a signature over a pre-formed message representative `M'`
@@ -214,8 +235,10 @@ pub fn verify_prehashed(pk: &MlDsaPublicKey, m_prime: &[u8], sig: &[u8]) -> Cryp
 pub fn sign_mu(sk: &MlDsaPrivateKey, mu: &[u8], rnd: Option<&[u8; 32]>) -> CryptoResult<Vec<u8>> {
     let p = lookup_params(sk.variant);
     let priv_exp = sign::expand_priv(&p, &sk.bytes)?;
-    let rnd = rnd.copied().unwrap_or([0u8; 32]);
-    sign::sign_internal(&p, &priv_exp, mu, &rnd, true)
+    let mut rnd = rnd.copied().unwrap_or([0u8; 32]);
+    let res = sign::sign_internal(&p, &priv_exp, mu, &rnd, true);
+    rnd.zeroize();
+    res
 }
 
 /// Verify when the caller already holds the 64-byte message representative μ
@@ -227,4 +250,25 @@ pub fn verify_mu(pk: &MlDsaPublicKey, mu: &[u8], sig: &[u8]) -> CryptoResult<boo
     }
     let pub_exp = sign::expand_pub(&p, &pk.bytes)?;
     sign::verify_internal(&p, &pub_exp, mu, sig, true)
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use alloc::format;
+
+    #[test]
+    fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
+        let seed = [0x3cu8; 32];
+        let (_pk, mut sk) = keygen(MlDsaVariant::MlDsa44, &seed).unwrap();
+        let dbg = format!("{sk:?}");
+        assert!(dbg.contains("MlDsaPrivateKey"));
+        assert!(dbg.contains("MlDsa44"));
+        assert!(dbg.contains(".."));
+        assert!(!dbg.contains("bytes"));
+
+        assert!(!sk.bytes.is_empty());
+        sk.zeroize_secrets();
+        assert!(sk.bytes.is_empty());
+    }
 }

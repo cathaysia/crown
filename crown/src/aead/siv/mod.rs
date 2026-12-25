@@ -25,6 +25,8 @@ use crate::modes::ctr::Ctr;
 use crate::stream::StreamCipher;
 
 use crate::block::aes::Aes;
+use crate::utils::subtle::constant_time_eq;
+use zeroize::Zeroize;
 
 const BLOCK_SIZE: usize = 16;
 
@@ -35,6 +37,11 @@ pub struct AesSiv {
 }
 
 impl AesSiv {
+    fn zeroize_secrets(&mut self) {
+        self.k2.zeroize_secrets();
+        self.mac.zeroize_secrets();
+    }
+
     /// The tag (synthetic IV) size in bytes.
     pub const fn tag_size() -> usize {
         BLOCK_SIZE
@@ -143,15 +150,17 @@ impl AesSiv {
         self.ctr(&expected, inout)?;
         let computed = self.s2v(aads, inout);
 
-        let mut diff = 0u8;
-        for (a, b) in computed.iter().zip(expected.iter()) {
-            diff |= a ^ b;
-        }
-        if diff != 0 {
-            inout.fill(0);
+        if !constant_time_eq(&computed, &expected) {
+            inout.zeroize();
             return Err(CryptoError::AuthenticationFailed);
         }
         Ok(())
+    }
+}
+
+impl Drop for AesSiv {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -167,5 +176,26 @@ fn dbl(block: &mut [u8; BLOCK_SIZE]) {
     }
     if carry != 0 {
         block[BLOCK_SIZE - 1] ^= 0x87;
+    }
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use crate::block::BlockCipher;
+
+    #[test]
+    fn aes_siv_zeroize_clears_subkeys() {
+        let mut siv = AesSiv::new(&[0x33u8; 32]).unwrap();
+        let before_mac = siv.cmac(&[b"probe"]);
+        let mut before_blk = [0u8; BLOCK_SIZE];
+        siv.k2.encrypt_block(&mut before_blk);
+
+        siv.zeroize_secrets();
+        let after_mac = siv.cmac(&[b"probe"]);
+        let mut after_blk = [0u8; BLOCK_SIZE];
+        siv.k2.encrypt_block(&mut after_blk);
+        assert_ne!(after_mac, before_mac);
+        assert_ne!(after_blk, before_blk);
     }
 }

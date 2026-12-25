@@ -12,6 +12,7 @@
 //! branches across key expansion, encryption, and decryption.
 
 use crate::block::aes::{BlockExpanded, POWX};
+use zeroize::Zeroize;
 
 /// Involutive 4 × (8×8) bit-matrix transposition between byte-packed columns
 /// (`q[2*c + blk]` holding column `c` of block `blk` in little-endian byte
@@ -394,6 +395,7 @@ impl BlockExpanded {
             let mut rk = [w0, w0, w1, w1, w2, w2, w3, w3];
             ortho(&mut rk);
             self.skey[r] = rk;
+            rk.zeroize();
         }
 
         #[cfg(all(target_arch = "x86_64", feature = "unstable"))]
@@ -412,6 +414,8 @@ impl BlockExpanded {
                 j += 4;
             }
         }
+
+        enc.zeroize();
     }
 }
 
