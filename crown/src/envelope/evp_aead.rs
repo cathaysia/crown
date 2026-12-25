@@ -45,7 +45,10 @@ use crate::block::tea::Tea;
 use crate::block::twofish::Twofish;
 #[cfg(feature = "legacy")]
 use crate::block::xtea::Xtea;
-use crate::{aead::Aead, error::CryptoResult};
+use crate::{
+    aead::Aead,
+    error::{CryptoError, CryptoResult},
+};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -298,7 +301,11 @@ impl EvpAeadCipher {
         nonce: &[u8],
         additional_data: &[u8],
     ) -> CryptoResult<&'a mut [u8]> {
-        let pos = inout.len() - self.tag_size();
+        let tag_size = self.tag_size();
+        if inout.len() < tag_size {
+            return Err(CryptoError::AuthenticationFailed);
+        }
+        let pos = inout.len() - tag_size;
         let (inout, tag) = inout.split_at_mut(pos);
         self.open_in_place_separate_tag(inout, tag, nonce, additional_data)?;
         Ok(inout)
@@ -312,4 +319,33 @@ impl EvpAeadCipher {
         rounds: [Rc2, Rc5, Multi2],
         special: [],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_in_place_rejects_short_buffers_without_panicking() {
+        let key16 = [0x11u8; 16];
+        let key32 = [0x22u8; 32];
+        let nonce12 = [0x33u8; 12];
+
+        let ciphers = [
+            EvpAeadCipher::new_aes_gcm(&key16).unwrap(),
+            EvpAeadCipher::new_chacha20_poly1305(&key32).unwrap(),
+            EvpAeadCipher::new_aes_siv(&key32).unwrap(),
+        ];
+
+        for cipher in ciphers {
+            let tag_size = cipher.tag_size();
+            for len in 0..tag_size {
+                let mut buf = alloc::vec![0u8; len];
+                assert_eq!(
+                    cipher.open_in_place(&mut buf, &nonce12, &[]),
+                    Err(CryptoError::AuthenticationFailed)
+                );
+            }
+        }
+    }
 }

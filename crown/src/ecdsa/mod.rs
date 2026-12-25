@@ -18,6 +18,7 @@ use crate::rng::Rng;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 /// Hash algorithm used to digest the message before signing/verifying.
 /// Mirrors the digest set OpenSSL's default provider registers for
 /// ECDSA/DSA signature algorithms.
@@ -70,11 +71,11 @@ fn bits2int_mod(hash: &[u8], n: &Bn) -> Bn {
 }
 
 /// Sample `k` uniformly in `[1, n-1]`.
-fn sample_k(n: &Bn, rng: &mut impl Rng) -> Bn {
+fn sample_k(n: &Bn, rng: &mut impl Rng) -> CryptoResult<Bn> {
     let n_bits = n.bit_len();
     let buf_len = n_bits.div_ceil(8);
     let excess_bits = buf_len * 8 - n_bits;
-    let mut buf = vec![0u8; buf_len];
+    let mut buf = Zeroizing::new(vec![0u8; buf_len]);
     for _ in 0..128 {
         rng.fill_bytes(&mut buf);
         if excess_bits > 0 {
@@ -82,12 +83,10 @@ fn sample_k(n: &Bn, rng: &mut impl Rng) -> Bn {
         }
         let k = Bn::from_be_bytes(&buf);
         if !k.is_zero() && k.lt(n) {
-            return k;
+            return Ok(k);
         }
     }
-    // Astronomically unlikely; fall back to 1 rather than panic in a
-    // signature path (caller can retry).
-    Bn::one()
+    Err(CryptoError::StrError("ecdsa: failed to sample nonce"))
 }
 
 /// ECDSA sign with explicit curve and digest. Returns `(r, s)`.
@@ -113,22 +112,22 @@ pub fn sign_digest(
 ) -> CryptoResult<(Bn, Bn)> {
     let c = curve(curve_id);
     let n = &c.n;
-    let d = d.modulus(n);
+    let d = Zeroizing::new(d.modulus(n));
     if d.is_zero() {
         return Err(CryptoError::StrError("ecdsa: private key out of range"));
     }
     let e_bn = bits2int_mod(digest, n);
 
     for _ in 0..128 {
-        let k = sample_k(n, rng);
+        let k = Zeroizing::new(sample_k(n, rng)?);
         let r_point = mul_base(&c, &k);
         let r = r_point.x.modulus(n);
         if r.is_zero() {
             continue;
         }
         // s = k^{-1} (e + r d) mod n
-        let kinv = k.mod_inverse(n)?;
-        let rd = r.modmul(&d, n);
+        let kinv = Zeroizing::new(k.mod_inverse(n)?);
+        let rd = Zeroizing::new(r.modmul(&d, n));
         let e_plus = e_bn.add(&rd).modulus(n);
         let s = kinv.modmul(&e_plus, n);
         if s.is_zero() {
@@ -491,5 +490,34 @@ mod tests {
 
         // Truncated digest (different `e`).
         assert!(!verify_digest(CurveId::P256, &pub_key, &h[..31], &r, &s).unwrap());
+    }
+
+    struct ConstRng(u8);
+    impl Rng for ConstRng {
+        fn fill_bytes(&mut self, out: &mut [u8]) {
+            out.fill(self.0);
+        }
+    }
+
+    #[test]
+    fn broken_rng_returns_error_instead_of_nonce_one() {
+        let d = bn_hex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
+        let msg = b"broken rng must never produce k=1 signature";
+        for (cid, did) in [
+            (CurveId::P256, DigestId::Sha256),
+            (CurveId::P384, DigestId::Sha384),
+            (CurveId::P521, DigestId::Sha512),
+        ] {
+            let mut zero_rng = ConstRng(0x00);
+            assert!(
+                sign(cid, did, &d, msg, &mut zero_rng).is_err(),
+                "zero RNG must fail on {cid:?}"
+            );
+            let mut ones_rng = ConstRng(0xff);
+            assert!(
+                sign(cid, did, &d, msg, &mut ones_rng).is_err(),
+                "0xff RNG must fail on {cid:?}"
+            );
+        }
     }
 }

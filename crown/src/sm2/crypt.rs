@@ -30,6 +30,7 @@ use crate::rng::Rng;
 use crate::sm2::{sample_k, sm2_curve};
 
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 const KDF_SECRET_LEN: usize = 64;
 const C3_LEN: usize = 32;
@@ -89,17 +90,18 @@ pub fn encrypt_raw(
         return Err(CryptoError::StrError("sm2: public key not on curve"));
     }
     for _ in 0..128 {
-        let k = sample_k(n, rng);
+        let k = Zeroizing::new(sample_k(n, rng)?);
         let c1 = crate::ec::mul_base(c, &k);
         let kp = pub_key.mul_with(c, &k);
         if kp.is_infinity() {
             continue;
         }
-        let x2 = coord32(&kp.x);
-        let y2 = coord32(&kp.y);
+        let x2 = Zeroizing::new(coord32(&kp.x));
+        let y2 = Zeroizing::new(coord32(&kp.y));
         let Some(mask) = kdf_mask(&x2, &y2, msg.len())? else {
             continue;
         };
+        let mask = Zeroizing::new(mask);
         let c3 = compute_c3(&x2, msg, &y2);
         let mut out = Vec::with_capacity(1 + 64 + C3_LEN + msg.len());
         out.push(0x04);
@@ -137,15 +139,17 @@ pub fn decrypt_raw(c: &Curve, d: &Bn, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     let c3 = &ct[65..65 + C3_LEN];
     let c2 = &ct[65 + C3_LEN..];
 
-    let shared = c1.mul_with(c, &d.modulus(n));
+    let d_mod = Zeroizing::new(d.modulus(n));
+    let shared = c1.mul_with(c, &d_mod);
     if shared.is_infinity() {
         return Err(CryptoError::StrError("sm2: [d]C1 is infinity"));
     }
-    let x2 = coord32(&shared.x);
-    let y2 = coord32(&shared.y);
+    let x2 = Zeroizing::new(coord32(&shared.x));
+    let y2 = Zeroizing::new(coord32(&shared.y));
     let Some(mask) = kdf_mask(&x2, &y2, c2.len())? else {
         return Err(CryptoError::AuthenticationFailed);
     };
+    let mask = Zeroizing::new(mask);
     let pt = xor_mask(c2, &mask);
 
     let expected = compute_c3(&x2, &pt, &y2);

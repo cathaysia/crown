@@ -13,6 +13,7 @@ use crate::rng::Rng;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 /// DSA domain parameters: prime modulus `p`, subgroup order `q`, base `g`.
 #[derive(Debug, Clone)]
 pub struct DsaParams {
@@ -22,11 +23,27 @@ pub struct DsaParams {
 }
 
 /// A DSA key pair: parameters plus private `x` and public `y = g^x mod p`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DsaKeyPair {
     pub params: DsaParams,
     pub x: Bn,
     pub y: Bn,
+}
+
+impl core::fmt::Debug for DsaKeyPair {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DsaKeyPair")
+            .field("params", &self.params)
+            .field("x", &"<redacted>")
+            .field("y", &self.y)
+            .finish()
+    }
+}
+
+impl Drop for DsaKeyPair {
+    fn drop(&mut self) {
+        self.x.zeroize();
+    }
 }
 
 fn hex_to_bytes(s: &str) -> Vec<u8> {
@@ -87,11 +104,11 @@ fn hash_to_int(hash: &[u8], q: &Bn) -> Bn {
 }
 
 /// Sample `k` uniformly in `[1, q-1]`.
-fn sample_k(q: &Bn, rng: &mut impl Rng) -> Bn {
+fn sample_k(q: &Bn, rng: &mut impl Rng) -> CryptoResult<Bn> {
     let q_bits = q.bit_len();
     let buf_len = q_bits.div_ceil(8);
     let excess_bits = buf_len * 8 - q_bits;
-    let mut buf = vec![0u8; buf_len];
+    let mut buf = Zeroizing::new(vec![0u8; buf_len]);
     for _ in 0..128 {
         rng.fill_bytes(&mut buf);
         if excess_bits > 0 {
@@ -99,22 +116,25 @@ fn sample_k(q: &Bn, rng: &mut impl Rng) -> Bn {
         }
         let k = Bn::from_be_bytes(&buf);
         if !k.is_zero() && k.lt(q) {
-            return k;
+            return Ok(k);
         }
     }
-    Bn::one()
+    Err(CryptoError::StrError("dsa: failed to sample nonce"))
 }
 
 /// Generate a DSA key pair from `params`.
 pub fn generate(params: &DsaParams, rng: &mut impl Rng) -> CryptoResult<DsaKeyPair> {
-    let x = sample_k(&params.q, rng);
-    if x.is_zero() {
-        return Err(CryptoError::StrError("dsa: failed to sample private key"));
-    }
-    let y = params
-        .g
-        .mod_pow_odd_consttime(&x, &params.p)
-        .map_err(|_| CryptoError::StrError("dsa: public key exponentiation failed"))?;
+    let mut x = sample_k(&params.q, rng)
+        .map_err(|_| CryptoError::StrError("dsa: failed to sample private key"))?;
+    let y = match params.g.mod_pow_odd_consttime(&x, &params.p) {
+        Ok(y) => y,
+        Err(_) => {
+            x.zeroize();
+            return Err(CryptoError::StrError(
+                "dsa: public key exponentiation failed",
+            ));
+        }
+    };
     Ok(DsaKeyPair {
         params: params.clone(),
         x,
@@ -273,7 +293,7 @@ pub fn sign(
     let h = hash_to_int(&digest(hash, msg), q);
 
     for _ in 0..128 {
-        let k = sample_k(q, rng);
+        let k = Zeroizing::new(sample_k(q, rng)?);
         let r = params
             .g
             .mod_pow_odd_consttime(&k, p)
@@ -283,8 +303,8 @@ pub fn sign(
             continue;
         }
         // s = k^{-1} (H + x r) mod q
-        let kinv = k.mod_inverse(q)?;
-        let xr = key.x.modmul(&r, q);
+        let kinv = Zeroizing::new(k.mod_inverse(q)?);
+        let xr = Zeroizing::new(key.x.modmul(&r, q));
         let e_plus = h.add(&xr).modulus(q);
         let s = kinv.modmul(&e_plus, q);
         if s.is_zero() {
@@ -578,5 +598,40 @@ mod tests {
             }
         }
         R(7)
+    }
+
+    struct ConstRng(u8);
+    impl Rng for ConstRng {
+        fn fill_bytes(&mut self, out: &mut [u8]) {
+            out.fill(self.0);
+        }
+    }
+
+    #[test]
+    fn broken_rng_returns_error_on_keygen_and_sign() {
+        let params = dsa_2048_256();
+        assert!(generate(&params, &mut ConstRng(0x00)).is_err());
+        assert!(generate(&params, &mut ConstRng(0xff)).is_err());
+
+        let x = test_bn_hex("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC");
+        let y = params.g.mod_pow_odd_consttime(&x, &params.p).unwrap();
+        let key = DsaKeyPair { params, x, y };
+
+        assert!(sign_sha256(&key, b"msg", &mut ConstRng(0x00)).is_err());
+        assert!(sign_sha256(&key, b"msg", &mut ConstRng(0xff)).is_err());
+    }
+
+    #[test]
+    fn keypair_debug_redacts_private_key() {
+        let params = dsa_2048_256();
+        let x = test_bn_hex("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC");
+        let x_debug = alloc::format!("{x:?}");
+        let y = params.g.mod_pow_odd_consttime(&x, &params.p).unwrap();
+        let key = DsaKeyPair { params, x, y };
+
+        let formatted = alloc::format!("{key:?}");
+        assert!(formatted.contains("DsaKeyPair"));
+        assert!(formatted.contains("<redacted>"));
+        assert!(!formatted.contains(&x_debug));
     }
 }
