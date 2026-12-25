@@ -318,11 +318,17 @@ impl ContentCipher {
             ContentCipher::Aes128Cbc { iv }
             | ContentCipher::Aes192Cbc { iv }
             | ContentCipher::Aes256Cbc { iv } => {
+                if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
+                    return Err(CryptoError::StrError("cms: invalid CBC ciphertext length"));
+                }
                 let mut buffer = ciphertext.to_vec();
                 cbc_decrypt(key, iv, &mut buffer, false)?;
                 pkcs7_unpad(buffer, 16)
             }
             ContentCipher::DesEde3Cbc { iv } => {
+                if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(8) {
+                    return Err(CryptoError::StrError("cms: invalid CBC ciphertext length"));
+                }
                 let mut buffer = ciphertext.to_vec();
                 cbc_decrypt(key, iv, &mut buffer, true)?;
                 pkcs7_unpad(buffer, 8)
@@ -422,6 +428,13 @@ fn gcm_open(
 
 /// CBC-encrypt `data` in place (no padding).
 fn cbc_encrypt(key: &[u8], iv: &[u8], data: &mut [u8], des: bool) -> CryptoResult<()> {
+    let block_size = if des { 8 } else { 16 };
+    if iv.len() != block_size {
+        return Err(CryptoError::StrError("cms: invalid cipher IV"));
+    }
+    if !data.len().is_multiple_of(block_size) {
+        return Err(CryptoError::StrError("cms: invalid CBC input length"));
+    }
     if des {
         let cipher = TripleDes::new(key)?;
         cipher.to_cbc_enc(iv).encrypt(data);
@@ -434,6 +447,13 @@ fn cbc_encrypt(key: &[u8], iv: &[u8], data: &mut [u8], des: bool) -> CryptoResul
 
 /// CBC-decrypt `data` in place (no unpadding).
 fn cbc_decrypt(key: &[u8], iv: &[u8], data: &mut [u8], des: bool) -> CryptoResult<()> {
+    let block_size = if des { 8 } else { 16 };
+    if iv.len() != block_size {
+        return Err(CryptoError::StrError("cms: invalid cipher IV"));
+    }
+    if !data.len().is_multiple_of(block_size) {
+        return Err(CryptoError::StrError("cms: invalid CBC ciphertext length"));
+    }
     if des {
         let cipher = TripleDes::new(key)?;
         cipher.to_cbc_dec(iv).encrypt(data);

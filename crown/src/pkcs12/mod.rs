@@ -57,6 +57,9 @@ impl MacData {
         } else {
             1
         };
+        if iterations == 0 || iterations > pbe::MAX_PBE_ITERATIONS {
+            return Err(CryptoError::StrError("pkcs12: invalid MAC iterations"));
+        }
         seq.expect_end()?;
         Ok(MacData {
             digest_algorithm,
@@ -117,9 +120,19 @@ pub struct SafeBag {
     pub attributes: Vec<Attribute>,
 }
 
+/// Maximum nesting depth for recursive `safeContentsBag` structures.
+const MAX_SAFE_BAG_DEPTH: usize = 32;
+
 impl SafeBag {
     /// Parse a `SafeBag`.
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
+        Self::parse_depth(reader, 0)
+    }
+
+    fn parse_depth(reader: &mut Reader<'_>, depth: usize) -> CryptoResult<Self> {
+        if depth > MAX_SAFE_BAG_DEPTH {
+            return Err(CryptoError::StrError("pkcs12: safe bag nesting too deep"));
+        }
         let mut seq = reader.read_sequence()?;
         let oid = seq.read_oid()?;
         let mut value = seq.read_explicit(0)?;
@@ -175,7 +188,7 @@ impl SafeBag {
             let mut contents = value.read_sequence()?;
             let mut bags = Vec::new();
             while !contents.is_empty() {
-                bags.push(SafeBag::parse(&mut contents)?);
+                bags.push(SafeBag::parse_depth(&mut contents, depth + 1)?);
             }
             Bag::SafeContents(bags)
         } else {
@@ -358,6 +371,9 @@ impl Pfx {
         let hash = Hash::from_oid(&mac.digest_algorithm.oid).ok_or_else(|| {
             CryptoError::UnsupportedOperation("pkcs12: unsupported MAC digest".into())
         })?;
+        if mac.digest.len() != hash.output_len() {
+            return Err(CryptoError::AuthenticationFailed);
+        }
         let key = mac_key(hash, password, &mac.salt, mac.iterations, mac.digest.len())?;
         let message = self.authenticated_safe()?;
         let computed = hash.hmac(&key, &message)?;
@@ -491,6 +507,9 @@ fn mac_key(
     iterations: u32,
     len: usize,
 ) -> CryptoResult<Vec<u8>> {
+    if iterations == 0 || iterations > pbe::MAX_PBE_ITERATIONS {
+        return Err(CryptoError::StrError("pkcs12: invalid MAC iterations"));
+    }
     let bmp = pbe::pkcs12_password(password);
     crate::kdf::pkcs12kdf::derive(hash.factory(), &bmp, salt, 3, iterations as u64, len)
 }

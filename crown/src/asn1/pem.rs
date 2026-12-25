@@ -156,8 +156,13 @@ pub(crate) fn base64_decode(text: &str) -> CryptoResult<Vec<u8>> {
         }
     }
     // 6/12 leftover bits are valid (one/two padding octets); 2/4 leftover
-    // bits mean the input was malformed.
-    if bits >= 6 || acc & ((1 << bits) - 1) != 0 {
+    // bits mean the input was malformed. Padding must be at most two `=`
+    // characters and match the leftover bit count (2 bits -> '=', 4 bits -> '==').
+    if padding > 2
+        || (padding > 0 && bits != (padding as u32) * 2)
+        || bits >= 6
+        || acc & ((1 << bits) - 1) != 0
+    {
         return Err(CryptoError::StrError("pem: invalid base64 length"));
     }
     Ok(out)

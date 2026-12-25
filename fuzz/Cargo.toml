@@ -67,3 +67,17 @@ path = "fuzz_targets/rsa_dsa_dh_fuzz.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "asn1_x509_fuzz"
+path = "fuzz_targets/asn1_x509_fuzz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pki_protocols_fuzz"
+path = "fuzz_targets/pki_protocols_fuzz.rs"
+test = false
+doc = false
+bench = false
