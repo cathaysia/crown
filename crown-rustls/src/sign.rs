@@ -893,30 +893,40 @@ mod tests {
             ));
         }
 
-        // PKCS#1 negative parser checks: trailing bytes, wrong version, weak 1024-bit RSA key.
-        let mut with_trailing = pkcs1_der;
+        // PKCS#1 negative parser checks with exact error verification.
+        let mut with_trailing = pkcs1_der.clone();
         with_trailing.push(0x00);
-        assert!(
+        assert_eq!(
             any_supported_type(&PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(
                 with_trailing
             )))
-            .is_err()
+            .unwrap_err(),
+            Error::General("trailing data after PKCS#1 RSA private key".into())
         );
 
+        // Reuse the valid 2048-bit RSA fields with version=1 so only the version guard triggers.
+        let mut seq = Reader::new(&pkcs1_der).read_sequence().unwrap();
+        assert_eq!(seq.read_integer_i64().unwrap(), 0);
         let mut bad_ver_body = der::integer_i64(1);
-        for _ in 0..8 {
-            bad_ver_body.extend_from_slice(&der::integer(&[1]));
+        while !seq.is_empty() {
+            bad_ver_body.extend_from_slice(seq.read_raw_tlv().unwrap());
         }
-        assert!(
+        assert_eq!(
             any_supported_type(&PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(
                 der::sequence(&bad_ver_body)
             )))
-            .is_err()
+            .unwrap_err(),
+            Error::General("unsupported PKCS#1 RSA key version".into())
         );
 
         let mut rng = TestRng::new(0x1024);
         let weak = RsaPrivateKey::generate(1024, 65537, &mut rng).unwrap();
-        assert!(RsaSigningKey::from_rsa(weak).is_err());
+        assert_eq!(
+            RsaSigningKey::from_rsa(weak).unwrap_err(),
+            Error::General(
+                "RSA private key modulus size must be between 2048 and 8192 bits".into()
+            )
+        );
     }
 
     #[test]
@@ -958,49 +968,57 @@ mod tests {
             assert!(alg.verify_signature(&pub_bytes, msg, &sig).is_ok());
         }
 
-        // Negative SEC1 cases: bad version, zero scalar, scalar >= n, mismatched embedded pubkey.
+        // Positive SEC1 baseline with explicit OID and matching embedded public key.
         let good_scalar = [0x22u8; 32];
+        let c256 = ec::curve(CurveId::P256);
+        let good_pub = ec::mul_base(&c256, &Bn::from_be_bytes(&good_scalar)).to_bytes_with(&c256);
         assert!(
+            any_ecdsa_type(&PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(encode_sec1(
+                1,
+                &good_scalar,
+                Some(oid::OID_SECP256R1),
+                Some(&good_pub),
+            ))))
+            .is_ok()
+        );
+
+        // Negative SEC1 cases with exact error checks (including exact scalar == curve.n boundary).
+        assert_eq!(
             any_ecdsa_type(&PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(encode_sec1(
                 2,
                 &good_scalar,
                 Some(oid::OID_SECP256R1),
                 None,
             ))))
-            .is_err()
+            .unwrap_err(),
+            Error::General("unsupported SEC1 EC key version".into())
         );
-        assert!(
-            any_ecdsa_type(&PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(encode_sec1(
-                1,
-                &[0u8; 32],
-                Some(oid::OID_SECP256R1),
-                None,
-            ))))
-            .is_err()
-        );
-        assert!(
-            any_ecdsa_type(&PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(encode_sec1(
-                1,
-                &[0xffu8; 32],
-                Some(oid::OID_SECP256R1),
-                None,
-            ))))
-            .is_err()
-        );
+        for bad_scalar in [&[0u8; 32][..], &c256.n.to_be_bytes()[..], &[0xffu8; 32][..]] {
+            assert_eq!(
+                any_ecdsa_type(&PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(encode_sec1(
+                    1,
+                    bad_scalar,
+                    Some(oid::OID_SECP256R1),
+                    None,
+                ))))
+                .unwrap_err(),
+                Error::General("ECDSA private scalar out of range".into())
+            );
+        }
 
-        let c256 = ec::curve(CurveId::P256);
         let wrong_pub = ec::mul_base(&c256, &Bn::from_u64(7)).to_bytes_with(&c256);
-        assert!(
+        assert_eq!(
             any_ecdsa_type(&PrivateKeyDer::Sec1(PrivateSec1KeyDer::from(encode_sec1(
                 1,
                 &good_scalar,
                 Some(oid::OID_SECP256R1),
                 Some(&wrong_pub),
             ))))
-            .is_err()
+            .unwrap_err(),
+            Error::General("SEC1 public key does not match private scalar".into())
         );
 
-        // Cross-type rejection for any_ecdsa_type & any_eddsa_type.
+        // Positive PKCS#8 loads sign & verify; cross-type rejections assert exact errors.
         let ed_pkcs8 = PrivateKeyInfo {
             algorithm: X509AlgId::new(ObjectIdentifier::new(oid::OID_ED25519).unwrap(), None),
             private_key: der::octet_string(&[0x33u8; 32]),
@@ -1021,10 +1039,38 @@ mod tests {
         }
         .encode();
 
-        assert!(any_eddsa_type(&PrivatePkcs8KeyDer::from(ed_pkcs8.clone())).is_ok());
-        assert!(any_eddsa_type(&PrivatePkcs8KeyDer::from(ec_pkcs8.clone())).is_err());
-        assert!(any_ecdsa_type(&PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(ec_pkcs8))).is_ok());
-        assert!(any_ecdsa_type(&PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(ed_pkcs8))).is_err());
+        let ed_key = any_eddsa_type(&PrivatePkcs8KeyDer::from(ed_pkcs8.clone())).unwrap();
+        assert_eq!(ed_key.algorithm(), SignatureAlgorithm::ED25519);
+        assert!(ed_key
+            .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
+            .is_none());
+        let ed_signer = ed_key.choose_scheme(&[SignatureScheme::ED25519]).unwrap();
+        let ed_sig = ed_signer.sign(b"ed25519 pkcs8").unwrap();
+        let ed_pub = ed25519::public_from_secret(&[0x33u8; 32]);
+        assert!(verify_alg::ED25519
+            .verify_signature(&ed_pub, b"ed25519 pkcs8", &ed_sig)
+            .is_ok());
+
+        let ec_key = any_ecdsa_type(&PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            ec_pkcs8.clone(),
+        )))
+        .unwrap();
+        let ec_signer = ec_key
+            .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
+            .unwrap();
+        let ec_sig = ec_signer.sign(b"ecdsa pkcs8").unwrap();
+        assert!(verify_alg::ECDSA_P256_SHA256
+            .verify_signature(&good_pub, b"ecdsa pkcs8", &ec_sig)
+            .is_ok());
+
+        assert_eq!(
+            any_eddsa_type(&PrivatePkcs8KeyDer::from(ec_pkcs8)).unwrap_err(),
+            Error::General("PKCS#8 private key is not an Ed25519 key".into())
+        );
+        assert_eq!(
+            any_ecdsa_type(&PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(ed_pkcs8))).unwrap_err(),
+            Error::General("PKCS#8 private key is not an ECDSA key".into())
+        );
     }
 
     #[test]

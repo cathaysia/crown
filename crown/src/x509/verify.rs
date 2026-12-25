@@ -509,6 +509,7 @@ fn find_issuer(
         return None;
     }
     let mut candidates = candidates;
+    let mut aki_matched = false;
     if let Some(authority) = &authority {
         if let Some(key_id) = &authority.key_identifier {
             let matching: Vec<&Certificate> = candidates
@@ -518,6 +519,7 @@ fn find_issuer(
                 .collect();
             if !matching.is_empty() {
                 candidates = matching;
+                aki_matched = true;
             }
         }
         if let Some(serial) = &authority.authority_cert_serial {
@@ -528,17 +530,24 @@ fn find_issuer(
                 .collect();
             if !matching.is_empty() {
                 candidates = matching;
+                aki_matched = true;
             }
         }
     }
-    candidates
-        .into_iter()
-        .find(|candidate| {
-            current
-                .verify_signature(candidate.public_key())
-                .unwrap_or(false)
-        })
-        .cloned()
+    if let Some(verified) = candidates.iter().copied().find(|candidate| {
+        current
+            .verify_signature(candidate.public_key())
+            .unwrap_or(false)
+    }) {
+        return Some(verified.clone());
+    }
+    let has_aki_selector = authority
+        .as_ref()
+        .is_some_and(|a| a.key_identifier.is_some() || a.authority_cert_serial.is_some());
+    if !has_aki_selector || aki_matched {
+        return candidates.first().copied().cloned();
+    }
+    None
 }
 
 fn check_chain(

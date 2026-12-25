@@ -182,17 +182,44 @@ fn rejects_non_canonical_s() {
     assert!(!verify_strict(&public, &bad, &msg));
 }
 
-// An invalid (undecodable) public key fails verification.
+// An invalid (undecodable) public key or R fails verification.
 #[test]
 fn rejects_invalid_public_key() {
-    // y = 1: dy^2 + 1 has no square root for x, so decoding fails.
-    let mut bad_public = [0u8; 32];
-    bad_public[0] = 1;
     let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+    let valid_public = public_from_secret(&secret);
+    assert!(ge::from_bytes(&valid_public).is_some());
+
+    // Find a canonical y < p where (y^2 - 1)/(d*y^2 + 1) is a quadratic non-residue,
+    // exercising the curve-decoding failure path directly.
+    let bad_public = (2u8..=255)
+        .map(|y0| {
+            let mut enc = [0u8; 32];
+            enc[0] = y0;
+            enc
+        })
+        .find(|enc| ge::from_bytes(enc).is_none())
+        .expect("canonical off-curve y < p must exist");
+    assert!(ge::from_bytes_canonical(&bad_public).is_none());
+
     let msg = hex_to_bytes("72");
     let sig = sign(&secret, &msg);
     assert!(!verify(&bad_public, &sig, &msg));
     assert!(!verify_strict(&bad_public, &sig, &msg));
+
+    let mut bad_r_sig = sig;
+    bad_r_sig[..32].copy_from_slice(&bad_public);
+    assert!(!verify_strict(&valid_public, &bad_r_sig, &msg));
+
+    let mut rng = TestRng::new(0xbad_cafe);
+    let valid_item = (&valid_public, &sig, msg.as_slice());
+    assert!(!verify_batch(
+        &[valid_item, (&bad_public, &sig, msg.as_slice())],
+        &mut rng
+    ));
+    assert!(!verify_batch(
+        &[valid_item, (&valid_public, &bad_r_sig, msg.as_slice())],
+        &mut rng
+    ));
 }
 
 /// Canonical encodings of all 8 edwards25519 small-order torsion points:
@@ -803,7 +830,8 @@ fn verify_batch_rejects_small_order_and_non_canonical_items() {
         &mut rng
     ));
 
-    // Non-canonical y >= p and -0 in both pk and R positions are rejected.
+    // Non-canonical y >= p and -0 in both pk and R positions are rejected even when
+    // paired with signatures that algebraically satisfy the non-strict equation.
     let mut noncanon_id = [0xffu8; 32];
     noncanon_id[0] = 0xee;
     noncanon_id[31] = 0x7f;
@@ -812,18 +840,24 @@ fn verify_batch_rejects_small_order_and_non_canonical_items() {
     neg_zero_id[0] = 1;
     neg_zero_id[31] = 0x80;
 
-    let mut zero_sig = [0u8; SIGNATURE_SIZE];
-    zero_sig[0] = 1;
+    let a_scalar = clamped_scalar_from_secret(&secret);
 
     for bad_enc in [noncanon_id, neg_zero_id] {
-        // Invalid pk
+        // Invalid pk paired with a forged signature passing non-strict verify.
+        let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&bad_enc);
+        assert!(verify(&bad_enc, &forged_sig, &forged_msg));
         assert!(!verify_batch(
-            &[valid_item, (&bad_enc, &zero_sig, b"bad-pk".as_slice())],
+            &[valid_item, (&bad_enc, &forged_sig, forged_msg.as_slice())],
             &mut rng
         ));
-        // Invalid R
-        let mut bad_r_sig = valid_sig;
+
+        // Invalid R with S = k * a mod L so [S]B == O + [k]A holds algebraically
+        // under non-canonical decoding (both encodings decode to identity O).
+        let k = sc::reduce_wide(&sha512(&[&bad_enc, &valid_pk, valid_msg]));
+        let s = sc::muladd(&k, &a_scalar, &[0u8; 32]);
+        let mut bad_r_sig = [0u8; SIGNATURE_SIZE];
         bad_r_sig[..32].copy_from_slice(&bad_enc);
+        bad_r_sig[32..].copy_from_slice(&s);
         assert!(!verify_batch(
             &[valid_item, (&valid_pk, &bad_r_sig, valid_msg.as_slice())],
             &mut rng

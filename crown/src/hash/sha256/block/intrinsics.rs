@@ -238,15 +238,27 @@ mod tests {
     use alloc::vec::Vec;
     use sha2::Digest;
 
+    fn require_supported() -> bool {
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        {
+            assert!(supported(), "Apple Silicon must support ARMv8 SHA2");
+            true
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+        {
+            supported()
+        }
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     #[test]
     fn apple_silicon_supports_sha2_intrinsics() {
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
         assert!(supported(), "Apple Silicon must support ARMv8 SHA2");
     }
 
     #[test]
     fn intrinsics_block_matches_generic() {
-        if !supported() {
+        if !require_supported() {
             return;
         }
         for num_blocks in [0usize, 1, 2, 3, 7, 16, 17] {
@@ -270,7 +282,7 @@ mod tests {
 
     #[test]
     fn intrinsics_sha256_and_sha224_boundary_lengths() {
-        if !supported() {
+        if !require_supported() {
             return;
         }
         let lengths = [

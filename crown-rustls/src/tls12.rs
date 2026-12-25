@@ -515,37 +515,70 @@ mod tests {
     #[test]
     fn tls12_aead_roundtrip_extract_keys_tamper_and_oversize() {
         let key32 = [0x33u8; 32];
+        let fixed_iv4 = [0x44u8; 4];
+        let explicit_iv8 = [0x55u8; 8];
+        let expected_gcm_iv = [
+            0x44, 0x44, 0x44, 0x44, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55,
+        ];
+        let chacha_iv12 = [0x66u8; NONCE_LEN];
 
-        for alg in [
-            &AES256_GCM as &dyn Tls12AeadAlgorithm,
-            &ChaCha20Poly1305Tls12,
-        ] {
-            let shape = alg.key_block_shape();
-            let fixed_iv = alloc::vec![0x44u8; shape.fixed_iv_len];
-            let explicit_iv = alloc::vec![0x55u8; shape.explicit_nonce_len];
-            assert!(alg
-                .extract_keys(AeadKey::from(key32), &fixed_iv, &explicit_iv)
-                .is_ok());
-            verify_tls12_enc_dec(
-                alg.encrypter(AeadKey::from(key32), &fixed_iv, &explicit_iv),
-                alg.decrypter(AeadKey::from(key32), &fixed_iv),
-                shape.explicit_nonce_len + TAG_LEN,
-            );
+        let s128 = AES128_GCM.key_block_shape();
+        assert_eq!(
+            (s128.enc_key_len, s128.fixed_iv_len, s128.explicit_nonce_len),
+            (16, 4, 8)
+        );
+        let s256 = AES256_GCM.key_block_shape();
+        assert_eq!(
+            (s256.enc_key_len, s256.fixed_iv_len, s256.explicit_nonce_len),
+            (32, 4, 8)
+        );
+        let scc = ChaCha20Poly1305Tls12.key_block_shape();
+        assert_eq!(
+            (scc.enc_key_len, scc.fixed_iv_len, scc.explicit_nonce_len),
+            (32, 12, 0)
+        );
+
+        match AES256_GCM.extract_keys(AeadKey::from(key32), &fixed_iv4, &explicit_iv8) {
+            Ok(ConnectionTrafficSecrets::Aes256Gcm { key, iv }) => {
+                assert_eq!(key.as_ref(), &key32);
+                assert_eq!(iv.as_ref(), &expected_gcm_iv);
+            }
+            _ => panic!("expected ConnectionTrafficSecrets::Aes256Gcm"),
+        }
+        match ChaCha20Poly1305Tls12.extract_keys(AeadKey::from(key32), &chacha_iv12, &[]) {
+            Ok(ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv }) => {
+                assert_eq!(key.as_ref(), &key32);
+                assert_eq!(iv.as_ref(), &chacha_iv12);
+            }
+            _ => panic!("expected ConnectionTrafficSecrets::Chacha20Poly1305"),
+        }
+        match AES128_GCM.extract_keys(AeadKey::from(key32), &fixed_iv4, &explicit_iv8) {
+            Ok(ConnectionTrafficSecrets::Aes128Gcm { key, iv }) => {
+                assert_eq!(key.as_ref(), &key32);
+                assert_eq!(iv.as_ref(), &expected_gcm_iv);
+            }
+            _ => panic!("expected ConnectionTrafficSecrets::Aes128Gcm"),
         }
 
-        // AES-128-GCM (16-byte key) + extract_keys
-        let fixed_iv = [0x44u8; 4];
-        let explicit_iv = [0x55u8; 8];
-        assert!(AES128_GCM
-            .extract_keys(AeadKey::from(key32), &fixed_iv, &explicit_iv)
-            .is_ok());
+        verify_tls12_enc_dec(
+            AES256_GCM.encrypter(AeadKey::from(key32), &fixed_iv4, &explicit_iv8),
+            AES256_GCM.decrypter(AeadKey::from(key32), &fixed_iv4),
+            GCM_OVERHEAD,
+        );
+        verify_tls12_enc_dec(
+            ChaCha20Poly1305Tls12.encrypter(AeadKey::from(key32), &chacha_iv12, &[]),
+            ChaCha20Poly1305Tls12.decrypter(AeadKey::from(key32), &chacha_iv12),
+            TAG_LEN,
+        );
+
+        // rustls 0.23 does not expose a public 16-byte AeadKey constructor; verify AES-128 framing directly.
         let enc128 = Box::new(GcmMessageEncrypter {
             aead: Aes::new(&[0x33u8; 16]).unwrap().to_gcm().unwrap(),
-            iv: Zeroizing::new(gcm_iv_bytes(&fixed_iv, &explicit_iv)),
+            iv: Zeroizing::new(gcm_iv_bytes(&fixed_iv4, &explicit_iv8)),
         });
         let dec128 = Box::new(GcmMessageDecrypter {
             aead: Aes::new(&[0x33u8; 16]).unwrap().to_gcm().unwrap(),
-            dec_salt: Zeroizing::new(fixed_iv),
+            dec_salt: Zeroizing::new(fixed_iv4),
         });
         verify_tls12_enc_dec(enc128, dec128, GCM_OVERHEAD);
     }

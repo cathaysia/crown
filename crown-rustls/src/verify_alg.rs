@@ -417,7 +417,7 @@ pub(crate) fn verify_ed25519_bytes(
 ) -> Result<(), InvalidSignature> {
     let pk: &[u8; 32] = public_key.try_into().map_err(|_| InvalidSignature)?;
     let sig: &[u8; 64] = signature.try_into().map_err(|_| InvalidSignature)?;
-    if ed25519::verify(pk, sig, message) {
+    if ed25519::verify_strict(pk, sig, message) {
         Ok(())
     } else {
         Err(InvalidSignature)
@@ -734,6 +734,15 @@ mod tests {
         bad_sig[0] ^= 0x80;
         assert!(matches!(
             ED25519.verify_signature(&pk, msg, &bad_sig),
+            Err(InvalidSignature)
+        ));
+        // Small-order (identity) Ed25519 public key must be rejected by strict verification.
+        let mut id_point = [0u8; 32];
+        id_point[0] = 1;
+        let mut forged_small_order_sig = [0u8; 64];
+        forged_small_order_sig[0] = 1;
+        assert!(matches!(
+            ED25519.verify_signature(&id_point, msg, &forged_small_order_sig),
             Err(InvalidSignature)
         ));
 
