@@ -1,0 +1,335 @@
+//! ARMv8 AES (`core::arch::aarch64`) hardware acceleration.
+
+use core::arch::aarch64::{
+    uint8x16_t, vaesdq_u8, vaeseq_u8, vaesimcq_u8, vaesmcq_u8, vdupq_n_u32, vdupq_n_u8, veorq_u8,
+    vgetq_lane_u32, vld1q_u8, vreinterpretq_u32_u8, vreinterpretq_u8_u32, vst1q_u8,
+};
+use zeroize::Zeroize;
+
+use super::AesIntrinsicsKey;
+use crate::block::aes::POWX;
+
+#[inline]
+pub(super) fn supported() -> bool {
+    #[cfg(feature = "std")]
+    {
+        cfg!(target_endian = "little") && std::arch::is_aarch64_feature_detected!("aes")
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        cfg!(all(target_endian = "little", target_feature = "aes"))
+    }
+}
+
+/// Constant-time hardware `SubWord` on a big-endian FIPS-197 key schedule word.
+///
+/// Replicates `[b0, b1, b2, b3]` into all four AES state columns so `ShiftRows`
+/// is the identity, leaving `[S(b0), S(b1), S(b2), S(b3)]` in every lane after
+/// `vaeseq_u8(v, 0)`.
+#[target_feature(enable = "aes")]
+#[inline]
+unsafe fn sub_word(w: u32) -> u32 {
+    let raw = u32::from_ne_bytes(w.to_be_bytes());
+    let dup = vreinterpretq_u8_u32(vdupq_n_u32(raw));
+    let sub = vaeseq_u8(dup, vdupq_n_u8(0));
+    let out = vgetq_lane_u32::<0>(vreinterpretq_u32_u8(sub));
+    u32::from_be_bytes(out.to_ne_bytes())
+}
+
+#[target_feature(enable = "aes")]
+pub(super) unsafe fn expand_key(key: &[u8]) -> AesIntrinsicsKey {
+    let nk = key.len() / 4;
+    let rounds = nk + 6;
+    let total_words = (rounds + 1) * 4;
+    let mut words = [0u32; 60];
+
+    for j in 0..nk {
+        words[j] = u32::from_be_bytes([key[4 * j], key[4 * j + 1], key[4 * j + 2], key[4 * j + 3]]);
+    }
+
+    let mut i = nk;
+    while i < total_words {
+        let mut t = words[i - 1];
+        if i.is_multiple_of(nk) {
+            t = sub_word(t.rotate_left(8)) ^ ((POWX[i / nk - 1] as u32) << 24);
+        } else if nk > 6 && i % nk == 4 {
+            t = sub_word(t);
+        }
+        words[i] = words[i - nk] ^ t;
+        i += 1;
+    }
+
+    let mut out = AesIntrinsicsKey {
+        enc: [[0u8; 16]; 15],
+        dec: [[0u8; 16]; 15],
+        rounds: rounds as u8,
+    };
+
+    for r in 0..=rounds {
+        out.enc[r][0..4].copy_from_slice(&words[4 * r].to_be_bytes());
+        out.enc[r][4..8].copy_from_slice(&words[4 * r + 1].to_be_bytes());
+        out.enc[r][8..12].copy_from_slice(&words[4 * r + 2].to_be_bytes());
+        out.enc[r][12..16].copy_from_slice(&words[4 * r + 3].to_be_bytes());
+    }
+
+    // Equivalent Inverse Cipher schedule (FIPS 197 §5.3.5).
+    out.dec[0] = out.enc[rounds];
+    for r in 1..rounds {
+        let rk = vld1q_u8(out.enc[rounds - r].as_ptr());
+        let drk = vaesimcq_u8(rk);
+        vst1q_u8(out.dec[r].as_mut_ptr(), drk);
+    }
+    out.dec[rounds] = out.enc[0];
+
+    words.zeroize();
+    out
+}
+
+#[target_feature(enable = "aes")]
+#[inline]
+unsafe fn load_round_keys(keys: &[[u8; 16]; 15], rounds: usize) -> [uint8x16_t; 15] {
+    let mut rks = [vdupq_n_u8(0); 15];
+    for i in 0..=rounds {
+        rks[i] = vld1q_u8(keys[i].as_ptr());
+    }
+    rks
+}
+
+#[target_feature(enable = "aes")]
+#[inline]
+unsafe fn encrypt_1x(rk: &[uint8x16_t; 15], rounds: usize, mut s: uint8x16_t) -> uint8x16_t {
+    for i in 0..rounds - 1 {
+        s = vaesmcq_u8(vaeseq_u8(s, rk[i]));
+    }
+    veorq_u8(vaeseq_u8(s, rk[rounds - 1]), rk[rounds])
+}
+
+#[target_feature(enable = "aes")]
+#[inline]
+unsafe fn decrypt_1x(drk: &[uint8x16_t; 15], rounds: usize, mut s: uint8x16_t) -> uint8x16_t {
+    for i in 0..rounds - 1 {
+        s = vaesimcq_u8(vaesdq_u8(s, drk[i]));
+    }
+    veorq_u8(vaesdq_u8(s, drk[rounds - 1]), drk[rounds])
+}
+
+#[target_feature(enable = "aes")]
+#[inline]
+unsafe fn encrypt_4x(
+    rk: &[uint8x16_t; 15],
+    rounds: usize,
+    mut s0: uint8x16_t,
+    mut s1: uint8x16_t,
+    mut s2: uint8x16_t,
+    mut s3: uint8x16_t,
+) -> (uint8x16_t, uint8x16_t, uint8x16_t, uint8x16_t) {
+    for i in 0..rounds - 1 {
+        let k = rk[i];
+        s0 = vaesmcq_u8(vaeseq_u8(s0, k));
+        s1 = vaesmcq_u8(vaeseq_u8(s1, k));
+        s2 = vaesmcq_u8(vaeseq_u8(s2, k));
+        s3 = vaesmcq_u8(vaeseq_u8(s3, k));
+    }
+    let k_penult = rk[rounds - 1];
+    let k_last = rk[rounds];
+    s0 = veorq_u8(vaeseq_u8(s0, k_penult), k_last);
+    s1 = veorq_u8(vaeseq_u8(s1, k_penult), k_last);
+    s2 = veorq_u8(vaeseq_u8(s2, k_penult), k_last);
+    s3 = veorq_u8(vaeseq_u8(s3, k_penult), k_last);
+    (s0, s1, s2, s3)
+}
+
+#[target_feature(enable = "aes")]
+#[inline]
+unsafe fn decrypt_4x(
+    drk: &[uint8x16_t; 15],
+    rounds: usize,
+    mut s0: uint8x16_t,
+    mut s1: uint8x16_t,
+    mut s2: uint8x16_t,
+    mut s3: uint8x16_t,
+) -> (uint8x16_t, uint8x16_t, uint8x16_t, uint8x16_t) {
+    for i in 0..rounds - 1 {
+        let k = drk[i];
+        s0 = vaesimcq_u8(vaesdq_u8(s0, k));
+        s1 = vaesimcq_u8(vaesdq_u8(s1, k));
+        s2 = vaesimcq_u8(vaesdq_u8(s2, k));
+        s3 = vaesimcq_u8(vaesdq_u8(s3, k));
+    }
+    let k_penult = drk[rounds - 1];
+    let k_last = drk[rounds];
+    s0 = veorq_u8(vaesdq_u8(s0, k_penult), k_last);
+    s1 = veorq_u8(vaesdq_u8(s1, k_penult), k_last);
+    s2 = veorq_u8(vaesdq_u8(s2, k_penult), k_last);
+    s3 = veorq_u8(vaesdq_u8(s3, k_penult), k_last);
+    (s0, s1, s2, s3)
+}
+
+#[target_feature(enable = "aes")]
+pub(super) unsafe fn encrypt_block(key: &AesIntrinsicsKey, inout: &mut [u8]) {
+    let rounds = key.rounds as usize;
+    let rk = load_round_keys(&key.enc, rounds);
+    let s = encrypt_1x(&rk, rounds, vld1q_u8(inout.as_ptr()));
+    vst1q_u8(inout.as_mut_ptr(), s);
+}
+
+#[target_feature(enable = "aes")]
+pub(super) unsafe fn decrypt_block(key: &AesIntrinsicsKey, inout: &mut [u8]) {
+    let rounds = key.rounds as usize;
+    let drk = load_round_keys(&key.dec, rounds);
+    let s = decrypt_1x(&drk, rounds, vld1q_u8(inout.as_ptr()));
+    vst1q_u8(inout.as_mut_ptr(), s);
+}
+
+#[target_feature(enable = "aes")]
+pub(super) unsafe fn ecb_crypt(key: &AesIntrinsicsKey, inout: &mut [u8], enc: bool) {
+    let rounds = key.rounds as usize;
+    let (chunks, rem) = inout.as_chunks_mut::<64>();
+    if enc {
+        let rk = load_round_keys(&key.enc, rounds);
+        for chunk in chunks {
+            let p = chunk.as_mut_ptr();
+            let (s0, s1, s2, s3) = encrypt_4x(
+                &rk,
+                rounds,
+                vld1q_u8(p),
+                vld1q_u8(p.add(16)),
+                vld1q_u8(p.add(32)),
+                vld1q_u8(p.add(48)),
+            );
+            vst1q_u8(p, s0);
+            vst1q_u8(p.add(16), s1);
+            vst1q_u8(p.add(32), s2);
+            vst1q_u8(p.add(48), s3);
+        }
+        for blk in rem.as_chunks_mut::<16>().0 {
+            let s = encrypt_1x(&rk, rounds, vld1q_u8(blk.as_ptr()));
+            vst1q_u8(blk.as_mut_ptr(), s);
+        }
+    } else {
+        let drk = load_round_keys(&key.dec, rounds);
+        for chunk in chunks {
+            let p = chunk.as_mut_ptr();
+            let (s0, s1, s2, s3) = decrypt_4x(
+                &drk,
+                rounds,
+                vld1q_u8(p),
+                vld1q_u8(p.add(16)),
+                vld1q_u8(p.add(32)),
+                vld1q_u8(p.add(48)),
+            );
+            vst1q_u8(p, s0);
+            vst1q_u8(p.add(16), s1);
+            vst1q_u8(p.add(32), s2);
+            vst1q_u8(p.add(48), s3);
+        }
+        for blk in rem.as_chunks_mut::<16>().0 {
+            let s = decrypt_1x(&drk, rounds, vld1q_u8(blk.as_ptr()));
+            vst1q_u8(blk.as_mut_ptr(), s);
+        }
+    }
+}
+
+#[target_feature(enable = "aes")]
+pub(super) unsafe fn cbc_crypt(
+    key: &AesIntrinsicsKey,
+    inout: &mut [u8],
+    iv: &mut [u8; 16],
+    enc: bool,
+) {
+    let rounds = key.rounds as usize;
+    let mut prev = vld1q_u8(iv.as_ptr());
+
+    if enc {
+        let rk = load_round_keys(&key.enc, rounds);
+        for blk in inout.as_chunks_mut::<16>().0 {
+            let pt = vld1q_u8(blk.as_ptr());
+            prev = encrypt_1x(&rk, rounds, veorq_u8(pt, prev));
+            vst1q_u8(blk.as_mut_ptr(), prev);
+        }
+    } else {
+        let drk = load_round_keys(&key.dec, rounds);
+        let (chunks, rem) = inout.as_chunks_mut::<64>();
+        for chunk in chunks {
+            let p = chunk.as_mut_ptr();
+            let c0 = vld1q_u8(p);
+            let c1 = vld1q_u8(p.add(16));
+            let c2 = vld1q_u8(p.add(32));
+            let c3 = vld1q_u8(p.add(48));
+            let (d0, d1, d2, d3) = decrypt_4x(&drk, rounds, c0, c1, c2, c3);
+            vst1q_u8(p, veorq_u8(d0, prev));
+            vst1q_u8(p.add(16), veorq_u8(d1, c0));
+            vst1q_u8(p.add(32), veorq_u8(d2, c1));
+            vst1q_u8(p.add(48), veorq_u8(d3, c2));
+            prev = c3;
+        }
+        for blk in rem.as_chunks_mut::<16>().0 {
+            let ct = vld1q_u8(blk.as_ptr());
+            let pt = veorq_u8(decrypt_1x(&drk, rounds, ct), prev);
+            vst1q_u8(blk.as_mut_ptr(), pt);
+            prev = ct;
+        }
+    }
+
+    vst1q_u8(iv.as_mut_ptr(), prev);
+}
+
+#[cfg(any(feature = "alloc", test))]
+#[target_feature(enable = "aes")]
+pub(super) unsafe fn ctr_xor_blocks(
+    key: &AesIntrinsicsKey,
+    inout: &mut [u8],
+    mut ivlo: u64,
+    mut ivhi: u64,
+) {
+    use super::{add128, counter_block};
+
+    let rounds = key.rounds as usize;
+    let rk = load_round_keys(&key.enc, rounds);
+
+    let (chunks, mut rem) = inout.as_chunks_mut::<64>();
+    for chunk in chunks {
+        let b0 = counter_block(ivlo, ivhi);
+        (ivlo, ivhi) = add128(ivlo, ivhi, 1);
+        let b1 = counter_block(ivlo, ivhi);
+        (ivlo, ivhi) = add128(ivlo, ivhi, 1);
+        let b2 = counter_block(ivlo, ivhi);
+        (ivlo, ivhi) = add128(ivlo, ivhi, 1);
+        let b3 = counter_block(ivlo, ivhi);
+        (ivlo, ivhi) = add128(ivlo, ivhi, 1);
+
+        let (k0, k1, k2, k3) = encrypt_4x(
+            &rk,
+            rounds,
+            vld1q_u8(b0.as_ptr()),
+            vld1q_u8(b1.as_ptr()),
+            vld1q_u8(b2.as_ptr()),
+            vld1q_u8(b3.as_ptr()),
+        );
+        let p = chunk.as_mut_ptr();
+        vst1q_u8(p, veorq_u8(vld1q_u8(p), k0));
+        vst1q_u8(p.add(16), veorq_u8(vld1q_u8(p.add(16)), k1));
+        vst1q_u8(p.add(32), veorq_u8(vld1q_u8(p.add(32)), k2));
+        vst1q_u8(p.add(48), veorq_u8(vld1q_u8(p.add(48)), k3));
+    }
+
+    while rem.len() >= 16 {
+        let blk = counter_block(ivlo, ivhi);
+        (ivlo, ivhi) = add128(ivlo, ivhi, 1);
+        let ks = encrypt_1x(&rk, rounds, vld1q_u8(blk.as_ptr()));
+        let p = rem.as_mut_ptr();
+        vst1q_u8(p, veorq_u8(vld1q_u8(p), ks));
+        rem = &mut rem[16..];
+    }
+
+    if !rem.is_empty() {
+        let blk = counter_block(ivlo, ivhi);
+        let ks = encrypt_1x(&rk, rounds, vld1q_u8(blk.as_ptr()));
+        let mut mask = [0u8; 16];
+        vst1q_u8(mask.as_mut_ptr(), ks);
+        for (dst, &m) in rem.iter_mut().zip(mask.iter()) {
+            *dst ^= m;
+        }
+        mask.zeroize();
+    }
+}

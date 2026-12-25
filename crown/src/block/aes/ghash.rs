@@ -62,6 +62,17 @@ pub(crate) fn ghash_absorb(
         }
     }
 
+    #[cfg(any(
+        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+    ))]
+    {
+        if crate::block::aes::ghash_intrinsics::supported() {
+            crate::block::aes::ghash_intrinsics::ghash_absorb(state, h, inputs);
+            return;
+        }
+    }
+
     #[cfg(not(all(crown_x86_64_asm, feature = "alloc")))]
     {
         let mut table = GhashTable::new_with_state(h, state);
