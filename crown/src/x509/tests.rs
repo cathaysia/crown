@@ -518,6 +518,31 @@ fn algorithm_identifier_mapping() {
     }
 }
 
+#[cfg(not(feature = "legacy"))]
+#[test]
+fn legacy_signature_oids_rejected_without_legacy_feature() {
+    use crate::asn1::oid::ObjectIdentifier;
+    use crate::error::CryptoError;
+    use crate::x509::algorithm::AlgorithmIdentifier;
+
+    let legacy_oids: &[(&str, &[u64])] = &[
+        ("md2WithRSAEncryption", oid::OID_MD2_WITH_RSA),
+        ("md4WithRSAEncryption", oid::OID_MD4_WITH_RSA),
+        ("md5WithRSAEncryption", oid::OID_MD5_WITH_RSA),
+        ("dsaWithSHA1", oid::OID_DSA_WITH_SHA1),
+        ("dsaWithSHA256", oid::OID_DSA_WITH_SHA256),
+    ];
+
+    for &(name, arcs) in legacy_oids {
+        let alg = AlgorithmIdentifier::with_null(ObjectIdentifier::new(arcs).unwrap());
+        let res = SignatureAlgorithm::from_identifier(&alg);
+        assert!(
+            matches!(res, Err(CryptoError::UnsupportedOperation(_))),
+            "expected UnsupportedOperation for {name}, got {res:?}"
+        );
+    }
+}
+
 #[test]
 fn name_parsing_and_rendering() {
     let ca = cert(CA_PEM);

@@ -217,10 +217,69 @@ impl EvpStreamCipher {
     }
 }
 
-#[cfg(all(test, feature = "legacy"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn test_evp_chacha20() {
+        let key = hex::decode("2be077349f80bf45faa1f427e81d90dbdc90a1d8d4212c1dacf2bd870000bfdf")
+            .unwrap();
+        let nonce = hex::decode("ddfa69041ecc3feeb077cf45").unwrap();
+        let pt = hex::decode("23dbad0780").unwrap();
+        let expected = hex::decode("415a3e498d").unwrap();
+
+        let mut enc = EvpStreamCipher::new_chacha20(&key, &nonce).unwrap();
+        let mut buf = pt.clone();
+        enc.encrypt(&mut buf).unwrap();
+        assert_eq!(buf, expected);
+
+        let mut dec = EvpStreamCipher::new_chacha20(&key, &nonce).unwrap();
+        dec.decrypt(&mut buf).unwrap();
+        assert_eq!(buf, pt);
+    }
+
+    #[test]
+    fn test_evp_salsa20() {
+        let key = b"this is 32-byte key for xsalsa20";
+        let nonce = b"24-byte nonce for xsalsa";
+        let pt = b"Hello world!";
+        let expected = [
+            0x00, 0x2d, 0x45, 0x13, 0x84, 0x3f, 0xc2, 0x40, 0xc4, 0x01, 0xe5, 0x41,
+        ];
+
+        let mut enc = EvpStreamCipher::new_salsa20(key, nonce).unwrap();
+        let mut buf = *pt;
+        enc.encrypt(&mut buf).unwrap();
+        assert_eq!(buf, expected);
+
+        let mut dec = EvpStreamCipher::new_salsa20(key, nonce).unwrap();
+        dec.decrypt(&mut buf).unwrap();
+        assert_eq!(&buf, pt);
+    }
+
+    #[test]
+    fn test_evp_aes_ctr() {
+        // NIST SP 800-38A F.5.1 AES-128-CTR (first two blocks).
+        let key = hex::decode("2b7e151628aed2a6abf7158809cf4f3c").unwrap();
+        let iv = hex::decode("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff").unwrap();
+        let pt = hex::decode("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")
+            .unwrap();
+        let expected =
+            hex::decode("874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff")
+                .unwrap();
+
+        let mut enc = EvpStreamCipher::new_aes_ctr(&key, &iv).unwrap();
+        let mut buf = pt.clone();
+        enc.encrypt(&mut buf).unwrap();
+        assert_eq!(buf, expected);
+
+        let mut dec = EvpStreamCipher::new_aes_ctr(&key, &iv).unwrap();
+        dec.decrypt(&mut buf).unwrap();
+        assert_eq!(buf, pt);
+    }
+
+    #[cfg(feature = "legacy")]
     #[test]
     fn test_evp_rabbit() {
         let key = [0u8; 16];
@@ -237,6 +296,7 @@ mod tests {
         assert_eq!(data, expected);
     }
 
+    #[cfg(feature = "legacy")]
     #[test]
     fn test_evp_sober128() {
         let key = hex::decode("74657374206b65792031323862697473").unwrap();

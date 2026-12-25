@@ -267,53 +267,160 @@ fn test_generic_bitsliced_fips197_kat() {
 fn test_generic_bitsliced_differential_rustcrypto() {
     use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
     use aes::{Aes128, Aes192, Aes256};
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+
+    fn ref_encrypt(key: &[u8], pt: [u8; 16]) -> [u8; 16] {
+        let mut block = aes::Block::from(pt);
+        match key.len() {
+            16 => Aes128::new_from_slice(key)
+                .unwrap()
+                .encrypt_block(&mut block),
+            24 => Aes192::new_from_slice(key)
+                .unwrap()
+                .encrypt_block(&mut block),
+            32 => Aes256::new_from_slice(key)
+                .unwrap()
+                .encrypt_block(&mut block),
+            _ => unreachable!(),
+        }
+        block.into()
+    }
+
+    fn ref_decrypt(key: &[u8], ct: [u8; 16]) -> [u8; 16] {
+        let mut block = aes::Block::from(ct);
+        match key.len() {
+            16 => Aes128::new_from_slice(key)
+                .unwrap()
+                .decrypt_block(&mut block),
+            24 => Aes192::new_from_slice(key)
+                .unwrap()
+                .decrypt_block(&mut block),
+            32 => Aes256::new_from_slice(key)
+                .unwrap()
+                .decrypt_block(&mut block),
+            _ => unreachable!(),
+        }
+        block.into()
+    }
+
+    const BOUNDARY_BYTES: [u8; 6] = [0x00, 0xff, 0x55, 0xaa, 0x01, 0x80];
+    let mut rng = StdRng::seed_from_u64(0x5eed_ae50);
 
     for &key_len in &[16usize, 24, 32] {
-        for _ in 0..64 {
+        // Deterministic boundary patterns across keys, plaintexts, and ciphertexts.
+        for &kb in &BOUNDARY_BYTES {
+            let key = vec![kb; key_len];
+            let mut block = BlockExpanded::default();
+            block.expand(&key);
+
+            for &pb in &BOUNDARY_BYTES {
+                let pt = [pb; 16];
+                let mut got_ct = pt;
+                generic::encrypt_block_generic(&block, &mut got_ct);
+                let ref_ct = ref_encrypt(&key, pt);
+                assert_eq!(
+                    got_ct,
+                    ref_ct,
+                    "boundary encrypt mismatch key={} pt={}",
+                    hex::encode(&key),
+                    hex::encode(pt)
+                );
+
+                let ct_in = [!pb; 16];
+                let mut got_pt = ct_in;
+                generic::decrypt_block_generic(&block, &mut got_pt);
+                let ref_pt = ref_decrypt(&key, ct_in);
+                assert_eq!(
+                    got_pt,
+                    ref_pt,
+                    "boundary decrypt mismatch key={} ct={}",
+                    hex::encode(&key),
+                    hex::encode(ct_in)
+                );
+            }
+        }
+
+        // Seeded randomized differential vectors with independent encrypt/decrypt inputs.
+        for case in 0..64 {
             let mut key = vec![0u8; key_len];
             let mut pt = [0u8; 16];
-            rand::fill(&mut key[..]);
-            rand::fill(&mut pt);
+            let mut ct_in = [0u8; 16];
+            rng.fill_bytes(&mut key);
+            rng.fill_bytes(&mut pt);
+            rng.fill_bytes(&mut ct_in);
 
             let mut block = BlockExpanded::default();
             block.expand(&key);
 
             let mut got_ct = pt;
             generic::encrypt_block_generic(&block, &mut got_ct);
+            let ref_ct = ref_encrypt(&key, pt);
+            assert_eq!(
+                got_ct,
+                ref_ct,
+                "case #{case} encrypt mismatch key={} pt={}",
+                hex::encode(&key),
+                hex::encode(pt)
+            );
 
-            let mut ref_ct = aes::Block::from(pt);
-            match key_len {
-                16 => Aes128::new_from_slice(&key)
-                    .unwrap()
-                    .encrypt_block(&mut ref_ct),
-                24 => Aes192::new_from_slice(&key)
-                    .unwrap()
-                    .encrypt_block(&mut ref_ct),
-                32 => Aes256::new_from_slice(&key)
-                    .unwrap()
-                    .encrypt_block(&mut ref_ct),
-                _ => unreachable!(),
-            }
-            assert_eq!(got_ct.as_slice(), &ref_ct[..]);
+            let mut roundtrip_pt = got_ct;
+            generic::decrypt_block_generic(&block, &mut roundtrip_pt);
+            assert_eq!(
+                roundtrip_pt,
+                pt,
+                "case #{case} roundtrip mismatch key={} pt={} ct={}",
+                hex::encode(&key),
+                hex::encode(pt),
+                hex::encode(got_ct)
+            );
 
-            let mut got_pt = got_ct;
+            let mut got_pt = ct_in;
             generic::decrypt_block_generic(&block, &mut got_pt);
-            assert_eq!(got_pt, pt);
-
-            let mut ref_pt = ref_ct;
-            match key_len {
-                16 => Aes128::new_from_slice(&key)
-                    .unwrap()
-                    .decrypt_block(&mut ref_pt),
-                24 => Aes192::new_from_slice(&key)
-                    .unwrap()
-                    .decrypt_block(&mut ref_pt),
-                32 => Aes256::new_from_slice(&key)
-                    .unwrap()
-                    .decrypt_block(&mut ref_pt),
-                _ => unreachable!(),
-            }
-            assert_eq!(got_pt.as_slice(), &ref_pt[..]);
+            let ref_pt = ref_decrypt(&key, ct_in);
+            assert_eq!(
+                got_pt,
+                ref_pt,
+                "case #{case} independent decrypt mismatch key={} ct={}",
+                hex::encode(&key),
+                hex::encode(ct_in)
+            );
         }
     }
+}
+
+#[test]
+fn test_generic_bitsliced_preserves_trailing_bytes() {
+    let mut block = BlockExpanded::default();
+    block.expand(ENCRYPT_TESTS[0].key);
+
+    let sentinel = [0xa5, 0x5a, 0xde, 0xad, 0xbe, 0xef, 0x12, 0x34];
+    let mut buf = [0u8; 24];
+    buf[..16].copy_from_slice(ENCRYPT_TESTS[0].input);
+    buf[16..].copy_from_slice(&sentinel);
+
+    generic::encrypt_block_generic(&block, &mut buf);
+    assert_eq!(&buf[..16], ENCRYPT_TESTS[0].output);
+    assert_eq!(&buf[16..], &sentinel, "encrypt modified trailing bytes");
+
+    generic::decrypt_block_generic(&block, &mut buf);
+    assert_eq!(&buf[..16], ENCRYPT_TESTS[0].input);
+    assert_eq!(&buf[16..], &sentinel, "decrypt modified trailing bytes");
+}
+
+#[test]
+#[should_panic]
+fn test_generic_bitsliced_encrypt_rejects_short_block() {
+    let mut block = BlockExpanded::default();
+    block.expand(ENCRYPT_TESTS[0].key);
+    let mut short = [0u8; 15];
+    generic::encrypt_block_generic(&block, &mut short);
+}
+
+#[test]
+#[should_panic]
+fn test_generic_bitsliced_decrypt_rejects_short_block() {
+    let mut block = BlockExpanded::default();
+    block.expand(ENCRYPT_TESTS[0].key);
+    let mut short = [0u8; 15];
+    generic::decrypt_block_generic(&block, &mut short);
 }

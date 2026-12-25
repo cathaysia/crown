@@ -1,8 +1,6 @@
-#[cfg(feature = "legacy")]
-use crate::block::des::Des;
 use crate::{
     aead::{eax::Eax, Aead},
-    block::aes::Aes,
+    block::{aes::Aes, BlockCipher},
     error::CryptoError,
 };
 
@@ -109,13 +107,24 @@ fn supports_truncated_tags() {
 
 #[test]
 fn validates_parameters() {
+    struct Block8;
+
+    impl BlockCipher for Block8 {
+        fn block_size(&self) -> usize {
+            8
+        }
+
+        fn encrypt_block(&self, _inout: &mut [u8]) {}
+
+        fn decrypt_block(&self, _inout: &mut [u8]) {}
+    }
+
     assert!(matches!(
         Aes::new(&[0; 16]).unwrap().to_eax::<0>(12),
         Err(CryptoError::InvalidTagSize { actual: 0, .. })
     ));
-    #[cfg(feature = "legacy")]
     assert!(matches!(
-        Des::new(&[0; 8]).unwrap().to_eax::<8>(12),
+        Block8.to_eax::<8>(12),
         Err(CryptoError::UnsupportedBlockSize(8))
     ));
 
