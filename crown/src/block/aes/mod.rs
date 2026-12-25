@@ -36,6 +36,18 @@ pub(crate) mod xts_avx512;
 #[cfg(crown_x86_64_asm)]
 mod bsaes;
 
+#[cfg(any(
+    all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+    all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+))]
+pub(crate) mod intrinsics;
+
+#[cfg(any(
+    all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+    all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+))]
+pub(crate) mod ghash_intrinsics;
+
 pub(crate) mod ghash;
 
 #[cfg(feature = "alloc")]
@@ -76,6 +88,11 @@ pub struct Aes {
     enc_key: key::AesKey,
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     dec_key: key::AesKey,
+    #[cfg(any(
+        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+    ))]
+    pub(crate) hw_key: intrinsics::AesIntrinsicsKey,
 }
 
 #[cfg(all(feature = "alloc", feature = "legacy"))]
@@ -93,6 +110,13 @@ impl Aes {
         {
             self.enc_key.zeroize();
             self.dec_key.zeroize();
+        }
+        #[cfg(any(
+            all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+            all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+        ))]
+        {
+            self.hw_key.zeroize();
         }
     }
 
@@ -167,8 +191,27 @@ impl Aes {
                 #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
                 {
                     let mut block = block;
-                    block.expand(key);
-                    Ok(Aes { block })
+                    #[cfg(any(
+                        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+                        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+                    ))]
+                    {
+                        let hw_key = if intrinsics::supported() {
+                            intrinsics::expand_key(key)
+                        } else {
+                            block.expand(key);
+                            intrinsics::AesIntrinsicsKey::default()
+                        };
+                        Ok(Aes { block, hw_key })
+                    }
+                    #[cfg(not(any(
+                        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+                        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+                    )))]
+                    {
+                        block.expand(key);
+                        Ok(Aes { block })
+                    }
                 }
             }
             len => Err(CryptoError::InvalidKeySize {
@@ -233,11 +276,35 @@ impl Aes {
         }
     }
 
+    /// XORs `inout` with AES-CTR keystream using hardware intrinsics when
+    /// available, returning `true` if handled.
+    #[cfg(all(
+        feature = "alloc",
+        any(
+            all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+            all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+        )
+    ))]
+    pub(crate) fn ctr_xor_blocks(&self, inout: &mut [u8], ivlo: u64, ivhi: u64) -> bool {
+        if self.hw_key.is_active() {
+            intrinsics::ctr_xor_blocks(&self.hw_key, inout, ivlo, ivhi);
+            return true;
+        }
+        false
+    }
+
     /// CBC encrypt/decrypt of full blocks in place. `enc` selects direction.
     /// The IV is updated to the last ciphertext block. Uses the fused
     /// aesni/bsaes CBC routines when available, then the ARMv8 CBC routine,
-    /// then the per-block software chain.
-    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
+    /// then the cross-OS `core::arch` intrinsics, then the per-block software
+    /// chain.
+    #[cfg(any(
+        crown_x86_64_asm,
+        crown_aarch64_asm,
+        crown_riscv64_asm,
+        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+    ))]
     pub fn cbc_blocks(&self, inout: &mut [u8], iv: &mut [u8; 16], enc: bool) {
         #[cfg(crown_x86_64_asm)]
         {
@@ -272,6 +339,16 @@ impl Aes {
             // the portable loop upstream too).
             let key = if enc { &self.enc_key } else { &self.dec_key };
             if riscv64::cbc_encrypt(inout, key, iv, enc) {
+                return;
+            }
+        }
+        #[cfg(any(
+            all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+            all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+        ))]
+        {
+            if self.hw_key.is_active() {
+                intrinsics::cbc_crypt(&self.hw_key, inout, iv, enc);
                 return;
             }
         }
@@ -401,7 +478,23 @@ impl BlockCipher for Aes {
                 }
             }
         }
-        #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
+        #[cfg(any(
+            all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+            all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+        ))]
+        {
+            if self.hw_key.is_active() && inout.len().is_multiple_of(Self::BLOCK_SIZE) {
+                intrinsics::ecb_crypt(&self.hw_key, inout, enc);
+                return true;
+            }
+        }
+        #[cfg(not(any(
+            crown_x86_64_asm,
+            crown_aarch64_asm,
+            crown_riscv64_asm,
+            all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+            all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+        )))]
         let _ = (inout, enc);
         false
     }
@@ -482,6 +575,13 @@ impl Aes {
                 && self.dec_key.rd_key == [0u32; 60]
                 && self.dec_key.rounds == 0;
         }
+        #[cfg(any(
+            all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+            all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+        ))]
+        {
+            cleared &= self.hw_key.is_zeroized();
+        }
         cleared
     }
 }
@@ -519,6 +619,14 @@ mod zeroize_tests {
             assert_ne!(cipher.enc_key.rd_key, [0u32; 60]);
             assert_ne!(cipher.dec_key.rounds, 0);
             assert_ne!(cipher.dec_key.rd_key, [0u32; 60]);
+        }
+        #[cfg(any(
+            all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+            all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+        ))]
+        if intrinsics::supported() {
+            assert!(cipher.hw_key.is_active());
+            assert!(!cipher.hw_key.is_zeroized());
         }
 
         cipher.zeroize_secrets();

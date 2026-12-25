@@ -49,6 +49,21 @@ impl Ctr {
             ivhi = new_ivhi;
         }
 
+        #[cfg(any(
+            all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+            all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+        ))]
+        if inout.len() >= Aes::BLOCK_SIZE {
+            let full_blocks = inout.len() / Aes::BLOCK_SIZE;
+            let full_len = full_blocks * Aes::BLOCK_SIZE;
+            if self.b.ctr_xor_blocks(&mut inout[..full_len], ivlo, ivhi) {
+                inout = &mut inout[full_len..];
+                let (new_ivlo, new_ivhi) = add128(ivlo, ivhi, full_blocks as u64);
+                ivlo = new_ivlo;
+                ivhi = new_ivhi;
+            }
+        }
+
         while inout.len() >= 8 * Aes::BLOCK_SIZE {
             let dst_chunk = &mut inout[..8 * Aes::BLOCK_SIZE];
             ctr_blocks_8(&self.b, dst_chunk, ivlo, ivhi);
@@ -110,6 +125,14 @@ impl StreamCipher for Ctr {
 }
 
 pub(crate) fn ctr_blocks(b: &Aes, inout: &mut [u8], mut ivlo: u64, mut ivhi: u64) {
+    #[cfg(any(
+        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+    ))]
+    if b.ctr_xor_blocks(inout, ivlo, ivhi) {
+        return;
+    }
+
     // Prefer a single CTR32 run when the low 32-bit counter covers the
     // whole buffer without wrapping into the high 96 bits.
     #[cfg(crown_x86_64_asm)]

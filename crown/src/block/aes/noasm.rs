@@ -6,9 +6,25 @@ use crate::block::aes::{generic, Aes};
 // standard FIPS-197 schedule (crown's enc limb) directly.
 
 pub(crate) fn encrypt_block(c: &Aes, inout: &mut [u8]) {
+    #[cfg(any(
+        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+    ))]
+    if c.hw_key.is_active() {
+        crate::block::aes::intrinsics::encrypt_block(&c.hw_key, inout);
+        return;
+    }
     generic::encrypt_block_generic(&c.block, inout);
 }
 
 pub(crate) fn decrypt_block(c: &Aes, inout: &mut [u8]) {
+    #[cfg(any(
+        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+    ))]
+    if c.hw_key.is_active() {
+        crate::block::aes::intrinsics::decrypt_block(&c.hw_key, inout);
+        return;
+    }
     generic::decrypt_block_generic(&c.block, inout);
 }
