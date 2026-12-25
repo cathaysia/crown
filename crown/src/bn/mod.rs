@@ -28,6 +28,12 @@ pub struct Bn {
     pub(crate) limbs: Vec<u64>,
 }
 
+impl zeroize::Zeroize for Bn {
+    fn zeroize(&mut self) {
+        self.limbs.zeroize();
+    }
+}
+
 /// Ordering by numeric magnitude: normalized numbers compare by limb
 /// count first, then from the most significant limb.
 impl Ord for Bn {
