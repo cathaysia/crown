@@ -69,9 +69,8 @@ jobs:
             args+=(--bench "$target")
           done
           echo "BENCH_ARGS=${args[*]}" >> "$GITHUB_ENV"
-      # No sccache here on purpose: the `asm` build embeds a payload that the
-      # build script hands to rustc through an environment variable, and a
-      # cached object from a previous day would silently benchmark stale code.
+      # No sccache here on purpose so benchmarks always measure freshly built
+      # objects from the checked-out commit.
       - name: Benchmark without asm
         run: cargo bench -p crown $BENCH_ARGS -- --save-baseline no-asm
       - name: Benchmark with asm
