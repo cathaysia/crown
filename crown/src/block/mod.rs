@@ -5,7 +5,8 @@
 //! higher-level cryptographic operations.
 //!
 //! These are primitive cryptographic building blocks that require careful handling.
-//! For most use cases, consider using the high-level interfaces in the [`crate::envelope`] module instead.
+//! For most use cases, consider using the high-level interfaces in the `crate::envelope` module
+//! instead (requires the `alloc` feature).
 
 pub mod aes;
 #[cfg(feature = "legacy")]
@@ -13,14 +14,17 @@ pub mod anubis;
 pub mod aria;
 #[cfg(feature = "legacy")]
 pub mod blowfish;
-#[cfg(all(not(feature = "legacy"), feature = "password"))]
+#[cfg(all(not(feature = "legacy"), feature = "password", feature = "getrandom"))]
 pub(crate) mod blowfish;
 pub mod camellia;
 #[cfg(feature = "legacy")]
 pub mod cast5;
 #[cfg(feature = "legacy")]
 pub mod des;
-#[cfg(all(not(feature = "legacy"), feature = "alloc"))]
+#[cfg(all(
+    not(feature = "legacy"),
+    any(feature = "password", feature = "pki", all(test, feature = "alloc"))
+))]
 pub(crate) mod des;
 #[cfg(feature = "legacy")]
 pub mod idea;
@@ -36,7 +40,7 @@ pub mod multi2;
 pub mod noekeon;
 #[cfg(feature = "legacy")]
 pub mod rc2;
-#[cfg(all(not(feature = "legacy"), feature = "alloc"))]
+#[cfg(all(not(feature = "legacy"), feature = "pki"))]
 pub(crate) mod rc2;
 #[cfg(feature = "legacy")]
 pub mod rc5;

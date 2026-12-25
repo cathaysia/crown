@@ -31,9 +31,13 @@ jobs:
         run: |
           cargo test --all
           cargo test -p crown --features legacy
+          cargo test -p crown --features "rand-core,legacy" --lib
           cargo test --no-default-features
           cargo test --no-default-features -F alloc
           cargo test --no-default-features -F std
+          cargo test -p crown --no-default-features -F asymmetric --lib
+          cargo test -p crown --no-default-features -F pqc --lib
+          cargo test -p crown --no-default-features -F pki --lib
           cargo test -p crown --no-default-features -F legacy
           cargo test -p crown --no-default-features -F "alloc,legacy"
       - name: check cargo.lock changes
@@ -67,7 +71,7 @@ jobs:
           tool: cargo-tarpaulin
       - name: Run code coverage
         run: |
-          cargo tarpaulin -p crown --timeout 120 --out Html Xml --features "std,alloc,password,marshal,asm,unstable,legacy"
+          cargo tarpaulin -p crown --timeout 120 --out Html Xml --features "std,alloc,getrandom,rand-core,password,marshal,asymmetric,pqc,pki,asm,unstable,legacy"
       - name: Generate Coverage Summary
         uses: irongut/CodeCoverageSummary@v1.3.0
         with:
