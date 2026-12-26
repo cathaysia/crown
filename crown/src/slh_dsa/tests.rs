@@ -70,7 +70,8 @@ fn keygen_kat() {
     for v in KEYGEN_VECS {
         let var = variant(v.variant);
         let seed = hex(v.seed);
-        let (pk, sk) = keygen(var, &seed).expect("keygen");
+        let sk = SlhDsaPrivateKey::from_seed(var, &seed).expect("from_seed");
+        let pk = sk.public_key();
         assert_eq!(
             to_hex(pk.to_bytes()),
             v.pub_key.to_ascii_lowercase(),
@@ -114,7 +115,7 @@ fn acvp_siggen_match() {
         let sk = SlhDsaPrivateKey::from_bytes(var, &hex(v.sk)).expect("sk");
         let msg = hex(v.msg);
         let ctx = hex(v.ctx);
-        let sig = sign(&sk, &msg, &ctx, false).expect("sign");
+        let sig = sk.sign(&msg, &ctx, false).expect("sign");
         assert_eq!(
             to_hex(&sig),
             v.sig.to_ascii_lowercase(),
@@ -162,16 +163,68 @@ fn acvp_sigver_accept_reject() {
         let msg = hex(v.msg);
         let ctx = hex(v.ctx);
         let sig = hex(v.sig);
-        let ok = verify(&pk, &msg, &ctx, &sig, false).expect("verify");
+        let res = pk.verify(&msg, &ctx, &sig, false);
         if v.reject {
-            assert!(!ok, "should reject {}", v.variant);
+            assert_eq!(
+                res,
+                Err(CryptoError::AuthenticationFailed),
+                "should reject {}",
+                v.variant
+            );
         } else {
-            assert!(ok, "should accept {}", v.variant);
+            assert_eq!(res, Ok(()), "should accept {}", v.variant);
         }
     }
 }
 
 // ==================== sign/verify round trip ====================
+
+struct FixedRng {
+    data: Vec<u8>,
+    pos: usize,
+}
+
+impl FixedRng {
+    fn new(data: Vec<u8>) -> Self {
+        Self { data, pos: 0 }
+    }
+}
+
+impl crate::rng::Rng for FixedRng {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        for b in out.iter_mut() {
+            *b = self.data[self.pos % self.data.len()];
+            self.pos += 1;
+        }
+    }
+}
+
+#[test]
+fn generate_matches_from_seed() {
+    for var in [
+        SlhDsaVariant::Sha2_128f,
+        SlhDsaVariant::Shake_192f,
+        SlhDsaVariant::Sha2_256f,
+    ] {
+        let seed_len = 3 * var.params().n;
+        let seed: Vec<u8> = (0..seed_len)
+            .map(|i| (i as u8).wrapping_mul(19).wrapping_add(1))
+            .collect();
+        let mut rng = FixedRng::new(seed.clone());
+        let sk = SlhDsaPrivateKey::generate(var, &mut rng).expect("generate");
+        assert_eq!(rng.pos, seed_len);
+        let sk_det = SlhDsaPrivateKey::from_seed(var, &seed).expect("from_seed");
+        assert_eq!(sk, sk_det);
+        assert_eq!(sk.public_key(), sk_det.public_key());
+    }
+    assert_eq!(
+        SlhDsaPrivateKey::from_seed(SlhDsaVariant::Sha2_128f, &[0u8; 32]).unwrap_err(),
+        CryptoError::InvalidKeySize {
+            expected: "3n bytes",
+            actual: 32,
+        }
+    );
+}
 
 #[test]
 fn sign_verify_roundtrip_all_variants() {
@@ -181,18 +234,21 @@ fn sign_verify_roundtrip_all_variants() {
         for (i, b) in seed.iter_mut().enumerate() {
             *b = (i as u8).wrapping_mul(7).wrapping_add(3);
         }
-        let (pk, sk) = keygen(var, &seed).expect("keygen");
+        let sk = SlhDsaPrivateKey::from_seed(var, &seed).expect("from_seed");
+        let pk = sk.public_key();
         let msg = b"roundtrip message";
         let ctx = b"ctx";
-        let sig = sign(&sk, msg, ctx, false).expect("sign");
+        let sig = sk.sign(msg, ctx, false).expect("sign");
         assert_eq!(sig.len(), var.signature_len());
-        assert!(
-            verify(&pk, msg, ctx, &sig, false).expect("verify"),
+        assert_eq!(
+            pk.verify(msg, ctx, &sig, false),
+            Ok(()),
             "rt {}",
             var.name()
         );
-        assert!(
-            !verify(&pk, b"roundtrip messagf", ctx, &sig, false).expect("verify"),
+        assert_eq!(
+            pk.verify(b"roundtrip messagf", ctx, &sig, false),
+            Err(CryptoError::AuthenticationFailed),
             "tamper {}",
             var.name()
         );
@@ -203,12 +259,14 @@ fn sign_verify_roundtrip_all_variants() {
 fn prehash_roundtrip() {
     let var = SlhDsaVariant::Sha2_128f;
     let seed = [0x11u8; 48];
-    let (pk, sk) = keygen(var, &seed).expect("keygen");
+    let sk = SlhDsaPrivateKey::from_seed(var, &seed).expect("from_seed");
+    let pk = sk.public_key();
     let msg = b"prehash me";
-    let sig = sign(&sk, msg, b"c", true).expect("sign");
-    assert!(verify(&pk, msg, b"c", &sig, true).expect("verify"));
-    assert!(
-        !verify(&pk, msg, b"c", &sig, false).expect("verify"),
+    let sig = sk.sign(msg, b"c", true).expect("sign");
+    assert_eq!(pk.verify(msg, b"c", &sig, true), Ok(()));
+    assert_eq!(
+        pk.verify(msg, b"c", &sig, false),
+        Err(CryptoError::AuthenticationFailed),
         "pure must not accept prehash sig"
     );
 }
@@ -217,29 +275,69 @@ fn prehash_roundtrip() {
 fn key_bytes_roundtrip() {
     let var = SlhDsaVariant::Shake_128s;
     let seed = [0x5au8; 48];
-    let (pk, sk) = keygen(var, &seed).expect("keygen");
+    let sk = SlhDsaPrivateKey::from_seed(var, &seed).expect("from_seed");
+    let pk = sk.public_key();
     let pk2 = SlhDsaPublicKey::from_bytes(var, pk.to_bytes()).expect("pk");
     let sk2 = SlhDsaPrivateKey::from_bytes(var, sk.to_bytes()).expect("sk");
     assert_eq!(pk, pk2);
     assert_eq!(sk, sk2);
-    assert!(SlhDsaPublicKey::from_bytes(var, &pk.to_bytes()[..16]).is_err());
-    assert!(SlhDsaPrivateKey::from_bytes(var, &sk.to_bytes()[..32]).is_err());
+    assert_eq!(sk2.public_key(), pk);
+    assert_eq!(
+        SlhDsaPublicKey::from_bytes(var, &pk.to_bytes()[..16]).unwrap_err(),
+        CryptoError::InvalidKeySize {
+            expected: "2n bytes",
+            actual: 16,
+        }
+    );
+    assert_eq!(
+        SlhDsaPrivateKey::from_bytes(var, &sk.to_bytes()[..32]).unwrap_err(),
+        CryptoError::InvalidKeySize {
+            expected: "4n bytes",
+            actual: 32,
+        }
+    );
 }
 
 #[test]
 fn ctx_too_long_errors() {
-    let var = SlhDsaVariant::Sha2_128s;
+    let var = SlhDsaVariant::Sha2_128f;
     let seed = [0x2bu8; 48];
-    let (pk, sk) = keygen(var, &seed).expect("keygen");
-    let long_ctx = alloc::vec![0u8; 256];
-    assert!(sign(&sk, b"m", &long_ctx, false).is_err());
-    assert!(verify(&pk, b"m", &long_ctx, &[0u8; 7856], false).is_err());
+    let sk = SlhDsaPrivateKey::from_seed(var, &seed).expect("from_seed");
+    let pk = sk.public_key();
+
+    // Exact boundary ctx.len() == MAX_CONTEXT_STRING_LEN (255 bytes) succeeds and binds all bytes.
+    let mut max_ctx = alloc::vec![0x5au8; MAX_CONTEXT_STRING_LEN];
+    let sig = sk.sign(b"m", &max_ctx, false).expect("max ctx sign");
+    assert_eq!(pk.verify(b"m", &max_ctx, &sig, false), Ok(()));
+    max_ctx[MAX_CONTEXT_STRING_LEN - 1] ^= 0x01;
+    assert_eq!(
+        pk.verify(b"m", &max_ctx, &sig, false),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    let long_ctx = alloc::vec![0u8; MAX_CONTEXT_STRING_LEN + 1];
+    assert_eq!(
+        sk.sign(b"m", &long_ctx, false),
+        Err(CryptoError::InvalidLength)
+    );
+    assert_eq!(
+        pk.verify(b"m", &long_ctx, &sig, false),
+        Err(CryptoError::InvalidLength)
+    );
+    assert_eq!(
+        pk.verify(b"m", &long_ctx, &[], false),
+        Err(CryptoError::InvalidLength)
+    );
 }
 
 #[test]
 fn wrong_length_sig_rejected() {
     let var = SlhDsaVariant::Sha2_128s;
     let seed = [0x2cu8; 48];
-    let (pk, _sk) = keygen(var, &seed).expect("keygen");
-    assert!(!verify(&pk, b"m", b"", &[0u8; 10], false).expect("verify"));
+    let sk = SlhDsaPrivateKey::from_seed(var, &seed).expect("from_seed");
+    let pk = sk.public_key();
+    assert_eq!(
+        pk.verify(b"m", b"", &[0u8; 10], false),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }

@@ -466,7 +466,7 @@ impl LegacyPbe {
                     key_len,
                 )?;
                 let mut rc4 = Rc4::new(&key)?;
-                rc4.xor_key_stream(&mut out)?;
+                rc4.apply_keystream(&mut out)?;
             }
             LegacyPbeKind::DesEde3 | LegacyPbeKind::DesEde2 => {
                 if out.is_empty() || !out.len().is_multiple_of(8) {
@@ -548,7 +548,7 @@ impl LegacyPbe {
                 )?;
                 let mut out = data.to_vec();
                 let mut rc4 = Rc4::new(&key)?;
-                rc4.xor_key_stream(&mut out)?;
+                rc4.apply_keystream(&mut out)?;
                 Ok(out)
             }
             LegacyPbeKind::DesEde3 | LegacyPbeKind::DesEde2 => {

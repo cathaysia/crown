@@ -129,21 +129,20 @@ pub fn derive_cmac<C: BlockCipher, const BLOCK_SIZE: usize>(
 
     let mut counter = 1u32;
     while out.len() < out_len {
-        mac.reset();
         if mode == Mode::Feedback {
-            mac.write(&*k_i);
+            mac.update(&*k_i);
         }
         let (be, n) = counter_slice(counter, fi.r);
-        mac.write(&be[4 - n..]);
-        mac.write(fi.label);
+        mac.update(&be[4 - n..]);
+        mac.update(fi.label);
         if fi.use_separator {
-            mac.write(&[0u8]);
+            mac.update(&[0u8]);
         }
-        mac.write(fi.context);
+        mac.update(fi.context);
         if fi.use_l {
-            mac.write(&(8 * out_len as u32).to_be_bytes());
+            mac.update(&(8 * out_len as u32).to_be_bytes());
         }
-        *k_i = mac.sum();
+        *k_i = mac.finalize_reset();
 
         let remaining = out_len - out.len();
         out.extend_from_slice(&k_i[..core::cmp::min(remaining, BLOCK_SIZE)]);
@@ -164,8 +163,8 @@ pub fn derive_kmac128(
     }
     let mut mac = Kmac128::new(key, custom)?;
     let mut out = Zeroizing::new(alloc::vec![0u8; out_len]);
-    mac.write(context);
-    mac.sum(&mut out);
+    mac.update(context);
+    mac.finalize_into(&mut out);
     Ok(core::mem::take(&mut *out))
 }
 
@@ -181,7 +180,7 @@ pub fn derive_kmac256(
     }
     let mut mac = Kmac256::new(key, custom)?;
     let mut out = Zeroizing::new(alloc::vec![0u8; out_len]);
-    mac.write(context);
-    mac.sum(&mut out);
+    mac.update(context);
+    mac.finalize_into(&mut out);
     Ok(core::mem::take(&mut *out))
 }

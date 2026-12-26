@@ -1,6 +1,5 @@
-// XORKeyStream crypts bytes from in to out using the given key and counters.
-// In and out must overlap entirely or not at all. Counter
-// contains the raw salsa20 counter bytes (both nonce and block counter).
+// XORs `inout` in place with the Salsa20 keystream using the given key and
+// raw 16-byte counter block (nonce + block counter).
 
 use crate::{error::CryptoResult, stream::salsa20::salsa20_ref::generic_xor_key_stream};
 

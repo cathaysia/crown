@@ -110,7 +110,7 @@ fn ml_dsa_name(variant: crown::ml_dsa::MlDsaVariant) -> &'static str {
 fn public_key_algorithm(key: &PublicKey) -> String {
     match key {
         PublicKey::Rsa(_) => "rsaEncryption".to_string(),
-        PublicKey::Ec { curve, .. } => match curve {
+        PublicKey::Ec(key) => match key.curve() {
             crown::ec::CurveId::P256 => "id-ecPublicKey (prime256v1)",
             crown::ec::CurveId::P384 => "id-ecPublicKey (secp384r1)",
             crown::ec::CurveId::P521 => "id-ecPublicKey (secp521r1)",
@@ -121,17 +121,25 @@ fn public_key_algorithm(key: &PublicKey) -> String {
         PublicKey::X25519(_) => "X25519".to_string(),
         PublicKey::X448(_) => "X448".to_string(),
         PublicKey::Sm2(_) => "SM2 (sm2p256v1)".to_string(),
-        PublicKey::Dsa { .. } => "dsaEncryption".to_string(),
+        PublicKey::Dsa(_) => "dsaEncryption".to_string(),
         PublicKey::MlDsa(key) => ml_dsa_name(key.variant()).to_string(),
         PublicKey::SlhDsa(key) => key.variant().name().to_string(),
         PublicKey::Unknown { algorithm, .. } => algorithm.oid.to_string(),
     }
 }
 
+fn be_bit_len(bytes: &[u8]) -> usize {
+    let trimmed = match bytes.iter().position(|&b| b != 0) {
+        Some(pos) => &bytes[pos..],
+        None => return 0,
+    };
+    trimmed.len() * 8 - trimmed[0].leading_zeros() as usize
+}
+
 fn public_key_bits(key: &PublicKey) -> Option<usize> {
     Some(match key {
         PublicKey::Rsa(key) => key.size() * 8,
-        PublicKey::Ec { curve, .. } => match curve {
+        PublicKey::Ec(key) => match key.curve() {
             crown::ec::CurveId::P256 => 256,
             crown::ec::CurveId::P384 => 384,
             crown::ec::CurveId::P521 => 521,
@@ -139,7 +147,7 @@ fn public_key_bits(key: &PublicKey) -> Option<usize> {
         PublicKey::Sm2(_) | PublicKey::Ed25519(_) | PublicKey::X25519(_) => 256,
         PublicKey::Ed448(_) => 456,
         PublicKey::X448(_) => 448,
-        PublicKey::Dsa { params, .. } => params.p.bit_len(),
+        PublicKey::Dsa(key) => be_bit_len(&key.params().p_bytes()),
         PublicKey::MlDsa(_) | PublicKey::SlhDsa(_) | PublicKey::Unknown { .. } => return None,
     })
 }

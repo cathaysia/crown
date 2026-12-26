@@ -401,11 +401,9 @@ fn issuance_and_crl_round_trip() {
     let (not_before, not_after) = (validity.not_before, validity.not_after);
 
     let ec_key = |rng: &mut TestRng| -> PrivateKey {
-        let (scalar, _) = crown::ecdh::generate(CurveId::P256, rng).expect("ec keygen");
-        PrivateKey::Ec {
-            curve: CurveId::P256,
-            scalar,
-        }
+        PrivateKey::Ec(
+            crown::ecdsa::EcdsaPrivateKey::generate(CurveId::P256, rng).expect("ec keygen"),
+        )
     };
     let ca_usage = || KeyUsage {
         key_cert_sign: true,

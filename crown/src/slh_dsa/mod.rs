@@ -13,13 +13,14 @@
 //!
 //! # Example
 //!
-//! ```ignore
-//! use crown::slh_dsa::{keygen, sign, verify, SlhDsaVariant};
+//! ```
+//! use crown::slh_dsa::{SlhDsaPrivateKey, SlhDsaVariant};
 //!
 //! let seed = [0x2au8; 48]; // 3n bytes of entropy
-//! let (pk, sk) = keygen(SlhDsaVariant::Sha2_128s, &seed).unwrap();
-//! let sig = sign(&sk, b"hello", b"ctx", false).unwrap();
-//! assert!(verify(&pk, b"hello", b"ctx", &sig).unwrap());
+//! let sk = SlhDsaPrivateKey::from_seed(SlhDsaVariant::Sha2_128f, &seed).unwrap();
+//! let pk = sk.public_key();
+//! let sig = sk.sign(b"hello", b"ctx", false).unwrap();
+//! pk.verify(b"hello", b"ctx", &sig, false).unwrap();
 //! ```
 //!
 //! # Message encoding
@@ -46,7 +47,7 @@ pub use params::SlhDsaVariant;
 
 use alloc::vec;
 use alloc::vec::Vec;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{CryptoError, CryptoResult};
 use crate::utils::subtle::constant_time_eq;
@@ -134,11 +135,89 @@ impl SlhDsaPublicKey {
         let n = self.variant.params().n;
         &self.bytes[n..]
     }
+
+    /// Verify an SLH-DSA signature (FIPS 205 Algorithms 24 and 25).
+    ///
+    /// Returns `Ok(())` when the signature is valid,
+    /// `Err(CryptoError::AuthenticationFailed)` when verification fails
+    /// (including wrong-length signatures), and `Err(CryptoError::InvalidLength)`
+    /// when `ctx` exceeds [`MAX_CONTEXT_STRING_LEN`].
+    pub fn verify(
+        &self,
+        message: &[u8],
+        ctx: &[u8],
+        sig: &[u8],
+        prehash: bool,
+    ) -> CryptoResult<()> {
+        if ctx.len() > MAX_CONTEXT_STRING_LEN {
+            return Err(CryptoError::InvalidLength);
+        }
+        let p = self.variant.params();
+        if sig.len() != p.sig_len {
+            return Err(CryptoError::AuthenticationFailed);
+        }
+        let m_prime = encode_message(p, message, ctx, prehash)?;
+        if verify_internal(p, self, &m_prime, sig) {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
+    }
 }
 
 impl SlhDsaPrivateKey {
     fn zeroize_secrets(&mut self) {
         self.bytes.zeroize();
+    }
+
+    /// Generate a random SLH-DSA private key using `rng`.
+    ///
+    /// Draws `3n` bytes of entropy (`SK.seed || SK.prf || PK.seed`) from `rng`
+    /// and delegates to [`Self::from_seed`].
+    pub fn generate(variant: SlhDsaVariant, rng: &mut impl crate::rng::Rng) -> CryptoResult<Self> {
+        let seed_len = 3 * variant.params().n;
+        let mut seed = Zeroizing::new([0u8; 3 * MAX_N]);
+        rng.fill_bytes(&mut seed[..seed_len]);
+        Self::from_seed(variant, &seed[..seed_len])
+    }
+
+    /// Generate an SLH-DSA private key from deterministic entropy (FIPS 205
+    /// Algorithm 21).
+    ///
+    /// `seed` supplies `SK.seed || SK.prf || PK.seed` and must be exactly `3n`
+    /// bytes long: 48 bytes for the 128-bit sets, 72 for 192-bit, 96 for
+    /// 256-bit. The public key root is derived from these seeds by hashing the
+    /// top XMSS tree of the hypertree.
+    pub fn from_seed(variant: SlhDsaVariant, seed: &[u8]) -> CryptoResult<Self> {
+        let p = variant.params();
+        let n = p.n;
+        if seed.len() != 3 * n {
+            return Err(CryptoError::InvalidKeySize {
+                expected: "3n bytes",
+                actual: seed.len(),
+            });
+        }
+        let sk_seed = &seed[..n];
+        let sk_prf = &seed[n..2 * n];
+        let pk_seed = &seed[2 * n..3 * n];
+
+        // PK.root = xmss_node(0, h') at layer d-1 (Algorithm 18 / Algorithm 21).
+        let mut adrs = Adrs::new(!p.is_shake);
+        adrs.zero();
+        adrs.set_layer_address(p.d - 1);
+        let mut pk_root = [0u8; MAX_N];
+        xmss::xmss_node(p, sk_seed, 0, p.hm, pk_seed, &mut adrs, &mut pk_root);
+
+        let mut sk_bytes = Vec::with_capacity(4 * n);
+        sk_bytes.extend_from_slice(sk_seed);
+        sk_bytes.extend_from_slice(sk_prf);
+        sk_bytes.extend_from_slice(pk_seed);
+        sk_bytes.extend_from_slice(&pk_root[..n]);
+
+        Ok(Self {
+            variant,
+            bytes: sk_bytes,
+        })
     }
 
     /// Construct a private key from its `4n`-byte encoding
@@ -195,58 +274,20 @@ impl SlhDsaPrivateKey {
             bytes: self.bytes[2 * n..].to_vec(),
         }
     }
-}
 
-/// Generate an SLH-DSA key pair from deterministic entropy (FIPS 205
-/// Algorithm 21).
-///
-/// `seed` supplies `SK.seed || SK.prf || PK.seed` and must be exactly `3n`
-/// bytes long: 48 bytes for the 128-bit sets, 72 for 192-bit, 96 for 256-bit.
-/// The public key root is derived from these seeds by hashing the top XMSS
-/// tree of the hypertree.
-///
-/// (The fixed `&[u8; 48]` sketch only fits the category-1 sets; the length is
-/// validated against the chosen variant instead.)
-pub fn keygen(
-    variant: SlhDsaVariant,
-    seed: &[u8],
-) -> CryptoResult<(SlhDsaPublicKey, SlhDsaPrivateKey)> {
-    let p = variant.params();
-    let n = p.n;
-    if seed.len() != 3 * n {
-        return Err(CryptoError::InvalidKeySize {
-            expected: "3n bytes",
-            actual: seed.len(),
-        });
+    /// Sign a message with SLH-DSA (FIPS 205 Algorithms 22 and 23).
+    ///
+    /// * `ctx` — context string, at most 255 bytes; may be empty.
+    /// * `prehash` — `false` for pure SLH-DSA (Algorithm 22), `true` for
+    ///   HashSLH-DSA (Algorithm 23) where `PH(M)` is taken with the hash that
+    ///   matches the parameter set's security category.
+    ///
+    /// Signing is deterministic: the optional randomness is set to `PK.seed`.
+    pub fn sign(&self, message: &[u8], ctx: &[u8], prehash: bool) -> CryptoResult<Vec<u8>> {
+        let p = self.variant.params();
+        let m_prime = encode_message(p, message, ctx, prehash)?;
+        Ok(sign_internal(p, self, &m_prime))
     }
-    let sk_seed = &seed[..n];
-    let sk_prf = &seed[n..2 * n];
-    let pk_seed = &seed[2 * n..3 * n];
-
-    // PK.root = xmss_node(0, h') at layer d-1 (Algorithm 18 / Algorithm 21).
-    let mut adrs = Adrs::new(!p.is_shake);
-    adrs.zero();
-    adrs.set_layer_address(p.d - 1);
-    let mut pk_root = [0u8; MAX_N];
-    xmss::xmss_node(p, sk_seed, 0, p.hm, pk_seed, &mut adrs, &mut pk_root);
-
-    let mut sk_bytes = Vec::with_capacity(4 * n);
-    sk_bytes.extend_from_slice(sk_seed);
-    sk_bytes.extend_from_slice(sk_prf);
-    sk_bytes.extend_from_slice(pk_seed);
-    sk_bytes.extend_from_slice(&pk_root[..n]);
-
-    let pk_bytes = sk_bytes[2 * n..].to_vec();
-    Ok((
-        SlhDsaPublicKey {
-            variant,
-            bytes: pk_bytes,
-        },
-        SlhDsaPrivateKey {
-            variant,
-            bytes: sk_bytes,
-        },
-    ))
 }
 
 /// Hash function identifiers for the HashSLH-DSA (prehash) encoding.
@@ -467,45 +508,6 @@ fn verify_internal(p: &Params, pk: &SlhDsaPublicKey, m_prime: &[u8], sig: &[u8])
     }
 }
 
-/// Sign a message with SLH-DSA (FIPS 205 Algorithms 22 and 23).
-///
-/// * `ctx` — context string, at most 255 bytes; may be empty.
-/// * `prehash` — `false` for pure SLH-DSA (Algorithm 22), `true` for
-///   HashSLH-DSA (Algorithm 23) where `PH(M)` is taken with the hash that
-///   matches the parameter set's security category.
-///
-/// Signing is deterministic: the optional randomness is set to `PK.seed`.
-pub fn sign(
-    sk: &SlhDsaPrivateKey,
-    message: &[u8],
-    ctx: &[u8],
-    prehash: bool,
-) -> CryptoResult<Vec<u8>> {
-    let p = sk.variant.params();
-    let m_prime = encode_message(p, message, ctx, prehash)?;
-    Ok(sign_internal(p, sk, &m_prime))
-}
-
-/// Verify an SLH-DSA signature (FIPS 205 Algorithms 24 and 25).
-///
-/// Returns `Ok(true)` when the signature is valid. A malformed signature
-/// (wrong length) yields `Ok(false)`; only parameter misuse (over-long `ctx`)
-/// returns an error.
-pub fn verify(
-    pk: &SlhDsaPublicKey,
-    message: &[u8],
-    ctx: &[u8],
-    sig: &[u8],
-    prehash: bool,
-) -> CryptoResult<bool> {
-    let p = pk.variant.params();
-    if sig.len() != p.sig_len {
-        return Ok(false);
-    }
-    let m_prime = encode_message(p, message, ctx, prehash)?;
-    Ok(verify_internal(p, pk, &m_prime, sig))
-}
-
 #[cfg(test)]
 mod zeroize_tests {
     use super::*;
@@ -514,7 +516,7 @@ mod zeroize_tests {
     #[test]
     fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
         let seed = [0x2au8; 48];
-        let (_pk, mut sk) = keygen(SlhDsaVariant::Sha2_128f, &seed).unwrap();
+        let mut sk = SlhDsaPrivateKey::from_seed(SlhDsaVariant::Sha2_128f, &seed).unwrap();
         let sk_clone = sk.clone();
         assert_eq!(sk, sk_clone);
 

@@ -9,40 +9,36 @@ fn variant_of(a: KemAlgorithm) -> crown::ml_kem::MlKemVariant {
 }
 
 pub fn run_kem(args: ArgsKem) -> anyhow::Result<()> {
-    use crown::ml_kem::{decapsulate, encapsulate, keygen, MlKemPrivateKey, MlKemPublicKey};
+    use crown::ml_kem::{MlKemPrivateKey, MlKemPublicKey};
     let variant = variant_of(args.algorithm);
     match args.op.to_lowercase().as_str() {
         "keygen" => {
             let seed = hex::decode(&args.key)?;
-            if seed.len() != 64 {
-                anyhow::bail!("ML-KEM seed must be 64 bytes");
-            }
-            let mut s = [0u8; 64];
-            s.copy_from_slice(&seed);
-            let (pk, sk) = keygen(variant, &s)?;
+            let s: [u8; 64] = seed
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("ML-KEM seed must be 64 bytes"))?;
+            let sk = MlKemPrivateKey::from_seed(variant, &s)?;
+            let pk = sk.public_key();
             println!("public={}", hex::encode(pk.to_bytes()));
             println!("secret={}", hex::encode(sk.to_bytes()));
         }
         "encaps" => {
             let pk_bytes = hex::decode(&args.public)?;
             let pk = MlKemPublicKey::from_bytes(variant, &pk_bytes)?;
-            let mut m = [0u8; 32];
-            if args.message.is_empty() {
-                use std::io::Read;
-                std::fs::File::open("/dev/urandom")?.read_exact(&mut m)?;
+            let (ct, ss) = if args.message.is_empty() {
+                pk.encapsulate(&mut crate::utils::pki::FileRng)?
             } else {
                 let mb = hex::decode(&args.message)?;
-                if mb.len() != 32 {
-                    anyhow::bail!("message must be 32 bytes");
-                }
-                m.copy_from_slice(&mb);
-            }
-            let (ct, ss) = encapsulate(&pk, &m)?;
+                let m: [u8; 32] = mb
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("message must be 32 bytes"))?;
+                pk.encapsulate_deterministic(&m)?
+            };
             match &args.output {
                 Some(path) => std::fs::write(path, &ct)?,
                 None => println!("ciphertext={}", hex::encode(&ct)),
             }
-            println!("shared_secret={}", hex::encode(ss));
+            println!("shared_secret={}", hex::encode(ss.as_bytes()));
         }
         "decaps" => {
             let sk_bytes = hex::decode(&args.key)?;
@@ -51,8 +47,8 @@ pub fn run_kem(args: ArgsKem) -> anyhow::Result<()> {
                 Some(path) => std::fs::read(path)?,
                 None => hex::decode(&args.public)?,
             };
-            let ss = decapsulate(&sk, &ct)?;
-            println!("shared_secret={}", hex::encode(ss));
+            let ss = sk.decapsulate(&ct)?;
+            println!("shared_secret={}", hex::encode(ss.as_bytes()));
         }
         _ => anyhow::bail!("op must be keygen|encaps|decaps"),
     }

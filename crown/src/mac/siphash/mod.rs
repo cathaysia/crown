@@ -12,7 +12,11 @@
 #[cfg(test)]
 mod tests;
 
-use crate::{core::Update, error::CryptoResult, utils::subtle::constant_time_eq};
+use crate::{
+    core::Update,
+    error::{CryptoError, CryptoResult},
+    utils::subtle::constant_time_eq,
+};
 
 const BLOCK_SIZE: usize = 8;
 const C_ROUNDS: u32 = 2;
@@ -53,7 +57,6 @@ pub struct SipHash {
     leavings: [u8; BLOCK_SIZE],
     len: usize,
     hash_size: usize,
-    finalized: bool,
 }
 
 impl SipHash {
@@ -61,7 +64,7 @@ impl SipHash {
     /// (`16`) output size.
     pub fn new(key: &[u8; 16], hash_size: usize) -> CryptoResult<Self> {
         if hash_size != TAG_SIZE && hash_size != TAG_SIZE_128 {
-            return Err(crate::error::CryptoError::InvalidLength);
+            return Err(CryptoError::InvalidLength);
         }
 
         let k0 = u64::from_le_bytes(key[0..8].try_into().unwrap());
@@ -81,15 +84,90 @@ impl SipHash {
             leavings: [0u8; BLOCK_SIZE],
             len: 0,
             hash_size,
-            finalized: false,
         })
     }
 
-    /// Write adds more data to the running MAC.
-    pub fn write(&mut self, mut p: &[u8]) {
-        if self.finalized {
-            panic!("siphash: write to MAC after Sum or Verify");
+    /// Return the configured output tag size in bytes (`8` or `16`).
+    pub fn tag_size(&self) -> usize {
+        self.hash_size
+    }
+
+    fn finish(&mut self) -> [u8; TAG_SIZE_128] {
+        let mut b = ((self.total_inlen as u64) & 0xff) << 56;
+        for i in 0..self.len {
+            b |= (self.leavings[i] as u64) << (8 * i);
         }
+
+        self.v3 ^= b;
+        for _ in 0..C_ROUNDS {
+            sip_round(&mut self.v0, &mut self.v1, &mut self.v2, &mut self.v3);
+        }
+        self.v0 ^= b;
+
+        self.v2 ^= if self.hash_size == TAG_SIZE_128 {
+            0xee
+        } else {
+            0xff
+        };
+        for _ in 0..D_ROUNDS {
+            sip_round(&mut self.v0, &mut self.v1, &mut self.v2, &mut self.v3);
+        }
+
+        let mut out = [0u8; TAG_SIZE_128];
+        out[..8].copy_from_slice(&(self.v0 ^ self.v1 ^ self.v2 ^ self.v3).to_le_bytes());
+        if self.hash_size == TAG_SIZE {
+            return out;
+        }
+
+        self.v1 ^= 0xdd;
+        for _ in 0..D_ROUNDS {
+            sip_round(&mut self.v0, &mut self.v1, &mut self.v2, &mut self.v3);
+        }
+        out[8..].copy_from_slice(&(self.v0 ^ self.v1 ^ self.v2 ^ self.v3).to_le_bytes());
+        out
+    }
+
+    /// Consume the MAC state and write the authentication tag into `out`,
+    /// returning the number of bytes written (`8` or `16`).
+    ///
+    /// Returns [`CryptoError::BufferTooSmall`] if `out.len() < self.tag_size()`.
+    pub fn finalize_into(mut self, out: &mut [u8]) -> CryptoResult<usize> {
+        if out.len() < self.hash_size {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        let full = self.finish();
+        out[..self.hash_size].copy_from_slice(&full[..self.hash_size]);
+        Ok(self.hash_size)
+    }
+
+    /// Consume the MAC state and return the authentication tag as a `Vec<u8>`
+    /// of exact length [`Self::tag_size`].
+    #[cfg(feature = "alloc")]
+    pub fn finalize_vec(self) -> alloc::vec::Vec<u8> {
+        let mut out = alloc::vec![0u8; self.hash_size];
+        let written = self
+            .finalize_into(&mut out)
+            .expect("output buffer sized to self.hash_size");
+        debug_assert_eq!(written, out.len());
+        out
+    }
+
+    /// Consume the MAC state and verify `expected` in constant time.
+    ///
+    /// Returns [`CryptoError::AuthenticationFailed`] if `expected` does not
+    /// match or has the wrong length.
+    pub fn verify(mut self, expected: &[u8]) -> CryptoResult<()> {
+        let full = self.finish();
+        if constant_time_eq(&full[..self.hash_size], expected) {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
+    }
+}
+
+impl Update for SipHash {
+    fn update(&mut self, mut p: &[u8]) {
         self.total_inlen = self.total_inlen.wrapping_add(p.len());
 
         if self.len > 0 {
@@ -126,77 +204,22 @@ impl SipHash {
             self.len = p.len();
         }
     }
-
-    /// Sum computes the authenticator of all data written. The MAC cannot be
-    /// used afterwards. The first 8 bytes are the 64-bit tag; the full 16
-    /// bytes are returned when the 128-bit output size was configured.
-    pub fn sum(&mut self) -> [u8; TAG_SIZE_128] {
-        if self.finalized {
-            panic!("siphash: Sum called twice");
-        }
-        self.finalized = true;
-
-        let mut b = ((self.total_inlen as u64) & 0xff) << 56;
-        for i in 0..self.len {
-            b |= (self.leavings[i] as u64) << (8 * i);
-        }
-
-        self.v3 ^= b;
-        for _ in 0..C_ROUNDS {
-            sip_round(&mut self.v0, &mut self.v1, &mut self.v2, &mut self.v3);
-        }
-        self.v0 ^= b;
-
-        self.v2 ^= if self.hash_size == TAG_SIZE_128 {
-            0xee
-        } else {
-            0xff
-        };
-        for _ in 0..D_ROUNDS {
-            sip_round(&mut self.v0, &mut self.v1, &mut self.v2, &mut self.v3);
-        }
-
-        let mut out = [0u8; TAG_SIZE_128];
-        out[..8].copy_from_slice(&(self.v0 ^ self.v1 ^ self.v2 ^ self.v3).to_le_bytes());
-        if self.hash_size == TAG_SIZE {
-            return out;
-        }
-
-        self.v1 ^= 0xdd;
-        for _ in 0..D_ROUNDS {
-            sip_round(&mut self.v0, &mut self.v1, &mut self.v2, &mut self.v3);
-        }
-        out[8..].copy_from_slice(&(self.v0 ^ self.v1 ^ self.v2 ^ self.v3).to_le_bytes());
-        out
-    }
-
-    /// Verify returns whether the authenticator matches the expected value,
-    /// in constant time. `expected` must be 8 or 16 bytes, matching the
-    /// configured output size. The MAC cannot be used afterwards.
-    pub fn verify(&mut self, expected: &[u8]) -> bool {
-        let full = self.sum();
-        let tag = &full[..self.hash_size];
-        constant_time_eq(tag, expected)
-    }
-}
-
-impl Update for SipHash {
-    fn update(&mut self, data: &[u8]) {
-        self.write(data);
-    }
 }
 
 /// Compute the SipHash-2-4 tag of `msg` (8-byte output).
 pub fn sum(msg: &[u8], key: &[u8; 16]) -> [u8; TAG_SIZE] {
     let mut h = SipHash::new(key, TAG_SIZE).unwrap();
-    h.write(msg);
-    let full = h.sum();
-    full[..TAG_SIZE].try_into().unwrap()
+    h.update(msg);
+    let mut out = [0u8; TAG_SIZE];
+    h.finalize_into(&mut out).unwrap();
+    out
 }
 
 /// Compute the SipHash-2-4 tag of `msg` (16-byte output).
 pub fn sum128(msg: &[u8], key: &[u8; 16]) -> [u8; TAG_SIZE_128] {
     let mut h = SipHash::new(key, TAG_SIZE_128).unwrap();
-    h.write(msg);
-    h.sum()
+    h.update(msg);
+    let mut out = [0u8; TAG_SIZE_128];
+    h.finalize_into(&mut out).unwrap();
+    out
 }

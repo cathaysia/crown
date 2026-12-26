@@ -26,8 +26,8 @@ use rustls::{
 use rustls_pki_types::{CertificateDer, IpAddr, ServerName, UnixTime};
 
 use crate::verify_alg::{
-    validate_rsa_public_key, verify_ecdsa_point, verify_ed25519_bytes, verify_ml_dsa,
-    verify_rsa_pkcs1, verify_rsa_pss, RsaHash, SUPPORTED_SIG_ALGS,
+    validate_rsa_public_key, verify_ecdsa, verify_ed25519, verify_ml_dsa, verify_rsa_pkcs1,
+    verify_rsa_pss, RsaHash, SUPPORTED_SIG_ALGS,
 };
 
 /// A rustls [`ServerCertVerifier`] backed by [`crown::x509::verify`].
@@ -679,26 +679,24 @@ fn verify_handshake_signature_parts(
 
     let result = match (scheme, pub_key) {
         // ECDSA: TLS 1.3 binds the exact curve to the scheme; TLS 1.2 does not.
-        (SignatureScheme::ECDSA_NISTP256_SHA256, PublicKey::Ec { curve, point })
-            if !is_tls13 || *curve == CurveId::P256 =>
+        (SignatureScheme::ECDSA_NISTP256_SHA256, PublicKey::Ec(ec))
+            if !is_tls13 || ec.curve() == CurveId::P256 =>
         {
-            verify_ecdsa_point(*curve, DigestId::Sha256, point, message, sig)
+            verify_ecdsa(ec, DigestId::Sha256, message, sig)
         }
-        (SignatureScheme::ECDSA_NISTP384_SHA384, PublicKey::Ec { curve, point })
-            if !is_tls13 || *curve == CurveId::P384 =>
+        (SignatureScheme::ECDSA_NISTP384_SHA384, PublicKey::Ec(ec))
+            if !is_tls13 || ec.curve() == CurveId::P384 =>
         {
-            verify_ecdsa_point(*curve, DigestId::Sha384, point, message, sig)
+            verify_ecdsa(ec, DigestId::Sha384, message, sig)
         }
-        (SignatureScheme::ECDSA_NISTP521_SHA512, PublicKey::Ec { curve, point })
-            if !is_tls13 || *curve == CurveId::P521 =>
+        (SignatureScheme::ECDSA_NISTP521_SHA512, PublicKey::Ec(ec))
+            if !is_tls13 || ec.curve() == CurveId::P521 =>
         {
-            verify_ecdsa_point(*curve, DigestId::Sha512, point, message, sig)
+            verify_ecdsa(ec, DigestId::Sha512, message, sig)
         }
 
         // Ed25519
-        (SignatureScheme::ED25519, PublicKey::Ed25519(pk)) => {
-            verify_ed25519_bytes(pk, message, sig)
-        }
+        (SignatureScheme::ED25519, PublicKey::Ed25519(pk)) => verify_ed25519(pk, message, sig),
 
         // RSA-PSS (TLS 1.2 and TLS 1.3)
         (SignatureScheme::RSA_PSS_SHA256, PublicKey::Rsa(rsa)) => {
@@ -754,9 +752,9 @@ mod tests {
     use alloc::format;
 
     use crown::asn1::time::Asn1Time;
-    use crown::bn::Bn;
-    use crown::ed25519;
-    use crown::ml_dsa;
+    use crown::ecdsa::EcdsaPrivateKey;
+    use crown::ed25519::Ed25519PrivateKey;
+    use crown::ml_dsa::MlDsaPrivateKey;
     use crown::rng::Rng;
     use crown::x509::{
         CertificateBuilder, Hash as X509Hash, Name, PrivateKey, SignatureAlgorithm as X509SigAlg,
@@ -884,10 +882,10 @@ mod tests {
         let mut rng = TestRng::new(0x5349_4731);
 
         // 1. Ed25519 valid & tampered; TLS 1.3 rejects RSA_PKCS1_*; TLS 1.2 rejects ML_DSA_*.
-        let ed_seed = [0x51u8; 32];
-        let ed_key = PrivateKey::Ed25519(ed_seed);
+        let ed_sk = Ed25519PrivateKey::from_bytes([0x51u8; 32]);
+        let ed_sig = ed_sk.sign(msg).as_bytes().to_vec();
+        let ed_key = PrivateKey::Ed25519(ed_sk);
         let ed_cert = self_signed_cert(&ed_key, X509SigAlg::Ed25519);
-        let ed_sig = ed25519::sign(&ed_seed, msg).to_vec();
 
         assert!(verify_handshake_signature_parts(
             msg,
@@ -957,16 +955,13 @@ mod tests {
 
         // 2. ECDSA P-256 cert signed with SHA-384:
         //    TLS 1.3 MUST reject curve/scheme mismatch; TLS 1.2 MUST accept valid cross-curve sig.
-        let p256_scalar = Bn::from_be_bytes(&[0x24u8; 32]);
-        let p256_key = PrivateKey::Ec {
-            curve: CurveId::P256,
-            scalar: p256_scalar.clone(),
-        };
+        let p256_sk = EcdsaPrivateKey::from_bytes(CurveId::P256, &[0x24u8; 32]).unwrap();
+        let p256_sha384_sig = p256_sk
+            .sign(DigestId::Sha384, msg, &mut rng)
+            .unwrap()
+            .to_der();
+        let p256_key = PrivateKey::Ec(p256_sk);
         let p256_cert = self_signed_cert(&p256_key, X509SigAlg::Ecdsa(X509Hash::Sha256));
-        let (r, s) =
-            crown::ecdsa::sign(CurveId::P256, DigestId::Sha384, &p256_scalar, msg, &mut rng)
-                .unwrap();
-        let p256_sha384_sig = crown::x509::algorithm::encode_ecdsa_signature(&r, &s);
 
         assert_eq!(
             verify_handshake_signature_parts(
@@ -989,8 +984,8 @@ mod tests {
         .is_ok());
 
         // 3. ML-DSA-65 cert: valid succeeds, tampered fails, wrong variant scheme fails.
-        let (_, mldsa_sk) = ml_dsa::keygen(MlDsaVariant::MlDsa65, &[0x65u8; 32]).unwrap();
-        let mldsa_sig = ml_dsa::sign(&mldsa_sk, msg, b"", None).unwrap();
+        let mldsa_sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &[0x65u8; 32]).unwrap();
+        let mldsa_sig = mldsa_sk.sign(msg, b"", None).unwrap();
         let mldsa_key = PrivateKey::MlDsa(mldsa_sk);
         let mldsa_cert = self_signed_cert(&mldsa_key, X509SigAlg::MlDsa(MlDsaVariant::MlDsa65));
 

@@ -4,21 +4,23 @@
 //! Pure Ed448 (phflag = 0) and Ed448ph (phflag = 1) with a required
 //! context string (possibly empty), the `dom4` domain prefix,
 //! SHAKE256 hashing, and the edwards448 group from [`ge`]. Signatures
-//! are 114 bytes (`R || S` with 57 bytes each); public keys and secret
-//! seeds are 57 bytes.
+//! are represented by [`Ed448Signature`] (114 bytes, `R || S` with 57 bytes
+//! each); public keys and secret seeds are represented by [`Ed448PublicKey`]
+//! and [`Ed448PrivateKey`] (57 bytes each).
 //!
 //! ## Verification Modes
 //!
-//! - [`verify`] and [`verify_ph`] implement standard RFC 8032 §5.2.7
-//!   cofactorless verification: they reject oversized contexts, non-canonical
-//!   `S >= L`, and non-canonical or undecodable points, while allowing
-//!   canonical small-order torsion points.
-//! - [`verify_strict`] and [`verify_ph_strict`] additionally reject all 4
-//!   small-order torsion points (`[4]P == O`) for **both** the public key `A`
-//!   and the signature component `R` before checking `[S]B == R + [k]A`.
+//! - [`Ed448PublicKey::verify`] and [`Ed448PublicKey::verify_ph`] implement
+//!   standard RFC 8032 §5.2.7 cofactorless verification: they reject oversized
+//!   contexts, non-canonical `S >= L`, and non-canonical or undecodable points,
+//!   while allowing canonical small-order torsion points.
+//! - [`Ed448PublicKey::verify_strict`] and [`Ed448PublicKey::verify_ph_strict`]
+//!   additionally reject all 4 small-order torsion points (`[4]P == O`) for
+//!   **both** the public key `A` and the signature component `R` before
+//!   checking `[S]B == R + [k]A`.
 //! - [`verify_batch`] performs randomized 128-bit batch verification over pure
 //!   Ed448 `(public, sig, msg, context)` items using the same strict per-item
-//!   rules as [`verify_strict`].
+//!   rules as [`Ed448PublicKey::verify_strict`].
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +29,7 @@ mod ge;
 mod sc;
 
 use crate::core::{ExtendableOutput, Update, XofReader};
+use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha3::new_shake256;
 use crate::rng::Rng;
 use crate::utils::subtle::constant_time_eq;
@@ -69,24 +72,14 @@ fn clamp_s(s: &mut [u8; 57]) {
 
 /// Expand the 57-byte secret seed into the clamped scalar `s` and the
 /// 57-byte `prefix` (the second half of SHAKE256(seed, 114)).
-fn expand_seed(secret: &[u8; SECRET_KEY_SIZE]) -> ([u8; 57], [u8; 57]) {
-    let mut hash = shake256(&[secret]);
-    let mut s = [0u8; 57];
+fn expand_seed(secret: &[u8; SECRET_KEY_SIZE]) -> (Zeroizing<[u8; 57]>, Zeroizing<[u8; 57]>) {
+    let hash = Zeroizing::new(shake256(&[secret]));
+    let mut s = Zeroizing::new([0u8; 57]);
     s.copy_from_slice(&hash[..57]);
     clamp_s(&mut s);
-    let mut prefix = [0u8; 57];
+    let mut prefix = Zeroizing::new([0u8; 57]);
     prefix.copy_from_slice(&hash[57..114]);
-    hash.zeroize();
     (s, prefix)
-}
-
-/// Derive the public key from the 57-byte secret seed:
-/// `A = [clamp(SHAKE256(seed, 114)[0..57])]B`.
-pub fn public_from_secret(secret: &[u8; SECRET_KEY_SIZE]) -> [u8; PUBLIC_KEY_SIZE] {
-    let (s, _prefix) = expand_seed(secret);
-    let s = Zeroizing::new(s);
-    let _prefix = Zeroizing::new(_prefix);
-    ge::to_bytes(&ge::scalarmult_base(&s))
 }
 
 /// SHAKE256(msg) squeezed to 64 bytes — the Ed448ph prehash PH(M).
@@ -101,15 +94,14 @@ fn sign_inner(
     msg: &[u8],
     context: &[u8],
     phflag: u8,
-) -> [u8; SIGNATURE_SIZE] {
-    assert!(
-        context.len() <= MAX_CONTEXT_SIZE,
-        "Ed448 context must be at most 255 octets"
-    );
+) -> CryptoResult<Ed448Signature> {
+    if context.len() > MAX_CONTEXT_SIZE {
+        return Err(CryptoError::InvalidParameterStr(
+            "ed448: context exceeds 255 bytes",
+        ));
+    }
 
     let (s, prefix) = expand_seed(secret);
-    let s = Zeroizing::new(s);
-    let prefix = Zeroizing::new(prefix);
     let public = ge::to_bytes(&ge::scalarmult_base(&s));
     let dom_len = dom4_len_byte(phflag, context);
 
@@ -128,7 +120,7 @@ fn sign_inner(
     let mut sig = [0u8; SIGNATURE_SIZE];
     sig[..57].copy_from_slice(&r_bytes);
     sig[57..].copy_from_slice(&s_val);
-    sig
+    Ok(Ed448Signature(sig))
 }
 
 fn verify_inner(
@@ -138,23 +130,23 @@ fn verify_inner(
     context: &[u8],
     phflag: u8,
     strict: bool,
-) -> bool {
+) -> CryptoResult<()> {
     if context.len() > MAX_CONTEXT_SIZE {
-        return false;
+        return Err(CryptoError::AuthenticationFailed);
     }
     let r_enc: &[u8; 57] = sig[..57].try_into().unwrap();
     let s: &[u8; 57] = sig[57..].try_into().unwrap();
     if !sc::is_canonical(s) {
-        return false;
+        return Err(CryptoError::AuthenticationFailed);
     }
     let Some(a_point) = ge::from_bytes_canonical(public) else {
-        return false;
+        return Err(CryptoError::AuthenticationFailed);
     };
     let Some(r_point) = ge::from_bytes_canonical(r_enc) else {
-        return false;
+        return Err(CryptoError::AuthenticationFailed);
     };
     if strict && (a_point.is_small_order() || r_point.is_small_order()) {
-        return false;
+        return Err(CryptoError::AuthenticationFailed);
     }
 
     // k = SHAKE256(dom4 || R || A || M)
@@ -166,99 +158,240 @@ fn verify_inner(
     let lhs = ge::to_bytes(&ge::scalarmult_base(s));
     let rhs = ge::to_bytes(&ge::add(&r_point, &ge::scalarmult(&a_point, &k)));
 
-    constant_time_eq(&lhs, &rhs)
+    if constant_time_eq(&lhs, &rhs) {
+        Ok(())
+    } else {
+        Err(CryptoError::AuthenticationFailed)
+    }
 }
 
-/// Sign `msg` with the 57-byte secret seed under `context` (at most
-/// 255 octets, may be empty). Returns the 114-byte `R || S` signature.
-pub fn sign(secret: &[u8; SECRET_KEY_SIZE], msg: &[u8], context: &[u8]) -> [u8; SIGNATURE_SIZE] {
-    sign_inner(secret, msg, context, 0)
+/// Ed448 signature (114-byte `R || S` encoding).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ed448Signature([u8; SIGNATURE_SIZE]);
+
+impl Ed448Signature {
+    /// Construct a signature from a 114-byte array.
+    pub fn from_bytes(bytes: [u8; SIGNATURE_SIZE]) -> Self {
+        Self(bytes)
+    }
+
+    /// Construct a signature from a byte slice.
+    pub fn from_slice(bytes: &[u8]) -> CryptoResult<Self> {
+        let arr: [u8; SIGNATURE_SIZE] = bytes.try_into().map_err(|_| CryptoError::InvalidLength)?;
+        Ok(Self(arr))
+    }
+
+    /// Borrow the raw 114-byte signature.
+    pub fn as_bytes(&self) -> &[u8; SIGNATURE_SIZE] {
+        &self.0
+    }
+
+    /// Copy the raw 114-byte signature.
+    pub fn to_bytes(&self) -> [u8; SIGNATURE_SIZE] {
+        self.0
+    }
 }
 
-/// Verify `sig` over `msg` under `context` with the 57-byte compressed
-/// public key.
-pub fn verify(
-    public: &[u8; PUBLIC_KEY_SIZE],
-    sig: &[u8; SIGNATURE_SIZE],
-    msg: &[u8],
-    context: &[u8],
-) -> bool {
-    verify_inner(public, sig, msg, context, 0, false)
+/// Ed448 public (verifying) key (57-byte compressed Edwards point).
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Ed448PublicKey([u8; PUBLIC_KEY_SIZE]);
+
+impl Ed448PublicKey {
+    /// Construct a public key from a 57-byte array.
+    pub fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+
+    /// Construct a public key from a byte slice.
+    pub fn from_slice(bytes: &[u8]) -> CryptoResult<Self> {
+        let arr: [u8; PUBLIC_KEY_SIZE] =
+            bytes.try_into().map_err(|_| CryptoError::InvalidKeySize {
+                expected: "57",
+                actual: bytes.len(),
+            })?;
+        Ok(Self(arr))
+    }
+
+    /// Borrow the raw 57-byte public key.
+    pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+        &self.0
+    }
+
+    /// Copy the raw 57-byte public key.
+    pub fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
+        self.0
+    }
+
+    /// Verify `sig` over `msg` under `context`.
+    pub fn verify(&self, msg: &[u8], context: &[u8], sig: &Ed448Signature) -> CryptoResult<()> {
+        verify_inner(&self.0, &sig.0, msg, context, 0, false)
+    }
+
+    /// Strictly verify `sig` over `msg` under `context`.
+    ///
+    /// In addition to standard RFC 8032 checks (`context.len() <= 255`,
+    /// canonical `S < L`, canonical encodings of `self` and `R` with zero
+    /// unused bits, `y < p`, and no `-0`), this rejects all 4 edwards448
+    /// small-order torsion points (`[4]A == O` or `[4]R == O`) before verifying
+    /// the cofactorless equation `[S]B == R + [k]A`.
+    pub fn verify_strict(
+        &self,
+        msg: &[u8],
+        context: &[u8],
+        sig: &Ed448Signature,
+    ) -> CryptoResult<()> {
+        verify_inner(&self.0, &sig.0, msg, context, 0, true)
+    }
+
+    /// Verify an Ed448ph signature over a prehashed message (phflag = 1).
+    pub fn verify_ph(
+        &self,
+        prehashed: &[u8; PREHASH_SIZE],
+        context: &[u8],
+        sig: &Ed448Signature,
+    ) -> CryptoResult<()> {
+        verify_inner(&self.0, &sig.0, prehashed, context, 1, false)
+    }
+
+    /// Strictly verify an Ed448ph signature over a prehashed message (phflag = 1),
+    /// enforcing the same strict rules as [`Self::verify_strict`].
+    pub fn verify_ph_strict(
+        &self,
+        prehashed: &[u8; PREHASH_SIZE],
+        context: &[u8],
+        sig: &Ed448Signature,
+    ) -> CryptoResult<()> {
+        verify_inner(&self.0, &sig.0, prehashed, context, 1, true)
+    }
 }
 
-/// Strictly verify `sig` over `msg` under `context` with the 57-byte
-/// compressed public key.
+impl core::fmt::Debug for Ed448PublicKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Ed448PublicKey(")?;
+        for b in &self.0 {
+            write!(f, "{b:02x}")?;
+        }
+        f.write_str(")")
+    }
+}
+
+/// Ed448 private (signing) key (57-byte RFC 8032 secret seed).
 ///
-/// In addition to standard RFC 8032 checks (`context.len() <= 255`,
-/// canonical `S < L`, canonical encodings of `public` and `R` with zero
-/// unused bits, `y < p`, and no `-0`), this rejects all 4 edwards448
-/// small-order torsion points (`[4]A == O` or `[4]R == O`) before verifying
-/// the cofactorless equation `[S]B == R + [k]A`.
-pub fn verify_strict(
-    public: &[u8; PUBLIC_KEY_SIZE],
-    sig: &[u8; SIGNATURE_SIZE],
-    msg: &[u8],
-    context: &[u8],
-) -> bool {
-    verify_inner(public, sig, msg, context, 0, true)
+/// Redacted in [`Debug`](core::fmt::Debug) output, compared in constant time,
+/// and zeroized automatically on [`Drop`].
+#[repr(transparent)]
+#[derive(Clone)]
+pub struct Ed448PrivateKey([u8; SECRET_KEY_SIZE]);
+
+impl Ed448PrivateKey {
+    fn zeroize_secrets(&mut self) {
+        self.0.zeroize();
+    }
+
+    /// Generate a random Ed448 private key using `rng`.
+    pub fn generate(rng: &mut impl Rng) -> Self {
+        let mut key = Self([0u8; SECRET_KEY_SIZE]);
+        rng.fill_bytes(&mut key.0);
+        key
+    }
+
+    /// Construct a private key from a 57-byte secret seed.
+    pub fn from_bytes(bytes: [u8; SECRET_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+
+    /// Construct a private key from a byte slice.
+    pub fn from_slice(bytes: &[u8]) -> CryptoResult<Self> {
+        if bytes.len() != SECRET_KEY_SIZE {
+            return Err(CryptoError::InvalidKeySize {
+                expected: "57",
+                actual: bytes.len(),
+            });
+        }
+        let mut key = Self([0u8; SECRET_KEY_SIZE]);
+        key.0.copy_from_slice(bytes);
+        Ok(key)
+    }
+
+    /// Export the raw 57-byte secret seed inside a [`Zeroizing`] wrapper.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; SECRET_KEY_SIZE]> {
+        Zeroizing::new(self.0)
+    }
+
+    /// Derive the corresponding Ed448 public key:
+    /// `A = [clamp(SHAKE256(seed, 114)[0..57])]B`.
+    pub fn public_key(&self) -> Ed448PublicKey {
+        let (s, _prefix) = expand_seed(&self.0);
+        Ed448PublicKey(ge::to_bytes(&ge::scalarmult_base(&s)))
+    }
+
+    /// Sign `msg` under `context` (at most 255 octets, may be empty).
+    ///
+    /// Returns [`CryptoError::InvalidParameterStr`] if `context.len() > MAX_CONTEXT_SIZE`.
+    pub fn sign(&self, msg: &[u8], context: &[u8]) -> CryptoResult<Ed448Signature> {
+        sign_inner(&self.0, msg, context, 0)
+    }
+
+    /// Sign a prehashed message (`SHAKE256(msg, 64)`) with Ed448ph
+    /// (RFC 8032 §5.2, phflag = 1).
+    ///
+    /// Returns [`CryptoError::InvalidParameterStr`] if `context.len() > MAX_CONTEXT_SIZE`.
+    pub fn sign_ph(
+        &self,
+        prehashed: &[u8; PREHASH_SIZE],
+        context: &[u8],
+    ) -> CryptoResult<Ed448Signature> {
+        sign_inner(&self.0, prehashed, context, 1)
+    }
 }
 
-/// Sign a prehashed message (SHAKE256(msg) → 64 bytes) with Ed448ph
-/// (RFC 8032 §5.2, phflag = 1).
-pub fn sign_ph(
-    secret: &[u8; SECRET_KEY_SIZE],
-    prehashed_msg: &[u8; PREHASH_SIZE],
-    context: &[u8],
-) -> [u8; SIGNATURE_SIZE] {
-    sign_inner(secret, prehashed_msg, context, 1)
+impl PartialEq for Ed448PrivateKey {
+    fn eq(&self, other: &Self) -> bool {
+        constant_time_eq(&self.0, &other.0)
+    }
 }
 
-/// Verify an Ed448ph signature over a prehashed message (phflag = 1).
-pub fn verify_ph(
-    public: &[u8; PUBLIC_KEY_SIZE],
-    sig: &[u8; SIGNATURE_SIZE],
-    prehashed_msg: &[u8; PREHASH_SIZE],
-    context: &[u8],
-) -> bool {
-    verify_inner(public, sig, prehashed_msg, context, 1, false)
+impl Eq for Ed448PrivateKey {}
+
+impl core::fmt::Debug for Ed448PrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Ed448PrivateKey").finish_non_exhaustive()
+    }
 }
 
-/// Strictly verify an Ed448ph signature over a prehashed message (phflag = 1),
-/// enforcing the same strict rules as [`verify_strict`].
-pub fn verify_ph_strict(
-    public: &[u8; PUBLIC_KEY_SIZE],
-    sig: &[u8; SIGNATURE_SIZE],
-    prehashed_msg: &[u8; PREHASH_SIZE],
-    context: &[u8],
-) -> bool {
-    verify_inner(public, sig, prehashed_msg, context, 1, true)
+impl Drop for Ed448PrivateKey {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
 }
 
 /// Batch-verify a slice of `(public_key, signature, message, context)` tuples
 /// using randomized 128-bit linear combinations and zero heap allocation.
 ///
 /// Every item is checked against the same strict validation rules as
-/// [`verify_strict`] (`context.len() <= 255`, canonical `S < L`, canonical
-/// encodings of `A` and `R`, and `[4]A != O` / `[4]R != O`). Each item
-/// receives an independent non-zero 128-bit random weight `z_i` from `rng`
-/// (which must be a cryptographically secure RNG), and the accumulated
+/// [`Ed448PublicKey::verify_strict`] (`context.len() <= 255`, canonical
+/// `S < L`, canonical encodings of `A` and `R`, and `[4]A != O` / `[4]R != O`).
+/// Each item receives an independent non-zero 128-bit random weight `z_i` from
+/// `rng` (which must be a cryptographically secure RNG), and the accumulated
 /// cofactorless equation is verified:
 ///
 /// `[sum(z_i * S_i mod L)]B == sum([z_i]R_i) + sum([(z_i * k_i mod L)]A_i)`.
 ///
-/// Returns `true` for an empty batch and delegates single-item batches to
-/// [`verify_strict`].
+/// Returns `Ok(())` for an empty batch and delegates single-item batches to
+/// [`Ed448PublicKey::verify_strict`].
 #[allow(clippy::type_complexity)]
 pub fn verify_batch(
-    items: &[(&[u8; PUBLIC_KEY_SIZE], &[u8; SIGNATURE_SIZE], &[u8], &[u8])],
+    items: &[(&Ed448PublicKey, &Ed448Signature, &[u8], &[u8])],
     rng: &mut impl Rng,
-) -> bool {
+) -> CryptoResult<()> {
     if items.is_empty() {
-        return true;
+        return Ok(());
     }
     if items.len() == 1 {
         let (pk, sig, msg, context) = items[0];
-        return verify_strict(pk, sig, msg, context);
+        return pk.verify_strict(msg, context, sig);
     }
 
     let mut s_sum = Zeroizing::new([0u8; 57]);
@@ -271,18 +404,18 @@ pub fn verify_batch(
 
     for &(pk, sig, msg, context) in items {
         if context.len() > MAX_CONTEXT_SIZE {
-            return false;
+            return Err(CryptoError::AuthenticationFailed);
         }
-        let r_enc: &[u8; 57] = sig[..57].try_into().unwrap();
-        let s: &[u8; 57] = sig[57..].try_into().unwrap();
+        let r_enc: &[u8; 57] = sig.0[..57].try_into().unwrap();
+        let s: &[u8; 57] = sig.0[57..].try_into().unwrap();
         if !sc::is_canonical(s) {
-            return false;
+            return Err(CryptoError::AuthenticationFailed);
         }
-        let Some(a_point) = ge::from_bytes_canonical(pk).filter(|a| !a.is_small_order()) else {
-            return false;
+        let Some(a_point) = ge::from_bytes_canonical(&pk.0).filter(|a| !a.is_small_order()) else {
+            return Err(CryptoError::AuthenticationFailed);
         };
         let Some(r_point) = ge::from_bytes_canonical(r_enc).filter(|r| !r.is_small_order()) else {
-            return false;
+            return Err(CryptoError::AuthenticationFailed);
         };
 
         // Force z_i odd (coprime to cofactor 4) so z_i != 0 and [z_i]T != O
@@ -293,7 +426,7 @@ pub fn verify_batch(
         z_scalar[..16].copy_from_slice(&*z_bytes);
 
         let dom_len = dom4_len_byte(0, context);
-        let hash = shake256(&[b"SigEd448", &dom_len, context, r_enc, pk, msg]);
+        let hash = shake256(&[b"SigEd448", &dom_len, context, r_enc, &pk.0, msg]);
         *k = sc::reduce_wide(&hash);
 
         // s_sum = (s_sum + z_i * S_i) mod L
@@ -307,5 +440,9 @@ pub fn verify_batch(
 
     let lhs = ge::to_bytes(&ge::scalarmult_base(&s_sum));
     let rhs = ge::to_bytes(&ge::add(&r_sum, &a_sum));
-    constant_time_eq(&lhs, &rhs)
+    if constant_time_eq(&lhs, &rhs) {
+        Ok(())
+    } else {
+        Err(CryptoError::AuthenticationFailed)
+    }
 }

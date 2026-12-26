@@ -32,22 +32,22 @@ pub mod ff1;
 #[cfg(test)]
 pub mod common_test;
 
-/// A BlockMode represents a block cipher running in a block-based mode (CBC,
-/// ECB etc).
+/// A block cipher running in a block-based mode of operation (CBC, ECB, etc.).
 pub trait BlockMode {
-    /// BlockSize returns the mode's block size.
+    /// Return the mode's block size in bytes.
     fn block_size(&self) -> usize;
 
-    /// encrypts or decrypts a number of blocks. The length of
-    /// src must be a multiple of the block size.
+    /// Encrypt whole blocks in place. `inout.len()` must be a multiple of
+    /// [`BlockMode::block_size`].
     ///
-    /// If len(dst) < len(src), CryptBlocks should panic. It is acceptable
-    /// to pass a dst bigger than src, and in that case, CryptBlocks will
-    /// only update dst[:len(src)] and will not touch the rest of dst.
-    ///
-    /// Multiple calls to CryptBlocks behave as if the concatenation of
-    /// the src buffers was passed in a single run. That is, BlockMode
-    /// maintains state and does not reset at each CryptBlocks call.
+    /// Multiple calls behave as if the concatenated slices were encrypted in a
+    /// single run: the mode retains chaining state between calls.
     fn encrypt(&mut self, inout: &mut [u8]);
+
+    /// Decrypt whole blocks in place. `inout.len()` must be a multiple of
+    /// [`BlockMode::block_size`].
+    ///
+    /// Multiple calls behave as if the concatenated slices were decrypted in a
+    /// single run: the mode retains chaining state between calls.
     fn decrypt(&mut self, inout: &mut [u8]);
 }

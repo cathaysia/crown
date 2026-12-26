@@ -221,7 +221,7 @@ mod tests {
             .clone()
             .to_ctr(&yi)
             .unwrap()
-            .xor_key_stream(&mut ks)
+            .apply_keystream(&mut ks)
             .unwrap();
 
         let pt = [0x42u8; 384];

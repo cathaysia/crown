@@ -6,7 +6,7 @@ use crate::{
 };
 
 impl StreamCipher for Rc4 {
-    fn xor_key_stream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         if inout.is_empty() {
             return Ok(());
         }

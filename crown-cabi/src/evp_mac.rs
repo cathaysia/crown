@@ -1,7 +1,8 @@
 use super::*;
+use crown::core::Update;
 use crown::envelope::EvpMac;
 
-pub struct Mac(EvpMac);
+pub struct Mac(Option<EvpMac>);
 
 impl Mac {
     #[unsafe(no_mangle)]
@@ -16,7 +17,7 @@ impl Mac {
                 None => return std::ptr::null_mut(),
             };
             match EvpMac::new_siphash(key, output_len) {
-                Ok(m) => Box::into_raw(Box::new(Self(m))),
+                Ok(m) => Box::into_raw(Box::new(Self(Some(m)))),
                 Err(_) => std::ptr::null_mut(),
             }
         }
@@ -44,7 +45,7 @@ impl Mac {
                 }
             };
             match EvpMac::new_kmac128(key, custom, output_len) {
-                Ok(m) => Box::into_raw(Box::new(Self(m))),
+                Ok(m) => Box::into_raw(Box::new(Self(Some(m)))),
                 Err(_) => std::ptr::null_mut(),
             }
         }
@@ -72,7 +73,7 @@ impl Mac {
                 }
             };
             match EvpMac::new_kmac256(key, custom, output_len) {
-                Ok(m) => Box::into_raw(Box::new(Self(m))),
+                Ok(m) => Box::into_raw(Box::new(Self(Some(m)))),
                 Err(_) => std::ptr::null_mut(),
             }
         }
@@ -86,7 +87,7 @@ impl Mac {
                 None => return std::ptr::null_mut(),
             };
             match EvpMac::new_cmac_aes(key) {
-                Ok(m) => Box::into_raw(Box::new(Self(m))),
+                Ok(m) => Box::into_raw(Box::new(Self(Some(m)))),
                 Err(_) => std::ptr::null_mut(),
             }
         }
@@ -109,7 +110,7 @@ impl Mac {
                 None => return std::ptr::null_mut(),
             };
             match EvpMac::new_gmac_aes(key, iv) {
-                Ok(m) => Box::into_raw(Box::new(Self(m))),
+                Ok(m) => Box::into_raw(Box::new(Self(Some(m)))),
                 Err(_) => std::ptr::null_mut(),
             }
         }
@@ -117,15 +118,22 @@ impl Mac {
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn mac_write(&mut self, data: *const u8, len: usize) {
-        if let Some(s) = unsafe { slice_from_raw_parts(data, len) } {
-            self.0.write(s);
+        if let (Some(mac), Some(s)) = (self.0.as_mut(), unsafe { slice_from_raw_parts(data, len) })
+        {
+            mac.update(s);
         }
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn mac_sum(&mut self, out: *mut u8, out_len: usize) -> i32 {
-        let tag = self.0.sum();
-        if out.is_null() || out_len < tag.len() {
+        if out.is_null() {
+            return -1;
+        }
+        let Some(mac) = self.0.take() else {
+            return -1;
+        };
+        let tag = mac.finalize();
+        if out_len < tag.len() {
             return -1;
         }
         unsafe {

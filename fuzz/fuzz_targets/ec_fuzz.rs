@@ -71,11 +71,6 @@ fn curve_of(id: u8) -> CurveId {
     }
 }
 
-fn scalar(v: &[u8], max: usize) -> Bn {
-    let n = v.len().min(max);
-    Bn::from_be_bytes(&v[..n])
-}
-
 fuzz_target!(|action: Action| {
     match action {
         Action::Ecdsa {
@@ -87,30 +82,45 @@ fuzz_target!(|action: Action| {
             mutate,
         } => {
             let id = curve_of(curve);
-            let c = crown::ec::curve(id);
             let hash = match hash % 3 {
                 0 => crown::ecdsa::DigestId::Sha256,
                 1 => crown::ecdsa::DigestId::Sha384,
                 _ => crown::ecdsa::DigestId::Sha512,
             };
-            let d = scalar(&d, 66);
+            let d_bytes = &d[..d.len().min(id.field_bytes())];
+            let Ok(sk) = crown::ecdsa::EcdsaPrivateKey::from_bytes(id, d_bytes) else {
+                return;
+            };
             let mut rng = DetRng::new(seed);
-            if let Ok((r, s)) = crown::ecdsa::sign(id, hash, &d, &msg, &mut rng) {
-                let pub_key = crown::ec::mul_base(&c, &d);
+            if let Ok(sig) = sk.sign(hash, &msg, &mut rng) {
+                let pub_key = sk.public_key();
                 assert!(
-                    crown::ecdsa::verify(id, hash, &pub_key, &msg, &r, &s).unwrap(),
+                    pub_key.verify(hash, &msg, &sig).is_ok(),
                     "ecdsa verify rejected its own signature"
                 );
                 if mutate {
+                    let c = crown::ec::curve(id);
+                    let s = Bn::from_be_bytes(&sig.s_bytes());
                     let s2 = s.add(&Bn::one()).modulus(&c.n);
-                    assert!(
-                        !crown::ecdsa::verify(id, hash, &pub_key, &msg, &r, &s2).unwrap(),
-                        "ecdsa verify accepted a mutated signature"
-                    );
+                    if let Ok(mutated) = crown::ecdsa::EcdsaSignature::from_components(
+                        &sig.r_bytes(),
+                        &s2.to_be_bytes(),
+                    ) {
+                        assert!(
+                            pub_key.verify(hash, &msg, &mutated).is_err(),
+                            "ecdsa verify accepted a mutated signature"
+                        );
+                    }
                 }
-                let bytes = pub_key.to_bytes_with(&c);
-                let back = Point::from_bytes(&c, &bytes).unwrap();
-                assert_eq!(back.to_bytes_with(&c), bytes, "sec1 round trip mismatch");
+                let bytes = pub_key.to_sec1_bytes();
+                let back = crown::ecdsa::EcdsaPublicKey::from_sec1_bytes(id, &bytes).unwrap();
+                assert_eq!(back.to_sec1_bytes(), bytes, "sec1 round trip mismatch");
+                let der = sig.to_der();
+                assert_eq!(
+                    crown::ecdsa::EcdsaSignature::from_der(&der).unwrap(),
+                    sig,
+                    "ecdsa der round trip mismatch"
+                );
             }
         }
         Action::Ecdh {
@@ -122,15 +132,17 @@ fuzz_target!(|action: Action| {
             let id = curve_of(curve);
             let mut rng_a = DetRng::new(seed_a);
             let mut rng_b = DetRng::new(seed_b);
-            if let (Ok((a_priv, a_pub)), Ok((b_priv, b_pub))) = (
-                crown::ecdh::generate(id, &mut rng_a),
-                crown::ecdh::generate(id, &mut rng_b),
+            if let (Ok(a_priv), Ok(b_priv)) = (
+                crown::ecdh::EcdhPrivateKey::generate(id, &mut rng_a),
+                crown::ecdh::EcdhPrivateKey::generate(id, &mut rng_b),
             ) {
-                let s1 = crown::ecdh::agree(id, &a_priv, &b_pub).unwrap();
-                let s2 = crown::ecdh::agree(id, &b_priv, &a_pub).unwrap();
+                let a_pub = a_priv.public_key();
+                let b_pub = b_priv.public_key();
+                let s1 = a_priv.diffie_hellman(&b_pub).unwrap();
+                let s2 = b_priv.diffie_hellman(&a_pub).unwrap();
                 assert_eq!(s1, s2, "ecdh asymmetry");
-                if let Ok(p) = Point::from_bytes(&crown::ec::curve(id), &peer) {
-                    let _ = crown::ecdh::agree(id, &a_priv, &p);
+                if let Ok(p) = crown::ecdh::EcdhPublicKey::from_sec1_bytes(id, &peer) {
+                    let _ = a_priv.diffie_hellman(&p);
                 }
             }
         }
@@ -143,80 +155,84 @@ fuzz_target!(|action: Action| {
             }
         }
         Action::Ed25519 { sk, msg, flip } => {
-            let sk: [u8; 32] = common::fixed(&sk);
-            let public = crown::ed25519::public_from_secret(&sk);
-            let sig = crown::ed25519::sign(&sk, &msg);
+            let sk = crown::ed25519::Ed25519PrivateKey::from_bytes(common::fixed(&sk));
+            let public = sk.public_key();
+            let sig = sk.sign(&msg);
             assert!(
-                crown::ed25519::verify(&public, &sig, &msg),
+                public.verify(&msg, &sig).is_ok(),
                 "ed25519 verify rejected its own signature"
             );
-            let mut bad = sig;
+            let mut bad = sig.to_bytes();
             bad[(flip % 64) as usize] ^= 1;
+            let bad = crown::ed25519::Ed25519Signature::from_bytes(bad);
             assert!(
-                !crown::ed25519::verify(&public, &bad, &msg),
+                public.verify(&msg, &bad).is_err(),
                 "ed25519 verify accepted a mutated signature"
             );
         }
         Action::Ed448 { sk, msg, ctx } => {
-            let sk: [u8; 57] = common::fixed(&sk);
-            let public = crown::ed448::public_from_secret(&sk);
+            let sk = crown::ed448::Ed448PrivateKey::from_bytes(common::fixed(&sk));
+            let public = sk.public_key();
             let ctx = &ctx[..ctx.len().min(255)];
-            let sig = crown::ed448::sign(&sk, &msg, ctx);
+            let sig = sk.sign(&msg, ctx).unwrap();
             assert!(
-                crown::ed448::verify(&public, &sig, &msg, ctx),
+                public.verify(&msg, ctx, &sig).is_ok(),
                 "ed448 verify rejected its own signature"
             );
             let pre = crown::ed448::prehash(&msg);
-            let sig_ph = crown::ed448::sign_ph(&sk, &pre, ctx);
+            let sig_ph = sk.sign_ph(&pre, ctx).unwrap();
             assert!(
-                crown::ed448::verify_ph(&public, &sig_ph, &pre, ctx),
+                public.verify_ph(&pre, ctx, &sig_ph).is_ok(),
                 "ed448ph verify rejected its own signature"
             );
         }
         Action::X25519 { a, b, peer } => {
-            let a: [u8; 32] = common::fixed(&a);
-            let b: [u8; 32] = common::fixed(&b);
-            let a_pub = crown::x25519::public_from_private(&a);
-            let b_pub = crown::x25519::public_from_private(&b);
-            let s1 = crown::x25519::x25519(&a, &b_pub);
-            let s2 = crown::x25519::x25519(&b, &a_pub);
+            let a = crown::x25519::X25519PrivateKey::from_bytes(common::fixed(&a));
+            let b = crown::x25519::X25519PrivateKey::from_bytes(common::fixed(&b));
+            let a_pub = a.public_key();
+            let b_pub = b.public_key();
+            let s1 = a.diffie_hellman(&b_pub);
+            let s2 = b.diffie_hellman(&a_pub);
             assert_eq!(s1, s2, "x25519 asymmetry");
-            let peer: [u8; 32] = common::fixed(&peer);
-            let shared = crown::x25519::x25519(&a, &peer);
-            if peer.iter().all(|&x| x == 0) {
-                assert!(shared.is_none(), "all-zero x25519 shared secret");
+            let peer_bytes: [u8; 32] = common::fixed(&peer);
+            let peer_pk = crown::x25519::X25519PublicKey::from_bytes(peer_bytes);
+            let shared = a.diffie_hellman(&peer_pk);
+            if peer_bytes.iter().all(|&x| x == 0) {
+                assert!(shared.is_err(), "all-zero x25519 shared secret");
             }
         }
         Action::X448 { a, b, peer } => {
-            let a: [u8; 56] = common::fixed(&a);
-            let b: [u8; 56] = common::fixed(&b);
-            let a_pub = crown::x448::public_from_private(&a);
-            let b_pub = crown::x448::public_from_private(&b);
-            let s1 = crown::x448::x448(&a, &b_pub);
-            let s2 = crown::x448::x448(&b, &a_pub);
+            let a = crown::x448::X448PrivateKey::from_bytes(common::fixed(&a));
+            let b = crown::x448::X448PrivateKey::from_bytes(common::fixed(&b));
+            let a_pub = a.public_key();
+            let b_pub = b.public_key();
+            let s1 = a.diffie_hellman(&b_pub);
+            let s2 = b.diffie_hellman(&a_pub);
             assert_eq!(s1, s2, "x448 asymmetry");
-            let peer: [u8; 56] = common::fixed(&peer);
-            let shared = crown::x448::x448(&a, &peer);
-            if peer.iter().all(|&x| x == 0) {
-                assert!(shared.is_none(), "all-zero x448 shared secret");
+            let peer_bytes: [u8; 56] = common::fixed(&peer);
+            let peer_pk = crown::x448::X448PublicKey::from_bytes(peer_bytes);
+            let shared = a.diffie_hellman(&peer_pk);
+            if peer_bytes.iter().all(|&x| x == 0) {
+                assert!(shared.is_err(), "all-zero x448 shared secret");
             }
         }
         Action::Sm2 { d, msg, id, seed } => {
-            let c = crown::sm2::sm2_curve();
-            let d = scalar(&d, 64);
+            let d_bytes = &d[..d.len().min(32)];
+            let Ok(sk) = crown::sm2::Sm2PrivateKey::from_bytes(d_bytes) else {
+                return;
+            };
+            let pub_key = sk.public_key();
             let mut rng = DetRng::new(seed);
-            if let Ok((r, s)) = crown::sm2::sign(&d, &msg, &id, &mut rng) {
-                let pub_key = crown::ec::mul_base(&c, &d);
+            if let Ok(sig) = sk.sign(&msg, &id, &mut rng) {
                 assert!(
-                    crown::sm2::verify(&pub_key, &msg, &id, &r, &s).unwrap(),
+                    pub_key.verify(&msg, &id, &sig).is_ok(),
                     "sm2 verify rejected its own signature"
                 );
-                let _ = crown::sm2::compute_za(&id, &pub_key);
+                let _ = pub_key.compute_za(&id);
             }
-            if let Ok((r, s)) = crown::sm2::sign_default_id(&d, &msg, &mut rng) {
-                let pub_key = crown::ec::mul_base(&c, &d);
+            if let Ok(sig) = sk.sign_default_id(&msg, &mut rng) {
                 assert!(
-                    crown::sm2::verify_default_id(&pub_key, &msg, &r, &s).unwrap(),
+                    pub_key.verify_default_id(&msg, &sig).is_ok(),
                     "sm2 default-id verify rejected its own signature"
                 );
             }

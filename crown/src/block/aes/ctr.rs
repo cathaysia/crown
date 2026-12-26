@@ -29,7 +29,7 @@ impl Ctr {
         })
     }
 
-    pub fn xor_key_stream_at(&self, inout: &mut [u8], offset: u64) -> Result<(), CryptoError> {
+    pub fn apply_keystream_at(&self, inout: &mut [u8], offset: u64) -> Result<(), CryptoError> {
         let (mut ivlo, mut ivhi) = add128(self.ivlo, self.ivhi, offset / Aes::BLOCK_SIZE as u64);
         let mut inout = inout;
 
@@ -112,8 +112,8 @@ impl Ctr {
 }
 
 impl StreamCipher for Ctr {
-    fn xor_key_stream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-        self.xor_key_stream_at(inout, self.offset)?;
+    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+        self.apply_keystream_at(inout, self.offset)?;
 
         let (new_offset, carry) = self.offset.overflowing_add(inout.len() as u64);
         if carry {

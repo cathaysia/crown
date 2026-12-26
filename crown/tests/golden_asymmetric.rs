@@ -5,16 +5,17 @@
 //! Vectors are lifted from the in-module KATs (cross-checked against the RFCs).
 
 use crown::bn::Bn;
-use crown::dh;
+use crown::dh::{DhParams, DhPrivateKey, DhPublicKey};
 #[cfg(feature = "legacy")]
-use crown::dsa;
-use crown::ec::{coord32, coord_padded, curve, mul_base, CurveId};
-use crown::ecdh;
-use crown::ecdsa::{self, DigestId};
-use crown::ed448;
-use crown::rsa::Rng;
-use crown::sm2;
-use crown::x448;
+use crown::dsa::{DsaParams, DsaPrivateKey, DsaPublicKey, DsaSignature};
+use crown::ec::{coord32, coord_padded, CurveId};
+use crown::ecdh::EcdhPrivateKey;
+use crown::ecdsa::{DigestId, EcdsaPrivateKey, EcdsaSignature};
+use crown::ed448::{self, Ed448PrivateKey, Ed448PublicKey};
+use crown::error::CryptoError;
+use crown::rng::Rng;
+use crown::sm2::{Sm2PrivateKey, Sm2Signature};
+use crown::x448::{X448PrivateKey, X448PublicKey};
 
 fn h(s: &str) -> Vec<u8> {
     // Match the in-module `bn_hex` helper: drop non-hex chars and left-pad
@@ -98,9 +99,11 @@ fn test_golden_x448() {
         );
         let expected = h("ce3e4ff95a60dc6697da1db1d85e6afbdf79b50a2412d7546d5f239f\
              e14fbaadeb445fc66a01b0779d98223961111e21766282f73dd96b6f");
-        // x448(private, peer) == scalar_mult; output is non-zero so Some.
-        let out = x448::x448(&scalar, &u).unwrap();
-        assert_eq!(&out[..], &expected[..], "RFC 7748 §5.2 vector 1");
+        // diffie_hellman == scalar_mult; output is non-zero so Ok.
+        let out = X448PrivateKey::from_bytes(scalar)
+            .diffie_hellman(&X448PublicKey::from_bytes(u))
+            .unwrap();
+        assert_eq!(out.as_slice(), &expected[..], "RFC 7748 §5.2 vector 1");
         checked += 1;
     }
 
@@ -116,8 +119,10 @@ fn test_golden_x448() {
         );
         let expected = h("884a02576239ff7a2f2f63b2db6a9ff37047ac13568e1e30fe63c4a7\
              ad1b3ee3a5700df34321d62077e63633c575c1c954514e99da7c179d");
-        let out = x448::x448(&scalar, &u).unwrap();
-        assert_eq!(&out[..], &expected[..], "RFC 7748 §5.2 vector 2");
+        let out = X448PrivateKey::from_bytes(scalar)
+            .diffie_hellman(&X448PublicKey::from_bytes(u))
+            .unwrap();
+        assert_eq!(out.as_slice(), &expected[..], "RFC 7748 §5.2 vector 2");
         checked += 1;
     }
 
@@ -138,14 +143,24 @@ fn test_golden_x448() {
         let shared_expected = h("07fff4181ac6cc95ec1c16a94a0f74d12da232ce40a77552281d282b\
              b60c0b56fd2464c335543936521c24403085d59a449a5037514a879d");
 
-        let alice_pub = x448::public_from_private(&alice_priv);
-        let bob_pub = x448::public_from_private(&bob_priv);
-        assert_eq!(&alice_pub[..], &alice_pub_expected[..], "X448 Alice pub");
-        assert_eq!(&bob_pub[..], &bob_pub_expected[..], "X448 Bob pub");
+        let alice_sk = X448PrivateKey::from_bytes(alice_priv);
+        let bob_sk = X448PrivateKey::from_bytes(bob_priv);
+        let alice_pub = alice_sk.public_key();
+        let bob_pub = bob_sk.public_key();
+        assert_eq!(
+            alice_pub.as_bytes().as_slice(),
+            &alice_pub_expected[..],
+            "X448 Alice pub"
+        );
+        assert_eq!(
+            bob_pub.as_bytes().as_slice(),
+            &bob_pub_expected[..],
+            "X448 Bob pub"
+        );
 
-        let s1 = x448::x448(&alice_priv, &bob_pub).unwrap();
-        let s2 = x448::x448(&bob_priv, &alice_pub).unwrap();
-        assert_eq!(&s1[..], &shared_expected[..], "X448 shared secret");
+        let s1 = alice_sk.diffie_hellman(&bob_pub).unwrap();
+        let s2 = bob_sk.diffie_hellman(&alice_pub).unwrap();
+        assert_eq!(s1.as_slice(), &shared_expected[..], "X448 shared secret");
         assert_eq!(s1, s2, "X448 both sides agree");
         checked += 1;
     }
@@ -156,8 +171,10 @@ fn test_golden_x448() {
         k[0] = 5;
         let expected = h("3f482c8a9f19b01e6c46ee9711d9dc14fd4bf67af30765c2ae2b846a\
              4d23a8cd0db897086239492caf350b51f833868b9bc2b3bca9cf4113");
-        let out = x448::x448(&k, &k).unwrap();
-        assert_eq!(&out[..], &expected[..], "RFC 7748 §5.2 iterative one");
+        let out = X448PrivateKey::from_bytes(k)
+            .diffie_hellman(&X448PublicKey::from_bytes(k))
+            .unwrap();
+        assert_eq!(out.as_slice(), &expected[..], "RFC 7748 §5.2 iterative one");
         checked += 1;
     }
 
@@ -189,10 +206,12 @@ fn test_golden_ed448() {
             "b61149f05a7363268c71d95808ff2e652600"
         ));
 
-        assert_eq!(ed448::public_from_secret(&secret), public);
-        let sig = ed448::sign(&secret, &msg, context);
-        assert_eq!(sig[..], expected[..], "RFC 8032 §7.4 blank");
-        assert!(ed448::verify(&public, &sig, &msg, context));
+        let sk = Ed448PrivateKey::from_bytes(secret);
+        let pk = Ed448PublicKey::from_bytes(public);
+        assert_eq!(sk.public_key(), pk);
+        let sig = sk.sign(&msg, context).unwrap();
+        assert_eq!(sig.as_bytes()[..], expected[..], "RFC 8032 §7.4 blank");
+        pk.verify(&msg, context, &sig).unwrap();
         checked += 1;
     }
 
@@ -215,10 +234,12 @@ fn test_golden_ed448() {
             "f3348ab21aa4adafd1d234441cf807c03a00"
         ));
 
-        assert_eq!(ed448::public_from_secret(&secret), public);
-        let sig = ed448::sign(&secret, &msg, context);
-        assert_eq!(sig[..], expected[..], "RFC 8032 §7.4 1-octet");
-        assert!(ed448::verify(&public, &sig, &msg, context));
+        let sk = Ed448PrivateKey::from_bytes(secret);
+        let pk = Ed448PublicKey::from_bytes(public);
+        assert_eq!(sk.public_key(), pk);
+        let sig = sk.sign(&msg, context).unwrap();
+        assert_eq!(sig.as_bytes()[..], expected[..], "RFC 8032 §7.4 1-octet");
+        pk.verify(&msg, context, &sig).unwrap();
         checked += 1;
     }
 
@@ -241,10 +262,16 @@ fn test_golden_ed448() {
             "5428407e85dcbc98a49155c13764e66c3c00"
         ));
 
-        assert_eq!(ed448::public_from_secret(&secret), public);
-        let sig = ed448::sign(&secret, &msg, &context);
-        assert_eq!(sig[..], expected[..], "RFC 8032 §7.4 1-octet ctx");
-        assert!(ed448::verify(&public, &sig, &msg, &context));
+        let sk = Ed448PrivateKey::from_bytes(secret);
+        let pk = Ed448PublicKey::from_bytes(public);
+        assert_eq!(sk.public_key(), pk);
+        let sig = sk.sign(&msg, &context).unwrap();
+        assert_eq!(
+            sig.as_bytes()[..],
+            expected[..],
+            "RFC 8032 §7.4 1-octet ctx"
+        );
+        pk.verify(&msg, &context, &sig).unwrap();
         checked += 1;
     }
 
@@ -267,10 +294,12 @@ fn test_golden_ed448() {
             "028961c9bf8ffd973fe5d5c206492b140e00"
         ));
 
-        assert_eq!(ed448::public_from_secret(&secret), public);
-        let sig = ed448::sign(&secret, &msg, context);
-        assert_eq!(sig[..], expected[..], "RFC 8032 §7.4 11-octet");
-        assert!(ed448::verify(&public, &sig, &msg, context));
+        let sk = Ed448PrivateKey::from_bytes(secret);
+        let pk = Ed448PublicKey::from_bytes(public);
+        assert_eq!(sk.public_key(), pk);
+        let sig = sk.sign(&msg, context).unwrap();
+        assert_eq!(sig.as_bytes()[..], expected[..], "RFC 8032 §7.4 11-octet");
+        pk.verify(&msg, context, &sig).unwrap();
         checked += 1;
     }
 
@@ -293,11 +322,13 @@ fn test_golden_ed448() {
             "ad203df7dc7ce360c3cd3696d9d9fab90f00"
         ));
 
-        assert_eq!(ed448::public_from_secret(&secret), public);
+        let sk = Ed448PrivateKey::from_bytes(secret);
+        let pk = Ed448PublicKey::from_bytes(public);
+        assert_eq!(sk.public_key(), pk);
         let ph = ed448::prehash(msg);
-        let sig = ed448::sign_ph(&secret, &ph, context);
-        assert_eq!(sig[..], expected[..], "RFC 8032 §7.5 blank ctx");
-        assert!(ed448::verify_ph(&public, &sig, &ph, context));
+        let sig = sk.sign_ph(&ph, context).unwrap();
+        assert_eq!(sig.as_bytes()[..], expected[..], "RFC 8032 §7.5 blank ctx");
+        pk.verify_ph(&ph, context, &sig).unwrap();
         checked += 1;
     }
 
@@ -320,14 +351,22 @@ fn test_golden_ed448() {
             "4f8d0704a608c54a6b62d97beb511d132100"
         ));
 
-        assert_eq!(ed448::public_from_secret(&secret), public);
+        let sk = Ed448PrivateKey::from_bytes(secret);
+        let pk = Ed448PublicKey::from_bytes(public);
+        assert_eq!(sk.public_key(), pk);
         let ph = ed448::prehash(msg);
-        let sig = ed448::sign_ph(&secret, &ph, context);
-        assert_eq!(sig[..], expected[..], "RFC 8032 §7.5 foo ctx");
-        assert!(ed448::verify_ph(&public, &sig, &ph, context));
+        let sig = sk.sign_ph(&ph, context).unwrap();
+        assert_eq!(sig.as_bytes()[..], expected[..], "RFC 8032 §7.5 foo ctx");
+        pk.verify_ph(&ph, context, &sig).unwrap();
         // Context must match.
-        assert!(!ed448::verify_ph(&public, &sig, &ph, b""));
-        assert!(!ed448::verify_ph(&public, &sig, &ph, b"bar"));
+        assert_eq!(
+            pk.verify_ph(&ph, b"", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert_eq!(
+            pk.verify_ph(&ph, b"bar", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
         checked += 1;
     }
 
@@ -342,86 +381,119 @@ fn test_golden_ecdh() {
 
     // RFC 5903 §8.1 — P-256.
     {
-        let i = bn("C88F01F510D9AC3F70A292DAA2316DE544E9AAB8AFE84049C62A9C57862D1433");
-        let r = bn("C6EF9C5D78AE012A011164ACB397CE2088685D8F06BF9BE0B283AB46476BEE53");
+        let sk_i = EcdhPrivateKey::from_bytes(
+            CurveId::P256,
+            &h("C88F01F510D9AC3F70A292DAA2316DE544E9AAB8AFE84049C62A9C57862D1433"),
+        )
+        .unwrap();
+        let sk_r = EcdhPrivateKey::from_bytes(
+            CurveId::P256,
+            &h("C6EF9C5D78AE012A011164ACB397CE2088685D8F06BF9BE0B283AB46476BEE53"),
+        )
+        .unwrap();
         let gix = bn("DAD0B65394221CF9B051E1FECA5787D098DFE637FC90B9EF945D0C3772581180");
         let giy = bn("5271A0461CDB8252D61F1C456FA3E59AB1F45B33ACCF5F58389E0577B8990BB3");
         let grx = bn("D12DFB5289C8D4F81208B70270398C342296970A0BCCB74C736FC7554494BF63");
         let gry = bn("56FBF3CA366CC23E8157854C13C58D6AAC23F046ADA30F8353E74F33039872AB");
         let shared = bn("D6840F6B42F6EDAFD13116E0E12565202FEF8E9ECE7DCE03812464D04B9442DE");
 
-        let c = curve(CurveId::P256);
-        let pub_i = mul_base(&c, &i);
-        let pub_r = mul_base(&c, &r);
-        assert_eq!(coord32(&pub_i.x), coord32(&gix), "P-256 gix");
-        assert_eq!(coord32(&pub_i.y), coord32(&giy), "P-256 giy");
-        assert_eq!(coord32(&pub_r.x), coord32(&grx), "P-256 grx");
-        assert_eq!(coord32(&pub_r.y), coord32(&gry), "P-256 gry");
+        let pub_i = sk_i.public_key();
+        let pub_r = sk_r.public_key();
+        let pub_i_sec1 = pub_i.to_sec1_bytes();
+        let pub_r_sec1 = pub_r.to_sec1_bytes();
+        assert_eq!(&pub_i_sec1[1..33], &coord32(&gix)[..], "P-256 gix");
+        assert_eq!(&pub_i_sec1[33..65], &coord32(&giy)[..], "P-256 giy");
+        assert_eq!(&pub_r_sec1[1..33], &coord32(&grx)[..], "P-256 grx");
+        assert_eq!(&pub_r_sec1[33..65], &coord32(&gry)[..], "P-256 gry");
 
-        let s1 = ecdh::agree(CurveId::P256, &i, &pub_r).unwrap();
-        let s2 = ecdh::agree(CurveId::P256, &r, &pub_i).unwrap();
+        let s1 = sk_i.diffie_hellman(&pub_r).unwrap();
+        let s2 = sk_r.diffie_hellman(&pub_i).unwrap();
         assert_eq!(s1, s2, "P-256 both sides agree");
         assert_eq!(s1.len(), 32);
-        assert_eq!(s1, coord32(&shared).to_vec(), "RFC 5903 P-256 girx");
+        assert_eq!(s1.as_bytes(), &coord32(&shared)[..], "RFC 5903 P-256 girx");
         checked += 1;
     }
 
     // RFC 5903 §8.2 — P-384.
     {
-        let i = bn(
-            "099F3C7034D4A2C699884D73A375A67F7624EF7C6B3C0F160647B67414DCE655\
-             E35B538041E649EE3FAEF896783AB194",
-        );
-        let r = bn(
-            "41CB0779B4BDB85D47846725FBEC3C9430FAB46CC8DC5060855CC9BDA0AA2942\
-             E0308312916B8ED2960E4BD55A7448FC",
-        );
+        let sk_i = EcdhPrivateKey::from_bytes(
+            CurveId::P384,
+            &h(
+                "099F3C7034D4A2C699884D73A375A67F7624EF7C6B3C0F160647B67414DCE655\
+                E35B538041E649EE3FAEF896783AB194",
+            ),
+        )
+        .unwrap();
+        let sk_r = EcdhPrivateKey::from_bytes(
+            CurveId::P384,
+            &h(
+                "41CB0779B4BDB85D47846725FBEC3C9430FAB46CC8DC5060855CC9BDA0AA2942\
+                E0308312916B8ED2960E4BD55A7448FC",
+            ),
+        )
+        .unwrap();
         let shared = bn(
             "11187331C279962D93D604243FD592CB9D0A926F422E47187521287E7156C5C4\
              D603135569B9E9D09CF5D4A270F59746",
         );
 
-        let c = curve(CurveId::P384);
-        let pub_i = mul_base(&c, &i);
-        let pub_r = mul_base(&c, &r);
-        assert!(!pub_i.is_infinity() && !pub_r.is_infinity());
+        let pub_i = sk_i.public_key();
+        let pub_r = sk_r.public_key();
+        assert_eq!(pub_i.to_sec1_bytes().len(), 97);
+        assert_eq!(pub_r.to_sec1_bytes().len(), 97);
 
-        let s1 = ecdh::agree(CurveId::P384, &i, &pub_r).unwrap();
-        let s2 = ecdh::agree(CurveId::P384, &r, &pub_i).unwrap();
+        let s1 = sk_i.diffie_hellman(&pub_r).unwrap();
+        let s2 = sk_r.diffie_hellman(&pub_i).unwrap();
         assert_eq!(s1, s2, "P-384 both sides agree");
         assert_eq!(s1.len(), 48);
-        assert_eq!(s1, coord_padded(&shared, 48), "RFC 5903 P-384 girx");
+        assert_eq!(
+            s1.as_bytes(),
+            coord_padded(&shared, 48).as_slice(),
+            "RFC 5903 P-384 girx"
+        );
         checked += 1;
     }
 
     // RFC 5903 §8.3 — P-521.
     {
-        let i = bn(
-            "0037ADE9319A89F4DABDB3EF411AACCCA5123C61ACAB57B5393DCE47608172A0\
-             95AA85A30FE1C2952C6771D937BA9777F5957B2639BAB072462F68C27A57382D\
-             4A52",
-        );
-        let r = bn(
-            "0145BA99A847AF43793FDD0E872E7CDFA16BE30FDC780F97BCCC3F078380201E\
-             9C677D600B343757A3BDBF2A3163E4C2F869CCA7458AA4A4EFFC311F5CB15168\
-             5EB9",
-        );
+        let sk_i = EcdhPrivateKey::from_bytes(
+            CurveId::P521,
+            &h(
+                "0037ADE9319A89F4DABDB3EF411AACCCA5123C61ACAB57B5393DCE47608172A0\
+                95AA85A30FE1C2952C6771D937BA9777F5957B2639BAB072462F68C27A57382D\
+                4A52",
+            ),
+        )
+        .unwrap();
+        let sk_r = EcdhPrivateKey::from_bytes(
+            CurveId::P521,
+            &h(
+                "0145BA99A847AF43793FDD0E872E7CDFA16BE30FDC780F97BCCC3F078380201E\
+                9C677D600B343757A3BDBF2A3163E4C2F869CCA7458AA4A4EFFC311F5CB15168\
+                5EB9",
+            ),
+        )
+        .unwrap();
         let shared = bn(
             "01144C7D79AE6956BC8EDB8E7C787C4521CB086FA64407F97894E5E6B2D79B04\
              D1427E73CA4BAA240A34786859810C06B3C715A3A8CC3151F2BEE417996D19F3\
              DDEA",
         );
 
-        let c = curve(CurveId::P521);
-        let pub_i = mul_base(&c, &i);
-        let pub_r = mul_base(&c, &r);
-        assert!(!pub_i.is_infinity() && !pub_r.is_infinity());
+        let pub_i = sk_i.public_key();
+        let pub_r = sk_r.public_key();
+        assert_eq!(pub_i.to_sec1_bytes().len(), 133);
+        assert_eq!(pub_r.to_sec1_bytes().len(), 133);
 
-        let s1 = ecdh::agree(CurveId::P521, &i, &pub_r).unwrap();
-        let s2 = ecdh::agree(CurveId::P521, &r, &pub_i).unwrap();
+        let s1 = sk_i.diffie_hellman(&pub_r).unwrap();
+        let s2 = sk_r.diffie_hellman(&pub_i).unwrap();
         assert_eq!(s1, s2, "P-521 both sides agree");
         assert_eq!(s1.len(), 66);
-        assert_eq!(s1, coord_padded(&shared, 66), "RFC 5903 P-521 girx");
+        assert_eq!(
+            s1.as_bytes(),
+            coord_padded(&shared, 66).as_slice(),
+            "RFC 5903 P-521 girx"
+        );
         checked += 1;
     }
 
@@ -436,131 +508,136 @@ fn test_golden_ecdsa() {
 
     // A.2.5 P-256 SHA-256, message "sample".
     {
-        let d = bn("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
+        let sk = EcdsaPrivateKey::from_bytes(
+            CurveId::P256,
+            &h("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721"),
+        )
+        .unwrap();
         let k = bn("A6E3C57DD01ABE90086538398355DD4C3B17AA873382B0F24D6129493D8AAD60");
-        let expect_r = bn("EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716");
-        let expect_s = bn("F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8");
+        let expect = EcdsaSignature::from_components(
+            &h("EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716"),
+            &h("F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8"),
+        )
+        .unwrap();
 
         let msg = b"sample";
         let mut rng = fixed_k(&k, 32);
-        let (r, s) = ecdsa::sign_sha256(&d, msg, &mut rng).unwrap();
-        assert_eq!(coord32(&r), coord32(&expect_r), "P-256 sample r");
-        assert_eq!(coord32(&s), coord32(&expect_s), "P-256 sample s");
+        let sig = sk.sign(DigestId::Sha256, msg, &mut rng).unwrap();
+        assert_eq!(sig, expect, "P-256 sample");
 
-        let c = curve(CurveId::P256);
-        let pub_key = mul_base(&c, &d);
-        assert!(ecdsa::verify_sha256(&pub_key, msg, &r, &s).unwrap());
-        assert!(!ecdsa::verify_sha256(&pub_key, b"taste", &r, &s).unwrap());
+        let pk = sk.public_key();
+        pk.verify(DigestId::Sha256, msg, &sig).unwrap();
+        assert_eq!(
+            pk.verify(DigestId::Sha256, b"taste", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
         checked += 1;
     }
 
     // A.2.5 P-256 SHA-256, message "test".
     {
-        let d = bn("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
+        let sk = EcdsaPrivateKey::from_bytes(
+            CurveId::P256,
+            &h("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721"),
+        )
+        .unwrap();
         let k = bn("D16B6AE827F17175E040871A1C7EC3500192C4C92677336EC2537ACAEE0008E0");
-        let expect_r = bn("F1ABB023518351CD71D881567B1EA663ED3EFCF6C5132B354F28D3B0B7D38367");
-        let expect_s = bn("019F4113742A2B14BD25926B49C649155F267E60D3814B4C0CC84250E46F0083");
+        let expect = EcdsaSignature::from_components(
+            &h("F1ABB023518351CD71D881567B1EA663ED3EFCF6C5132B354F28D3B0B7D38367"),
+            &h("019F4113742A2B14BD25926B49C649155F267E60D3814B4C0CC84250E46F0083"),
+        )
+        .unwrap();
 
         let msg = b"test";
         let mut rng = fixed_k(&k, 32);
-        let (r, s) = ecdsa::sign_sha256(&d, msg, &mut rng).unwrap();
-        assert_eq!(coord32(&r), coord32(&expect_r), "P-256 test r");
-        assert_eq!(coord32(&s), coord32(&expect_s), "P-256 test s");
+        let sig = sk.sign(DigestId::Sha256, msg, &mut rng).unwrap();
+        assert_eq!(sig, expect, "P-256 test");
 
-        let c = curve(CurveId::P256);
-        let pub_key = mul_base(&c, &d);
-        assert!(ecdsa::verify_sha256(&pub_key, msg, &r, &s).unwrap());
+        let pk = sk.public_key();
+        pk.verify(DigestId::Sha256, msg, &sig).unwrap();
         checked += 1;
     }
 
     // A.2.6 P-384 SHA-384, message "sample".
     {
-        let d = bn(
-            "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D8\
-             96D5724E4C70A825F872C9EA60D2EDF5",
-        );
+        let sk = EcdsaPrivateKey::from_bytes(
+            CurveId::P384,
+            &h(
+                "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D8\
+                96D5724E4C70A825F872C9EA60D2EDF5",
+            ),
+        )
+        .unwrap();
         let k = bn(
             "94ED910D1A099DAD3254E9242AE85ABDE4BA15168EAF0CA87A555FD56D10FBCA\
              2907E3E83BA95368623B8C4686915CF9",
         );
-        let expect_r = bn(
-            "94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C\
-             81A648152E44ACF96E36DD1E80FABE46",
-        );
-        let expect_s = bn(
-            "99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94F\
-             A329C145786E679E7B82C71A38628AC8",
-        );
+        let expect = EcdsaSignature::from_components(
+            &h(
+                "94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C\
+                81A648152E44ACF96E36DD1E80FABE46",
+            ),
+            &h(
+                "99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94F\
+                A329C145786E679E7B82C71A38628AC8",
+            ),
+        )
+        .unwrap();
 
         let msg = b"sample";
         let mut rng = fixed_k(&k, 48);
-        let (r, s) = ecdsa::sign(CurveId::P384, DigestId::Sha384, &d, msg, &mut rng).unwrap();
-        let padded_r = r.to_be_bytes_padded(48).unwrap();
-        let padded_s = s.to_be_bytes_padded(48).unwrap();
-        assert_eq!(
-            padded_r,
-            expect_r.to_be_bytes_padded(48).unwrap(),
-            "P-384 sample r"
-        );
-        assert_eq!(
-            padded_s,
-            expect_s.to_be_bytes_padded(48).unwrap(),
-            "P-384 sample s"
-        );
+        let sig = sk.sign(DigestId::Sha384, msg, &mut rng).unwrap();
+        assert_eq!(sig, expect, "P-384 sample");
 
-        let c = curve(CurveId::P384);
-        let pub_key = mul_base(&c, &d);
-        assert!(ecdsa::verify(CurveId::P384, DigestId::Sha384, &pub_key, msg, &r, &s).unwrap());
-        assert!(
-            !ecdsa::verify(CurveId::P384, DigestId::Sha384, &pub_key, b"taste", &r, &s).unwrap()
+        let pk = sk.public_key();
+        pk.verify(DigestId::Sha384, msg, &sig).unwrap();
+        assert_eq!(
+            pk.verify(DigestId::Sha384, b"taste", &sig),
+            Err(CryptoError::AuthenticationFailed)
         );
         checked += 1;
     }
 
     // A.2.7 P-521 SHA-512, message "sample".
     {
-        let d = bn(
-            "0FAD06DAA62BA3B25D2FB40133DA757205DE67F5BB0018FEE8C86E1B68C7E75C\
-             AA896EB32F1F47C70855836A6D16FCC1466F6D8FBEC67DB89EC0C08B0E996B83\
-             538",
-        );
+        let sk = EcdsaPrivateKey::from_bytes(
+            CurveId::P521,
+            &h(
+                "0FAD06DAA62BA3B25D2FB40133DA757205DE67F5BB0018FEE8C86E1B68C7E75C\
+                AA896EB32F1F47C70855836A6D16FCC1466F6D8FBEC67DB89EC0C08B0E996B83\
+                538",
+            ),
+        )
+        .unwrap();
         let k = bn(
             "1DAE2EA071F8110DC26882D4D5EAE0621A3256FC8847FB9022E2B7D28E6F1019\
              8B1574FDD03A9053C08A1854A168AA5A57470EC97DD5CE090124EF52A2F7ECBF\
              FD3",
         );
-        let expect_r = bn(
-            "0C328FAFCBD79DD77850370C46325D987CB525569FB63C5D3BC53950E6D4C5F1\
-             74E25A1EE9017B5D450606ADD152B534931D7D4E8455CC91F9B15BF05EC36E37\
-             7FA",
-        );
-        let expect_s = bn(
-            "0617CCE7CF5064806C467F678D3B4080D6F1CC50AF26CA209417308281B68AF2\
-             82623EAA63E5B5C0723D8B8C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A\
-             67A",
-        );
+        let expect = EcdsaSignature::from_components(
+            &h(
+                "0C328FAFCBD79DD77850370C46325D987CB525569FB63C5D3BC53950E6D4C5F1\
+                74E25A1EE9017B5D450606ADD152B534931D7D4E8455CC91F9B15BF05EC36E37\
+                7FA",
+            ),
+            &h(
+                "0617CCE7CF5064806C467F678D3B4080D6F1CC50AF26CA209417308281B68AF2\
+                82623EAA63E5B5C0723D8B8C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A\
+                67A",
+            ),
+        )
+        .unwrap();
 
         let msg = b"sample";
         let mut rng = fixed_k(&k, 66);
-        let (r, s) = ecdsa::sign(CurveId::P521, DigestId::Sha512, &d, msg, &mut rng).unwrap();
-        let padded_r = r.to_be_bytes_padded(66).unwrap();
-        let padded_s = s.to_be_bytes_padded(66).unwrap();
-        assert_eq!(
-            padded_r,
-            expect_r.to_be_bytes_padded(66).unwrap(),
-            "P-521 sample r"
-        );
-        assert_eq!(
-            padded_s,
-            expect_s.to_be_bytes_padded(66).unwrap(),
-            "P-521 sample s"
-        );
+        let sig = sk.sign(DigestId::Sha512, msg, &mut rng).unwrap();
+        assert_eq!(sig, expect, "P-521 sample");
 
-        let c = curve(CurveId::P521);
-        let pub_key = mul_base(&c, &d);
-        assert!(ecdsa::verify(CurveId::P521, DigestId::Sha512, &pub_key, msg, &r, &s).unwrap());
-        assert!(
-            !ecdsa::verify(CurveId::P521, DigestId::Sha512, &pub_key, b"taste", &r, &s).unwrap()
+        let pk = sk.public_key();
+        pk.verify(DigestId::Sha512, msg, &sig).unwrap();
+        assert_eq!(
+            pk.verify(DigestId::Sha512, b"taste", &sig),
+            Err(CryptoError::AuthenticationFailed)
         );
         checked += 1;
     }
@@ -577,8 +654,13 @@ fn test_golden_dsa() {
 
     // A.2.2 — message "sample".
     {
-        let params = dsa::dsa_2048_256();
-        let x = bn("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC");
+        let params = DsaParams::dsa_2048_256();
+        let sk = DsaPrivateKey::from_bytes(
+            params,
+            &h("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC"),
+        )
+        .unwrap();
+        let pk = sk.public_key();
         let expect_y = bn(
             "667098C654426C78D7F8201EAC6C203EF030D43605032C2F1FA937E5237DBD94\
              9F34A0A2564FE126DC8B715C5141802CE0979C8246463C40E6B6BDAA2513FA61\
@@ -589,69 +671,54 @@ fn test_golden_dsa() {
              23AC35FD977219597AA7D15C1A9A428E59194F75C721EBCBCFAE44696A499AFA\
              74E04299F132026601638CB87AB79190D4A0986315DA8EEC6561C938996BEADF",
         );
-        let y = params.g.mod_pow_odd_consttime(&x, &params.p).unwrap();
-        assert!(!y.is_zero());
         assert_eq!(
-            y.to_be_bytes_padded(256).unwrap(),
+            Bn::from_be_bytes(&pk.y_bytes())
+                .to_be_bytes_padded(256)
+                .unwrap(),
             expect_y.to_be_bytes_padded(256).unwrap(),
             "published y"
         );
 
         let k = bn("8926A27C40484216F052F4427CFD5647338B7B3939BC6573AF4333569D597C52");
-        let expect_r = bn("EACE8BDBBE353C432A795D9EC556C6D021F7A03F42C36E9BC87E4AC7932CC809");
-        let expect_s = bn("7081E175455F9247B812B74583E9E94F9EA79BD640DC962533B0680793A38D53");
+        let expect_sig = DsaSignature::from_components(
+            &h("EACE8BDBBE353C432A795D9EC556C6D021F7A03F42C36E9BC87E4AC7932CC809"),
+            &h("7081E175455F9247B812B74583E9E94F9EA79BD640DC962533B0680793A38D53"),
+        )
+        .unwrap();
 
-        let key = dsa::DsaKeyPair {
-            params: params.clone(),
-            x: x.clone(),
-            y,
-        };
         let msg = b"sample";
         let mut rng = fixed_k(&k, 32);
-        let (r, s) = dsa::sign_sha256(&key, msg, &mut rng).unwrap();
+        let sig = sk.sign(DigestId::Sha256, msg, &mut rng).unwrap();
+        assert_eq!(sig, expect_sig, "DSA sample");
+        pk.verify(DigestId::Sha256, msg, &sig).unwrap();
         assert_eq!(
-            r.to_be_bytes_padded(32).unwrap(),
-            expect_r.to_be_bytes_padded(32).unwrap(),
-            "DSA sample r"
+            pk.verify(DigestId::Sha256, b"taste", &sig),
+            Err(CryptoError::AuthenticationFailed)
         );
-        assert_eq!(
-            s.to_be_bytes_padded(32).unwrap(),
-            expect_s.to_be_bytes_padded(32).unwrap(),
-            "DSA sample s"
-        );
-        assert!(dsa::verify_sha256(&params, &key.y, msg, &r, &s).unwrap());
-        assert!(!dsa::verify_sha256(&params, &key.y, b"taste", &r, &s).unwrap());
         checked += 1;
     }
 
     // A.2.2 — message "test".
     {
-        let params = dsa::dsa_2048_256();
-        let x = bn("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC");
-        let y = params.g.mod_pow_odd_consttime(&x, &params.p).unwrap();
+        let params = DsaParams::dsa_2048_256();
+        let sk = DsaPrivateKey::from_bytes(
+            params,
+            &h("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC"),
+        )
+        .unwrap();
+        let pk = sk.public_key();
         let k = bn("1D6CE6DDA1C5D37307839CD03AB0A5CBB18E60D800937D67DFB4479AAC8DEAD7");
-        let expect_r = bn("8190012A1969F9957D56FCCAAD223186F423398D58EF5B3CEFD5A4146A4476F0");
-        let expect_s = bn("7452A53F7075D417B4B013B278D1BB8BBD21863F5E7B1CEE679CF2188E1AB19E");
+        let expect_sig = DsaSignature::from_components(
+            &h("8190012A1969F9957D56FCCAAD223186F423398D58EF5B3CEFD5A4146A4476F0"),
+            &h("7452A53F7075D417B4B013B278D1BB8BBD21863F5E7B1CEE679CF2188E1AB19E"),
+        )
+        .unwrap();
 
-        let key = dsa::DsaKeyPair {
-            params: params.clone(),
-            x,
-            y,
-        };
         let msg = b"test";
         let mut rng = fixed_k(&k, 32);
-        let (r, s) = dsa::sign_sha256(&key, msg, &mut rng).unwrap();
-        assert_eq!(
-            r.to_be_bytes_padded(32).unwrap(),
-            expect_r.to_be_bytes_padded(32).unwrap(),
-            "DSA test r"
-        );
-        assert_eq!(
-            s.to_be_bytes_padded(32).unwrap(),
-            expect_s.to_be_bytes_padded(32).unwrap(),
-            "DSA test s"
-        );
-        assert!(dsa::verify_sha256(&params, &key.y, msg, &r, &s).unwrap());
+        let sig = sk.sign(DigestId::Sha256, msg, &mut rng).unwrap();
+        assert_eq!(sig, expect_sig, "DSA test");
+        pk.verify(DigestId::Sha256, msg, &sig).unwrap();
         checked += 1;
     }
 
@@ -666,30 +733,38 @@ fn test_golden_sm2() {
 
     // GM/T 0003.5 sample: d, M = "message digest", ID = "1234567812345678".
     {
-        let d = bn("3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8");
+        let sk = Sm2PrivateKey::from_bytes(&h(
+            "3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8",
+        ))
+        .unwrap();
         let k = bn("59276E27D506861A16680F3AD9C02DCCEF3CC1FA3CDBE4CE6D54B80DEAC1BC21");
         let msg = b"message digest";
 
-        let c = sm2::sm2_curve();
-        let pub_key = mul_base(&c, &d);
+        let pk = sk.public_key();
+        let pk_sec1 = pk.to_sec1_bytes();
         let expect_x = bn("09F9DF311E5421A150DD7D161E4BC5C672179FAD1833FC076BB08FF356F35020");
         let expect_y = bn("CCEA490CE26775A52DC6EA718CC1AA600AED05FBF35E084A6632F6072DA9AD13");
-        assert_eq!(coord32(&pub_key.x), coord32(&expect_x), "SM2 Px");
-        assert_eq!(coord32(&pub_key.y), coord32(&expect_y), "SM2 Py");
+        assert_eq!(&pk_sec1[1..33], &coord32(&expect_x)[..], "SM2 Px");
+        assert_eq!(&pk_sec1[33..65], &coord32(&expect_y)[..], "SM2 Py");
 
         let mut rng = FixedK {
             k: k.to_be_bytes_padded(32).unwrap(),
             used: false,
         };
-        let (r, s) = sm2::sign_default_id(&d, msg, &mut rng).unwrap();
+        let sig = sk.sign_default_id(msg, &mut rng).unwrap();
 
-        let expect_r = bn("F5A03B0648D2C4630EEAC513E1BB81A15944DA3827D5B74143AC7EACEEE720B3");
-        let expect_s = bn("B1B6AA29DF212FD8763182BC0D421CA1BB9038FD1F7F42D4840B69C485BBC1AA");
-        assert_eq!(coord32(&r), coord32(&expect_r), "SM2 r");
-        assert_eq!(coord32(&s), coord32(&expect_s), "SM2 s");
+        let expect_sig = Sm2Signature::from_components(
+            &h("F5A03B0648D2C4630EEAC513E1BB81A15944DA3827D5B74143AC7EACEEE720B3"),
+            &h("B1B6AA29DF212FD8763182BC0D421CA1BB9038FD1F7F42D4840B69C485BBC1AA"),
+        )
+        .unwrap();
+        assert_eq!(sig, expect_sig, "SM2 sig");
 
-        assert!(sm2::verify_default_id(&pub_key, msg, &r, &s).unwrap());
-        assert!(!sm2::verify_default_id(&pub_key, b"other", &r, &s).unwrap());
+        pk.verify_default_id(msg, &sig).unwrap();
+        assert_eq!(
+            pk.verify_default_id(b"other", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
         checked += 1;
     }
 
@@ -706,13 +781,18 @@ fn test_golden_sm2() {
             }
         }
         let mut rng = CounterRng(0x0bad_c0de_0bad_c0de);
-        let c = sm2::sm2_curve();
-        let d = bn("1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF");
-        let pub_key = mul_base(&c, &d);
+        let sk = Sm2PrivateKey::from_bytes(&h(
+            "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF",
+        ))
+        .unwrap();
+        let pk = sk.public_key();
         let msg = b"sm2 roundtrip message";
-        let (r, s) = sm2::sign_default_id(&d, msg, &mut rng).unwrap();
-        assert!(sm2::verify_default_id(&pub_key, msg, &r, &s).unwrap());
-        assert!(!sm2::verify_default_id(&pub_key, b"tampered", &r, &s).unwrap());
+        let sig = sk.sign_default_id(msg, &mut rng).unwrap();
+        pk.verify_default_id(msg, &sig).unwrap();
+        assert_eq!(
+            pk.verify_default_id(b"tampered", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
         checked += 1;
     }
 
@@ -738,10 +818,13 @@ fn test_golden_dh_modp2048() {
 
     // MODP-2048 parameter sanity (RFC 3526).
     {
-        let (p, g) = dh::modp2048();
+        let params = DhParams::modp2048();
+        let p = Bn::from_be_bytes(&params.p_bytes());
+        let g = Bn::from_be_bytes(&params.g_bytes());
+        assert_eq!(params.modulus_bits(), 2048);
         assert_eq!(p.bit_len(), 2048);
         assert!(p.is_odd());
-        assert!(g.is_one() || g == Bn::from_u64(2));
+        assert_eq!(g, Bn::from_u64(2), "RFC 3526 MODP-2048 generator must be 2");
         let pmod8 = p.modulus(&Bn::from_u64(8));
         assert_eq!(pmod8, Bn::from_u64(7), "RFC 3526 p ≡ 7 (mod 8)");
         checked += 1;
@@ -749,25 +832,36 @@ fn test_golden_dh_modp2048() {
 
     // Generate + agree roundtrip.
     {
-        let (p, g) = dh::modp2048();
+        let params = DhParams::modp2048();
         let mut rng = CounterRng(0x0123_4567_89ab_cdef);
-        let (x1, y1) = dh::generate(&p, &g, &mut rng).unwrap();
-        let (x2, y2) = dh::generate(&p, &g, &mut rng).unwrap();
-        let s1 = dh::agree(&p, &x1, &y2).unwrap();
-        let s2 = dh::agree(&p, &x2, &y1).unwrap();
+        let sk1 = DhPrivateKey::generate(params.clone(), &mut rng).unwrap();
+        let sk2 = DhPrivateKey::generate(params, &mut rng).unwrap();
+        let s1 = sk1.diffie_hellman(&sk2.public_key()).unwrap();
+        let s2 = sk2.diffie_hellman(&sk1.public_key()).unwrap();
         assert_eq!(s1, s2, "DH both sides agree");
         checked += 1;
     }
 
     // Trivial public values must be rejected.
     {
-        let (p, g) = dh::modp2048();
-        let mut rng = CounterRng(1);
-        let (x, _y) = dh::generate(&p, &g, &mut rng).unwrap();
-        assert!(dh::agree(&p, &x, &Bn::zero()).is_err(), "reject y=0");
-        assert!(dh::agree(&p, &x, &Bn::one()).is_err(), "reject y=1");
+        let params = DhParams::modp2048();
+        let p = Bn::from_be_bytes(&params.p_bytes());
+        assert_eq!(
+            DhPublicKey::from_bytes(params.clone(), &[0]),
+            Err(CryptoError::StrError("dh: public value too small")),
+            "reject y=0"
+        );
+        assert_eq!(
+            DhPublicKey::from_bytes(params.clone(), &[1]),
+            Err(CryptoError::StrError("dh: public value too small")),
+            "reject y=1"
+        );
         let pm1 = p.sub(&Bn::one()).unwrap();
-        assert!(dh::agree(&p, &x, &pm1).is_err(), "reject y=p-1");
+        assert_eq!(
+            DhPublicKey::from_bytes(params, &pm1.to_be_bytes()),
+            Err(CryptoError::StrError("dh: public value too large")),
+            "reject y=p-1"
+        );
         checked += 1;
     }
 
@@ -887,38 +981,23 @@ fn test_golden_rsa_new_digests() {
 
 #[test]
 fn test_golden_ecdsa_dsa_new_digests() {
-    use crown::ec::CurveId;
-    use crown::ecdsa::{self, DigestId};
-
-    fn bn(s: &str) -> Bn {
-        let bytes: Vec<u8> = (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect();
-        Bn::from_be_bytes(&bytes)
-    }
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
             .collect()
     }
-    /// Decode a DER ECDSA/DSA signature SEQUENCE{r,s}.
-    fn parse_sig(der: &[u8]) -> (Bn, Bn) {
-        let mut top = crown::rsa::der::Parser::new(der);
-        let mut seq = top.read_sequence().unwrap();
-        let r = seq.read_integer().unwrap();
-        let s = seq.read_integer().unwrap();
-        (Bn::from_be_bytes(&r), Bn::from_be_bytes(&s))
-    }
 
     let msg = b"crown parity vectors";
     let mut checked = 0usize;
 
     // ECDSA P-256 with a fixed OpenSSL-generated key.
-    let d = bn("4d6f13b188950e94da8aae3f02fdab9636a07246fe3e9832115bc777c08a9e13");
-    let c = curve(CurveId::P256);
-    let pub_key = mul_base(&c, &d);
+    let sk = EcdsaPrivateKey::from_bytes(
+        CurveId::P256,
+        &hex("4d6f13b188950e94da8aae3f02fdab9636a07246fe3e9832115bc777c08a9e13"),
+    )
+    .unwrap();
+    let pk = sk.public_key();
     let ec_cases: Vec<(&str, DigestId, &str)> = vec![
         ("sha224", DigestId::Sha224, "30440220391242bd524a98129e949a66d0412148589817ae64e049148acd58f115e28e7102204628cec0fea8da352d0bc483ba6a410460aad0adb20a2f1a38255984a0cdaaa1"),
         ("sha3-256", DigestId::Sha3_256, "3046022100805c483a894f9c821c22afbb75ed8a42b8d252bb0536d7dde306a4bfdaa1ad66022100ef8c8c65bff9eea3f87afa5e934c6b5b9d9ba9ee948f8da3dd89441f06f64aed"),
@@ -927,33 +1006,32 @@ fn test_golden_ecdsa_dsa_new_digests() {
         ("sha1", DigestId::Sha1, "3046022100fa5877ea40017e971c5e88ecaa7d26ba087333ca5426d47e82f4a692399a77040221008e833073c7ea4ac7ac6867714bdc8bb8b3a8f7d80fda6b04ac780b89a47da204"),
     ];
     for (name, hash, sig_hex) in &ec_cases {
-        let (r, s) = parse_sig(&hex(sig_hex));
-        assert!(
-            ecdsa::verify(CurveId::P256, *hash, &pub_key, msg, &r, &s).unwrap(),
-            "ecdsa {name}"
-        );
+        let sig = EcdsaSignature::from_der(&hex(sig_hex)).unwrap();
+        assert!(pk.verify(*hash, msg, &sig).is_ok(), "ecdsa {name}");
         checked += 1;
     }
 
     // DSA 2048/256 with a fixed OpenSSL-generated key.
     #[cfg(feature = "legacy")]
     {
-        let params = dsa::DsaParams {
-            p: bn("00db9fe1845242d3e1adfc314b62cde5d29b2f0a461a8f25bf66692fd62c8855e1d07909c8b450e601d59ce5da67a1440e7de57264e62b999e9417ce33a25aaa0b0b196f4db3a76809950897e7c3d0a6eda46ab24cf25d997534471874a592db457a7c7465dd6c93bb158238071441414edcb0725a22ad0eb3e106655f304285bc08c3c69b0623c2b927c5711d51c7039b343c51ab6add401039db8a7977f15291d451045e4ca54494754b909fcfb043a5f1f34328384840af3c1629b1dcd53fc8eedd9e5923c3369434f52eddbbb7da87b2e110c8f9aad50d678e5f00a14e194d76d19ba2b2489b7ce0f337c7270866c64d08a45450d066ebd17aeca7c0050bb7"),
-            q: bn("00df3c19f2c10e82fcd2a3376e163d5a397dc91d5bd633ccd046d8688f"),
-            g: bn("00b70beb3df15d4b0b322bace46b8d57a32f482a81058b03c495fd0db972fdabd9175208588966453d07c8a6b77e0f167eb9f5f8bcc41476cc2f728fce5be6f29fbe16d30d498afea1a28697e190dc6782515252927ac04f72fcbbe9d1bc31f554dc9acab32d672e424e7e668238f9b4a4afc8cee1f8c0609cc7416f5cc3959fd0c30222db4246298281f8b75c6186f92191cc17a25c5b70d79d4dc55dbd0fcf93cb26447c876746f49308b611e16578fc005c25a2a2b7a1cd5d310b3a95414e7ec4fec38d841f4034b81d95fa44864cb6b6738c98f84ddeae3f9a5be6d313ad419c8cba4b2b17b9a1eb4d64dd544bc768b335ae00424c8bb33edddf98672846cf"),
-        };
-        let y = bn("46b8e820974605a7f2717a393ecf938c3dd3fc07019178406dab291aea304ecc373f95226fee8135453fb1d60d2fc7f2624507de68343ff6f28e764fe90f1e61a1b733ba5f9183570e8578e246446305033648c344ba31033df8b4b53cb5b19a72750524a0d262acc51c1903ac8291e9e726360c6f1de7b057dbbc15c96c6ea6b17b5d0ac3e05bd9ac092b494e88f24a3d8c5fabee0cb7727615b48731e631472854a2f4989c42063b6a12bcb1cd37a141fb2d3420ddee15e2ae6549e21d20083b0e35a5773b63f768596c09946b7b16ec4388f87108e499ff6ed9790a317ff143792f432955b0b1795ebdb864ffe7e38b8d134aaf435748c90a7c963afd07ae");
+        let params = DsaParams::from_components(
+            &hex("00db9fe1845242d3e1adfc314b62cde5d29b2f0a461a8f25bf66692fd62c8855e1d07909c8b450e601d59ce5da67a1440e7de57264e62b999e9417ce33a25aaa0b0b196f4db3a76809950897e7c3d0a6eda46ab24cf25d997534471874a592db457a7c7465dd6c93bb158238071441414edcb0725a22ad0eb3e106655f304285bc08c3c69b0623c2b927c5711d51c7039b343c51ab6add401039db8a7977f15291d451045e4ca54494754b909fcfb043a5f1f34328384840af3c1629b1dcd53fc8eedd9e5923c3369434f52eddbbb7da87b2e110c8f9aad50d678e5f00a14e194d76d19ba2b2489b7ce0f337c7270866c64d08a45450d066ebd17aeca7c0050bb7"),
+            &hex("00df3c19f2c10e82fcd2a3376e163d5a397dc91d5bd633ccd046d8688f"),
+            &hex("00b70beb3df15d4b0b322bace46b8d57a32f482a81058b03c495fd0db972fdabd9175208588966453d07c8a6b77e0f167eb9f5f8bcc41476cc2f728fce5be6f29fbe16d30d498afea1a28697e190dc6782515252927ac04f72fcbbe9d1bc31f554dc9acab32d672e424e7e668238f9b4a4afc8cee1f8c0609cc7416f5cc3959fd0c30222db4246298281f8b75c6186f92191cc17a25c5b70d79d4dc55dbd0fcf93cb26447c876746f49308b611e16578fc005c25a2a2b7a1cd5d310b3a95414e7ec4fec38d841f4034b81d95fa44864cb6b6738c98f84ddeae3f9a5be6d313ad419c8cba4b2b17b9a1eb4d64dd544bc768b335ae00424c8bb33edddf98672846cf"),
+        )
+        .unwrap();
+        let pk = DsaPublicKey::from_bytes(
+            params,
+            &hex("46b8e820974605a7f2717a393ecf938c3dd3fc07019178406dab291aea304ecc373f95226fee8135453fb1d60d2fc7f2624507de68343ff6f28e764fe90f1e61a1b733ba5f9183570e8578e246446305033648c344ba31033df8b4b53cb5b19a72750524a0d262acc51c1903ac8291e9e726360c6f1de7b057dbbc15c96c6ea6b17b5d0ac3e05bd9ac092b494e88f24a3d8c5fabee0cb7727615b48731e631472854a2f4989c42063b6a12bcb1cd37a141fb2d3420ddee15e2ae6549e21d20083b0e35a5773b63f768596c09946b7b16ec4388f87108e499ff6ed9790a317ff143792f432955b0b1795ebdb864ffe7e38b8d134aaf435748c90a7c963afd07ae"),
+        )
+        .unwrap();
         let dsa_cases: Vec<(&str, DigestId, &str)> = vec![
             ("sha224", DigestId::Sha224, "303c021c5dd99d4ace017585c086a8400cce40f9c64a9978d15fefc72a41ddd8021c59aed4a36c50c3298623027ad842b0087f6858ce3ea6983745c0f0f1"),
             ("sha3-256", DigestId::Sha3_256, "303e021d00cc3b11adc7a7825bf2ead642def0caf03e4a219ae2fc3c6f3fc7eba2021d00859b8ba0d5de8bc221d412926d6e900e873c7243d0cdcdad5017c019"),
         ];
         for (name, hash, sig_hex) in &dsa_cases {
-            let (r, s) = parse_sig(&hex(sig_hex));
-            assert!(
-                dsa::verify(&params, &y, *hash, msg, &r, &s).unwrap(),
-                "dsa {name}"
-            );
+            let sig = DsaSignature::from_der(&hex(sig_hex)).unwrap();
+            assert!(pk.verify(*hash, msg, &sig).is_ok(), "dsa {name}");
             checked += 1;
         }
     }

@@ -15,16 +15,17 @@
 //!   initiator verifies S1 and answers with S2.
 //!
 //! Z values are the SM2 signature ZA over each party's identity and
-//! static public key ([`crate::sm2::compute_za`]). The curve is part of
-//! [`KapInput`]; the GB/T 32918.3-2016 worked example uses the example
-//! curve of GB/T 32918.1-2016 annex A, not SM2-P-256.
+//! static public key ([`crate::sm2::Sm2PublicKey::compute_za`]). Public key
+//! agreement operates over SM2-P-256 via [`KapInput`] and [`key_agree`];
+//! the GB/T 32918.3-2016 worked example uses the example curve of
+//! GB/T 32918.1-2016 annex A, covered by crate-internal tests.
 
 use crate::bn::Bn;
 use crate::ec::{coord32, Curve, Point};
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sm3::sum_sm3;
 use crate::kdf::{sskdf::x963_derive_hash, HashFactory};
-use crate::sm2::compute_za_on;
+use crate::sm2::{compute_za_on, sm2_curve, Sm2PrivateKey, Sm2PublicKey};
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -34,37 +35,78 @@ fn sm3_factory() -> HashFactory {
     crate::envelope::EvpHash::new_sm3
 }
 
-/// One side's SM2 key-exchange inputs.
+/// One side's SM2 key-exchange inputs over SM2-P-256.
+#[derive(Debug)]
 pub struct KapInput<'a> {
-    /// The curve both parties operate on.
-    pub curve: &'a Curve,
     /// `true` for the initiator (A), `false` for the responder (B).
     pub is_initiator: bool,
-    /// Static private key d.
-    pub d: &'a Bn,
-    /// Static public key of this party (used for its Z value).
-    pub static_pub: &'a Point,
-    /// Ephemeral private key r.
-    pub r: &'a Bn,
-    /// Own ephemeral public key `[r]G`.
-    pub ephemeral_pub: &'a Point,
+    /// This party's static private key.
+    pub static_key: &'a Sm2PrivateKey,
+    /// This party's ephemeral private key.
+    pub ephemeral_key: &'a Sm2PrivateKey,
     /// Peer's static public key.
-    pub peer_static_pub: &'a Point,
+    pub peer_static_key: &'a Sm2PublicKey,
     /// Peer's ephemeral public key.
-    pub peer_ephemeral_pub: &'a Point,
+    pub peer_ephemeral_key: &'a Sm2PublicKey,
     /// Own identity (used for the Z value).
     pub id: &'a [u8],
     /// Peer's identity.
     pub peer_id: &'a [u8],
 }
 
+/// Internal explicit-curve key-exchange inputs (used for GB/T annex A curve tests).
+pub(crate) struct KapInputOn<'a> {
+    pub curve: &'a Curve,
+    pub is_initiator: bool,
+    pub d: &'a Bn,
+    pub static_pub: &'a Point,
+    pub r: &'a Bn,
+    pub ephemeral_pub: &'a Point,
+    pub peer_static_pub: &'a Point,
+    pub peer_ephemeral_pub: &'a Point,
+    pub id: &'a [u8],
+    pub peer_id: &'a [u8],
+}
+
 /// Derived key plus this side's confirmation tag.
 pub struct KapOutput {
-    /// The `klen`-byte shared key.
-    pub key: Vec<u8>,
+    /// The `klen`-byte shared key (zeroized on drop).
+    key: Vec<u8>,
     /// Confirmation tag to send to the peer (S2 for the initiator,
     /// S1 for the responder).
-    pub tag: Vec<u8>,
+    tag: Vec<u8>,
+}
+
+impl KapOutput {
+    fn zeroize_secrets(&mut self) {
+        self.key.zeroize();
+    }
+
+    /// The `klen`-byte derived shared key.
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// Confirmation tag to send to the peer (S2 for the initiator,
+    /// S1 for the responder).
+    pub fn tag(&self) -> &[u8] {
+        &self.tag
+    }
+}
+
+impl core::fmt::Debug for KapOutput {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("KapOutput")
+            .field("key_len", &self.key.len())
+            .field("tag", &self.tag)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for KapOutput {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
 }
 
 /// x̄ = 2^w + (x mod 2^w) with w = 127 for the 256-bit curves: the low
@@ -78,11 +120,38 @@ fn reduce(x: &Bn, w: usize) -> Bn {
     Bn::from_be_bytes(&out)
 }
 
-/// SM2 key agreement. When `expected_peer_tag` is given (the confirmation
-/// flow) the peer's tag is verified in constant time; mismatches fail with
-/// [`CryptoError::AuthenticationFailed`].
+/// SM2 key agreement over SM2-P-256. When `expected_peer_tag` is given (the
+/// confirmation flow) the peer's tag is verified in constant time; mismatches
+/// fail with [`CryptoError::AuthenticationFailed`].
 pub fn key_agree(
-    input: &KapInput,
+    input: &KapInput<'_>,
+    klen: usize,
+    expected_peer_tag: Option<&[u8]>,
+) -> CryptoResult<KapOutput> {
+    let c = sm2_curve();
+    let static_pub = input.static_key.public_key();
+    let ephemeral_pub = input.ephemeral_key.public_key();
+    key_agree_on(
+        &KapInputOn {
+            curve: &c,
+            is_initiator: input.is_initiator,
+            d: input.static_key.scalar(),
+            static_pub: static_pub.point(),
+            r: input.ephemeral_key.scalar(),
+            ephemeral_pub: ephemeral_pub.point(),
+            peer_static_pub: input.peer_static_key.point(),
+            peer_ephemeral_pub: input.peer_ephemeral_key.point(),
+            id: input.id,
+            peer_id: input.peer_id,
+        },
+        klen,
+        expected_peer_tag,
+    )
+}
+
+/// SM2 key agreement on an explicit curve (used by the GB/T annex A tests).
+pub(crate) fn key_agree_on(
+    input: &KapInputOn<'_>,
     klen: usize,
     expected_peer_tag: Option<&[u8]>,
 ) -> CryptoResult<KapOutput> {
@@ -230,8 +299,8 @@ mod tests {
         let r_b_pub = mul_base(&c, &r_b);
 
         // Initiator verifies the responder's S1 tag and returns S2.
-        let a = key_agree(
-            &KapInput {
+        let a = key_agree_on(
+            &KapInputOn {
                 curve: &c,
                 is_initiator: true,
                 d: &d_a,
@@ -249,15 +318,15 @@ mod tests {
             )),
         )
         .unwrap();
-        assert_eq!(a.key, hex("55b0ac62a6b927ba23703832c853ded4"));
+        assert_eq!(a.key(), hex("55b0ac62a6b927ba23703832c853ded4"));
         assert_eq!(
-            a.tag,
+            a.tag(),
             hex("23444DAF8ED7534366CB901C84B3BDBB63504F4065C1116C91A4C00697E6CF7A")
         );
 
         // Responder verifies the initiator's S2 tag and returns S1.
-        let b = key_agree(
-            &KapInput {
+        let b = key_agree_on(
+            &KapInputOn {
                 curve: &c,
                 is_initiator: false,
                 d: &d_b,
@@ -275,17 +344,17 @@ mod tests {
             )),
         )
         .unwrap();
-        assert_eq!(b.key, hex("55b0ac62a6b927ba23703832c853ded4"));
+        assert_eq!(b.key(), hex("55b0ac62a6b927ba23703832c853ded4"));
         assert_eq!(
-            b.tag,
+            b.tag(),
             hex("284C8F198F141B502E81250F1581C7E9EEB4CA6990F9E02DF388B45471F5BC5C")
         );
 
         // A wrong expected tag fails.
         let mut bad = hex("284C8F198F141B502E81250F1581C7E9EEB4CA6990F9E02DF388B45471F5BC5C");
         bad[0] ^= 1;
-        let res = key_agree(
-            &KapInput {
+        let res = key_agree_on(
+            &KapInputOn {
                 curve: &c,
                 is_initiator: true,
                 d: &d_a,
@@ -343,8 +412,8 @@ mod tests {
         let r_b_pub = mul_base(&c, &r_b);
 
         // 1) Self t == 0 rejected before scalar multiplication.
-        let res_self_zero_t = key_agree(
-            &KapInput {
+        let res_self_zero_t = key_agree_on(
+            &KapInputOn {
                 curve: &c,
                 is_initiator: true,
                 d: &d_a,
@@ -367,8 +436,8 @@ mod tests {
         // 2) Self t != 0, but peer's P_peer + [x_bar_peer]R_peer == O hits u.is_infinity().
         let x_bar_b = reduce(&r_b_pub.x, 127);
         assert!(!d_b.add(&x_bar_b.modmul(&r_b, n)).modulus(n).is_zero());
-        let res_peer_inf = key_agree(
-            &KapInput {
+        let res_peer_inf = key_agree_on(
+            &KapInputOn {
                 curve: &c,
                 is_initiator: false,
                 d: &d_b,
@@ -396,8 +465,8 @@ mod tests {
             infinity: false,
         };
         for bad_pt in [&inf, &off_curve] {
-            let err_pt = key_agree(
-                &KapInput {
+            let err_pt = key_agree_on(
+                &KapInputOn {
                     curve: &c,
                     is_initiator: true,
                     d: &d_b,
@@ -420,8 +489,8 @@ mod tests {
 
         // d or r congruent to 0 mod n (0, n, 2n) must be rejected.
         for bad in [Bn::zero(), n.clone(), n.add(n)] {
-            let err_d = key_agree(
-                &KapInput {
+            let err_d = key_agree_on(
+                &KapInputOn {
                     curve: &c,
                     is_initiator: true,
                     d: &bad,
@@ -441,8 +510,8 @@ mod tests {
                 Err(CryptoError::StrError("sm2: private key out of range"))
             ));
 
-            let err_r = key_agree(
-                &KapInput {
+            let err_r = key_agree_on(
+                &KapInputOn {
                     curve: &c,
                     is_initiator: true,
                     d: &d_a,
@@ -531,8 +600,8 @@ mod tests {
             let expected_key = x963_derive_hash(sm3_factory(), &z_ref, &[], 32).unwrap();
 
             // Responder computes key + S1.
-            let b = key_agree(
-                &KapInput {
+            let b = key_agree_on(
+                &KapInputOn {
                     curve: &c,
                     is_initiator: false,
                     d: &d_b,
@@ -548,11 +617,11 @@ mod tests {
                 None,
             )
             .unwrap();
-            assert_eq!(b.key, expected_key);
+            assert_eq!(b.key(), expected_key.as_slice());
 
             // Initiator verifies S1 and outputs key + S2.
-            let a = key_agree(
-                &KapInput {
+            let a = key_agree_on(
+                &KapInputOn {
                     curve: &c,
                     is_initiator: true,
                     d: &d_a,
@@ -565,14 +634,14 @@ mod tests {
                     peer_id: b"bob",
                 },
                 32,
-                Some(&b.tag),
+                Some(b.tag()),
             )
             .unwrap();
-            assert_eq!(a.key, expected_key);
+            assert_eq!(a.key(), expected_key.as_slice());
 
             // Responder verifies initiator's S2 tag.
-            let b_verified = key_agree(
-                &KapInput {
+            let b_verified = key_agree_on(
+                &KapInputOn {
                     curve: &c,
                     is_initiator: false,
                     d: &d_b,
@@ -585,17 +654,17 @@ mod tests {
                     peer_id: b"alice",
                 },
                 32,
-                Some(&a.tag),
+                Some(a.tag()),
             )
             .unwrap();
-            assert_eq!(b_verified.key, expected_key);
-            assert_eq!(b_verified.tag, b.tag);
+            assert_eq!(b_verified.key(), expected_key.as_slice());
+            assert_eq!(b_verified.tag(), b.tag());
 
             // Unreduced scalars d_a + n and r_a + 2n must produce identical outputs.
             let d_a_unreduced = d_a.add(n);
             let r_a_unreduced = r_a.add(n).add(n);
-            let a_unreduced = key_agree(
-                &KapInput {
+            let a_unreduced = key_agree_on(
+                &KapInputOn {
                     curve: &c,
                     is_initiator: true,
                     d: &d_a_unreduced,
@@ -608,11 +677,114 @@ mod tests {
                     peer_id: b"bob",
                 },
                 32,
-                Some(&b.tag),
+                Some(b.tag()),
             )
             .unwrap();
-            assert_eq!(a_unreduced.key, expected_key);
-            assert_eq!(a_unreduced.tag, a.tag);
+            assert_eq!(a_unreduced.key(), expected_key.as_slice());
+            assert_eq!(a_unreduced.tag(), a.tag());
         }
+    }
+
+    #[test]
+    fn sm2_p256_key_agree_roundtrip_and_redaction() {
+        struct CounterRng(u64);
+        impl crate::rng::Rng for CounterRng {
+            fn fill_bytes(&mut self, out: &mut [u8]) {
+                for b in out.iter_mut() {
+                    self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    *b = (self.0 >> 33) as u8;
+                }
+            }
+        }
+        let mut rng = CounterRng(0xCAFE_BABE_1234_5678);
+        let a_static = Sm2PrivateKey::generate(&mut rng).unwrap();
+        let a_eph = Sm2PrivateKey::generate(&mut rng).unwrap();
+        let b_static = Sm2PrivateKey::generate(&mut rng).unwrap();
+        let b_eph = Sm2PrivateKey::generate(&mut rng).unwrap();
+
+        let a_static_pub = a_static.public_key();
+        let a_eph_pub = a_eph.public_key();
+        let b_static_pub = b_static.public_key();
+        let b_eph_pub = b_eph.public_key();
+
+        let resp = key_agree(
+            &KapInput {
+                is_initiator: false,
+                static_key: &b_static,
+                ephemeral_key: &b_eph,
+                peer_static_key: &a_static_pub,
+                peer_ephemeral_key: &a_eph_pub,
+                id: b"bob",
+                peer_id: b"alice",
+            },
+            32,
+            None,
+        )
+        .unwrap();
+
+        let init = key_agree(
+            &KapInput {
+                is_initiator: true,
+                static_key: &a_static,
+                ephemeral_key: &a_eph,
+                peer_static_key: &b_static_pub,
+                peer_ephemeral_key: &b_eph_pub,
+                id: b"alice",
+                peer_id: b"bob",
+            },
+            32,
+            Some(resp.tag()),
+        )
+        .unwrap();
+        assert_eq!(init.key(), resp.key());
+        assert_eq!(init.key().len(), 32);
+
+        let resp_confirmed = key_agree(
+            &KapInput {
+                is_initiator: false,
+                static_key: &b_static,
+                ephemeral_key: &b_eph,
+                peer_static_key: &a_static_pub,
+                peer_ephemeral_key: &a_eph_pub,
+                id: b"bob",
+                peer_id: b"alice",
+            },
+            32,
+            Some(init.tag()),
+        )
+        .unwrap();
+        assert_eq!(resp_confirmed.key(), init.key());
+
+        let mut bad_tag = resp.tag().to_vec();
+        bad_tag[0] ^= 0xff;
+        assert_eq!(
+            key_agree(
+                &KapInput {
+                    is_initiator: true,
+                    static_key: &a_static,
+                    ephemeral_key: &a_eph,
+                    peer_static_key: &b_static_pub,
+                    peer_ephemeral_key: &b_eph_pub,
+                    id: b"alice",
+                    peer_id: b"bob",
+                },
+                32,
+                Some(&bad_tag),
+            )
+            .unwrap_err(),
+            CryptoError::AuthenticationFailed
+        );
+
+        // Redacted Debug does not leak key bytes, and Drop/zeroize_secrets clears key.
+        assert!(core::mem::needs_drop::<KapOutput>());
+        let mut out = init;
+        let fmt = alloc::format!("{out:?}");
+        assert_eq!(
+            fmt,
+            alloc::format!("KapOutput {{ key_len: 32, tag: {:?}, .. }}", out.tag())
+        );
+        assert!(out.key.iter().any(|&b| b != 0));
+        out.zeroize_secrets();
+        assert!(out.key.iter().all(|&b| b == 0));
     }
 }

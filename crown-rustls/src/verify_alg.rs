@@ -1,11 +1,13 @@
+use alloc::vec::Vec;
+
 use crown::asn1::der::{self, Reader};
 use crown::bn::Bn;
-use crown::ec::{self, CurveId, Point};
-use crown::ecdsa::DigestId;
-use crown::ed25519;
+use crown::ec::{self, CurveId};
+use crown::ecdsa::{DigestId, EcdsaPublicKey, EcdsaSignature};
+use crown::ed25519::{Ed25519PublicKey, Ed25519Signature};
 use crown::envelope::EvpHash;
 use crown::kdf::HashFactory;
-use crown::ml_dsa::{self, MlDsaPublicKey, MlDsaVariant};
+use crown::ml_dsa::{MlDsaPublicKey, MlDsaVariant};
 use crown::rsa::RsaPublicKey;
 use rustls::crypto::WebPkiSupportedAlgorithms;
 use rustls::SignatureScheme;
@@ -149,10 +151,13 @@ impl SignatureVerificationAlgorithm for CrownVerifyAlgorithm {
     ) -> Result<(), InvalidSignature> {
         match self.kind {
             VerifyKind::Ecdsa { curve, digest } => {
-                let point = parse_sec1_ec_point(curve, public_key).ok_or(InvalidSignature)?;
-                verify_ecdsa_point(curve, digest, &point, message, signature)
+                let key = parse_sec1_ecdsa_public_key(curve, public_key).ok_or(InvalidSignature)?;
+                verify_ecdsa(&key, digest, message, signature)
             }
-            VerifyKind::Ed25519 => verify_ed25519_bytes(public_key, message, signature),
+            VerifyKind::Ed25519 => {
+                let pk = Ed25519PublicKey::from_slice(public_key).map_err(|_| InvalidSignature)?;
+                verify_ed25519(&pk, message, signature)
+            }
             VerifyKind::RsaPkcs1 { hash } => {
                 let key = parse_and_validate_rsa_public_key(public_key).ok_or(InvalidSignature)?;
                 verify_rsa_pkcs1(&key, hash, message, signature)
@@ -410,32 +415,25 @@ pub(crate) fn verify_rsa_pss(
     }
 }
 
-pub(crate) fn verify_ed25519_bytes(
-    public_key: &[u8],
+pub(crate) fn verify_ed25519(
+    pk: &Ed25519PublicKey,
     message: &[u8],
     signature: &[u8],
 ) -> Result<(), InvalidSignature> {
-    let pk: &[u8; 32] = public_key.try_into().map_err(|_| InvalidSignature)?;
-    let sig: &[u8; 64] = signature.try_into().map_err(|_| InvalidSignature)?;
-    if ed25519::verify_strict(pk, sig, message) {
-        Ok(())
-    } else {
-        Err(InvalidSignature)
-    }
+    let sig = Ed25519Signature::from_slice(signature).map_err(|_| InvalidSignature)?;
+    pk.verify_strict(message, &sig)
+        .map_err(|_| InvalidSignature)
 }
 
-pub(crate) fn verify_ecdsa_point(
-    curve: CurveId,
+pub(crate) fn verify_ecdsa(
+    key: &EcdsaPublicKey,
     digest: DigestId,
-    point: &Point,
     message: &[u8],
     signature: &[u8],
 ) -> Result<(), InvalidSignature> {
-    let (r, s) = decode_strict_ecdsa_signature(signature).ok_or(InvalidSignature)?;
-    match crown::ecdsa::verify(curve, digest, point, message, &r, &s) {
-        Ok(true) => Ok(()),
-        _ => Err(InvalidSignature),
-    }
+    let sig = EcdsaSignature::from_der(signature).map_err(|_| InvalidSignature)?;
+    key.verify(digest, message, &sig)
+        .map_err(|_| InvalidSignature)
 }
 
 pub(crate) fn verify_ml_dsa(
@@ -443,25 +441,26 @@ pub(crate) fn verify_ml_dsa(
     message: &[u8],
     signature: &[u8],
 ) -> Result<(), InvalidSignature> {
-    match ml_dsa::verify(pk, message, b"", signature) {
-        Ok(true) => Ok(()),
-        _ => Err(InvalidSignature),
-    }
+    pk.verify(message, b"", signature)
+        .map_err(|_| InvalidSignature)
 }
 
-/// Parse an RFC 5480 SEC1 point: uncompressed (`0x04 || x || y`) or compressed
-/// (`0x02`/`0x03 || x`), rejecting infinity (`0x00`) and non-canonical values.
-pub(crate) fn parse_sec1_ec_point(curve_id: CurveId, bytes: &[u8]) -> Option<Point> {
+/// Parse an RFC 5480 SEC1 ECDSA public key: uncompressed (`0x04 || x || y`) or
+/// compressed (`0x02`/`0x03 || x`), rejecting infinity (`0x00`) and non-canonical values.
+pub(crate) fn parse_sec1_ecdsa_public_key(
+    curve_id: CurveId,
+    bytes: &[u8],
+) -> Option<EcdsaPublicKey> {
     let first = *bytes.first()?;
     if first == 0x04 {
-        return crate::kx::parse_uncompressed_ec_point(curve_id, bytes);
+        return EcdsaPublicKey::from_sec1_bytes(curve_id, bytes).ok();
     }
     if first != 0x02 && first != 0x03 {
         return None;
     }
 
     let curve = ec::curve(curve_id);
-    let n = ec::field_bytes(&curve);
+    let n = curve_id.field_bytes();
     if bytes.len() != 1 + n {
         return None;
     }
@@ -494,25 +493,11 @@ pub(crate) fn parse_sec1_ec_point(curve_id: CurveId, bytes: &[u8]) -> Option<Poi
         curve.p.sub(&y_root).ok()?
     };
 
-    let point = Point {
-        x,
-        y,
-        infinity: false,
-    };
-    if !point.is_on_curve(&curve) {
-        return None;
-    }
-    Some(point)
-}
-
-fn decode_strict_ecdsa_signature(der_sig: &[u8]) -> Option<(Bn, Bn)> {
-    let mut reader = Reader::new(der_sig);
-    let mut seq = reader.read_sequence().ok()?;
-    let r = Bn::from_be_bytes(read_strict_positive_integer(&mut seq)?);
-    let s = Bn::from_be_bytes(read_strict_positive_integer(&mut seq)?);
-    seq.expect_end().ok()?;
-    reader.expect_end().ok()?;
-    Some((r, s))
+    let mut uncompressed = Vec::with_capacity(1 + 2 * n);
+    uncompressed.push(0x04);
+    uncompressed.extend_from_slice(&bytes[1..]);
+    uncompressed.extend_from_slice(&y.to_be_bytes_padded(n).ok()?);
+    EcdsaPublicKey::from_sec1_bytes(curve_id, &uncompressed).ok()
 }
 
 /// Strictly read a canonical DER positive INTEGER (rejecting negative values,
@@ -532,6 +517,9 @@ fn read_strict_positive_integer<'a>(reader: &mut Reader<'a>) -> Option<&'a [u8]>
 mod tests {
     use alloc::collections::BTreeSet;
 
+    use crown::ecdsa::EcdsaPrivateKey;
+    use crown::ed25519::Ed25519PrivateKey;
+    use crown::ml_dsa::MlDsaPrivateKey;
     use crown::rng::Rng;
     use crown::rsa::{der as rsa_der, RsaPrivateKey};
 
@@ -657,24 +645,23 @@ mod tests {
             (CurveId::P384, DigestId::Sha384, ECDSA_P384_SHA384),
             (CurveId::P521, DigestId::Sha512, ECDSA_P521_SHA512),
         ] {
-            let curve = ec::curve(curve_id);
-            let field_len = ec::field_bytes(&curve);
+            let field_len = curve_id.field_bytes();
             let mut seen = [false; 2];
 
-            for k in 1u64..32 {
-                let d = Bn::from_u64(k);
-                let pt = ec::mul_base(&curve, &d);
-                let parity = usize::from(pt.y.is_odd());
+            for k in 1u8..32 {
+                let sk = EcdsaPrivateKey::from_bytes(curve_id, &[k]).unwrap();
+                let uncompressed = sk.public_key().to_sec1_bytes();
+                let y_is_odd = uncompressed[uncompressed.len() - 1] & 1 == 1;
+                let parity = usize::from(y_is_odd);
                 if seen[parity] {
                     continue;
                 }
                 seen[parity] = true;
 
-                let mut compressed = alloc::vec![if pt.y.is_odd() { 0x03 } else { 0x02 }];
-                compressed.extend_from_slice(&pt.x.to_be_bytes_padded(field_len).unwrap());
+                let mut compressed = alloc::vec![if y_is_odd { 0x03 } else { 0x02 }];
+                compressed.extend_from_slice(&uncompressed[1..1 + field_len]);
 
-                let (r, s) = crown::ecdsa::sign(curve_id, digest, &d, msg, &mut rng).unwrap();
-                let sig = crown::x509::algorithm::encode_ecdsa_signature(&r, &s);
+                let sig = sk.sign(digest, msg, &mut rng).unwrap().to_der();
 
                 assert!(alg.verify_signature(&compressed, msg, &sig).is_ok());
 
@@ -704,36 +691,61 @@ mod tests {
 
     #[test]
     fn strict_der_ecdsa_and_ed25519_mldsa_tamper_rejection() {
-        // Strict DER rejection: r == 0, negative r, non-minimal leading 0x00, trailing data.
+        let seed = [0x42u8; 32];
+        let msg = b"verify tamper rejection";
+
+        // ECDSA P-256 strict DER rejection through SignatureVerificationAlgorithm:
+        // verify a genuinely valid DER signature, reject trailing 0x00 on it, and
+        // reject r == 0, negative r, non-minimal leading 0x00, and trailing data.
+        let ec_sk = EcdsaPrivateKey::from_bytes(CurveId::P256, &seed).unwrap();
+        let ec_pk = ec_sk.public_key().to_sec1_bytes();
+        let valid_der = ec_sk
+            .sign_deterministic(DigestId::Sha256, msg)
+            .unwrap()
+            .to_der();
+        assert!(ECDSA_P256_SHA256
+            .verify_signature(&ec_pk, msg, &valid_der)
+            .is_ok());
+
+        let mut valid_with_trailing = valid_der.clone();
+        valid_with_trailing.push(0x00);
+        assert!(matches!(
+            ECDSA_P256_SHA256.verify_signature(&ec_pk, msg, &valid_with_trailing),
+            Err(InvalidSignature)
+        ));
+
         for bad_sig in [
             &[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01][..],
             &[0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01][..],
             &[0x30, 0x07, 0x02, 0x02, 0x00, 0x7f, 0x02, 0x01, 0x01][..],
             &[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00][..],
         ] {
-            assert!(decode_strict_ecdsa_signature(bad_sig).is_none());
+            assert!(matches!(
+                ECDSA_P256_SHA256.verify_signature(&ec_pk, msg, bad_sig),
+                Err(InvalidSignature)
+            ));
         }
 
-        let seed = [0x42u8; 32];
-        let msg = b"verify tamper rejection";
-
         // Ed25519 valid + tampered signature + wrong message + wrong key.
-        let pk = ed25519::public_from_secret(&seed);
-        let other_pk = ed25519::public_from_secret(&[0x43u8; 32]);
-        let sig = ed25519::sign(&seed, msg);
-        assert!(ED25519.verify_signature(&pk, msg, &sig).is_ok());
+        let sk = Ed25519PrivateKey::from_bytes(seed);
+        let pk = sk.public_key();
+        let other_pk = Ed25519PrivateKey::from_bytes([0x43u8; 32]).public_key();
+        let sig = sk.sign(msg);
+        assert!(ED25519
+            .verify_signature(pk.as_bytes(), msg, sig.as_bytes())
+            .is_ok());
         assert!(matches!(
-            ED25519.verify_signature(&pk, b"wrong", &sig),
+            ED25519.verify_signature(pk.as_bytes(), b"wrong", sig.as_bytes()),
             Err(InvalidSignature)
         ));
         assert!(matches!(
-            ED25519.verify_signature(&other_pk, msg, &sig),
+            ED25519.verify_signature(other_pk.as_bytes(), msg, sig.as_bytes()),
             Err(InvalidSignature)
         ));
-        let mut bad_sig = sig;
+        let mut bad_sig = sig.to_bytes();
         bad_sig[0] ^= 0x80;
         assert!(matches!(
-            ED25519.verify_signature(&pk, msg, &bad_sig),
+            ED25519.verify_signature(pk.as_bytes(), msg, &bad_sig),
             Err(InvalidSignature)
         ));
         // Small-order (identity) Ed25519 public key must be rejected by strict verification.
@@ -752,9 +764,10 @@ mod tests {
             (MlDsaVariant::MlDsa65, ML_DSA_65),
             (MlDsaVariant::MlDsa87, ML_DSA_87),
         ] {
-            let (pk, sk) = ml_dsa::keygen(variant, &seed).unwrap();
+            let sk = MlDsaPrivateKey::from_seed(variant, &seed).unwrap();
+            let pk = sk.public_key();
             let pk_bytes = pk.to_bytes();
-            let mut sig = ml_dsa::sign(&sk, msg, b"", None).unwrap();
+            let mut sig = sk.sign(msg, b"", None).unwrap();
             assert!(alg.verify_signature(&pk_bytes, msg, &sig).is_ok());
             assert!(matches!(
                 alg.verify_signature(&pk_bytes, b"wrong", &sig),

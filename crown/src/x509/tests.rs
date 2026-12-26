@@ -331,15 +331,17 @@ fn pkcs8_encrypted_keys_decrypt() {
 #[test]
 fn encrypted_key_roundtrip_through_our_encoder() {
     let key = private_key(EC_PKCS8_PEM);
-    let PrivateKey::Ec { scalar, .. } = &key else {
+    let PrivateKey::Ec(ec_sk) = &key else {
         unreachable!()
     };
+    let scalar = crate::bn::Bn::from_be_bytes(&ec_sk.to_bytes());
     let point = match key.public_key().unwrap() {
-        PublicKey::Ec { point, .. } => point.to_bytes(),
+        PublicKey::Ec(ec_pk) => ec_pk.to_sec1_bytes(),
         _ => unreachable!(),
     };
     let ec_key =
-        crate::x509::keys::encode_ec_private_key(oid::OID_SECP256R1, scalar, Some(&point)).unwrap();
+        crate::x509::keys::encode_ec_private_key(oid::OID_SECP256R1, &scalar, Some(&point))
+            .unwrap();
     let info = PrivateKeyInfo {
         algorithm: crate::x509::algorithm::AlgorithmIdentifier::new(
             crate::asn1::oid::ObjectIdentifier::new(oid::OID_EC_PUBLIC_KEY).unwrap(),

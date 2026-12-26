@@ -5,9 +5,9 @@
 //! verification on attacker-controlled keys and signatures.
 
 use arbitrary::Arbitrary;
-use crown::ml_dsa::{self, MlDsaVariant};
-use crown::ml_kem::{self, MlKemVariant};
-use crown::slh_dsa::{self, SlhDsaVariant};
+use crown::ml_dsa::{self, MlDsaPrivateKey, MlDsaPublicKey, MlDsaVariant};
+use crown::ml_kem::{MlKemPrivateKey, MlKemVariant};
+use crown::slh_dsa::{SlhDsaPrivateKey, SlhDsaPublicKey, SlhDsaVariant};
 use libfuzzer_sys::fuzz_target;
 
 #[path = "common/det_rng.rs"]
@@ -92,26 +92,23 @@ fuzz_target!(|action: Action| {
             let variant = ml_kem_variant(variant);
             let seed: [u8; 64] = common::fixed(&seed);
             let m: [u8; 32] = common::fixed(&m);
-            let (pk, sk) = ml_kem::keygen(variant, &seed).unwrap();
-            let (ct, ss) = ml_kem::encapsulate(&pk, &m).unwrap();
-            assert_eq!(
-                ml_kem::decapsulate(&sk, &ct).unwrap(),
-                ss,
-                "ml-kem mismatch"
-            );
+            let sk = MlKemPrivateKey::from_seed(variant, &seed).unwrap();
+            let pk = sk.public_key();
+            let (ct, ss) = pk.encapsulate_deterministic(&m).unwrap();
+            assert_eq!(sk.decapsulate(&ct).unwrap(), ss, "ml-kem mismatch");
             if corrupt && !ct.is_empty() {
                 let mut bad = ct.clone();
                 bad[0] ^= 0x40;
-                let rejected = ml_kem::decapsulate(&sk, &bad).unwrap();
+                let rejected = sk.decapsulate(&bad).unwrap();
                 assert_ne!(rejected, ss, "corrupted ciphertext accepted");
             }
         }
         Action::MlKemDecapsFuzzed { variant, sk, ct } => {
             let variant = ml_kem_variant(variant);
-            if let Ok(sk) = ml_kem::MlKemPrivateKey::from_bytes(variant, &sk) {
+            if let Ok(sk) = MlKemPrivateKey::from_bytes(variant, &sk) {
                 let mut ct = ct;
                 ct.resize(variant.ciphertext_len(), 0);
-                let _ = ml_kem::decapsulate(&sk, &ct);
+                let _ = sk.decapsulate(&ct);
             }
         }
         Action::MlDsa {
@@ -124,19 +121,20 @@ fuzz_target!(|action: Action| {
             let variant = ml_dsa_variant(variant);
             let seed: [u8; 32] = common::fixed(&seed);
             let ctx = &ctx[..ctx.len().min(255)];
-            let (pk, sk) = ml_dsa::keygen(variant, &seed).unwrap();
-            if let Ok(sig) = ml_dsa::sign(&sk, &msg, ctx, None) {
+            let sk = MlDsaPrivateKey::from_seed(variant, &seed).unwrap();
+            let pk = sk.public_key();
+            if let Ok(sig) = sk.sign(&msg, ctx, None) {
                 assert_eq!(sig.len(), ml_dsa::signature_size(variant));
                 assert!(
-                    ml_dsa::verify(&pk, &msg, ctx, &sig).unwrap(),
+                    pk.verify(&msg, ctx, &sig).is_ok(),
                     "ml-dsa verify rejected its own signature"
                 );
             }
             if hedge {
                 let rnd: [u8; 32] = common::fixed(b"hedge");
-                if let Ok(sig) = ml_dsa::sign(&sk, &msg, ctx, Some(&rnd)) {
+                if let Ok(sig) = sk.sign(&msg, ctx, Some(&rnd)) {
                     assert!(
-                        ml_dsa::verify(&pk, &msg, ctx, &sig).unwrap(),
+                        pk.verify(&msg, ctx, &sig).is_ok(),
                         "ml-dsa hedged verify rejected its own signature"
                     );
                 }
@@ -150,16 +148,16 @@ fuzz_target!(|action: Action| {
             sig,
         } => {
             let variant = ml_dsa_variant(variant);
-            if let Ok(pk) = ml_dsa::MlDsaPublicKey::from_bytes(variant, &pk) {
+            if let Ok(pk) = MlDsaPublicKey::from_bytes(variant, &pk) {
                 let ctx = &ctx[..ctx.len().min(255)];
-                let _ = ml_dsa::verify(&pk, &msg, ctx, &sig);
+                let _ = pk.verify(&msg, ctx, &sig);
             }
         }
         Action::MlDsaKeyRoundTrip { variant, sk } => {
             let variant = ml_dsa_variant(variant);
             let mut bytes = sk;
             bytes.resize(ml_dsa::private_key_size(variant), 0);
-            if let Ok(sk) = ml_dsa::MlDsaPrivateKey::from_bytes(variant, &bytes) {
+            if let Ok(sk) = MlDsaPrivateKey::from_bytes(variant, &bytes) {
                 assert_eq!(sk.to_bytes(), bytes, "ml-dsa sk round trip mismatch");
                 let _ = sk.public_key();
             }
@@ -167,17 +165,18 @@ fuzz_target!(|action: Action| {
         Action::SlhDsa { variant, seed, msg } => {
             let variant = slh_variant(variant);
             let seed = common::fixed::<48>(&seed);
-            let (pk, sk) = slh_dsa::keygen(variant, &seed).unwrap();
-            let sig = slh_dsa::sign(&sk, &msg, &[], false).unwrap();
+            let sk = SlhDsaPrivateKey::from_seed(variant, &seed).unwrap();
+            let pk = sk.public_key();
+            let sig = sk.sign(&msg, &[], false).unwrap();
             assert!(
-                slh_dsa::verify(&pk, &msg, &[], &sig, false).unwrap(),
+                pk.verify(&msg, &[], &sig, false).is_ok(),
                 "slh-dsa verify rejected its own signature"
             );
             let mut bad = sig.clone();
             let at = msg.first().copied().unwrap_or(0) as usize % bad.len();
             bad[at] ^= 1;
             assert!(
-                !slh_dsa::verify(&pk, &msg, &[], &bad, false).unwrap(),
+                pk.verify(&msg, &[], &bad, false).is_err(),
                 "slh-dsa verify accepted a mutated signature"
             );
             assert_eq!(
@@ -193,8 +192,8 @@ fuzz_target!(|action: Action| {
             sig,
         } => {
             let variant = slh_variant(variant);
-            if let Ok(pk) = slh_dsa::SlhDsaPublicKey::from_bytes(variant, &pk) {
-                let _ = slh_dsa::verify(&pk, &msg, &[], &sig, false);
+            if let Ok(pk) = SlhDsaPublicKey::from_bytes(variant, &pk) {
+                let _ = pk.verify(&msg, &[], &sig, false);
             }
         }
     }

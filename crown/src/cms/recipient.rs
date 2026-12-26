@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid;
 use crate::asn1::time::Asn1Time;
-use crate::ec::{self, CurveId, Point};
-use crate::ecdh;
+use crate::ec::CurveId;
+use crate::ecdh::{EcdhPrivateKey, EcdhPublicKey};
 use crate::error::{CryptoError, CryptoResult};
 use crate::kdf::sskdf::x963_derive_hash;
 use crate::rng::Rng;
@@ -941,20 +941,23 @@ impl KeyAgreeRecipientInfo {
         cek: &[u8],
         rng: &mut impl Rng,
     ) -> CryptoResult<Self> {
-        let (curve, point) = match certificate.public_key() {
-            PublicKey::Ec { curve, point } => (*curve, point),
+        let ec_pk = match certificate.public_key() {
+            PublicKey::Ec(ec_pk) => ec_pk,
             _ => {
                 return Err(CryptoError::UnsupportedOperation(
                     "cms: key agreement recipient requires an EC key".to_string(),
                 ))
             }
         };
-        let (ephemeral_scalar, ephemeral_point) = ecdh::generate(curve, rng)?;
-        let shared = ecdh::agree(curve, &ephemeral_scalar, point)?;
+        let curve = ec_pk.curve();
+        let peer_ecdh = EcdhPublicKey::from_sec1_bytes(curve, &ec_pk.to_sec1_bytes())?;
+        let ephemeral_sk = EcdhPrivateKey::generate(curve, rng)?;
+        let ephemeral_pk = ephemeral_sk.public_key();
+        let shared = ephemeral_sk.diffie_hellman(&peer_ecdh)?;
         let (scheme_oid, hash) = scheme_for_curve(curve)?;
         let wrap = KeyWrapAlgorithm::from_key_len(cek.len())?;
         let info = shared_info(wrap, None);
-        let kek = x963_derive_hash(hash.factory(), &shared, &info, wrap.key_len())?;
+        let kek = x963_derive_hash(hash.factory(), shared.as_bytes(), &info, wrap.key_len())?;
         let encrypted_key = wrap.wrap(&kek, cek)?;
 
         let algorithm = AlgorithmIdentifier::new(
@@ -963,7 +966,7 @@ impl KeyAgreeRecipientInfo {
         );
         let originator = OriginatorIdentifierOrKey::OriginatorKey(OriginatorPublicKey {
             algorithm,
-            public_key: ephemeral_point.to_bytes_with(&ec::curve(curve)),
+            public_key: ephemeral_pk.to_sec1_bytes(),
         });
         let key_encryption_algorithm =
             AlgorithmIdentifier::new(oid_of(scheme_oid), Some(wrap.to_identifier().encode()));
@@ -996,19 +999,20 @@ impl KeyAgreeRecipientInfo {
             return Ok(None);
         };
         let certificate_curve = match certificate.public_key() {
-            PublicKey::Ec { curve, .. } => *curve,
+            PublicKey::Ec(ec_pk) => ec_pk.curve(),
             _ => {
                 return Err(CryptoError::UnsupportedOperation(
                     "cms: key agreement recipient requires an EC certificate".to_string(),
                 ))
             }
         };
-        let PrivateKey::Ec { curve, scalar } = key else {
+        let PrivateKey::Ec(ec_sk) = key else {
             return Err(CryptoError::UnsupportedOperation(
                 "cms: key agreement recipient requires an EC private key".to_string(),
             ));
         };
-        if *curve != certificate_curve {
+        let curve = ec_sk.curve();
+        if curve != certificate_curve {
             return Err(CryptoError::StrError(
                 "cms: EC key does not match the certificate curve",
             ));
@@ -1022,10 +1026,11 @@ impl KeyAgreeRecipientInfo {
                 ))
             }
         };
-        let point = parse_originator_point(originator, *curve)?;
-        let shared = ecdh::agree(*curve, scalar, &point)?;
+        let peer_ecdh = parse_originator_public_key(originator, curve)?;
+        let ecdh_sk = EcdhPrivateKey::from_bytes(curve, &ec_sk.to_bytes())?;
+        let shared = ecdh_sk.diffie_hellman(&peer_ecdh)?;
         let info = shared_info(wrap, self.ukm.as_deref());
-        let kek = x963_derive_hash(hash.factory(), &shared, &info, wrap.key_len())?;
+        let kek = x963_derive_hash(hash.factory(), shared.as_bytes(), &info, wrap.key_len())?;
         Ok(Some(wrap.unwrap(&kek, &rek.encrypted_key)?))
     }
 }
@@ -1091,10 +1096,10 @@ fn ec_curve_oid(curve: CurveId) -> &'static [u64] {
     }
 }
 
-fn parse_originator_point(
+fn parse_originator_public_key(
     originator: &OriginatorPublicKey,
     default_curve: CurveId,
-) -> CryptoResult<Point> {
+) -> CryptoResult<EcdhPublicKey> {
     let curve = if originator.algorithm.oid.matches(oid::OID_EC_PUBLIC_KEY) {
         match originator.algorithm.parameters.as_deref() {
             // OpenSSL omits the curve parameters in the ephemeral key; the
@@ -1127,7 +1132,7 @@ fn parse_originator_point(
             "cms: ephemeral key curve differs from the recipient curve",
         ));
     }
-    Point::from_bytes(&ec::curve(curve), &originator.public_key)
+    EcdhPublicKey::from_sec1_bytes(curve, &originator.public_key)
 }
 
 /// Parse the body of an `AlgorithmIdentifier` (OID plus optional raw

@@ -1,6 +1,4 @@
-use crown::ml_kem::{
-    decapsulate, encapsulate, keygen, MlKemPrivateKey, MlKemPublicKey, MlKemVariant,
-};
+use crown::ml_kem::{MlKemPrivateKey, MlKemPublicKey, MlKemVariant};
 use wasm_bindgen::prelude::*;
 
 fn variant_of(bits: u32) -> Result<MlKemVariant, JsValue> {
@@ -16,12 +14,12 @@ fn variant_of(bits: u32) -> Result<MlKemVariant, JsValue> {
 #[wasm_bindgen]
 pub fn ml_kem_keygen(variant: u32, seed: &[u8]) -> Result<Vec<u8>, JsValue> {
     let var = variant_of(variant)?;
-    if seed.len() != 64 {
-        return Err(JsValue::from_str("seed must be 64 bytes"));
-    }
-    let mut s = [0u8; 64];
-    s.copy_from_slice(seed);
-    let (pk, sk) = keygen(var, &s).map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
+    let s: &[u8; 64] = seed
+        .try_into()
+        .map_err(|_| JsValue::from_str("seed must be 64 bytes"))?;
+    let sk =
+        MlKemPrivateKey::from_seed(var, s).map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
+    let pk = sk.public_key();
     let mut out = pk.to_bytes().to_vec();
     out.extend_from_slice(sk.to_bytes());
     Ok(out)
@@ -31,16 +29,16 @@ pub fn ml_kem_keygen(variant: u32, seed: &[u8]) -> Result<Vec<u8>, JsValue> {
 #[wasm_bindgen]
 pub fn ml_kem_encapsulate(variant: u32, public: &[u8], message: &[u8]) -> Result<Vec<u8>, JsValue> {
     let var = variant_of(variant)?;
-    if message.len() != 32 {
-        return Err(JsValue::from_str("message must be 32 bytes"));
-    }
+    let m: &[u8; 32] = message
+        .try_into()
+        .map_err(|_| JsValue::from_str("message must be 32 bytes"))?;
     let pk = MlKemPublicKey::from_bytes(var, public)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
-    let mut m = [0u8; 32];
-    m.copy_from_slice(message);
-    let (ct, ss) = encapsulate(&pk, &m).map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
+    let (ct, ss) = pk
+        .encapsulate_deterministic(m)
+        .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
     let mut out = ct;
-    out.extend_from_slice(&ss);
+    out.extend_from_slice(ss.as_bytes());
     Ok(out)
 }
 
@@ -53,7 +51,7 @@ pub fn ml_kem_decapsulate(
     let var = variant_of(variant)?;
     let sk = MlKemPrivateKey::from_bytes(var, private)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
-    decapsulate(&sk, ciphertext)
-        .map(|ss| ss.to_vec())
+    sk.decapsulate(ciphertext)
+        .map(|ss| ss.as_bytes().to_vec())
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))
 }

@@ -22,6 +22,17 @@ pub enum CurveId {
     P521,
 }
 
+impl CurveId {
+    /// Coordinate / scalar width in bytes (32 for P-256, 48 for P-384, 66 for P-521).
+    pub const fn field_bytes(self) -> usize {
+        match self {
+            CurveId::P256 => 32,
+            CurveId::P384 => 48,
+            CurveId::P521 => 66,
+        }
+    }
+}
+
 /// Curve parameters: `y^2 = x^3 + a x + b (mod p)`, base point `(gx, gy)` of order `n`.
 #[derive(Debug, Clone)]
 pub struct Curve {
@@ -736,6 +747,137 @@ impl Point {
         }
         Ok(pt)
     }
+}
+
+/// Strictly decode a non-infinity uncompressed SEC1 point (`0x04 || x || y`)
+/// on curve `c`, rejecting non-canonical coordinates (`x >= p` or `y >= p`).
+pub(crate) fn decode_strict_uncompressed(c: &Curve, bytes: &[u8]) -> CryptoResult<Point> {
+    let n = field_bytes(c);
+    if bytes.len() != 1 + 2 * n || bytes[0] != 0x04 {
+        return Err(CryptoError::InvalidParameterStr("ec: bad point encoding"));
+    }
+    let x = Bn::from_be_bytes(&bytes[1..1 + n]);
+    let y = Bn::from_be_bytes(&bytes[1 + n..]);
+    if !x.lt(&c.p) || !y.lt(&c.p) {
+        return Err(CryptoError::InvalidParameterStr(
+            "ec: non-canonical point coordinate",
+        ));
+    }
+    let pt = Point {
+        x,
+        y,
+        infinity: false,
+    };
+    if !pt.is_on_curve(c) {
+        return Err(CryptoError::InvalidParameterStr("ec: point not on curve"));
+    }
+    Ok(pt)
+}
+
+fn encode_der_len(out: &mut Vec<u8>, len: usize) {
+    if len < 0x80 {
+        out.push(len as u8);
+    } else if len <= 0xff {
+        out.push(0x81);
+        out.push(len as u8);
+    } else {
+        out.push(0x82);
+        out.push((len >> 8) as u8);
+        out.push(len as u8);
+    }
+}
+
+fn encode_der_uint(out: &mut Vec<u8>, value: &Bn) {
+    let raw = value.to_be_bytes();
+    let mut trimmed = raw.as_slice();
+    while trimmed.len() > 1 && trimmed[0] == 0 {
+        trimmed = &trimmed[1..];
+    }
+    let need_zero = trimmed.is_empty() || (trimmed[0] & 0x80) != 0;
+    let body_len = trimmed.len() + usize::from(need_zero);
+    out.push(0x02);
+    encode_der_len(out, body_len);
+    if need_zero {
+        out.push(0x00);
+    }
+    out.extend_from_slice(trimmed);
+}
+
+fn read_der_tlv(input: &[u8], expected_tag: u8) -> CryptoResult<(&[u8], &[u8])> {
+    if input.len() < 2 || input[0] != expected_tag {
+        return Err(CryptoError::InvalidParameterStr("der: invalid tag"));
+    }
+    let b1 = input[1] as usize;
+    let (hdr_len, len) = if b1 < 0x80 {
+        (2, b1)
+    } else {
+        let n = b1 & 0x7f;
+        if n == 0 || n > 2 || input.len() < 2 + n {
+            return Err(CryptoError::InvalidParameterStr("der: invalid length"));
+        }
+        let mut len = 0usize;
+        for &b in &input[2..2 + n] {
+            len = (len << 8) | (b as usize);
+        }
+        if len < 0x80 || (n == 2 && len <= 0xff) {
+            return Err(CryptoError::InvalidParameterStr(
+                "der: non-canonical length",
+            ));
+        }
+        (2 + n, len)
+    };
+    if input.len() < hdr_len + len {
+        return Err(CryptoError::InvalidParameterStr("der: truncated"));
+    }
+    Ok((&input[hdr_len..hdr_len + len], &input[hdr_len + len..]))
+}
+
+fn read_der_uint(input: &[u8]) -> CryptoResult<(Bn, &[u8])> {
+    let (body, rest) = read_der_tlv(input, 0x02)?;
+    if body.is_empty() || (body[0] & 0x80) != 0 {
+        return Err(CryptoError::InvalidParameterStr(
+            "der: invalid unsigned integer",
+        ));
+    }
+    if body.len() > 1 && body[0] == 0x00 && (body[1] & 0x80) == 0 {
+        return Err(CryptoError::InvalidParameterStr(
+            "der: non-canonical integer",
+        ));
+    }
+    let trimmed = if body.len() > 1 && body[0] == 0x00 {
+        &body[1..]
+    } else {
+        body
+    };
+    Ok((Bn::from_be_bytes(trimmed), rest))
+}
+
+/// Encode `(r, s)` as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
+pub(crate) fn encode_der_sig(r: &Bn, s: &Bn) -> Vec<u8> {
+    let mut body = Vec::new();
+    encode_der_uint(&mut body, r);
+    encode_der_uint(&mut body, s);
+    let mut out = Vec::with_capacity(2 + body.len());
+    out.push(0x30);
+    encode_der_len(&mut out, body.len());
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Decode ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }` with canonical checks.
+pub(crate) fn decode_der_sig(der: &[u8]) -> CryptoResult<(Bn, Bn)> {
+    let (seq, trailing) = read_der_tlv(der, 0x30)?;
+    if !trailing.is_empty() {
+        return Err(CryptoError::InvalidParameterStr("der: trailing bytes"));
+    }
+    let (r, rest) = read_der_uint(seq)?;
+    let (s, rest) = read_der_uint(rest)?;
+    if !rest.is_empty() {
+        return Err(CryptoError::InvalidParameterStr(
+            "der: trailing fields in signature sequence",
+        ));
+    }
+    Ok((r, s))
 }
 
 fn jac_infinity(c: &Curve) -> Jac {

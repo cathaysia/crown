@@ -3,7 +3,8 @@ use std::hint::black_box;
 
 use crown::bn::Bn;
 use crown::ec::{field_bytes, CurveId};
-use crown::ecdsa::DigestId;
+use crown::ecdh::EcdhPrivateKey;
+use crown::ecdsa::{DigestId, EcdsaPrivateKey};
 
 struct BenchRng;
 
@@ -22,20 +23,12 @@ fn rand_scalar(bytes: usize, top_mask: u8) -> Bn {
     Bn::from_be_bytes(&b)
 }
 
-/// r||s big-endian, each padded to the curve field size.
-fn sig_bytes(r: &Bn, s: &Bn, n: usize) -> Vec<u8> {
-    let mut out = vec![0u8; 2 * n];
-    out[..n].copy_from_slice(&r.to_be_bytes_padded(n).unwrap());
-    out[n..].copy_from_slice(&s.to_be_bytes_padded(n).unwrap());
-    out
-}
-
 fn bench_p384(c: &mut Criterion) {
     let curve = crown::ec::curve(CurveId::P384);
     let fb = field_bytes(&curve);
     let d = rand_scalar(fb, 0x7f);
+    let d_bytes = d.to_be_bytes_padded(fb).unwrap();
     let msg: [u8; 48] = core::array::from_fn(|i| i as u8);
-    let peer = crown::ec::mul_base(&curve, &rand_scalar(fb, 0x7f));
 
     let mut group = c.benchmark_group("p384");
     group.throughput(Throughput::Elements(1));
@@ -46,61 +39,53 @@ fn bench_p384(c: &mut Criterion) {
     group.bench_function("rustcrypto_public_from_secret", |b| {
         use p384::elliptic_curve::sec1::ToEncodedPoint;
         use p384::SecretKey;
-        let secret = SecretKey::from_slice(&d.to_be_bytes_padded(fb).unwrap()).unwrap();
+        let secret = SecretKey::from_slice(&d_bytes).unwrap();
         b.iter(|| black_box(secret.public_key().to_encoded_point(false)))
     });
 
-    let priv_key = rand_scalar(fb, 0x7f);
+    let priv_key = EcdhPrivateKey::generate(CurveId::P384, &mut BenchRng).unwrap();
+    let peer = EcdhPrivateKey::generate(CurveId::P384, &mut BenchRng)
+        .unwrap()
+        .public_key();
+    let peer_sec1 = peer.to_sec1_bytes();
     group.bench_function("crown_ecdh", |b| {
-        b.iter(|| {
-            black_box(crown::ecdh::agree(CurveId::P384, black_box(&priv_key), &peer).unwrap())
-        })
+        b.iter(|| black_box(black_box(&priv_key).diffie_hellman(&peer).unwrap()))
     });
     group.bench_function("rustcrypto_ecdh", |b| {
         use p384::ecdh::EphemeralSecret;
         use p384::elliptic_curve::rand_core::OsRng;
         use p384::PublicKey;
-        let peer = PublicKey::from_sec1_bytes(&peer.to_bytes_with(&curve)).unwrap();
+        let peer = PublicKey::from_sec1_bytes(&peer_sec1).unwrap();
         let secret = EphemeralSecret::random(&mut OsRng);
         b.iter(|| black_box(secret.diffie_hellman(&peer)))
     });
 
-    let (r, s) =
-        crown::ecdsa::sign(CurveId::P384, DigestId::Sha384, &d, &msg, &mut BenchRng).unwrap();
-    let sig = sig_bytes(&r, &s, fb);
+    let sk = EcdsaPrivateKey::from_bytes(CurveId::P384, &d_bytes).unwrap();
+    let pk = sk.public_key();
+    let crown_sig = sk.sign(DigestId::Sha384, &msg, &mut BenchRng).unwrap();
+    let sig = crown_sig.to_fixed_bytes(CurveId::P384).unwrap();
     group.bench_function("crown_sign", |b| {
         b.iter(|| {
             black_box(
-                crown::ecdsa::sign(
-                    CurveId::P384,
-                    DigestId::Sha384,
-                    black_box(&d),
-                    &msg,
-                    &mut BenchRng,
-                )
-                .unwrap(),
+                black_box(&sk)
+                    .sign(DigestId::Sha384, &msg, &mut BenchRng)
+                    .unwrap(),
             )
         })
     });
     group.bench_function("crown_verify", |b| {
         b.iter(|| {
             black_box(
-                crown::ecdsa::verify(
-                    CurveId::P384,
-                    DigestId::Sha384,
-                    black_box(&peer),
-                    &msg,
-                    black_box(&r),
-                    &s,
-                )
-                .unwrap(),
+                black_box(&pk)
+                    .verify(DigestId::Sha384, &msg, black_box(&crown_sig))
+                    .unwrap(),
             )
         })
     });
     group.bench_function("rustcrypto_sign", |b| {
         use p384::ecdsa::signature::Signer;
         use p384::ecdsa::SigningKey;
-        let sk = SigningKey::from_slice(&d.to_be_bytes_padded(fb).unwrap()).unwrap();
+        let sk = SigningKey::from_slice(&d_bytes).unwrap();
         b.iter(|| {
             let sig: p384::ecdsa::Signature = sk.sign(black_box(&msg));
             black_box(sig)
@@ -109,7 +94,7 @@ fn bench_p384(c: &mut Criterion) {
     group.bench_function("rustcrypto_verify", |b| {
         use p384::ecdsa::signature::Verifier;
         use p384::ecdsa::{Signature, SigningKey, VerifyingKey};
-        let sk = SigningKey::from_slice(&d.to_be_bytes_padded(fb).unwrap()).unwrap();
+        let sk = SigningKey::from_slice(&d_bytes).unwrap();
         let vk = VerifyingKey::from(&sk);
         let sig = Signature::from_slice(&sig).unwrap();
         b.iter(|| black_box(vk.verify(black_box(&msg), &sig).is_ok()))
@@ -123,8 +108,8 @@ fn bench_p521(c: &mut Criterion) {
     let fb = field_bytes(&curve);
     // 66 bytes = 528 bits; keep the scalar below 2^521.
     let d = rand_scalar(fb, 0x01);
+    let d_bytes = d.to_be_bytes_padded(fb).unwrap();
     let msg: [u8; 64] = core::array::from_fn(|i| i as u8);
-    let peer = crown::ec::mul_base(&curve, &rand_scalar(fb, 0x01));
 
     let mut group = c.benchmark_group("p521");
     group.throughput(Throughput::Elements(1));
@@ -135,61 +120,53 @@ fn bench_p521(c: &mut Criterion) {
     group.bench_function("rustcrypto_public_from_secret", |b| {
         use p521::elliptic_curve::sec1::ToEncodedPoint;
         use p521::SecretKey;
-        let secret = SecretKey::from_slice(&d.to_be_bytes_padded(fb).unwrap()).unwrap();
+        let secret = SecretKey::from_slice(&d_bytes).unwrap();
         b.iter(|| black_box(secret.public_key().to_encoded_point(false)))
     });
 
-    let priv_key = rand_scalar(fb, 0x01);
+    let priv_key = EcdhPrivateKey::generate(CurveId::P521, &mut BenchRng).unwrap();
+    let peer = EcdhPrivateKey::generate(CurveId::P521, &mut BenchRng)
+        .unwrap()
+        .public_key();
+    let peer_sec1 = peer.to_sec1_bytes();
     group.bench_function("crown_ecdh", |b| {
-        b.iter(|| {
-            black_box(crown::ecdh::agree(CurveId::P521, black_box(&priv_key), &peer).unwrap())
-        })
+        b.iter(|| black_box(black_box(&priv_key).diffie_hellman(&peer).unwrap()))
     });
     group.bench_function("rustcrypto_ecdh", |b| {
         use p521::ecdh::EphemeralSecret;
         use p521::elliptic_curve::rand_core::OsRng;
         use p521::PublicKey;
-        let peer = PublicKey::from_sec1_bytes(&peer.to_bytes_with(&curve)).unwrap();
+        let peer = PublicKey::from_sec1_bytes(&peer_sec1).unwrap();
         let secret = EphemeralSecret::random(&mut OsRng);
         b.iter(|| black_box(secret.diffie_hellman(&peer)))
     });
 
-    let (r, s) =
-        crown::ecdsa::sign(CurveId::P521, DigestId::Sha512, &d, &msg, &mut BenchRng).unwrap();
-    let sig = sig_bytes(&r, &s, fb);
+    let sk = EcdsaPrivateKey::from_bytes(CurveId::P521, &d_bytes).unwrap();
+    let pk = sk.public_key();
+    let crown_sig = sk.sign(DigestId::Sha512, &msg, &mut BenchRng).unwrap();
+    let sig = crown_sig.to_fixed_bytes(CurveId::P521).unwrap();
     group.bench_function("crown_sign", |b| {
         b.iter(|| {
             black_box(
-                crown::ecdsa::sign(
-                    CurveId::P521,
-                    DigestId::Sha512,
-                    black_box(&d),
-                    &msg,
-                    &mut BenchRng,
-                )
-                .unwrap(),
+                black_box(&sk)
+                    .sign(DigestId::Sha512, &msg, &mut BenchRng)
+                    .unwrap(),
             )
         })
     });
     group.bench_function("crown_verify", |b| {
         b.iter(|| {
             black_box(
-                crown::ecdsa::verify(
-                    CurveId::P521,
-                    DigestId::Sha512,
-                    black_box(&peer),
-                    &msg,
-                    black_box(&r),
-                    &s,
-                )
-                .unwrap(),
+                black_box(&pk)
+                    .verify(DigestId::Sha512, &msg, black_box(&crown_sig))
+                    .unwrap(),
             )
         })
     });
     group.bench_function("rustcrypto_sign", |b| {
         use p521::ecdsa::signature::Signer;
         use p521::ecdsa::SigningKey;
-        let sk = SigningKey::from_slice(&d.to_be_bytes_padded(fb).unwrap()).unwrap();
+        let sk = SigningKey::from_slice(&d_bytes).unwrap();
         b.iter(|| {
             let sig: p521::ecdsa::Signature = sk.sign(black_box(&msg));
             black_box(sig)
@@ -198,7 +175,7 @@ fn bench_p521(c: &mut Criterion) {
     group.bench_function("rustcrypto_verify", |b| {
         use p521::ecdsa::signature::Verifier;
         use p521::ecdsa::{Signature, SigningKey, VerifyingKey};
-        let sk = SigningKey::from_slice(&d.to_be_bytes_padded(fb).unwrap()).unwrap();
+        let sk = SigningKey::from_slice(&d_bytes).unwrap();
         let vk = VerifyingKey::from(&sk);
         let sig = Signature::from_slice(&sig).unwrap();
         b.iter(|| black_box(vk.verify(black_box(&msg), &sig).is_ok()))

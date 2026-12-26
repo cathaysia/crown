@@ -30,13 +30,13 @@ pub struct Chacha20 {
     nonce: [u32; 3],
 
     // The last len bytes of buf are leftover key stream bytes from the previous
-    // xor_key_stream invocation. The size of buf depends on how many blocks are
+    // apply_keystream invocation. The size of buf depends on how many blocks are
     // computed at a time by xor_key_stream_blocks.
     buf: [u8; BUF_SIZE],
     len: usize,
 
     // overflow is set when the counter overflowed, no more blocks can be
-    // generated, and the next xor_key_stream call should panic.
+    // generated, and the next apply_keystream call returns CounterOverflow.
     overflow: bool,
 
     // The counter-independent results of the first round are cached after they
@@ -70,12 +70,12 @@ pub struct Chacha20 {
 }
 
 impl StreamCipher for Chacha20 {
-    fn xor_key_stream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
+    fn apply_keystream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
         if inout.is_empty() {
             return Ok(());
         }
 
-        // First, drain any remaining key stream from a previous xor_key_stream.
+        // First, drain any remaining key stream from a previous apply_keystream.
         if self.len != 0 {
             let mut key_stream = &self.buf[BUF_SIZE - self.len..];
             if inout.len() < key_stream.len() {
@@ -128,7 +128,7 @@ impl StreamCipher for Chacha20 {
         }
 
         // If we have a partial (multi-)block, pad it for xor_key_stream_blocks, and
-        // keep the leftover keystream for the next xor_key_stream invocation.
+        // keep the leftover keystream for the next apply_keystream invocation.
         if !dst.is_empty() {
             let mut tmp = [0u8; BUF_SIZE];
             tmp[..dst.len()].copy_from_slice(dst);
@@ -260,13 +260,13 @@ impl Chacha20 {
         24
     }
 
-    /// set_counter sets the Cipher counter. The next invocation of xor_key_stream will
+    /// set_counter sets the Cipher counter. The next invocation of apply_keystream will
     /// behave as if (64 * counter) bytes had been encrypted so far.
     ///
     /// To prevent accidental counter reuse, set_counter panics if counter is less
     /// than the current value.
     ///
-    /// Note that the execution time of xor_key_stream is not independent of the
+    /// Note that the execution time of apply_keystream is not independent of the
     /// counter value.
     #[allow(dead_code)]
     pub(crate) fn set_counter(&mut self, counter: u32) {
@@ -280,7 +280,7 @@ impl Chacha20 {
         }
 
         // In the general case, we set the new counter value and reset self.len to 0,
-        // causing the next call to xor_key_stream to refill the buffer. However, if
+        // causing the next call to apply_keystream to refill the buffer. However, if
         // we're advancing within the existing buffer, we can save work by simply
         // setting self.len.
         if counter < self.counter {
@@ -316,7 +316,7 @@ impl Chacha20 {
 
         // Three quarters of the first round don't depend on the counter, so we can
         // calculate them here, and reuse them for multiple blocks in the loop, and
-        // for future xor_key_stream invocations.
+        // for future apply_keystream invocations.
         if !self.precomp_done {
             (self.p1, self.p5, self.p9, self.p13) = quarter_round(c1, c5, c9, c13);
             (self.p2, self.p6, self.p10, self.p14) = quarter_round(c2, c6, c10, c14);
@@ -493,7 +493,7 @@ mod zeroize_tests {
     fn chacha20_zeroize_clears_key_and_keystream_buffer() {
         let mut cipher = Chacha20::new(&[0x66u8; 32], &[0x77u8; 12]).unwrap();
         let mut data = [0u8; 7];
-        cipher.xor_key_stream(&mut data).unwrap();
+        cipher.apply_keystream(&mut data).unwrap();
         // Populate generic precomputation fields even when `asm` is enabled.
         let mut block = [0u8; 64];
         cipher.xor_key_stream_blocks_generic(&mut block);
@@ -527,7 +527,7 @@ mod zeroize_tests {
         let mut at_max = Chacha20::new(&[0x66u8; 32], &[0x77u8; 12]).unwrap();
         at_max.set_counter(u32::MAX);
         let mut last_blk = [0u8; 64];
-        at_max.xor_key_stream(&mut last_blk).unwrap();
+        at_max.apply_keystream(&mut last_blk).unwrap();
         assert!(at_max.overflow);
         at_max.zeroize_secrets();
         assert!(!at_max.overflow);

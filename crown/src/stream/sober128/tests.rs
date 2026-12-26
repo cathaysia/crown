@@ -10,7 +10,7 @@ fn test_sober128_libtomcrypt_vector() {
     cipher.set_iv(&iv).unwrap();
 
     let mut keystream = vec![0u8; expected_keystream.len()];
-    cipher.xor_key_stream(&mut keystream).unwrap();
+    cipher.apply_keystream(&mut keystream).unwrap();
 
     assert_eq!(keystream, expected_keystream);
 }
@@ -27,7 +27,7 @@ fn test_sober128_incremental() {
     let mut keystream = vec![0u8; expected_keystream.len()];
     // Process 1 byte at a time
     for i in 0..keystream.len() {
-        cipher.xor_key_stream(&mut keystream[i..i + 1]).unwrap();
+        cipher.apply_keystream(&mut keystream[i..i + 1]).unwrap();
     }
 
     assert_eq!(keystream, expected_keystream);

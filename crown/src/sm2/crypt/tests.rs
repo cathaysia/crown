@@ -82,13 +82,42 @@ fn bouncycastle_fixed_k_kats() {
     let v = hex(C13C2_CT);
     assert_eq!(decrypt_raw(&c, &d, &v).unwrap(), MSG);
 
-    // Tampering with C2 or C3 fails the C3 check.
-    let mut bad = got.clone();
-    bad[100] ^= 0x01;
-    assert!(decrypt_raw(&c, &d, &bad).is_err());
-    let mut bad = got.clone();
-    bad[70] ^= 0x01;
-    assert!(decrypt_raw(&c, &d, &bad).is_err());
+    // Tampering with C2 or C3 fails the C3 authentication check.
+    let mut bad_c2 = got.clone();
+    bad_c2[100] ^= 0x01;
+    assert_eq!(
+        decrypt_raw(&c, &d, &bad_c2),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    let mut bad_c3 = got.clone();
+    bad_c3[70] ^= 0x01;
+    assert_eq!(
+        decrypt_raw(&c, &d, &bad_c3),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    // Tampering with C1: off-curve C1 fails point validation, and replacing C1
+    // with a different valid curve point fails C3 authentication.
+    let mut bad_c1_off_curve = got.clone();
+    bad_c1_off_curve[64] ^= 0x01;
+    assert_eq!(
+        decrypt_raw(&c, &d, &bad_c1_off_curve),
+        Err(CryptoError::StrError("sm2: C1 not on curve"))
+    );
+    let mut bad_c1_on_curve = got.clone();
+    bad_c1_on_curve[1..33].copy_from_slice(&coord32(&c.gx));
+    bad_c1_on_curve[33..65].copy_from_slice(&coord32(&c.gy));
+    assert_eq!(
+        decrypt_raw(&c, &d, &bad_c1_on_curve),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    // Decrypting with a different private key fails C3 authentication.
+    let wrong_d = d.add(&Bn::one());
+    assert_eq!(
+        decrypt_raw(&c, &wrong_d, &got),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -129,6 +158,43 @@ fn der_from_bouncycastle_vector() {
     let parsed = parse_raw(&v).unwrap();
     let der = to_der(&parsed);
     assert_eq!(decrypt(&c, &d, &der).unwrap(), MSG);
+
+    // DER tampering: trailing byte, C2 payload bit flip, C3 bit flip, C1 off-curve, and wrong key.
+    let mut der_trailing = der.clone();
+    der_trailing.push(0x00);
+    assert_eq!(
+        decrypt(&c, &d, &der_trailing),
+        Err(CryptoError::StrError(
+            "sm2: trailing bytes in DER ciphertext"
+        ))
+    );
+
+    let mut der_bad_c2 = der.clone();
+    *der_bad_c2.last_mut().unwrap() ^= 0x01;
+    assert_eq!(
+        decrypt(&c, &d, &der_bad_c2),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    let mut bad_c3_parts = parsed.clone();
+    bad_c3_parts.c3[0] ^= 0x01;
+    assert_eq!(
+        decrypt(&c, &d, &to_der(&bad_c3_parts)),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    let mut bad_c1_parts = parsed;
+    bad_c1_parts.c1[63] ^= 0x01;
+    assert_eq!(
+        decrypt(&c, &d, &to_der(&bad_c1_parts)),
+        Err(CryptoError::StrError("sm2: C1 not on curve"))
+    );
+
+    let wrong_d = d.add(&Bn::one());
+    assert_eq!(
+        decrypt(&c, &wrong_d, &der),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 /// OpenSSL CLI interop (system 3.0.13): `openssl genpkey -algorithm SM2`
@@ -137,15 +203,86 @@ fn der_from_bouncycastle_vector() {
 /// accepted (both directions checked while recording these vectors).
 #[test]
 fn openssl_cli_interop_vectors() {
-    let d = bn("c51c730b25873c2c9b287c0de8375ac3aed697e8874df94fb54ceede7bae16ac");
+    let sk = crate::sm2::Sm2PrivateKey::from_bytes(&hex(
+        "c51c730b25873c2c9b287c0de8375ac3aed697e8874df94fb54ceede7bae16ac",
+    ))
+    .unwrap();
     let openssl_ct = hex("3081830221009F8FC98B1EACB5C8C66EC5820773E8B05CF9A1840665CCDCAB8B8ABE1C5D2FCE022100F99E11E91EEB44F45BF1CA76E7DF28C63ECBDEE21F2628E2D8D232C2E99D0E1804205D7F1C0F8E483104DD06835CB684F4979C4A9B5391CFE36AE1DCFC03A0A1C8D104196BC695B8C628721A937930D14A0561C35D8E8666AF468B96D2");
     assert_eq!(
-        decrypt_sm2_curve(&d, &openssl_ct).unwrap(),
+        sk.decrypt(&openssl_ct).unwrap(),
         b"crown sm2 interop message"
     );
     let crown_ct = hex("3079022023EE759400BBD3DE0D800548321E04678CABCB32E5C39140415D1AB8C39D6830022100B0541F2443F8E5BBD36DE85D4B1B4981F37B5F86E080E6575E51928C75F71B7C042011D3F84E148DC241469204DECE8DCF471CAE835254F4195F2C47163409AB3E41041047F0007B54CFB0F5F36EEB583C403005");
-    assert_eq!(
-        decrypt_sm2_curve(&d, &crown_ct).unwrap(),
-        b"reply from crown"
-    );
+    assert_eq!(sk.decrypt(&crown_ct).unwrap(), b"reply from crown");
+}
+
+#[test]
+fn sm2_p256_encrypt_decrypt_roundtrip() {
+    struct R(u64);
+    impl Rng for R {
+        fn fill_bytes(&mut self, out: &mut [u8]) {
+            for b in out.iter_mut() {
+                self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+                *b = (self.0 >> 33) as u8;
+            }
+        }
+    }
+    let mut rng = R(0x0123_4567_89ab_cdef);
+    let sk = crate::sm2::Sm2PrivateKey::generate(&mut rng).unwrap();
+    let other_sk = crate::sm2::Sm2PrivateKey::generate(&mut rng).unwrap();
+    let pk = sk.public_key();
+    for msg in [
+        &b""[..],
+        &b"x"[..],
+        &b"sm2-p-256 typed public/private key encryption"[..],
+    ] {
+        let ct_der = pk.encrypt(msg, &mut rng).unwrap();
+        assert_eq!(sk.decrypt(&ct_der).unwrap(), msg);
+        assert_eq!(
+            other_sk.decrypt(&ct_der),
+            Err(CryptoError::AuthenticationFailed)
+        );
+
+        let ct_raw = pk.encrypt_raw(msg, &mut rng).unwrap();
+        assert_eq!(sk.decrypt_raw(&ct_raw).unwrap(), msg);
+        assert_eq!(
+            other_sk.decrypt_raw(&ct_raw),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        let parsed = parse_raw(&ct_raw).unwrap();
+        assert_eq!(to_raw(&parsed), ct_raw);
+        assert_eq!(sk.decrypt(&to_der(&parsed)).unwrap(), msg);
+
+        // Tampering with C3, C1, or DER trailing bytes fails with exact errors.
+        let mut bad_raw = ct_raw.clone();
+        bad_raw[70] ^= 0x01;
+        assert_eq!(
+            sk.decrypt_raw(&bad_raw),
+            Err(CryptoError::AuthenticationFailed)
+        );
+
+        let mut bad_c1 = ct_raw.clone();
+        bad_c1[64] ^= 0x01;
+        assert_eq!(
+            sk.decrypt_raw(&bad_c1),
+            Err(CryptoError::StrError("sm2: C1 not on curve"))
+        );
+
+        let mut bad_der_trailing = ct_der.clone();
+        bad_der_trailing.push(0x00);
+        assert_eq!(
+            sk.decrypt(&bad_der_trailing),
+            Err(CryptoError::StrError(
+                "sm2: trailing bytes in DER ciphertext"
+            ))
+        );
+        if !msg.is_empty() {
+            let mut bad_der_c2 = ct_der;
+            *bad_der_c2.last_mut().unwrap() ^= 0x01;
+            assert_eq!(
+                sk.decrypt(&bad_der_c2),
+                Err(CryptoError::AuthenticationFailed)
+            );
+        }
+    }
 }

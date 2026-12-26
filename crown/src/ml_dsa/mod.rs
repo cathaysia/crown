@@ -3,16 +3,29 @@
 //! Pure Rust port of the ML-DSA operations in OpenSSL 3.5
 //! (`crypto/ml_dsa/*`), covering ML-DSA-44, ML-DSA-65 and ML-DSA-87.
 //!
+//! # Example
+//!
+//! ```
+//! use crown::ml_dsa::{MlDsaPrivateKey, MlDsaVariant};
+//!
+//! let seed = [7u8; 32];
+//! let sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &seed).unwrap();
+//! let pk = sk.public_key();
+//! let sig = sk.sign(b"hello", b"ctx", None).unwrap();
+//! pk.verify(b"hello", b"ctx", &sig).unwrap();
+//! ```
+//!
 //! # Message encoding
 //!
-//! [`sign`] / [`verify`] implement the *pure* signature scheme of
-//! FIPS 204 §5.2: the message representative is
+//! [`MlDsaPrivateKey::sign`] / [`MlDsaPublicKey::verify`] implement the *pure*
+//! signature scheme of FIPS 204 §5.2: the message representative is
 //! `M' = 0x00 || len(ctx) || ctx || message` with `ctx.len() ≤ 255`.
 //!
 //! The internal routines also accept a pre-formed message representative
-//! (`sign_prehashed` / [`verify_prehashed`]) matching OpenSSL's
-//! `message-encoding:0` and `mu:1` test modes; FIPS 204 HashML-DSA
-//! (§5.4, `M' = 0x01 || …`) is left to callers that construct `M'` themselves.
+//! ([`MlDsaPrivateKey::sign_prehashed`] / [`MlDsaPublicKey::verify_prehashed`])
+//! matching OpenSSL's `message-encoding:0` and `mu:1` test modes; FIPS 204
+//! HashML-DSA (§5.4, `M' = 0x01 || …`) is left to callers that construct `M'`
+//! themselves.
 //!
 //! # Randomness
 //!
@@ -37,7 +50,7 @@ mod sign;
 mod tests;
 
 use alloc::vec::Vec;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{CryptoError, CryptoResult};
 pub use params::{MlDsaVariant, MAX_CONTEXT_STRING_LEN};
@@ -118,11 +131,69 @@ impl MlDsaPublicKey {
             bytes: bytes.to_vec(),
         })
     }
+
+    /// Verify a pure ML-DSA signature over `message` with context `ctx`
+    /// (FIPS 204 Algorithm 3 `ML-DSA.Verify`).
+    ///
+    /// Returns `Ok(())` when valid, `Err(CryptoError::AuthenticationFailed)`
+    /// when verification fails, or another error for malformed inputs (such as
+    /// an over-long context string).
+    pub fn verify(&self, message: &[u8], ctx: &[u8], sig: &[u8]) -> CryptoResult<()> {
+        let m_prime = sign::encode_pure(message, ctx)?;
+        self.verify_prehashed(&m_prime, sig)
+    }
+
+    /// Verify a signature over a pre-formed message representative `M'`
+    /// (FIPS 204 Algorithm 8 `ML-DSA.Verify_internal`).
+    pub fn verify_prehashed(&self, m_prime: &[u8], sig: &[u8]) -> CryptoResult<()> {
+        let p = lookup_params(self.variant);
+        if sig.len() != p.sig_len {
+            return Err(CryptoError::AuthenticationFailed);
+        }
+        let pub_exp = sign::expand_pub(&p, &self.bytes)?;
+        if sign::verify_internal(&p, &pub_exp, m_prime, sig, false)? {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
+    }
+
+    /// Verify when the caller already holds the 64-byte message representative μ
+    /// (OpenSSL `mu:1` mode).
+    pub fn verify_mu(&self, mu: &[u8], sig: &[u8]) -> CryptoResult<()> {
+        let p = lookup_params(self.variant);
+        if sig.len() != p.sig_len {
+            return Err(CryptoError::AuthenticationFailed);
+        }
+        let pub_exp = sign::expand_pub(&p, &self.bytes)?;
+        if sign::verify_internal(&p, &pub_exp, mu, sig, true)? {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
+    }
 }
 
 impl MlDsaPrivateKey {
     fn zeroize_secrets(&mut self) {
         self.bytes.zeroize();
+    }
+
+    /// Generate a random ML-DSA private key using `rng`.
+    ///
+    /// Draws a 32-byte seed from `rng` and delegates to [`Self::from_seed`].
+    pub fn generate(variant: MlDsaVariant, rng: &mut impl crate::rng::Rng) -> CryptoResult<Self> {
+        let mut seed = Zeroizing::new([0u8; 32]);
+        rng.fill_bytes(&mut *seed);
+        Self::from_seed(variant, &seed)
+    }
+
+    /// Generate an ML-DSA private key deterministically from a 32-byte seed
+    /// (FIPS 204 Algorithm 6 `ML-DSA.KeyGen_internal`).
+    pub fn from_seed(variant: MlDsaVariant, seed: &[u8; 32]) -> CryptoResult<Self> {
+        let p = lookup_params(variant);
+        let (_pk, sk) = sign::keygen_internal(&p, seed)?;
+        Ok(MlDsaPrivateKey { variant, bytes: sk })
     }
 
     /// The parameter set this key belongs to.
@@ -152,104 +223,55 @@ impl MlDsaPrivateKey {
     }
 
     /// Derive the matching public key (FIPS 204 `pkEncode`).
-    pub fn public_key(&self) -> CryptoResult<MlDsaPublicKey> {
+    pub fn public_key(&self) -> MlDsaPublicKey {
         let p = lookup_params(self.variant);
-        let priv_exp = sign::expand_priv(&p, &self.bytes)?;
+        let priv_exp = sign::expand_priv(&p, &self.bytes)
+            .expect("MlDsaPrivateKey bytes are validated on construction");
         let (t1, _t0) = sign::public_from_private(&p, &priv_exp.rho, &priv_exp.s1, &priv_exp.s2);
         let pk = encode::pk_encode(&priv_exp.rho, &t1);
-        Ok(MlDsaPublicKey {
+        MlDsaPublicKey {
             variant: self.variant,
             bytes: pk,
-        })
+        }
     }
-}
 
-/// Generate an ML-DSA key pair from a 32-byte seed
-/// (FIPS 204 Algorithm 6 `ML-DSA.KeyGen_internal`).
-pub fn keygen(
-    variant: MlDsaVariant,
-    seed: &[u8; 32],
-) -> CryptoResult<(MlDsaPublicKey, MlDsaPrivateKey)> {
-    let p = lookup_params(variant);
-    let (pk, sk) = sign::keygen_internal(&p, seed)?;
-    Ok((
-        MlDsaPublicKey { variant, bytes: pk },
-        MlDsaPrivateKey { variant, bytes: sk },
-    ))
-}
-
-/// Sign `message` with context string `ctx` using the pure ML-DSA scheme
-/// (FIPS 204 Algorithm 2 `ML-DSA.Sign`).
-///
-/// `rnd = Some(_)` is hedged signing; `rnd = None` is deterministic
-/// (`rnd = 0^256`).
-pub fn sign(
-    sk: &MlDsaPrivateKey,
-    message: &[u8],
-    ctx: &[u8],
-    rnd: Option<&[u8; 32]>,
-) -> CryptoResult<Vec<u8>> {
-    let m_prime = sign::encode_pure(message, ctx)?;
-    sign_prehashed(sk, &m_prime, rnd)
-}
-
-/// Verify a pure ML-DSA signature over `message` with context `ctx`
-/// (FIPS 204 Algorithm 3 `ML-DSA.Verify`).
-///
-/// Returns `Ok(false)` for an invalid signature; `Err` only for malformed
-/// inputs (e.g. over-long context).
-pub fn verify(pk: &MlDsaPublicKey, message: &[u8], ctx: &[u8], sig: &[u8]) -> CryptoResult<bool> {
-    let m_prime = sign::encode_pure(message, ctx)?;
-    verify_prehashed(pk, &m_prime, sig)
-}
-
-/// Sign a pre-formed message representative `M'` (FIPS 204 Algorithm 7
-/// `ML-DSA.Sign_internal`). This covers OpenSSL's `message-encoding:0`
-/// (HashML-DSA callers build `M'` themselves).
-pub fn sign_prehashed(
-    sk: &MlDsaPrivateKey,
-    m_prime: &[u8],
-    rnd: Option<&[u8; 32]>,
-) -> CryptoResult<Vec<u8>> {
-    let p = lookup_params(sk.variant);
-    let priv_exp = sign::expand_priv(&p, &sk.bytes)?;
-    let mut rnd = rnd.copied().unwrap_or([0u8; 32]);
-    let res = sign::sign_internal(&p, &priv_exp, m_prime, &rnd, false);
-    rnd.zeroize();
-    res
-}
-
-/// Verify a signature over a pre-formed message representative `M'`
-/// (FIPS 204 Algorithm 8 `ML-DSA.Verify_internal`).
-pub fn verify_prehashed(pk: &MlDsaPublicKey, m_prime: &[u8], sig: &[u8]) -> CryptoResult<bool> {
-    let p = lookup_params(pk.variant);
-    if sig.len() != p.sig_len {
-        return Ok(false);
+    /// Sign `message` with context string `ctx` using the pure ML-DSA scheme
+    /// (FIPS 204 Algorithm 2 `ML-DSA.Sign`).
+    ///
+    /// `rnd = Some(_)` is hedged signing; `rnd = None` is deterministic
+    /// (`rnd = 0^256`).
+    pub fn sign(
+        &self,
+        message: &[u8],
+        ctx: &[u8],
+        rnd: Option<&[u8; 32]>,
+    ) -> CryptoResult<Vec<u8>> {
+        let m_prime = sign::encode_pure(message, ctx)?;
+        self.sign_prehashed(&m_prime, rnd)
     }
-    let pub_exp = sign::expand_pub(&p, &pk.bytes)?;
-    sign::verify_internal(&p, &pub_exp, m_prime, sig, false)
-}
 
-/// Sign when the caller already holds the 64-byte message representative μ
-/// (OpenSSL `mu:1` mode): no `tr || M'` hashing is performed.
-pub fn sign_mu(sk: &MlDsaPrivateKey, mu: &[u8], rnd: Option<&[u8; 32]>) -> CryptoResult<Vec<u8>> {
-    let p = lookup_params(sk.variant);
-    let priv_exp = sign::expand_priv(&p, &sk.bytes)?;
-    let mut rnd = rnd.copied().unwrap_or([0u8; 32]);
-    let res = sign::sign_internal(&p, &priv_exp, mu, &rnd, true);
-    rnd.zeroize();
-    res
-}
-
-/// Verify when the caller already holds the 64-byte message representative μ
-/// (OpenSSL `mu:1` mode).
-pub fn verify_mu(pk: &MlDsaPublicKey, mu: &[u8], sig: &[u8]) -> CryptoResult<bool> {
-    let p = lookup_params(pk.variant);
-    if sig.len() != p.sig_len {
-        return Ok(false);
+    /// Sign a pre-formed message representative `M'` (FIPS 204 Algorithm 7
+    /// `ML-DSA.Sign_internal`). This covers OpenSSL's `message-encoding:0`
+    /// (HashML-DSA callers build `M'` themselves).
+    pub fn sign_prehashed(&self, m_prime: &[u8], rnd: Option<&[u8; 32]>) -> CryptoResult<Vec<u8>> {
+        let p = lookup_params(self.variant);
+        let priv_exp = sign::expand_priv(&p, &self.bytes)?;
+        let mut rnd = rnd.copied().unwrap_or([0u8; 32]);
+        let res = sign::sign_internal(&p, &priv_exp, m_prime, &rnd, false);
+        rnd.zeroize();
+        res
     }
-    let pub_exp = sign::expand_pub(&p, &pk.bytes)?;
-    sign::verify_internal(&p, &pub_exp, mu, sig, true)
+
+    /// Sign when the caller already holds the 64-byte message representative μ
+    /// (OpenSSL `mu:1` mode): no `tr || M'` hashing is performed.
+    pub fn sign_mu(&self, mu: &[u8], rnd: Option<&[u8; 32]>) -> CryptoResult<Vec<u8>> {
+        let p = lookup_params(self.variant);
+        let priv_exp = sign::expand_priv(&p, &self.bytes)?;
+        let mut rnd = rnd.copied().unwrap_or([0u8; 32]);
+        let res = sign::sign_internal(&p, &priv_exp, mu, &rnd, true);
+        rnd.zeroize();
+        res
+    }
 }
 
 #[cfg(test)]
@@ -260,7 +282,7 @@ mod zeroize_tests {
     #[test]
     fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
         let seed = [0x3cu8; 32];
-        let (_pk, mut sk) = keygen(MlDsaVariant::MlDsa44, &seed).unwrap();
+        let mut sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &seed).unwrap();
         assert_eq!(
             format!("{sk:?}"),
             "MlDsaPrivateKey { variant: MlDsa44, .. }"

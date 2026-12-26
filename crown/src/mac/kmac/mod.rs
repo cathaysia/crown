@@ -22,7 +22,7 @@ use zeroize::Zeroize;
 
 use crate::{
     core::{ExtendableOutput, Update, XofReader},
-    error::CryptoResult,
+    error::{CryptoError, CryptoResult},
     hash::{
         sha3::{new_cshake128, new_cshake256, Shake, ShakeReader},
         HashUser,
@@ -99,7 +99,6 @@ fn absorb_key<const N: usize>(shake: &mut Shake<N>, key: &[u8], rate: usize) {
 /// KMAC128: cSHAKE128 based KMAC.
 pub struct Kmac128 {
     shake: Shake<32>,
-    finalized: bool,
 }
 
 impl Kmac128 {
@@ -109,7 +108,6 @@ impl Kmac128 {
     fn zeroize_secrets(&mut self) {
         self.shake.init_block.zeroize();
         self.shake.reset();
-        self.finalized.zeroize();
         core::hint::black_box(&self.shake);
     }
 
@@ -118,63 +116,60 @@ impl Kmac128 {
     pub fn new(key: &[u8], custom: &[u8]) -> CryptoResult<Self> {
         let mut shake = new_cshake128(b"KMAC", custom);
         absorb_key(&mut shake, key, Self::RATE);
-        Ok(Kmac128 {
-            shake,
-            finalized: false,
-        })
+        Ok(Kmac128 { shake })
     }
 
-    /// Write adds more message data to the running MAC.
-    pub fn write(&mut self, p: &[u8]) {
-        if self.finalized {
-            panic!("kmac: write to MAC after Sum or Verify");
-        }
-        self.shake.update(p);
-    }
-
-    /// Sum computes the tag of all data written, filling `out` entirely.
-    /// The output length becomes the KMAC parameter `L` (in bits:
-    /// `out.len() * 8`). The MAC cannot be used afterwards.
-    pub fn sum(&mut self, out: &mut [u8]) {
-        if self.finalized {
-            panic!("kmac: Sum called twice");
-        }
-        self.finalized = true;
+    /// Consume the MAC state and compute the tag of all absorbed data, filling
+    /// `out` entirely. The output length becomes the KMAC parameter `L`
+    /// (in bits: `out.len() * 8`).
+    pub fn finalize_into(mut self, out: &mut [u8]) {
         self.shake.update(&right_encode(out.len() * 8));
         self.shake.d.clone().into_reader().squeeze(out);
     }
 
-    /// Verify returns whether the tag matches the expected value, in
-    /// constant time. The MAC cannot be used afterwards.
-    pub fn verify(&mut self, expected: &[u8]) -> bool {
-        let mut tag = alloc::vec![0u8; expected.len()];
-        self.sum(&mut tag);
-        constant_time_eq(&tag, expected)
+    /// Consume the MAC state and return an `N`-byte KMAC128 tag.
+    pub fn finalize_array<const N: usize>(self) -> [u8; N] {
+        let mut out = [0u8; N];
+        self.finalize_into(&mut out);
+        out
     }
 
-    /// XOF sum (KMAC128_XOF): squeeze arbitrary output without appending
-    /// the length encoding. The MAC cannot be used afterwards.
-    pub fn sum_xof(&mut self, out: &mut [u8]) {
-        if self.finalized {
-            panic!("kmac: Sum called twice");
+    /// Consume the MAC state and return an `out_len`-byte KMAC128 tag.
+    pub fn finalize_vec(self, out_len: usize) -> Vec<u8> {
+        let mut out = alloc::vec![0u8; out_len];
+        self.finalize_into(&mut out);
+        out
+    }
+
+    /// Consume the MAC state and verify `expected` in constant time.
+    ///
+    /// Returns [`CryptoError::AuthenticationFailed`] on mismatch or if
+    /// `expected` is empty.
+    pub fn verify(self, expected: &[u8]) -> CryptoResult<()> {
+        if expected.is_empty() {
+            return Err(CryptoError::AuthenticationFailed);
         }
-        self.finalized = true;
-        self.shake.d.clone().into_reader().squeeze(out);
+        let mut tag = self.finalize_vec(expected.len());
+        let ok = constant_time_eq(&tag, expected);
+        tag.zeroize();
+        if ok {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
     }
 }
 
 impl Update for Kmac128 {
     fn update(&mut self, data: &[u8]) {
-        self.write(data);
+        self.shake.update(data);
     }
 }
 
 impl ExtendableOutput for Kmac128 {
     type Reader = ShakeReader;
 
-    fn finalize_xof(mut self) -> ShakeReader {
-        assert!(!self.finalized, "kmac: finalize_xof called twice");
-        self.finalized = true;
+    fn finalize_xof(self) -> ShakeReader {
         self.shake.d.clone().into_reader()
     }
 }
@@ -188,7 +183,6 @@ impl Drop for Kmac128 {
 /// KMAC256: cSHAKE256 based KMAC.
 pub struct Kmac256 {
     shake: Shake<64>,
-    finalized: bool,
 }
 
 impl Kmac256 {
@@ -198,7 +192,6 @@ impl Kmac256 {
     fn zeroize_secrets(&mut self) {
         self.shake.init_block.zeroize();
         self.shake.reset();
-        self.finalized.zeroize();
         core::hint::black_box(&self.shake);
     }
 
@@ -207,63 +200,60 @@ impl Kmac256 {
     pub fn new(key: &[u8], custom: &[u8]) -> CryptoResult<Self> {
         let mut shake = new_cshake256(b"KMAC", custom);
         absorb_key(&mut shake, key, Self::RATE);
-        Ok(Kmac256 {
-            shake,
-            finalized: false,
-        })
+        Ok(Kmac256 { shake })
     }
 
-    /// Write adds more message data to the running MAC.
-    pub fn write(&mut self, p: &[u8]) {
-        if self.finalized {
-            panic!("kmac: write to MAC after Sum or Verify");
-        }
-        self.shake.update(p);
-    }
-
-    /// Sum computes the tag of all data written, filling `out` entirely.
-    /// The output length becomes the KMAC parameter `L` (in bits:
-    /// `out.len() * 8`). The MAC cannot be used afterwards.
-    pub fn sum(&mut self, out: &mut [u8]) {
-        if self.finalized {
-            panic!("kmac: Sum called twice");
-        }
-        self.finalized = true;
+    /// Consume the MAC state and compute the tag of all absorbed data, filling
+    /// `out` entirely. The output length becomes the KMAC parameter `L`
+    /// (in bits: `out.len() * 8`).
+    pub fn finalize_into(mut self, out: &mut [u8]) {
         self.shake.update(&right_encode(out.len() * 8));
         self.shake.d.clone().into_reader().squeeze(out);
     }
 
-    /// Verify returns whether the tag matches the expected value, in
-    /// constant time. The MAC cannot be used afterwards.
-    pub fn verify(&mut self, expected: &[u8]) -> bool {
-        let mut tag = alloc::vec![0u8; expected.len()];
-        self.sum(&mut tag);
-        constant_time_eq(&tag, expected)
+    /// Consume the MAC state and return an `N`-byte KMAC256 tag.
+    pub fn finalize_array<const N: usize>(self) -> [u8; N] {
+        let mut out = [0u8; N];
+        self.finalize_into(&mut out);
+        out
     }
 
-    /// XOF sum (KMAC256_XOF): squeeze arbitrary output without appending
-    /// the length encoding. The MAC cannot be used afterwards.
-    pub fn sum_xof(&mut self, out: &mut [u8]) {
-        if self.finalized {
-            panic!("kmac: Sum called twice");
+    /// Consume the MAC state and return an `out_len`-byte KMAC256 tag.
+    pub fn finalize_vec(self, out_len: usize) -> Vec<u8> {
+        let mut out = alloc::vec![0u8; out_len];
+        self.finalize_into(&mut out);
+        out
+    }
+
+    /// Consume the MAC state and verify `expected` in constant time.
+    ///
+    /// Returns [`CryptoError::AuthenticationFailed`] on mismatch or if
+    /// `expected` is empty.
+    pub fn verify(self, expected: &[u8]) -> CryptoResult<()> {
+        if expected.is_empty() {
+            return Err(CryptoError::AuthenticationFailed);
         }
-        self.finalized = true;
-        self.shake.d.clone().into_reader().squeeze(out);
+        let mut tag = self.finalize_vec(expected.len());
+        let ok = constant_time_eq(&tag, expected);
+        tag.zeroize();
+        if ok {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
     }
 }
 
 impl Update for Kmac256 {
     fn update(&mut self, data: &[u8]) {
-        self.write(data);
+        self.shake.update(data);
     }
 }
 
 impl ExtendableOutput for Kmac256 {
     type Reader = ShakeReader;
 
-    fn finalize_xof(mut self) -> ShakeReader {
-        assert!(!self.finalized, "kmac: finalize_xof called twice");
-        self.finalized = true;
+    fn finalize_xof(self) -> ShakeReader {
         self.shake.d.clone().into_reader()
     }
 }
@@ -306,12 +296,11 @@ mod encode_tests {
     #[test]
     fn kmac_zeroize_clears_sponge_state() {
         let mut mac128 = Kmac128::new(b"secret-key", b"custom").unwrap();
-        mac128.write(b"msg");
+        mac128.update(b"msg");
         mac128.zeroize_secrets();
         assert!(mac128.shake.init_block.is_empty());
-        assert!(!mac128.finalized);
         let mut squeezed = [0u8; 32];
-        mac128.sum_xof(&mut squeezed);
+        mac128.finalize_xof().squeeze(&mut squeezed);
         let mut expected = [0u8; 32];
         crate::hash::sha3::new_keccak_kmac128()
             .finalize_xof()
@@ -319,12 +308,11 @@ mod encode_tests {
         assert_eq!(squeezed, expected);
 
         let mut mac256 = Kmac256::new(b"secret-key", b"custom").unwrap();
-        mac256.write(b"msg");
+        mac256.update(b"msg");
         mac256.zeroize_secrets();
         assert!(mac256.shake.init_block.is_empty());
-        assert!(!mac256.finalized);
         let mut squeezed = [0u8; 64];
-        mac256.sum_xof(&mut squeezed);
+        mac256.finalize_xof().squeeze(&mut squeezed);
         let mut expected = [0u8; 64];
         crate::hash::sha3::new_keccak_kmac256()
             .finalize_xof()

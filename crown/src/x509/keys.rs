@@ -9,13 +9,19 @@ use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier};
 use crate::bn::Bn;
 #[cfg(feature = "legacy")]
-use crate::dsa::{DsaKeyPair, DsaParams};
-use crate::ec::{self, CurveId, Point};
+use crate::dsa::{DsaParams, DsaPrivateKey, DsaPublicKey};
+use crate::ec::{self, CurveId};
+use crate::ecdsa::{EcdsaPrivateKey, EcdsaPublicKey};
+use crate::ed25519::{Ed25519PrivateKey, Ed25519PublicKey};
+use crate::ed448::{Ed448PrivateKey, Ed448PublicKey};
 use crate::error::{CryptoError, CryptoResult};
-use crate::ml_dsa::{self, MlDsaPrivateKey, MlDsaPublicKey, MlDsaVariant};
+use crate::ml_dsa::{MlDsaPrivateKey, MlDsaPublicKey, MlDsaVariant};
 use crate::rng::Rng;
 use crate::rsa::{RsaPrivateKey, RsaPublicKey};
-use crate::slh_dsa::{self, SlhDsaPrivateKey, SlhDsaPublicKey, SlhDsaVariant};
+use crate::slh_dsa::{SlhDsaPrivateKey, SlhDsaPublicKey, SlhDsaVariant};
+use crate::sm2::{Sm2PrivateKey, Sm2PublicKey};
+use crate::x25519::{X25519PrivateKey, X25519PublicKey};
+use crate::x448::{X448PrivateKey, X448PublicKey};
 
 use super::algorithm::{AlgorithmIdentifier, SignatureAlgorithm};
 
@@ -25,30 +31,20 @@ pub enum PublicKey {
     /// RSA public key.
     Rsa(RsaPublicKey),
     /// Short-Weierstrass NIST curve public key.
-    Ec {
-        /// Curve identifier.
-        curve: CurveId,
-        /// Public point.
-        point: Point,
-    },
+    Ec(EcdsaPublicKey),
     /// Ed25519 public key.
-    Ed25519([u8; 32]),
+    Ed25519(Ed25519PublicKey),
     /// Ed448 public key.
-    Ed448([u8; 57]),
+    Ed448(Ed448PublicKey),
     /// X25519 public key (key agreement only).
-    X25519([u8; 32]),
+    X25519(X25519PublicKey),
     /// X448 public key (key agreement only).
-    X448([u8; 56]),
-    /// SM2 public point.
-    Sm2(Point),
+    X448(X448PublicKey),
+    /// SM2 public key.
+    Sm2(Sm2PublicKey),
     /// DSA public key with its domain parameters.
     #[cfg(feature = "legacy")]
-    Dsa {
-        /// Domain parameters.
-        params: DsaParams,
-        /// Public value `y`.
-        y: Bn,
-    },
+    Dsa(DsaPublicKey),
     /// ML-DSA public key.
     MlDsa(MlDsaPublicKey),
     /// SLH-DSA public key.
@@ -66,14 +62,14 @@ impl core::fmt::Debug for PublicKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             PublicKey::Rsa(_) => f.write_str("PublicKey::Rsa"),
-            PublicKey::Ec { curve, .. } => write!(f, "PublicKey::Ec({curve:?})"),
+            PublicKey::Ec(key) => write!(f, "PublicKey::Ec({:?})", key.curve()),
             PublicKey::Ed25519(_) => f.write_str("PublicKey::Ed25519"),
             PublicKey::Ed448(_) => f.write_str("PublicKey::Ed448"),
             PublicKey::X25519(_) => f.write_str("PublicKey::X25519"),
             PublicKey::X448(_) => f.write_str("PublicKey::X448"),
             PublicKey::Sm2(_) => f.write_str("PublicKey::Sm2"),
             #[cfg(feature = "legacy")]
-            PublicKey::Dsa { .. } => f.write_str("PublicKey::Dsa"),
+            PublicKey::Dsa(_) => f.write_str("PublicKey::Dsa"),
             PublicKey::MlDsa(key) => write!(f, "PublicKey::MlDsa({:?})", key.variant()),
             PublicKey::SlhDsa(key) => write!(f, "PublicKey::SlhDsa({:?})", key.variant()),
             PublicKey::Unknown { algorithm, .. } => {
@@ -167,8 +163,7 @@ impl PublicKey {
                     }
                 }
             }
-            let curve = crate::sm2::sm2_curve();
-            return Ok(PublicKey::Sm2(Point::from_bytes(&curve, key)?));
+            return Ok(PublicKey::Sm2(Sm2PublicKey::from_sec1_bytes(key)?));
         }
         if algorithm.oid.matches(oid::OID_EC_PUBLIC_KEY) {
             let params = algorithm
@@ -178,8 +173,7 @@ impl PublicKey {
             let mut reader = Reader::new(params);
             let curve_oid = reader.read_oid()?;
             if curve_oid.matches(oid::OID_SM2) {
-                let curve = crate::sm2::sm2_curve();
-                return Ok(PublicKey::Sm2(Point::from_bytes(&curve, key)?));
+                return Ok(PublicKey::Sm2(Sm2PublicKey::from_sec1_bytes(key)?));
             }
             if curve_oid.matches(oid::OID_SECP256K1) {
                 return Err(CryptoError::UnsupportedOperation(
@@ -189,33 +183,27 @@ impl PublicKey {
             let curve_id = curve_id_from_oid(&curve_oid).ok_or_else(|| {
                 CryptoError::UnsupportedOperation("unsupported named curve".to_string())
             })?;
-            let curve = ec::curve(curve_id);
-            return Ok(PublicKey::Ec {
-                curve: curve_id,
-                point: Point::from_bytes(&curve, key)?,
-            });
+            return Ok(PublicKey::Ec(EcdsaPublicKey::from_sec1_bytes(
+                curve_id, key,
+            )?));
         }
         if algorithm.oid.matches(oid::OID_ED25519) {
-            let key: [u8; 32] = key
-                .try_into()
+            let key = Ed25519PublicKey::from_slice(key)
                 .map_err(|_| CryptoError::StrError("x509: invalid Ed25519 key size"))?;
             return Ok(PublicKey::Ed25519(key));
         }
         if algorithm.oid.matches(oid::OID_ED448) {
-            let key: [u8; 57] = key
-                .try_into()
+            let key = Ed448PublicKey::from_slice(key)
                 .map_err(|_| CryptoError::StrError("x509: invalid Ed448 key size"))?;
             return Ok(PublicKey::Ed448(key));
         }
         if algorithm.oid.matches(oid::OID_X25519) {
-            let key: [u8; 32] = key
-                .try_into()
+            let key = X25519PublicKey::from_slice(key)
                 .map_err(|_| CryptoError::StrError("x509: invalid X25519 key size"))?;
             return Ok(PublicKey::X25519(key));
         }
         if algorithm.oid.matches(oid::OID_X448) {
-            let key: [u8; 56] = key
-                .try_into()
+            let key = X448PublicKey::from_slice(key)
                 .map_err(|_| CryptoError::StrError("x509: invalid X448 key size"))?;
             return Ok(PublicKey::X448(key));
         }
@@ -229,9 +217,9 @@ impl PublicKey {
                 ))?;
             let params = parse_dsa_params(params_der)?;
             let mut reader = Reader::new(key);
-            let y = Bn::from_be_bytes(reader.read_integer()?);
+            let y_bytes = reader.read_integer()?;
             reader.expect_end()?;
-            return Ok(PublicKey::Dsa { params, y });
+            return Ok(PublicKey::Dsa(DsaPublicKey::from_bytes(params, y_bytes)?));
         }
         if let Some(variant) = ml_dsa_from_oid(&algorithm.oid) {
             let key = MlDsaPublicKey::from_bytes(variant, key)?;
@@ -256,8 +244,8 @@ impl PublicKey {
                 ),
                 crate::rsa::der::rsa_public_key_der(&key.n(), &key.e()),
             )),
-            PublicKey::Ec { curve, point } => {
-                let curve_oid = curve_id_to_oid(*curve);
+            PublicKey::Ec(key) => {
+                let curve_oid = curve_id_to_oid(key.curve());
                 Ok((
                     AlgorithmIdentifier::new(
                         ObjectIdentifier::new(oid::OID_EC_PUBLIC_KEY).expect("static oid"),
@@ -265,7 +253,7 @@ impl PublicKey {
                             &ObjectIdentifier::new(curve_oid).expect("static oid"),
                         )),
                     ),
-                    point.to_bytes_with(&ec::curve(*curve)),
+                    key.to_sec1_bytes(),
                 ))
             }
             PublicKey::Ed25519(key) => Ok((
@@ -273,49 +261,50 @@ impl PublicKey {
                     ObjectIdentifier::new(oid::OID_ED25519).expect("static oid"),
                     None,
                 ),
-                key.to_vec(),
+                key.as_bytes().to_vec(),
             )),
             PublicKey::Ed448(key) => Ok((
                 AlgorithmIdentifier::new(
                     ObjectIdentifier::new(oid::OID_ED448).expect("static oid"),
                     None,
                 ),
-                key.to_vec(),
+                key.as_bytes().to_vec(),
             )),
             PublicKey::X25519(key) => Ok((
                 AlgorithmIdentifier::new(
                     ObjectIdentifier::new(oid::OID_X25519).expect("static oid"),
                     None,
                 ),
-                key.to_vec(),
+                key.as_bytes().to_vec(),
             )),
             PublicKey::X448(key) => Ok((
                 AlgorithmIdentifier::new(
                     ObjectIdentifier::new(oid::OID_X448).expect("static oid"),
                     None,
                 ),
-                key.to_vec(),
+                key.as_bytes().to_vec(),
             )),
-            PublicKey::Sm2(point) => Ok((
+            PublicKey::Sm2(key) => Ok((
                 AlgorithmIdentifier::new(
                     ObjectIdentifier::new(oid::OID_EC_PUBLIC_KEY).expect("static oid"),
                     Some(der::oid(
                         &ObjectIdentifier::new(oid::OID_SM2).expect("static oid"),
                     )),
                 ),
-                point.to_bytes_with(&crate::sm2::sm2_curve()),
+                key.to_sec1_bytes(),
             )),
             #[cfg(feature = "legacy")]
-            PublicKey::Dsa { params, y } => {
-                let mut params_content = der::integer(&params.p.to_be_bytes());
-                params_content.extend_from_slice(&der::integer(&params.q.to_be_bytes()));
-                params_content.extend_from_slice(&der::integer(&params.g.to_be_bytes()));
+            PublicKey::Dsa(key) => {
+                let params = key.params();
+                let mut params_content = der::integer(&params.p_bytes());
+                params_content.extend_from_slice(&der::integer(&params.q_bytes()));
+                params_content.extend_from_slice(&der::integer(&params.g_bytes()));
                 Ok((
                     AlgorithmIdentifier::new(
                         ObjectIdentifier::new(oid::OID_DSA).expect("static oid"),
                         Some(der::sequence(&params_content)),
                     ),
-                    der::integer(&y.to_be_bytes()),
+                    der::integer(&key.y_bytes()),
                 ))
             }
             PublicKey::MlDsa(key) => Ok((
@@ -338,30 +327,27 @@ impl PublicKey {
 }
 
 /// A private key of any supported type.
+///
+/// Every variant zeroizes its own secret material on [`Drop`].
 #[derive(Clone)]
 pub enum PrivateKey {
     /// RSA private key.
     Rsa(RsaPrivateKey),
-    /// NIST-curve EC private key with its scalar.
-    Ec {
-        /// Curve identifier.
-        curve: CurveId,
-        /// Private scalar.
-        scalar: Bn,
-    },
-    /// Ed25519 seed.
-    Ed25519([u8; 32]),
-    /// Ed448 seed.
-    Ed448([u8; 57]),
-    /// X25519 key (key agreement only).
-    X25519([u8; 32]),
-    /// X448 key (key agreement only).
-    X448([u8; 56]),
-    /// SM2 private scalar.
-    Sm2(Bn),
-    /// DSA key pair.
+    /// NIST-curve EC private key.
+    Ec(EcdsaPrivateKey),
+    /// Ed25519 private key.
+    Ed25519(Ed25519PrivateKey),
+    /// Ed448 private key.
+    Ed448(Ed448PrivateKey),
+    /// X25519 private key (key agreement only).
+    X25519(X25519PrivateKey),
+    /// X448 private key (key agreement only).
+    X448(X448PrivateKey),
+    /// SM2 private key.
+    Sm2(Sm2PrivateKey),
+    /// DSA private key.
     #[cfg(feature = "legacy")]
-    Dsa(DsaKeyPair),
+    Dsa(DsaPrivateKey),
     /// ML-DSA private key.
     MlDsa(MlDsaPrivateKey),
     /// SLH-DSA private key.
@@ -372,7 +358,7 @@ impl core::fmt::Debug for PrivateKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             PrivateKey::Rsa(_) => f.write_str("PrivateKey::Rsa"),
-            PrivateKey::Ec { curve, .. } => write!(f, "PrivateKey::Ec({curve:?})"),
+            PrivateKey::Ec(key) => write!(f, "PrivateKey::Ec({:?})", key.curve()),
             PrivateKey::Ed25519(_) => f.write_str("PrivateKey::Ed25519"),
             PrivateKey::Ed448(_) => f.write_str("PrivateKey::Ed448"),
             PrivateKey::X25519(_) => f.write_str("PrivateKey::X25519"),
@@ -386,62 +372,20 @@ impl core::fmt::Debug for PrivateKey {
     }
 }
 
-impl Drop for PrivateKey {
-    fn drop(&mut self) {
-        self.zeroize_secrets();
-    }
-}
-
 impl PrivateKey {
-    fn zeroize_secrets(&mut self) {
-        match self {
-            PrivateKey::Ec { scalar, .. } => scalar.zeroize(),
-            PrivateKey::Sm2(scalar) => scalar.zeroize(),
-            PrivateKey::Ed25519(k) | PrivateKey::X25519(k) => k.zeroize(),
-            PrivateKey::Ed448(k) => k.zeroize(),
-            PrivateKey::X448(k) => k.zeroize(),
-            // RsaPrivateKey, DsaKeyPair, MlDsaPrivateKey, and SlhDsaPrivateKey
-            // zeroize their own secret material in their own Drop impls.
-            PrivateKey::Rsa(_) | PrivateKey::MlDsa(_) | PrivateKey::SlhDsa(_) => {}
-            #[cfg(feature = "legacy")]
-            PrivateKey::Dsa(_) => {}
-        }
-    }
-
     /// Derive the matching public key.
     pub fn public_key(&self) -> CryptoResult<PublicKey> {
         match self {
             PrivateKey::Rsa(key) => Ok(PublicKey::Rsa(key.public().clone())),
-            PrivateKey::Ec { curve, scalar } => {
-                let curve_ref = ec::curve(*curve);
-                let point = ec::mul_base(&curve_ref, scalar);
-                Ok(PublicKey::Ec {
-                    curve: *curve,
-                    point,
-                })
-            }
-            PrivateKey::Ed25519(secret) => Ok(PublicKey::Ed25519(
-                crate::ed25519::public_from_secret(secret),
-            )),
-            PrivateKey::Ed448(secret) => {
-                Ok(PublicKey::Ed448(crate::ed448::public_from_secret(secret)))
-            }
-            PrivateKey::X25519(secret) => Ok(PublicKey::X25519(
-                crate::x25519::public_from_private(secret),
-            )),
-            PrivateKey::X448(secret) => {
-                Ok(PublicKey::X448(crate::x448::public_from_private(secret)))
-            }
-            PrivateKey::Sm2(scalar) => {
-                let curve = crate::sm2::sm2_curve();
-                Ok(PublicKey::Sm2(ec::mul_base(&curve, scalar)))
-            }
+            PrivateKey::Ec(key) => Ok(PublicKey::Ec(key.public_key())),
+            PrivateKey::Ed25519(key) => Ok(PublicKey::Ed25519(key.public_key())),
+            PrivateKey::Ed448(key) => Ok(PublicKey::Ed448(key.public_key())),
+            PrivateKey::X25519(key) => Ok(PublicKey::X25519(key.public_key())),
+            PrivateKey::X448(key) => Ok(PublicKey::X448(key.public_key())),
+            PrivateKey::Sm2(key) => Ok(PublicKey::Sm2(key.public_key())),
             #[cfg(feature = "legacy")]
-            PrivateKey::Dsa(key) => Ok(PublicKey::Dsa {
-                params: key.params.clone(),
-                y: key.y.clone(),
-            }),
-            PrivateKey::MlDsa(key) => Ok(PublicKey::MlDsa(key.public_key()?)),
+            PrivateKey::Dsa(key) => Ok(PublicKey::Dsa(key.public_key())),
+            PrivateKey::MlDsa(key) => Ok(PublicKey::MlDsa(key.public_key())),
             PrivateKey::SlhDsa(key) => Ok(PublicKey::SlhDsa(key.public_key())),
         }
     }
@@ -475,33 +419,28 @@ impl PrivateKey {
             (Alg::RsaPss { hash, salt_len }, PrivateKey::Rsa(key)) => {
                 key.sign_pss(hash.factory(), msg, salt_len, rng)
             }
-            (Alg::Ecdsa(hash), PrivateKey::Ec { curve, scalar }) => {
+            (Alg::Ecdsa(hash), PrivateKey::Ec(key)) => {
                 let digest = hash.digest_id().ok_or_else(|| {
                     CryptoError::UnsupportedOperation("digest not usable with ECDSA".to_string())
                 })?;
-                let (r, s) = crate::ecdsa::sign(*curve, digest, scalar, msg, rng)?;
-                Ok(super::algorithm::encode_ecdsa_signature(&r, &s))
+                Ok(key.sign(digest, msg, rng)?.to_der())
             }
-            (Alg::Ed25519, PrivateKey::Ed25519(secret)) => {
-                Ok(crate::ed25519::sign(secret, msg).to_vec())
-            }
-            (Alg::Ed448, PrivateKey::Ed448(secret)) => {
-                Ok(crate::ed448::sign(secret, msg, b"").to_vec())
-            }
-            (Alg::Sm2, PrivateKey::Sm2(scalar)) => {
-                let (r, s) = crate::sm2::sign(scalar, msg, sm2_id, rng)?;
-                Ok(super::algorithm::encode_ecdsa_signature(&r, &s))
-            }
+            (Alg::Ed25519, PrivateKey::Ed25519(key)) => Ok(key.sign(msg).to_bytes().to_vec()),
+            (Alg::Ed448, PrivateKey::Ed448(key)) => Ok(key.sign(msg, b"")?.to_bytes().to_vec()),
+            (Alg::Sm2, PrivateKey::Sm2(key)) => Ok(key.sign(msg, sm2_id, rng)?.to_der()),
             #[cfg(feature = "legacy")]
             (Alg::Dsa(hash), PrivateKey::Dsa(key)) => {
                 let digest = hash.digest_id().ok_or_else(|| {
                     CryptoError::UnsupportedOperation("digest not usable with DSA".to_string())
                 })?;
-                let (r, s) = crate::dsa::sign(key, digest, msg, rng)?;
-                Ok(super::algorithm::encode_ecdsa_signature(&r, &s))
+                Ok(key.sign(digest, msg, rng)?.to_der())
             }
-            (Alg::MlDsa(_), PrivateKey::MlDsa(key)) => ml_dsa::sign(key, msg, b"", None),
-            (Alg::SlhDsa(_), PrivateKey::SlhDsa(key)) => slh_dsa::sign(key, msg, b"", false),
+            (Alg::MlDsa(variant), PrivateKey::MlDsa(key)) if key.variant() == variant => {
+                key.sign(msg, b"", None)
+            }
+            (Alg::SlhDsa(variant), PrivateKey::SlhDsa(key)) if key.variant() == variant => {
+                key.sign(msg, b"", false)
+            }
             _ => Err(CryptoError::UnsupportedOperation(
                 "signature algorithm does not match private key".to_string(),
             )),
@@ -618,29 +557,33 @@ impl PrivateKeyInfo {
             return Ok(PrivateKey::Rsa(res?));
         }
         if oid.matches(oid::OID_EC_PUBLIC_KEY) || oid.matches(oid::OID_SM2) {
-            let (curve_oid, scalar) = parse_ec_private_key(&self.private_key, &self.algorithm)?;
+            let (curve_oid, mut scalar) = parse_ec_private_key(&self.private_key, &self.algorithm)?;
             if curve_oid.matches(oid::OID_SM2) {
-                return Ok(PrivateKey::Sm2(scalar));
+                return Ok(PrivateKey::Sm2(Sm2PrivateKey::from_bn(scalar)?));
             }
-            let curve_id = curve_id_from_oid(&curve_oid).ok_or_else(|| {
-                CryptoError::UnsupportedOperation("unsupported named curve".to_string())
-            })?;
-            return Ok(PrivateKey::Ec {
-                curve: curve_id,
-                scalar,
-            });
+            let Some(curve_id) = curve_id_from_oid(&curve_oid) else {
+                scalar.zeroize();
+                return Err(CryptoError::UnsupportedOperation(
+                    "unsupported named curve".to_string(),
+                ));
+            };
+            return Ok(PrivateKey::Ec(EcdsaPrivateKey::from_bn(curve_id, scalar)?));
         }
         if oid.matches(oid::OID_ED25519) {
-            return Ok(PrivateKey::Ed25519(curve_key(&self.private_key)?));
+            let raw = unwrap_curve_key(&self.private_key, crate::ed25519::SECRET_KEY_SIZE)?;
+            return Ok(PrivateKey::Ed25519(Ed25519PrivateKey::from_slice(raw)?));
         }
         if oid.matches(oid::OID_ED448) {
-            return Ok(PrivateKey::Ed448(curve_key(&self.private_key)?));
+            let raw = unwrap_curve_key(&self.private_key, crate::ed448::SECRET_KEY_SIZE)?;
+            return Ok(PrivateKey::Ed448(Ed448PrivateKey::from_slice(raw)?));
         }
         if oid.matches(oid::OID_X25519) {
-            return Ok(PrivateKey::X25519(curve_key(&self.private_key)?));
+            let raw = unwrap_curve_key(&self.private_key, crate::x25519::PRIVATE_KEY_SIZE)?;
+            return Ok(PrivateKey::X25519(X25519PrivateKey::from_slice(raw)?));
         }
         if oid.matches(oid::OID_X448) {
-            return Ok(PrivateKey::X448(curve_key(&self.private_key)?));
+            let raw = unwrap_curve_key(&self.private_key, crate::x448::PRIVATE_KEY_SIZE)?;
+            return Ok(PrivateKey::X448(X448PrivateKey::from_slice(raw)?));
         }
         #[cfg(feature = "legacy")]
         if oid.matches(oid::OID_DSA) {
@@ -651,12 +594,11 @@ impl PrivateKeyInfo {
                 .ok_or(CryptoError::StrError("x509: DSA parameters missing"))?;
             let params = parse_dsa_params(params_der)?;
             let mut reader = Reader::new(&self.private_key);
-            let x = Bn::from_be_bytes(reader.read_integer()?);
+            let x_bytes = reader.read_integer()?;
             if !reader.is_empty() {
                 return Err(CryptoError::StrError("x509: trailing DSA key data"));
             }
-            let y = params.g.mod_pow(&x, &params.p)?;
-            return Ok(PrivateKey::Dsa(DsaKeyPair { params, x, y }));
+            return Ok(PrivateKey::Dsa(DsaPrivateKey::from_bytes(params, x_bytes)?));
         }
         if let Some(variant) = ml_dsa_from_oid(oid) {
             return Ok(PrivateKey::MlDsa(decode_ml_dsa_private_key(
@@ -668,7 +610,7 @@ impl PrivateKeyInfo {
             let key = if self.private_key.len() == variant.private_key_len() {
                 SlhDsaPrivateKey::from_bytes(variant, &self.private_key)?
             } else {
-                slh_dsa::keygen(variant, &self.private_key)?.1
+                SlhDsaPrivateKey::from_seed(variant, &self.private_key)?
             };
             return Ok(PrivateKey::SlhDsa(key));
         }
@@ -791,16 +733,19 @@ pub(crate) fn parse_ec_private_key(
 
 /// Unwrap an RFC 8410 `CurvePrivateKey` octet string, tolerating both the
 /// nested OCTET STRING form OpenSSL emits and the bare form.
-fn curve_key<const N: usize>(bytes: &[u8]) -> CryptoResult<[u8; N]> {
-    let inner: &[u8] = if bytes.len() == N {
+fn unwrap_curve_key(bytes: &[u8], expected_len: usize) -> CryptoResult<&[u8]> {
+    let inner: &[u8] = if bytes.len() == expected_len {
         bytes
     } else {
         let mut reader = Reader::new(bytes);
         reader.read_octet_string()?
     };
-    inner
-        .try_into()
-        .map_err(|_| CryptoError::StrError("x509: invalid curve private key size"))
+    if inner.len() != expected_len {
+        return Err(CryptoError::StrError(
+            "x509: invalid curve private key size",
+        ));
+    }
+    Ok(inner)
 }
 
 /// Parse `DSA-Params ::= SEQUENCE { p, q, g }`.
@@ -808,12 +753,12 @@ fn curve_key<const N: usize>(bytes: &[u8]) -> CryptoResult<[u8; N]> {
 pub(crate) fn parse_dsa_params(der: &[u8]) -> CryptoResult<DsaParams> {
     let mut reader = Reader::new(der);
     let mut seq = reader.read_sequence()?;
-    let p = Bn::from_be_bytes(seq.read_integer()?);
-    let q = Bn::from_be_bytes(seq.read_integer()?);
-    let g = Bn::from_be_bytes(seq.read_integer()?);
+    let p = seq.read_integer()?;
+    let q = seq.read_integer()?;
+    let g = seq.read_integer()?;
     seq.expect_end()?;
     reader.expect_end()?;
-    Ok(DsaParams { p, q, g })
+    DsaParams::from_components(p, q, g)
 }
 
 /// Decode an ML-DSA private key from PKCS#8 octets.
@@ -821,11 +766,8 @@ pub(crate) fn parse_dsa_params(der: &[u8]) -> CryptoResult<DsaParams> {
 /// Accepts the bare FIPS 204 encoding, the 32-byte seed, and the OpenSSL
 /// wrapper `SEQUENCE { OCTET STRING seed, OCTET STRING expanded-key }`.
 fn decode_ml_dsa_private_key(variant: MlDsaVariant, bytes: &[u8]) -> CryptoResult<MlDsaPrivateKey> {
-    if bytes.len() == 32 {
-        let mut seed: [u8; 32] = bytes.try_into().expect("length checked");
-        let res = ml_dsa::keygen(variant, &seed);
-        seed.zeroize();
-        return Ok(res?.1);
+    if let Ok(seed) = <&[u8; 32]>::try_from(bytes) {
+        return MlDsaPrivateKey::from_seed(variant, seed);
     }
     if bytes.len() == crate::ml_dsa::private_key_size(variant) {
         return MlDsaPrivateKey::from_bytes(variant, bytes);
@@ -833,11 +775,8 @@ fn decode_ml_dsa_private_key(variant: MlDsaVariant, bytes: &[u8]) -> CryptoResul
     let mut reader = Reader::new(bytes);
     let mut seq = reader.read_sequence()?;
     let first = seq.read_octet_string()?;
-    if first.len() == 32 {
-        let mut seed: [u8; 32] = first.try_into().expect("length checked");
-        let res = ml_dsa::keygen(variant, &seed);
-        seed.zeroize();
-        return Ok(res?.1);
+    if let Ok(seed) = <&[u8; 32]>::try_from(first) {
+        return MlDsaPrivateKey::from_seed(variant, seed);
     }
     MlDsaPrivateKey::from_bytes(variant, first)
 }
@@ -938,41 +877,24 @@ mod zeroize_tests {
     use alloc::format;
 
     #[test]
-    fn private_key_debug_is_redacted_and_zeroize_clears_secrets() {
-        let mut ed = PrivateKey::Ed25519([0x42u8; 32]);
+    fn private_key_debug_is_redacted_across_all_variants() {
+        let ed = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([0x42u8; 32]));
         assert_eq!(format!("{ed:?}"), "PrivateKey::Ed25519");
-        ed.zeroize_secrets();
-        assert!(matches!(ed, PrivateKey::Ed25519(bytes) if bytes == [0u8; 32]));
 
-        let mut ec = PrivateKey::Ec {
-            curve: CurveId::P256,
-            scalar: Bn::from_be_bytes(&[0x77u8; 32]),
-        };
+        let ec = PrivateKey::Ec(EcdsaPrivateKey::from_bytes(CurveId::P256, &[0x77u8; 32]).unwrap());
         assert_eq!(format!("{ec:?}"), "PrivateKey::Ec(P256)");
-        assert!(matches!(&ec, PrivateKey::Ec { scalar, .. } if !scalar.is_zero()));
-        ec.zeroize_secrets();
-        assert!(matches!(&ec, PrivateKey::Ec { scalar, .. } if scalar.is_zero()));
 
-        let mut sm2 = PrivateKey::Sm2(Bn::from_be_bytes(&[0x55u8; 32]));
+        let sm2 = PrivateKey::Sm2(Sm2PrivateKey::from_bytes(&[0x55u8; 32]).unwrap());
         assert_eq!(format!("{sm2:?}"), "PrivateKey::Sm2");
-        assert!(matches!(&sm2, PrivateKey::Sm2(scalar) if !scalar.is_zero()));
-        sm2.zeroize_secrets();
-        assert!(matches!(&sm2, PrivateKey::Sm2(scalar) if scalar.is_zero()));
 
-        let mut ed448 = PrivateKey::Ed448([0x22u8; 57]);
+        let ed448 = PrivateKey::Ed448(Ed448PrivateKey::from_bytes([0x22u8; 57]));
         assert_eq!(format!("{ed448:?}"), "PrivateKey::Ed448");
-        ed448.zeroize_secrets();
-        assert!(matches!(ed448, PrivateKey::Ed448(bytes) if bytes == [0u8; 57]));
 
-        let mut x25519 = PrivateKey::X25519([0x44u8; 32]);
+        let x25519 = PrivateKey::X25519(X25519PrivateKey::from_bytes([0x44u8; 32]));
         assert_eq!(format!("{x25519:?}"), "PrivateKey::X25519");
-        x25519.zeroize_secrets();
-        assert!(matches!(x25519, PrivateKey::X25519(bytes) if bytes == [0u8; 32]));
 
-        let mut x448 = PrivateKey::X448([0x33u8; 56]);
+        let x448 = PrivateKey::X448(X448PrivateKey::from_bytes([0x33u8; 56]));
         assert_eq!(format!("{x448:?}"), "PrivateKey::X448");
-        x448.zeroize_secrets();
-        assert!(matches!(x448, PrivateKey::X448(bytes) if bytes == [0u8; 56]));
 
         let rsa_sk = RsaPrivateKey::from_components(
             &[15],
@@ -989,25 +911,18 @@ mod zeroize_tests {
 
         #[cfg(feature = "legacy")]
         {
-            let dsa_sk = DsaKeyPair {
-                params: DsaParams {
-                    p: Bn::from_u64(23),
-                    q: Bn::from_u64(11),
-                    g: Bn::from_u64(2),
-                },
-                x: Bn::from_u64(7),
-                y: Bn::from_u64(13),
-            };
+            let params = DsaParams::from_components(&[23], &[11], &[2]).unwrap();
+            let dsa_sk = DsaPrivateKey::from_bytes(params, &[7]).unwrap();
             assert_eq!(format!("{:?}", PrivateKey::Dsa(dsa_sk)), "PrivateKey::Dsa");
         }
 
-        let (_, ml_sk) = ml_dsa::keygen(MlDsaVariant::MlDsa44, &[0x61u8; 32]).unwrap();
+        let ml_sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &[0x61u8; 32]).unwrap();
         assert_eq!(
             format!("{:?}", PrivateKey::MlDsa(ml_sk)),
             "PrivateKey::MlDsa(MlDsa44)"
         );
 
-        let (_, slh_sk) = slh_dsa::keygen(SlhDsaVariant::Sha2_128f, &[0x62u8; 48]).unwrap();
+        let slh_sk = SlhDsaPrivateKey::from_seed(SlhDsaVariant::Sha2_128f, &[0x62u8; 48]).unwrap();
         assert_eq!(
             format!("{:?}", PrivateKey::SlhDsa(slh_sk)),
             "PrivateKey::SlhDsa(Sha2_128f)"

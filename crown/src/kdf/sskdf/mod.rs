@@ -157,17 +157,17 @@ fn derive_kmac(
     match variant {
         KmacVariant::Kmac128 => {
             let mut kmac = Kmac128::new(&salt, KMAC_CUSTOM)?;
-            kmac.write(&be32(1));
-            kmac.write(secret);
-            kmac.write(info);
-            kmac.sum(&mut out);
+            kmac.update(&be32(1));
+            kmac.update(secret);
+            kmac.update(info);
+            kmac.finalize_into(&mut out);
         }
         KmacVariant::Kmac256 => {
             let mut kmac = Kmac256::new(&salt, KMAC_CUSTOM)?;
-            kmac.write(&be32(1));
-            kmac.write(secret);
-            kmac.write(info);
-            kmac.sum(&mut out);
+            kmac.update(&be32(1));
+            kmac.update(secret);
+            kmac.update(info);
+            kmac.finalize_into(&mut out);
         }
     }
     Ok(core::mem::take(&mut *out))

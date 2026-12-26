@@ -305,7 +305,7 @@ impl Sosemanuk {
 }
 
 impl StreamCipher for Sosemanuk {
-    fn xor_key_stream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let mut i = 0;
         while i < inout.len() {
             if self.buf_ptr == 80 {

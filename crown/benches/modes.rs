@@ -46,8 +46,7 @@ fn bench_cbc(c: &mut Criterion) {
             let mut buf = data.clone();
             mode.encrypt(&mut buf);
             let ct = buf.clone();
-            // The crate's BlockMode follows Go's CryptBlocks semantics: the
-            // decrypter performs CBC decryption through `encrypt`.
+            // `to_cbc_dec` performs CBC decryption through `BlockMode::encrypt`.
             let mut dec = Aes::new(&key).unwrap().to_cbc_dec(&iv);
             b.iter(|| {
                 let mut buf = ct.clone();
@@ -92,7 +91,7 @@ fn bench_ctr(c: &mut Criterion) {
             let mut cipher = Aes::new(&key).unwrap().to_ctr(&iv).unwrap();
             let mut buf = data.clone();
             b.iter(|| {
-                cipher.xor_key_stream(&mut buf).unwrap();
+                cipher.apply_keystream(&mut buf).unwrap();
                 black_box(&buf);
             })
         });
@@ -242,7 +241,7 @@ fn bench_cfb_ofb(c: &mut Criterion) {
             let mut cipher = Aes::new(&key).unwrap().to_cfb_encryptor(&iv).unwrap();
             let mut buf = data.clone();
             b.iter(|| {
-                cipher.xor_key_stream(&mut buf).unwrap();
+                cipher.apply_keystream(&mut buf).unwrap();
                 black_box(&buf);
             })
         });
@@ -250,7 +249,7 @@ fn bench_cfb_ofb(c: &mut Criterion) {
             let mut cipher = Aes::new(&key).unwrap().to_ofb(&iv).unwrap();
             let mut buf = data.clone();
             b.iter(|| {
-                cipher.xor_key_stream(&mut buf).unwrap();
+                cipher.apply_keystream(&mut buf).unwrap();
                 black_box(&buf);
             })
         });

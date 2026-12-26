@@ -360,7 +360,7 @@ pub fn default_signature_algorithm(
 ) -> anyhow::Result<SignatureAlgorithm> {
     Ok(match key {
         PrivateKey::Rsa(_) => SignatureAlgorithm::RsaPkcs1v15(hash),
-        PrivateKey::Ec { .. } => SignatureAlgorithm::Ecdsa(hash),
+        PrivateKey::Ec(_) => SignatureAlgorithm::Ecdsa(hash),
         PrivateKey::Ed25519(_) => SignatureAlgorithm::Ed25519,
         PrivateKey::Ed448(_) => SignatureAlgorithm::Ed448,
         PrivateKey::Sm2(_) => SignatureAlgorithm::Sm2,
@@ -448,19 +448,30 @@ fn signature_algorithm_text(algorithm: SignatureAlgorithm) -> String {
 pub fn public_key_text(key: &PublicKey) -> String {
     match key {
         PublicKey::Rsa(key) => format!("rsaEncryption ({} bit)", key.size() * 8),
-        PublicKey::Ec { curve, .. } => format!("id-ecPublicKey ({})", curve_name(*curve)),
+        PublicKey::Ec(key) => format!("id-ecPublicKey ({})", curve_name(key.curve())),
         PublicKey::Ed25519(_) => "ED25519".to_string(),
         PublicKey::Ed448(_) => "ED448".to_string(),
         PublicKey::X25519(_) => "X25519".to_string(),
         PublicKey::X448(_) => "X448".to_string(),
         PublicKey::Sm2(_) => "SM2 (sm2p256v1)".to_string(),
-        PublicKey::Dsa { params, .. } => {
-            format!("dsaEncryption ({} bit)", params.p.bit_len())
+        PublicKey::Dsa(key) => {
+            format!(
+                "dsaEncryption ({} bit)",
+                be_bit_len(&key.params().p_bytes())
+            )
         }
         PublicKey::MlDsa(key) => ml_dsa_name(key.variant()).to_string(),
         PublicKey::SlhDsa(key) => key.variant().name().to_string(),
         PublicKey::Unknown { algorithm, .. } => algorithm.oid.to_string(),
     }
+}
+
+fn be_bit_len(bytes: &[u8]) -> usize {
+    let trimmed = match bytes.iter().position(|&b| b != 0) {
+        Some(pos) => &bytes[pos..],
+        None => return 0,
+    };
+    trimmed.len() * 8 - trimmed[0].leading_zeros() as usize
 }
 
 fn ml_dsa_name(variant: crown::ml_dsa::MlDsaVariant) -> &'static str {

@@ -575,7 +575,7 @@ mod tests {
                     .unwrap()
                     .to_ctr(&iv[..])
                     .unwrap()
-                    .xor_key_stream(&mut ks)
+                    .apply_keystream(&mut ks)
                     .unwrap();
 
                 let mut hw_ctr = data.clone();

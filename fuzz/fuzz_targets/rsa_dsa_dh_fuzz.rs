@@ -9,7 +9,9 @@ use std::sync::OnceLock;
 
 use arbitrary::Arbitrary;
 use crown::bn::Bn;
-use crown::dsa;
+use crown::dh::{DhParams, DhPrivateKey, DhPublicKey};
+use crown::dsa::{DsaParams, DsaPrivateKey, DsaSignature};
+use crown::ecdsa::DigestId;
 use crown::envelope::EvpHash;
 use crown::rsa::RsaPrivateKey;
 use libfuzzer_sys::fuzz_target;
@@ -80,11 +82,12 @@ fn rsa_key() -> &'static RsaPrivateKey {
     })
 }
 
-static DSA_KEY: OnceLock<dsa::DsaKeyPair> = OnceLock::new();
+static DSA_KEY: OnceLock<DsaPrivateKey> = OnceLock::new();
 
-fn dsa_key() -> &'static dsa::DsaKeyPair {
+fn dsa_key() -> &'static DsaPrivateKey {
     DSA_KEY.get_or_init(|| {
-        dsa::generate(&dsa::dsa_2048_256(), &mut DetRng::new(0xD5A_5EED)).expect("dsa keygen")
+        DsaPrivateKey::generate(DsaParams::dsa_2048_256(), &mut DetRng::new(0xD5A_5EED))
+            .expect("dsa keygen")
     })
 }
 
@@ -206,29 +209,37 @@ fuzz_target!(|action: Action| {
             }
         }
         Action::DsaRoundTrip { msg, seed, mutate } => {
-            let params = dsa::dsa_2048_256();
+            let params = DsaParams::dsa_2048_256();
+            let q = Bn::from_be_bytes(&params.q_bytes());
             let mut rng = DetRng::new(seed);
-            if let Ok(key) = dsa::generate(&params, &mut rng) {
-                let (r, s) = dsa::sign_sha256(&key, &msg, &mut rng).unwrap();
+            if let Ok(key) = DsaPrivateKey::generate(params, &mut rng) {
+                let pub_key = key.public_key();
+                let sig = key.sign(DigestId::Sha256, &msg, &mut rng).unwrap();
                 assert!(
-                    dsa::verify_sha256(&params, &key.y, &msg, &r, &s).unwrap(),
+                    pub_key.verify(DigestId::Sha256, &msg, &sig).is_ok(),
                     "dsa verify rejected its own signature"
                 );
                 if mutate {
-                    let s2 = s.add(&Bn::one()).modulus(&params.q);
-                    assert!(
-                        !dsa::verify_sha256(&params, &key.y, &msg, &r, &s2).unwrap(),
-                        "dsa verify accepted a mutated signature"
-                    );
+                    let s = Bn::from_be_bytes(&sig.s_bytes());
+                    let s2 = s.add(&Bn::one()).modulus(&q);
+                    if let Ok(mutated) =
+                        DsaSignature::from_components(&sig.r_bytes(), &s2.to_be_bytes())
+                    {
+                        assert!(
+                            pub_key.verify(DigestId::Sha256, &msg, &mutated).is_err(),
+                            "dsa verify accepted a mutated signature"
+                        );
+                    }
                 }
             }
         }
         Action::DsaVerifyFuzzed { msg, r, s } => {
-            let params = dsa::dsa_2048_256();
-            let y = &dsa_key().y;
-            let r = Bn::from_be_bytes(&r[..r.len().min(32)]);
-            let s = Bn::from_be_bytes(&s[..s.len().min(32)]);
-            let _ = dsa::verify_sha256(&params, y, &msg, &r, &s);
+            let pub_key = dsa_key().public_key();
+            if let Ok(sig) =
+                DsaSignature::from_components(&r[..r.len().min(32)], &s[..s.len().min(32)])
+            {
+                let _ = pub_key.verify(DigestId::Sha256, &msg, &sig);
+            }
         }
         Action::DhAgree {
             p,
@@ -239,15 +250,20 @@ fuzz_target!(|action: Action| {
             let Some(p) = small_modulus(&p) else {
                 return;
             };
-            let g = Bn::from_be_bytes(&g[..g.len().min(8)]);
+            let Ok(params) = DhParams::from_components(&p.to_be_bytes(), &g[..g.len().min(8)])
+            else {
+                return;
+            };
             let mut rng_a = DetRng::new(seed_a);
             let mut rng_b = DetRng::new(seed_b);
-            if let (Ok((a_priv, a_pub)), Ok((b_priv, b_pub))) = (
-                crown::dh::generate(&p, &g, &mut rng_a),
-                crown::dh::generate(&p, &g, &mut rng_b),
+            if let (Ok(a_priv), Ok(b_priv)) = (
+                DhPrivateKey::generate(params.clone(), &mut rng_a),
+                DhPrivateKey::generate(params, &mut rng_b),
             ) {
-                let s1 = crown::dh::agree(&p, &a_priv, &b_pub).unwrap();
-                let s2 = crown::dh::agree(&p, &b_priv, &a_pub).unwrap();
+                let a_pub = a_priv.public_key();
+                let b_pub = b_priv.public_key();
+                let s1 = a_priv.diffie_hellman(&b_pub);
+                let s2 = b_priv.diffie_hellman(&a_pub);
                 assert_eq!(s1, s2, "dh asymmetry");
             }
         }
@@ -255,11 +271,15 @@ fuzz_target!(|action: Action| {
             let Some(p) = small_modulus(&p) else {
                 return;
             };
-            let g = Bn::from_be_bytes(&g[..g.len().min(8)]);
+            let Ok(params) = DhParams::from_components(&p.to_be_bytes(), &g[..g.len().min(8)])
+            else {
+                return;
+            };
             let mut rng = DetRng::new(seed);
-            if let Ok((priv_key, _)) = crown::dh::generate(&p, &g, &mut rng) {
-                let peer = Bn::from_be_bytes(&peer[..peer.len().min(64)]);
-                let _ = crown::dh::agree(&p, &priv_key, &peer);
+            if let Ok(priv_key) = DhPrivateKey::generate(params.clone(), &mut rng) {
+                if let Ok(peer_pub) = DhPublicKey::from_bytes(params, &peer[..peer.len().min(64)]) {
+                    let _ = priv_key.diffie_hellman(&peer_pub);
+                }
             }
         }
     }

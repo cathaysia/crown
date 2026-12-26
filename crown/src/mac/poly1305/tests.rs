@@ -4,6 +4,9 @@ use bytes::Buf;
 use data::TEST_DATA;
 
 use super::verify;
+use crate::core::Update;
+use crate::error::CryptoError;
+use crate::mac::Mac as _;
 
 struct Test {
     inx: String,
@@ -126,6 +129,23 @@ fn test_sum_generic_unaligned() {
 
 #[test]
 fn test_poly1305_streaming_unaligned_and_verify() {
+    let feed_chunked = |key: &[u8; 32], msg: &[u8]| {
+        let mut mac = super::Poly1305::new(key);
+        let mut rest = msg;
+        for step in [1usize, 7, 16, 17, 64] {
+            if rest.is_empty() {
+                break;
+            }
+            let take = step.min(rest.len());
+            mac.update(&rest[..take]);
+            rest = &rest[take..];
+        }
+        if !rest.is_empty() {
+            mac.update(rest);
+        }
+        mac
+    };
+
     for (idx, v) in TEST_DATA.iter().enumerate() {
         if v.initial_state() != [0; 3] {
             continue;
@@ -136,45 +156,31 @@ fn test_poly1305_streaming_unaligned_and_verify() {
         let (key_storage, key_range) = unalign_bytes(&v.key(), mod16);
         let key: &[u8; 32] = (&key_storage[key_range]).try_into().unwrap();
 
-        let mut mac = super::Poly1305::new(key);
-        let mut rest = msg;
-        for step in [1usize, 7, 16, 17, 64] {
-            if rest.is_empty() {
-                break;
-            }
-            let take = step.min(rest.len());
-            mac.write(&rest[..take]);
-            rest = &rest[take..];
-        }
-        if !rest.is_empty() {
-            mac.write(rest);
-        }
-
         let expected = v.tag();
-        assert_eq!(mac.sum(), expected);
-        assert_eq!(mac.sum(), expected);
-        assert!(mac.verify(&expected));
-        assert!(!mac.verify(&expected[..15]));
-        assert!(!mac.verify(&[]));
+        assert_eq!(feed_chunked(key, msg).finalize(), expected);
+        assert_eq!(feed_chunked(key, msg).verify(&expected), Ok(()));
+
+        let mut flipped = expected;
+        flipped[0] ^= 1;
+        assert_eq!(
+            feed_chunked(key, msg).verify(&flipped),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert_eq!(
+            feed_chunked(key, msg).verify(&expected[..15]),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        let mut overlong = [0u8; 17];
+        overlong[..16].copy_from_slice(&expected);
+        assert_eq!(
+            feed_chunked(key, msg).verify(&overlong),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert_eq!(
+            feed_chunked(key, msg).verify(&[]),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
-}
-
-#[test]
-#[should_panic(expected = "poly1305: write to MAC after Sum or Verify")]
-fn test_poly1305_write_after_sum_panics() {
-    let mut mac = super::Poly1305::new(&[0x11u8; 32]);
-    mac.write(b"abc");
-    let _ = mac.sum();
-    mac.write(b"def");
-}
-
-#[test]
-#[should_panic(expected = "poly1305: write to MAC after Sum or Verify")]
-fn test_poly1305_write_after_verify_panics() {
-    let mut mac = super::Poly1305::new(&[0x11u8; 32]);
-    mac.write(b"abc");
-    let _ = mac.verify(&[0u8; 16]);
-    mac.write(b"def");
 }
 
 fn unalign_bytes(input: &[u8], mod16: usize) -> (Vec<u8>, core::ops::Range<usize>) {

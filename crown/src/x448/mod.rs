@@ -5,10 +5,17 @@
 //! Montgomery ladder over the shared radix-2^56 field ([`crate::curve448::fe`]),
 //! shaped after [`crate::x25519`]. Scalars are clamped with
 //! `k[0] &= 252; k[55] |= 128` and the ladder runs 448 bit steps.
+//!
+//! Keys are represented by [`X448PrivateKey`] and [`X448PublicKey`], and
+//! key agreement yields a [`SharedSecret`] that is zeroized on drop.
 
 use crate::curve448::fe;
+use crate::error::{CryptoError, CryptoResult};
+use crate::rng::Rng;
 use crate::utils::subtle::constant_time_eq;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
+
+pub use crate::core::SharedSecret;
 
 pub const PUBLIC_KEY_SIZE: usize = 56;
 pub const PRIVATE_KEY_SIZE: usize = 56;
@@ -93,35 +100,133 @@ fn scalar_mult(out: &mut [u8; 56], scalar: &[u8; 56], u: &[u8; 56]) {
     swap.zeroize();
 }
 
-/// Derive the X448 public value from a 56-byte private scalar:
-/// `X448(private, 5)`.
-pub fn public_from_private(private: &[u8; PRIVATE_KEY_SIZE]) -> [u8; PUBLIC_KEY_SIZE] {
-    let mut out = [0u8; 56];
-    scalar_mult(&mut out, private, &BASE_POINT);
-    out
-}
+/// X448 public key (56-byte little-endian Montgomery u-coordinate).
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct X448PublicKey([u8; PUBLIC_KEY_SIZE]);
 
-/// X448 key agreement. Returns `None` when the shared secret is all
-/// zeros (low-order peer point), matching OpenSSL's `X448()`.
-pub fn x448(
-    private: &[u8; PRIVATE_KEY_SIZE],
-    peer_public: &[u8; PUBLIC_KEY_SIZE],
-) -> Option<[u8; SHARED_SECRET_SIZE]> {
-    let mut out = [0u8; 56];
-    scalar_mult(&mut out, private, peer_public);
-    if constant_time_eq(&out, &[0u8; SHARED_SECRET_SIZE]) {
-        return None;
+impl X448PublicKey {
+    /// Construct a public key from a 56-byte array.
+    pub fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+        Self(bytes)
     }
-    Some(out)
+
+    /// Construct a public key from a byte slice.
+    pub fn from_slice(bytes: &[u8]) -> CryptoResult<Self> {
+        let arr: [u8; PUBLIC_KEY_SIZE] =
+            bytes.try_into().map_err(|_| CryptoError::InvalidKeySize {
+                expected: "56",
+                actual: bytes.len(),
+            })?;
+        Ok(Self(arr))
+    }
+
+    /// Borrow the raw 56-byte public key.
+    pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+        &self.0
+    }
+
+    /// Copy the raw 56-byte public key.
+    pub fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
+        self.0
+    }
 }
 
-/// Generate a random private/public pair. The caller supplies the RNG
-/// (crown has no ambient `RAND`).
-pub fn keypair(rng: &mut impl crate::rng::Rng) -> ([u8; PRIVATE_KEY_SIZE], [u8; PUBLIC_KEY_SIZE]) {
-    let mut private = [0u8; PRIVATE_KEY_SIZE];
-    rng.fill_bytes(&mut private);
-    let public = public_from_private(&private);
-    (private, public)
+impl core::fmt::Debug for X448PublicKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("X448PublicKey(")?;
+        for b in &self.0 {
+            write!(f, "{b:02x}")?;
+        }
+        f.write_str(")")
+    }
+}
+
+/// X448 private key (56-byte scalar, clamped on use per RFC 7748 §5).
+///
+/// Redacted in [`Debug`](core::fmt::Debug) output, compared in constant time,
+/// and zeroized automatically on [`Drop`].
+#[repr(transparent)]
+#[derive(Clone)]
+pub struct X448PrivateKey([u8; PRIVATE_KEY_SIZE]);
+
+impl X448PrivateKey {
+    fn zeroize_secrets(&mut self) {
+        self.0.zeroize();
+    }
+
+    /// Generate a random X448 private key using `rng`.
+    pub fn generate(rng: &mut impl Rng) -> Self {
+        let mut key = Self([0u8; PRIVATE_KEY_SIZE]);
+        rng.fill_bytes(&mut key.0);
+        key
+    }
+
+    /// Construct a private key from a 56-byte array.
+    pub fn from_bytes(bytes: [u8; PRIVATE_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+
+    /// Construct a private key from a byte slice.
+    pub fn from_slice(bytes: &[u8]) -> CryptoResult<Self> {
+        if bytes.len() != PRIVATE_KEY_SIZE {
+            return Err(CryptoError::InvalidKeySize {
+                expected: "56",
+                actual: bytes.len(),
+            });
+        }
+        let mut key = Self([0u8; PRIVATE_KEY_SIZE]);
+        key.0.copy_from_slice(bytes);
+        Ok(key)
+    }
+
+    /// Export the raw 56-byte private key inside a [`Zeroizing`] wrapper.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; PRIVATE_KEY_SIZE]> {
+        Zeroizing::new(self.0)
+    }
+
+    /// Derive the corresponding X448 public key (`X448(self, 5)`).
+    pub fn public_key(&self) -> X448PublicKey {
+        let mut out = [0u8; PUBLIC_KEY_SIZE];
+        scalar_mult(&mut out, &self.0, &BASE_POINT);
+        X448PublicKey(out)
+    }
+
+    /// Compute the X448 Diffie-Hellman shared secret with `peer`.
+    ///
+    /// Returns an error if the shared secret is all zeros (low-order peer
+    /// public key), matching OpenSSL's `X448()`.
+    pub fn diffie_hellman(
+        &self,
+        peer: &X448PublicKey,
+    ) -> CryptoResult<SharedSecret<SHARED_SECRET_SIZE>> {
+        let mut out = Zeroizing::new([0u8; SHARED_SECRET_SIZE]);
+        scalar_mult(&mut out, &self.0, &peer.0);
+        if constant_time_eq(out.as_slice(), &[0u8; SHARED_SECRET_SIZE]) {
+            return Err(CryptoError::StrError("x448: low-order peer public key"));
+        }
+        Ok(SharedSecret::new(*out))
+    }
+}
+
+impl PartialEq for X448PrivateKey {
+    fn eq(&self, other: &Self) -> bool {
+        constant_time_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for X448PrivateKey {}
+
+impl core::fmt::Debug for X448PrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("X448PrivateKey").finish_non_exhaustive()
+    }
+}
+
+impl Drop for X448PrivateKey {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
 }
 
 #[cfg(test)]

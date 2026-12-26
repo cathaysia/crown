@@ -24,7 +24,7 @@ fn bench_chacha20(c: &mut Criterion) {
             let mut cipher = crown::stream::chacha20::Chacha20::new(&key, &[0u8; 12]).unwrap();
             let mut dst = data.clone();
             b.iter(|| {
-                let _ = cipher.xor_key_stream(black_box(&mut dst));
+                let _ = cipher.apply_keystream(black_box(&mut dst));
             })
         });
 

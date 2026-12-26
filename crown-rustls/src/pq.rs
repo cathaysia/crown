@@ -2,18 +2,12 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crown::ml_kem::{
-    decapsulate, encapsulate, keygen, MlKemPrivateKey, MlKemPublicKey, MlKemVariant,
-};
-use crown::rng::fill_os_random;
-use rustls::crypto::{
-    ActiveKeyExchange, CompletedKeyExchange, GetRandomFailed, SharedSecret, SupportedKxGroup,
-};
+use crown::ml_kem::{MlKemPrivateKey, MlKemPublicKey, MlKemVariant};
+use rustls::crypto::{ActiveKeyExchange, CompletedKeyExchange, SharedSecret, SupportedKxGroup};
 use rustls::ffdhe_groups::FfdheGroup;
 use rustls::{Error, NamedGroup, PeerMisbehaved, ProtocolVersion};
-use zeroize::{Zeroize, Zeroizing};
 
-use crate::kx;
+use crate::{kx, CheckedOsRng};
 
 const INVALID_KEY_SHARE: Error = Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare);
 
@@ -104,14 +98,15 @@ impl fmt::Debug for MlKemGroup {
 
 impl SupportedKxGroup for MlKemGroup {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let mut seed = Zeroizing::new([0u8; 64]);
-        fill_os_random(&mut *seed).map_err(|_| GetRandomFailed)?;
-        let (pk, sk) = keygen(self.variant, &seed)
-            .map_err(|_| Error::General("ML-KEM key generation failed".into()))?;
+        let mut rng = CheckedOsRng::new();
+        let res = MlKemPrivateKey::generate(self.variant, &mut rng);
+        rng.check()?;
+        let sk = res.map_err(|_| Error::General("ML-KEM key generation failed".into()))?;
+        let encaps_key = sk.public_key();
 
         Ok(Box::new(ActiveMlKem {
             decaps_key: Box::new(sk),
-            encaps_key_bytes: pk.to_bytes().to_vec(),
+            encaps_key,
             group: self.group,
         }))
     }
@@ -119,17 +114,15 @@ impl SupportedKxGroup for MlKemGroup {
     fn start_and_complete(&self, client_share: &[u8]) -> Result<CompletedKeyExchange, Error> {
         let pk = MlKemPublicKey::from_bytes(self.variant, client_share)
             .map_err(|_| INVALID_KEY_SHARE)?;
-        let mut msg = Zeroizing::new([0u8; 32]);
-        fill_os_random(&mut *msg).map_err(|_| GetRandomFailed)?;
-
-        let (ct, mut ss) = encapsulate(&pk, &msg).map_err(|_| INVALID_KEY_SHARE)?;
-        let secret = SharedSecret::from(ss.as_slice());
-        ss.zeroize();
+        let mut rng = CheckedOsRng::new();
+        let res = pk.encapsulate(&mut rng);
+        rng.check()?;
+        let (ct, ss) = res.map_err(|_| INVALID_KEY_SHARE)?;
 
         Ok(CompletedKeyExchange {
             group: self.group,
             pub_key: ct,
-            secret,
+            secret: SharedSecret::from(ss.as_slice()),
         })
     }
 
@@ -148,20 +141,21 @@ impl SupportedKxGroup for MlKemGroup {
 
 struct ActiveMlKem {
     decaps_key: Box<MlKemPrivateKey>,
-    encaps_key_bytes: Vec<u8>,
+    encaps_key: MlKemPublicKey,
     group: NamedGroup,
 }
 
 impl ActiveKeyExchange for ActiveMlKem {
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-        let mut ss = decapsulate(&self.decaps_key, peer_pub_key).map_err(|_| INVALID_KEY_SHARE)?;
-        let secret = SharedSecret::from(ss.as_slice());
-        ss.zeroize();
-        Ok(secret)
+        let ss = self
+            .decaps_key
+            .decapsulate(peer_pub_key)
+            .map_err(|_| INVALID_KEY_SHARE)?;
+        Ok(SharedSecret::from(ss.as_slice()))
     }
 
     fn pub_key(&self) -> &[u8] {
-        &self.encaps_key_bytes
+        self.encaps_key.to_bytes()
     }
 
     fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
@@ -466,8 +460,12 @@ mod tests {
                 server2.secret.secret_bytes()
             );
 
-            // Invalid share lengths -> InvalidKeyShare
+            // Invalid share lengths and valid-length invalid ML-KEM public keys -> InvalidKeyShare
             assert_eq!(group.start_and_complete(&[]).err(), Some(INVALID_KEY_SHARE));
+            assert_eq!(
+                group.start_and_complete(&alloc::vec![0xffu8; ek_len]).err(),
+                Some(INVALID_KEY_SHARE)
+            );
             assert_eq!(
                 group
                     .start()
@@ -478,12 +476,19 @@ mod tests {
             );
         }
 
-        // Hybrid rejects wrong lengths and invalid classical component (all-zero X25519).
+        // X25519MLKEM768 rejects wrong lengths, invalid classical (all-zero X25519),
+        // and invalid PQ public key (non-canonical 12-bit coeffs).
         let client = X25519MLKEM768.start().unwrap();
         let mut bad_classical = client.pub_key().to_vec();
         bad_classical[1184..].fill(0);
         assert_eq!(
             X25519MLKEM768.start_and_complete(&bad_classical).err(),
+            Some(INVALID_KEY_SHARE)
+        );
+        let mut bad_pq = client.pub_key().to_vec();
+        bad_pq[..1184].fill(0xff);
+        assert_eq!(
+            X25519MLKEM768.start_and_complete(&bad_pq).err(),
             Some(INVALID_KEY_SHARE)
         );
         assert_eq!(
@@ -493,5 +498,45 @@ mod tests {
             Some(INVALID_KEY_SHARE)
         );
         assert_eq!(client.complete(&[0u8; 10]).err(), Some(INVALID_KEY_SHARE));
+
+        // SECP256R1MLKEM768 and SECP384R1MLKEM1024 reject truncated client/server
+        // shares, off-curve classical shares, and invalid PQ public keys.
+        for (hybrid, cl_len) in [(SECP256R1MLKEM768, 65usize), (SECP384R1MLKEM1024, 97usize)] {
+            let hc = hybrid.start().unwrap();
+            let valid_client_share = hc.pub_key().to_vec();
+
+            // Truncated client share.
+            assert_eq!(
+                hybrid
+                    .start_and_complete(&valid_client_share[..valid_client_share.len() - 1])
+                    .err(),
+                Some(INVALID_KEY_SHARE)
+            );
+
+            // Off-curve classical public key in client share (flip LSB of y coordinate).
+            let mut bad_ec_client = valid_client_share.clone();
+            bad_ec_client[cl_len - 1] ^= 0x01;
+            assert_eq!(
+                hybrid.start_and_complete(&bad_ec_client).err(),
+                Some(INVALID_KEY_SHARE)
+            );
+
+            // Invalid PQ public key (all 0xff) in client share.
+            let mut bad_pq_client = valid_client_share.clone();
+            bad_pq_client[cl_len..].fill(0xff);
+            assert_eq!(
+                hybrid.start_and_complete(&bad_pq_client).err(),
+                Some(INVALID_KEY_SHARE)
+            );
+
+            // Truncated server share on complete.
+            assert_eq!(hc.complete(&[0u8; 10]).err(), Some(INVALID_KEY_SHARE));
+
+            // Off-curve classical public key in server share on complete.
+            let hc2 = hybrid.start().unwrap();
+            let mut bad_ec_server = hybrid.start_and_complete(hc2.pub_key()).unwrap().pub_key;
+            bad_ec_server[cl_len - 1] ^= 0x01;
+            assert_eq!(hc2.complete(&bad_ec_server).err(), Some(INVALID_KEY_SHARE));
+        }
     }
 }
