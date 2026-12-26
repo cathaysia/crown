@@ -39,53 +39,157 @@ impl Test {
     }
 }
 
+fn verify_generic(tag: &[u8; super::Poly1305::TAG_SIZE], msg: &[u8], key: &[u8; 32]) -> bool {
+    let tmp = super::sum::sum_generic(msg, key);
+    crate::utils::subtle::constant_time_eq(&tmp, tag)
+}
+
 fn test_sum_imp(
     unaligned: bool,
     sum_impl: fn(msg: &[u8], key: &[u8; 32]) -> [u8; super::Poly1305::TAG_SIZE],
+    verify_impl: fn(tag: &[u8; super::Poly1305::TAG_SIZE], msg: &[u8], key: &[u8; 32]) -> bool,
 ) {
-    for v in TEST_DATA.iter() {
+    for (idx, v) in TEST_DATA.iter().enumerate() {
         if v.initial_state() != [0; 3] {
             continue;
         }
 
-        let mut inx = v.input();
+        let mod16 = (idx % 15) + 1;
+        let raw_input = v.input();
+        let (mut storage, range) = if unaligned {
+            unalign_bytes(&raw_input, mod16)
+        } else {
+            let len = raw_input.len();
+            (raw_input, 0..len)
+        };
+        let inx = &mut storage[range];
         if unaligned {
-            inx = unalign_bytes(&inx);
+            assert_eq!((inx.as_ptr() as usize) % 16, mod16);
         }
 
-        let mut key = v.key();
-        let mut tag = sum_impl(&inx, &key);
+        let raw_key = v.key();
+        let (mut key_storage, key_range) = if unaligned {
+            unalign_bytes(&raw_key, mod16)
+        } else {
+            (raw_key.to_vec(), 0..32)
+        };
+        let key: &mut [u8; 32] = (&mut key_storage[key_range]).try_into().unwrap();
+        if unaligned {
+            assert_eq!((key.as_ptr() as usize) % 16, mod16);
+        }
+
+        let mut tag = sum_impl(inx, key);
 
         assert_eq!(hex::encode(tag), hex::encode(v.tag()));
-        assert!(verify(&tag, &inx, &key));
+        assert!(verify_impl(&tag, inx, key));
 
-        if !inx.is_empty() && key != [0u8; 32] {
+        if !inx.is_empty() && *key != [0u8; 32] {
             inx[0] ^= 0xff;
-            assert!(!verify(&tag, &inx, &key));
+            assert!(!verify_impl(&tag, inx, key));
             inx[0] ^= 0xff;
         }
 
         if !inx.is_empty() {
             key[0] ^= 0xff;
-            assert!(!verify(&tag, &inx, &key));
+            assert!(!verify_impl(&tag, inx, key));
             key[0] ^= 0xff;
         }
+        key[16] ^= 0xff;
+        assert!(!verify_impl(&tag, inx, key));
+        key[16] ^= 0xff;
+
         tag[0] ^= 0xff;
-        assert!(!verify(&tag, &inx, &key));
+        assert!(!verify_impl(&tag, inx, key));
         tag[0] ^= 0xff;
     }
 }
 
 #[test]
 fn test_sum() {
-    test_sum_imp(false, super::sum);
+    test_sum_imp(false, super::sum, verify);
+}
+
+#[test]
+fn test_sum_unaligned() {
+    test_sum_imp(true, super::sum, verify);
 }
 
 #[test]
 fn test_sum_generic() {
-    test_sum_imp(false, super::sum::sum_generic);
+    test_sum_imp(false, super::sum::sum_generic, verify_generic);
 }
 
-fn unalign_bytes(_input: &[u8]) -> Vec<u8> {
-    todo!()
+#[test]
+fn test_sum_generic_unaligned() {
+    test_sum_imp(true, super::sum::sum_generic, verify_generic);
+}
+
+#[test]
+fn test_poly1305_streaming_unaligned_and_verify() {
+    for (idx, v) in TEST_DATA.iter().enumerate() {
+        if v.initial_state() != [0; 3] {
+            continue;
+        }
+        let mod16 = (idx % 15) + 1;
+        let (storage, range) = unalign_bytes(&v.input(), mod16);
+        let msg = &storage[range];
+        let (key_storage, key_range) = unalign_bytes(&v.key(), mod16);
+        let key: &[u8; 32] = (&key_storage[key_range]).try_into().unwrap();
+
+        let mut mac = super::Poly1305::new(key);
+        let mut rest = msg;
+        for step in [1usize, 7, 16, 17, 64] {
+            if rest.is_empty() {
+                break;
+            }
+            let take = step.min(rest.len());
+            mac.write(&rest[..take]);
+            rest = &rest[take..];
+        }
+        if !rest.is_empty() {
+            mac.write(rest);
+        }
+
+        let expected = v.tag();
+        assert_eq!(mac.sum(), expected);
+        assert_eq!(mac.sum(), expected);
+        assert!(mac.verify(&expected));
+        assert!(!mac.verify(&expected[..15]));
+        assert!(!mac.verify(&[]));
+    }
+}
+
+#[test]
+#[should_panic(expected = "poly1305: write to MAC after Sum or Verify")]
+fn test_poly1305_write_after_sum_panics() {
+    let mut mac = super::Poly1305::new(&[0x11u8; 32]);
+    mac.write(b"abc");
+    let _ = mac.sum();
+    mac.write(b"def");
+}
+
+#[test]
+#[should_panic(expected = "poly1305: write to MAC after Sum or Verify")]
+fn test_poly1305_write_after_verify_panics() {
+    let mut mac = super::Poly1305::new(&[0x11u8; 32]);
+    mac.write(b"abc");
+    let _ = mac.verify(&[0u8; 16]);
+    mac.write(b"def");
+}
+
+fn unalign_bytes(input: &[u8], mod16: usize) -> (Vec<u8>, core::ops::Range<usize>) {
+    assert!((1..16).contains(&mod16));
+    // Reserve space for 1..=16 leading canary bytes, input, and 1 trailing canary byte
+    // so the backing allocation never reallocates after measuring `as_ptr()`.
+    let mut buf = Vec::with_capacity(input.len() + 17);
+    let rem = (buf.as_ptr() as usize) % 16;
+    let offset = if mod16 > rem {
+        mod16 - rem
+    } else {
+        16 + mod16 - rem
+    };
+    buf.resize(offset, 0xa5);
+    buf.extend_from_slice(input);
+    buf.push(0xa5);
+    (buf, offset..offset + input.len())
 }
