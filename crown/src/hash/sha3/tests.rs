@@ -145,6 +145,7 @@ fn openssl_legacy_keccak_kat() {
 
 /// Golden vectors generated with the vendored OpenSSL 3.5.8 CLI
 /// (`printf %s <msg> | openssl dgst -keccak-kmac-128`, etc.).
+#[cfg(feature = "alloc")]
 #[test]
 fn openssl_keccak_kmac_kat() {
     let cases: [(Vec<u8>, &str, &str); 3] = [
@@ -178,6 +179,7 @@ fn openssl_keccak_kmac_kat() {
 
 /// Squeeze past the default output length; vectors from
 /// `openssl dgst -keccak-kmac-128 -xoflen 64` (resp. `-keccak-kmac-256 -xoflen 16`).
+#[cfg(feature = "alloc")]
 #[test]
 fn openssl_keccak_kmac_xof_kat() {
     let mut h = super::new_keccak_kmac128();
@@ -207,6 +209,7 @@ fn openssl_keccak_kmac_xof_kat() {
     assert_eq!(hex::encode(out), "f4e4a2d747910716f38c8ec58a5a50f6");
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn cshake_reset_and_sum_preserve_domain_state() {
     use crate::hash::HashUser;
@@ -223,4 +226,319 @@ fn cshake_reset_and_sum_preserve_domain_state() {
     assert_eq!(h.sum(), prefix_sum);
     h.update(b"-suffix");
     assert_eq!(h.sum(), full_sum);
+}
+
+fn ref_shake128<const N: usize>(data: &[u8]) -> [u8; N] {
+    use sha3::digest::{ExtendableOutput as _, Update as _, XofReader as _};
+
+    let mut h = sha3::Shake128::default();
+    h.update(data);
+    let mut out = [0u8; N];
+    h.finalize_xof().read(&mut out);
+    out
+}
+
+fn ref_shake256<const N: usize>(data: &[u8]) -> [u8; N] {
+    use sha3::digest::{ExtendableOutput as _, Update as _, XofReader as _};
+
+    let mut h = sha3::Shake256::default();
+    h.update(data);
+    let mut out = [0u8; N];
+    h.finalize_xof().read(&mut out);
+    out
+}
+
+#[cfg(feature = "alloc")]
+fn ref_cshake128<const N: usize>(n: &[u8], s: &[u8], data: &[u8]) -> [u8; N] {
+    use sha3::digest::{ExtendableOutput as _, Update as _, XofReader as _};
+
+    let mut h = sha3::CShake128::from_core(sha3::CShake128Core::new_with_function_name(n, s));
+    h.update(data);
+    let mut out = [0u8; N];
+    h.finalize_xof().read(&mut out);
+    out
+}
+
+#[cfg(feature = "alloc")]
+fn ref_cshake256<const N: usize>(n: &[u8], s: &[u8], data: &[u8]) -> [u8; N] {
+    use sha3::digest::{ExtendableOutput as _, Update as _, XofReader as _};
+
+    let mut h = sha3::CShake256::from_core(sha3::CShake256Core::new_with_function_name(n, s));
+    h.update(data);
+    let mut out = [0u8; N];
+    h.finalize_xof().read(&mut out);
+    out
+}
+
+#[cfg(feature = "marshal")]
+fn assert_marshal_roundtrip<H, const N: usize>(
+    mut a: H,
+    mut b: H,
+    mut err_target: H,
+    msg: &[u8],
+    expected: &[u8],
+    truncated_len: Option<usize>,
+) where
+    H: Hash<N> + crate::mac::hmac::Marshalable,
+{
+    use crate::error::CryptoError;
+
+    let block_size = a.block_size();
+    let prefix_len = 2 * block_size + 13;
+    assert!(prefix_len > 2 * block_size);
+    assert_ne!(prefix_len % block_size, 0);
+    assert!(prefix_len < msg.len());
+
+    a.update(&msg[..prefix_len]);
+    let needed = a.marshal_size();
+    let mut buf = [0u8; 512];
+    assert_eq!(
+        a.marshal_into(&mut buf[..needed - 1]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    let n = a.marshal_into(&mut buf).unwrap();
+    assert_eq!(n, needed);
+
+    let dirty = [0xFFu8; 512];
+    b.update(&dirty[..3 * block_size + 5]);
+    b.unmarshal_binary(&buf[..n]).unwrap();
+
+    a.update(&msg[prefix_len..]);
+    b.update(&msg[prefix_len..]);
+    assert_eq!(a.finalize().as_slice(), expected);
+    assert_eq!(b.finalize().as_slice(), expected);
+
+    let mut bad_magic = buf;
+    bad_magic[0] ^= 0xFF;
+    assert_eq!(
+        err_target.unmarshal_binary(&bad_magic[..n]),
+        Err(CryptoError::InvalidHashIdentifier)
+    );
+    let trunc = truncated_len.unwrap_or(n - 1);
+    assert_eq!(
+        err_target.unmarshal_binary(&buf[..trunc]),
+        Err(CryptoError::InvalidHashState)
+    );
+}
+
+#[test]
+fn unified_constructors_and_default() {
+    use super::{
+        Keccak224, Keccak256, Keccak384, Keccak512, Sha3_224, Sha3_256, Sha3_384, Sha3_512,
+        Shake128, Shake256,
+    };
+
+    let msg = b"the quick brown fox jumps over the lazy dog";
+
+    let mut h = Sha3_224::new();
+    h.update(msg);
+    assert_eq!(h.finalize().as_slice(), &sha3::Sha3_224::digest(msg)[..]);
+    let mut d = Sha3_224::default();
+    d.update(msg);
+    assert_eq!(d.finalize().as_slice(), &sha3::Sha3_224::digest(msg)[..]);
+
+    let mut h = Sha3_256::new();
+    h.update(msg);
+    assert_eq!(h.finalize().as_slice(), &sha3::Sha3_256::digest(msg)[..]);
+    let mut d = Sha3_256::default();
+    d.update(msg);
+    assert_eq!(d.finalize().as_slice(), &sha3::Sha3_256::digest(msg)[..]);
+
+    let mut h = Sha3_384::new();
+    h.update(msg);
+    assert_eq!(h.finalize().as_slice(), &sha3::Sha3_384::digest(msg)[..]);
+    let mut d = Sha3_384::default();
+    d.update(msg);
+    assert_eq!(d.finalize().as_slice(), &sha3::Sha3_384::digest(msg)[..]);
+
+    let mut h = Sha3_512::new();
+    h.update(msg);
+    assert_eq!(h.finalize().as_slice(), &sha3::Sha3_512::digest(msg)[..]);
+    let mut d = Sha3_512::default();
+    d.update(msg);
+    assert_eq!(d.finalize().as_slice(), &sha3::Sha3_512::digest(msg)[..]);
+
+    let mut k = Keccak224::new();
+    k.update(msg);
+    assert_eq!(k.finalize().as_slice(), &sha3::Keccak224::digest(msg)[..]);
+    let mut dk = Keccak224::default();
+    dk.update(msg);
+    assert_eq!(dk.finalize().as_slice(), &sha3::Keccak224::digest(msg)[..]);
+
+    let mut k = Keccak256::new();
+    k.update(msg);
+    assert_eq!(k.finalize().as_slice(), &sha3::Keccak256::digest(msg)[..]);
+    let mut dk = Keccak256::default();
+    dk.update(msg);
+    assert_eq!(dk.finalize().as_slice(), &sha3::Keccak256::digest(msg)[..]);
+
+    let mut k = Keccak384::new();
+    k.update(msg);
+    assert_eq!(k.finalize().as_slice(), &sha3::Keccak384::digest(msg)[..]);
+    let mut dk = Keccak384::default();
+    dk.update(msg);
+    assert_eq!(dk.finalize().as_slice(), &sha3::Keccak384::digest(msg)[..]);
+
+    let mut k = Keccak512::new();
+    k.update(msg);
+    assert_eq!(k.finalize().as_slice(), &sha3::Keccak512::digest(msg)[..]);
+    let mut dk = Keccak512::default();
+    dk.update(msg);
+    assert_eq!(dk.finalize().as_slice(), &sha3::Keccak512::digest(msg)[..]);
+
+    let mut s128 = Shake128::new();
+    s128.update(msg);
+    assert_eq!(s128.finalize(), ref_shake128::<32>(msg));
+    let mut ds128 = Shake128::default();
+    ds128.update(msg);
+    assert_eq!(
+        ds128.finalize_xof().squeeze_array::<48>(),
+        ref_shake128::<48>(msg)
+    );
+
+    let mut s256 = Shake256::new();
+    s256.update(msg);
+    assert_eq!(s256.finalize(), ref_shake256::<64>(msg));
+    let mut ds256 = Shake256::default();
+    ds256.update(msg);
+    assert_eq!(
+        ds256.finalize_xof().squeeze_array::<80>(),
+        ref_shake256::<80>(msg)
+    );
+
+    #[cfg(feature = "alloc")]
+    {
+        use super::{CShake128, CShake256};
+
+        // NIST SP 800-185 cSHAKE128 Sample #1 and cSHAKE256 Sample #3.
+        let nist_input = [0x00u8, 0x01, 0x02, 0x03];
+        let mut kat128 = CShake128::new(b"", b"Email Signature");
+        kat128.update(&nist_input);
+        assert_eq!(
+            hex::encode(kat128.finalize()),
+            "c1c36925b6409a04f1b504fcbca9d82b4017277cb5ed2b2065fc1d3814d5aaf5"
+        );
+
+        let mut kat256 = CShake256::new(b"", b"Email Signature");
+        kat256.update(&nist_input);
+        assert_eq!(
+            hex::encode(kat256.finalize()),
+            "d008828e2b80ac9d2218ffee1d070c48b8e4c87bff32c9699d5b6896eee0edd1\
+             64020e2be0560858d9c00c037e34a96937c561a74c412bb4c746469527281c8c"
+        );
+
+        let mut c128 = CShake128::new(b"fn", b"custom");
+        c128.update(msg);
+        assert_eq!(
+            c128.finalize_xof().squeeze_array::<48>(),
+            ref_cshake128::<48>(b"fn", b"custom", msg)
+        );
+
+        let mut c256 = CShake256::new(b"fn", b"custom");
+        c256.update(msg);
+        assert_eq!(
+            c256.finalize_xof().squeeze_array::<64>(),
+            ref_cshake256::<64>(b"fn", b"custom", msg)
+        );
+    }
+
+    #[cfg(feature = "marshal")]
+    {
+        use crate::error::CryptoError;
+        use crate::mac::hmac::Marshalable;
+
+        // Long enough that 2 * max_rate (2 * 168 + 13 = 349) leaves > 1 full block suffix.
+        let long_msg: [u8; 520] =
+            core::array::from_fn(|i| (i.wrapping_mul(31).wrapping_add(13)) as u8);
+
+        assert_marshal_roundtrip(
+            Sha3_224::new(),
+            Sha3_224::new(),
+            Sha3_224::new(),
+            &long_msg,
+            &sha3::Sha3_224::digest(long_msg)[..],
+            None,
+        );
+        assert_marshal_roundtrip(
+            Sha3_256::new(),
+            Sha3_256::new(),
+            Sha3_256::new(),
+            &long_msg,
+            &sha3::Sha3_256::digest(long_msg)[..],
+            None,
+        );
+        assert_marshal_roundtrip(
+            Sha3_384::new(),
+            Sha3_384::new(),
+            Sha3_384::new(),
+            &long_msg,
+            &sha3::Sha3_384::digest(long_msg)[..],
+            None,
+        );
+        assert_marshal_roundtrip(
+            Sha3_512::new(),
+            Sha3_512::new(),
+            Sha3_512::new(),
+            &long_msg,
+            &sha3::Sha3_512::digest(long_msg)[..],
+            None,
+        );
+        assert_marshal_roundtrip(
+            Keccak256::new(),
+            Keccak256::new(),
+            Keccak256::new(),
+            &long_msg,
+            &sha3::Keccak256::digest(long_msg)[..],
+            None,
+        );
+        assert_marshal_roundtrip(
+            Shake128::new(),
+            Shake128::new(),
+            Shake128::new(),
+            &long_msg,
+            &ref_shake128::<32>(&long_msg),
+            None,
+        );
+        assert_marshal_roundtrip(
+            Shake256::new(),
+            Shake256::new(),
+            Shake256::new(),
+            &long_msg,
+            &ref_shake256::<64>(&long_msg),
+            None,
+        );
+
+        #[cfg(feature = "alloc")]
+        {
+            use super::{CShake128, CShake256};
+
+            assert_marshal_roundtrip(
+                CShake128::new(b"fn", b"custom"),
+                CShake128::new(b"other", b"dirty"),
+                CShake128::new(b"fn", b"custom"),
+                &long_msg,
+                &ref_cshake128::<32>(b"fn", b"custom", &long_msg),
+                Some(super::digest::MARSHALED_SIZE - 1),
+            );
+            assert_marshal_roundtrip(
+                CShake256::new(b"fn", b"custom"),
+                CShake256::new(b"other", b"dirty"),
+                CShake256::new(b"fn", b"custom"),
+                &long_msg,
+                &ref_cshake256::<64>(b"fn", b"custom", &long_msg),
+                Some(super::digest::MARSHALED_SIZE - 1),
+            );
+        }
+
+        // Cross-domain magic (SHA3 vs Keccak) must be rejected.
+        let mut h = Sha3_256::new();
+        h.update(&long_msg[..2 * 136 + 13]);
+        let mut buf = [0u8; 256];
+        let n = h.marshal_into(&mut buf).unwrap();
+        let mut wrong_domain = Keccak256::new();
+        assert_eq!(
+            wrong_domain.unmarshal_binary(&buf[..n]),
+            Err(CryptoError::InvalidHashIdentifier)
+        );
+    }
 }

@@ -170,27 +170,27 @@ mod tests {
             for offset in [0usize, 1] {
                 let data = &backing[offset..offset + len];
 
-                let mut sw512 = new512();
+                let mut sw512 = new512().0;
                 block_portable(&mut sw512, data).unwrap();
-                let mut hw512 = new512().h;
+                let mut hw512 = new512().0.h;
                 block(&mut hw512, data);
                 assert_eq!(hw512, sw512.h, "SHA-512 len={len} off={offset}");
 
-                let mut sw384 = new384();
+                let mut sw384 = new384().0;
                 block_portable(&mut sw384, data).unwrap();
-                let mut hw384 = new384().h;
+                let mut hw384 = new384().0.h;
                 block(&mut hw384, data);
                 assert_eq!(hw384, sw384.h, "SHA-384 len={len} off={offset}");
 
-                let mut sw224 = new512_224();
+                let mut sw224 = new512_224().0;
                 block_portable(&mut sw224, data).unwrap();
-                let mut hw224 = new512_224().h;
+                let mut hw224 = new512_224().0.h;
                 block(&mut hw224, data);
                 assert_eq!(hw224, sw224.h, "SHA-512/224 len={len} off={offset}");
 
-                let mut sw256 = new512_256();
+                let mut sw256 = new512_256().0;
                 block_portable(&mut sw256, data).unwrap();
-                let mut hw256 = new512_256().h;
+                let mut hw256 = new512_256().0.h;
                 block(&mut hw256, data);
                 assert_eq!(hw256, sw256.h, "SHA-512/256 len={len} off={offset}");
             }

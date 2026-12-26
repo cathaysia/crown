@@ -3,8 +3,6 @@
 //! Module camellia implements the camellia block cipher
 //! algorithm as defined in RFC 3713.
 
-use bytes::{Buf, BufMut};
-
 use crate::{
     block::{BlockCipher, BlockCipherMarker},
     error::{CryptoError, CryptoResult},
@@ -90,6 +88,16 @@ fn rot_128(in_0: &[u8], count: u32, out: &mut [u8]) {
     }
 }
 
+#[inline]
+fn read_be_u64(b: &[u8]) -> u64 {
+    u64::from_be_bytes(b[..8].try_into().unwrap())
+}
+
+#[inline]
+fn write_be_u64(b: &mut [u8], v: u64) {
+    b[..8].copy_from_slice(&v.to_be_bytes());
+}
+
 impl Camellia {
     fn init(&mut self, key: &[u8], num_rounds: usize) -> CryptoResult<()> {
         let mut T: [u8; 48] = [0; 48];
@@ -132,23 +140,23 @@ impl Camellia {
             T[x] = (T[x - 32] as i32 ^ T[x - 16] as i32) as u8;
         }
 
-        A = (&T[32..]).get_u64();
-        B = (&T[40..]).get_u64();
+        A = read_be_u64(&T[32..]);
+        B = read_be_u64(&T[40..]);
         B ^= F(A ^ KEY_SIGMA[0]);
         A ^= F(B ^ KEY_SIGMA[1]);
-        (&mut T[32..]).put_u64(A);
-        (&mut T[40..]).put_u64(B);
+        write_be_u64(&mut T[32..], A);
+        write_be_u64(&mut T[40..], B);
         x = 0;
         while x < 16 {
             T[(x + 32) as usize] = (T[(x + 32) as usize] as i32 ^ kL[x as usize] as i32) as u8;
             x += 1;
         }
-        A = (&T[32..]).get_u64();
-        B = (&T[40..]).get_u64();
+        A = read_be_u64(&T[32..]);
+        B = read_be_u64(&T[40..]);
         B ^= F(A ^ KEY_SIGMA[2]);
         A ^= F(B ^ KEY_SIGMA[3]);
-        (&mut T[32..]).put_u64(A);
-        (&mut T[40..]).put_u64(B);
+        write_be_u64(&mut T[32..], A);
+        write_be_u64(&mut T[40..], B);
         x = 0;
         while x < 16 {
             kA[x as usize] = T[(x + 32) as usize];
@@ -160,130 +168,130 @@ impl Camellia {
             x += 1;
         }
         if keylen == 16 {
-            self.kw[0] = (&kL[..]).get_u64();
-            self.kw[1] = (&kL[8..]).get_u64();
+            self.kw[0] = read_be_u64(&kL[..]);
+            self.kw[1] = read_be_u64(&kL[8..]);
 
-            self.k[0] = (&kA[..]).get_u64();
-            self.k[1] = (&kA[8..]).get_u64();
+            self.k[0] = read_be_u64(&kA[..]);
+            self.k[1] = read_be_u64(&kA[8..]);
 
             rot_128(&kL, 15_u32, &mut T[32..]);
-            self.k[2] = (&T[32..]).get_u64();
-            self.k[3] = (&T[40..]).get_u64();
+            self.k[2] = read_be_u64(&T[32..]);
+            self.k[3] = read_be_u64(&T[40..]);
 
             rot_128(&kA, 15_u32, &mut T[32..]);
-            self.k[4] = (&T[32..]).get_u64();
-            self.k[5] = (&T[40..]).get_u64();
+            self.k[4] = read_be_u64(&T[32..]);
+            self.k[5] = read_be_u64(&T[40..]);
 
             rot_128(&kA, 30_u32, &mut T[32..]);
-            self.kl[0] = (&T[32..]).get_u64();
-            self.kl[1] = (&T[40..]).get_u64();
+            self.kl[0] = read_be_u64(&T[32..]);
+            self.kl[1] = read_be_u64(&T[40..]);
 
             rot_128(&kL, 45_u32, &mut T[32..]);
-            self.k[6] = (&T[32..]).get_u64();
-            self.k[7] = (&T[40..]).get_u64();
+            self.k[6] = read_be_u64(&T[32..]);
+            self.k[7] = read_be_u64(&T[40..]);
 
             rot_128(&kA, 45_u32, &mut T[32..]);
-            self.k[8] = (&T[32..]).get_u64();
+            self.k[8] = read_be_u64(&T[32..]);
             rot_128(&kL, 60_u32, &mut T[32..]);
-            self.k[9] = (&T[40..]).get_u64();
+            self.k[9] = read_be_u64(&T[40..]);
 
             rot_128(&kA, 60_u32, &mut T[32..]);
-            self.k[10] = (&T[32..]).get_u64();
-            self.k[11] = (&T[40..]).get_u64();
+            self.k[10] = read_be_u64(&T[32..]);
+            self.k[11] = read_be_u64(&T[40..]);
 
             rot_128(&kL, 77_u32, &mut T[32..]);
-            self.kl[2] = (&T[32..]).get_u64();
-            self.kl[3] = (&T[40..]).get_u64();
+            self.kl[2] = read_be_u64(&T[32..]);
+            self.kl[3] = read_be_u64(&T[40..]);
 
             rot_128(&kL, 94_u32, &mut T[32..]);
-            self.k[12] = (&T[32..]).get_u64();
-            self.k[13] = (&T[40..]).get_u64();
+            self.k[12] = read_be_u64(&T[32..]);
+            self.k[13] = read_be_u64(&T[40..]);
 
             rot_128(&kA, 94_u32, &mut T[32..]);
-            self.k[14] = (&T[32..]).get_u64();
-            self.k[15] = (&T[40..]).get_u64();
+            self.k[14] = read_be_u64(&T[32..]);
+            self.k[15] = read_be_u64(&T[40..]);
 
             rot_128(&kL, 111_u32, &mut T[32..]);
-            self.k[16] = (&T[32..]).get_u64();
-            self.k[17] = (&T[40..]).get_u64();
+            self.k[16] = read_be_u64(&T[32..]);
+            self.k[17] = read_be_u64(&T[40..]);
 
             rot_128(&kA, 111_u32, &mut T[32..]);
-            self.kw[2] = (&T[32..]).get_u64();
-            self.kw[3] = (&T[40..]).get_u64();
+            self.kw[2] = read_be_u64(&T[32..]);
+            self.kw[3] = read_be_u64(&T[40..]);
         } else {
-            A = (&T[32..]).get_u64();
-            B = (&T[40..]).get_u64();
+            A = read_be_u64(&T[32..]);
+            B = read_be_u64(&T[40..]);
             B ^= F(A ^ KEY_SIGMA[4]);
             A ^= F(B ^ KEY_SIGMA[5]);
-            (&mut T[32..]).put_u64(A);
-            (&mut T[40..]).put_u64(B);
+            write_be_u64(&mut T[32..], A);
+            write_be_u64(&mut T[40..], B);
 
             kB[..16].copy_from_slice(&T[32..32 + 16]);
-            self.kw[0] = (&kL[..]).get_u64();
-            self.kw[1] = (&kL[8..]).get_u64();
+            self.kw[0] = read_be_u64(&kL[..]);
+            self.kw[1] = read_be_u64(&kL[8..]);
 
-            self.k[0] = (&kB[..]).get_u64();
-            self.k[1] = (&kB[8..]).get_u64();
+            self.k[0] = read_be_u64(&kB[..]);
+            self.k[1] = read_be_u64(&kB[8..]);
 
             rot_128(&kR, 15_u32, &mut T[32..]);
-            self.k[2] = (&T[32..]).get_u64();
-            self.k[3] = (&T[40..]).get_u64();
+            self.k[2] = read_be_u64(&T[32..]);
+            self.k[3] = read_be_u64(&T[40..]);
 
             rot_128(&kA, 15_u32, &mut T[32..]);
-            self.k[4] = (&T[32..]).get_u64();
-            self.k[5] = (&T[40..]).get_u64();
+            self.k[4] = read_be_u64(&T[32..]);
+            self.k[5] = read_be_u64(&T[40..]);
 
             rot_128(&kR, 30_u32, &mut T[32..]);
-            self.kl[0] = (&T[32..]).get_u64();
-            self.kl[1] = (&T[40..]).get_u64();
+            self.kl[0] = read_be_u64(&T[32..]);
+            self.kl[1] = read_be_u64(&T[40..]);
 
             rot_128(&kB, 30_u32, &mut T[32..]);
-            self.k[6] = (&T[32..]).get_u64();
-            self.k[7] = (&T[40..]).get_u64();
+            self.k[6] = read_be_u64(&T[32..]);
+            self.k[7] = read_be_u64(&T[40..]);
 
             rot_128(&kL, 45_u32, &mut T[32..]);
-            self.k[8] = (&T[32..]).get_u64();
-            self.k[9] = (&T[40..]).get_u64();
+            self.k[8] = read_be_u64(&T[32..]);
+            self.k[9] = read_be_u64(&T[40..]);
 
             rot_128(&kA, 45_u32, &mut T[32..]);
-            self.k[10] = (&T[32..]).get_u64();
-            self.k[11] = (&T[40..]).get_u64();
+            self.k[10] = read_be_u64(&T[32..]);
+            self.k[11] = read_be_u64(&T[40..]);
 
             rot_128(&kL, 60_u32, &mut T[32..]);
-            self.kl[2] = (&T[32..]).get_u64();
-            self.kl[3] = (&T[40..]).get_u64();
+            self.kl[2] = read_be_u64(&T[32..]);
+            self.kl[3] = read_be_u64(&T[40..]);
 
             rot_128(&kR, 60_u32, &mut T[32..]);
-            self.k[12] = (&T[32..]).get_u64();
-            self.k[13] = (&T[40..]).get_u64();
+            self.k[12] = read_be_u64(&T[32..]);
+            self.k[13] = read_be_u64(&T[40..]);
 
             rot_128(&kB, 60_u32, &mut T[32..]);
-            self.k[14] = (&T[32..]).get_u64();
-            self.k[15] = (&T[40..]).get_u64();
+            self.k[14] = read_be_u64(&T[32..]);
+            self.k[15] = read_be_u64(&T[40..]);
 
             rot_128(&kL, 77_u32, &mut T[32..]);
-            self.k[16] = (&T[32..]).get_u64();
-            self.k[17] = (&T[40..]).get_u64();
+            self.k[16] = read_be_u64(&T[32..]);
+            self.k[17] = read_be_u64(&T[40..]);
 
             rot_128(&kA, 77_u32, &mut T[32..]);
-            self.kl[4] = (&T[32..]).get_u64();
-            self.kl[5] = (&T[40..]).get_u64();
+            self.kl[4] = read_be_u64(&T[32..]);
+            self.kl[5] = read_be_u64(&T[40..]);
 
             rot_128(&kR, 94_u32, &mut T[32..]);
-            self.k[18] = (&T[32..]).get_u64();
-            self.k[19] = (&T[40..]).get_u64();
+            self.k[18] = read_be_u64(&T[32..]);
+            self.k[19] = read_be_u64(&T[40..]);
 
             rot_128(&kA, 94_u32, &mut T[32..]);
-            self.k[20] = (&T[32..]).get_u64();
-            self.k[21] = (&T[40..]).get_u64();
+            self.k[20] = read_be_u64(&T[32..]);
+            self.k[21] = read_be_u64(&T[40..]);
 
             rot_128(&kL, 111_u32, &mut T[32..]);
-            self.k[22] = (&T[32..]).get_u64();
-            self.k[23] = (&T[40..]).get_u64();
+            self.k[22] = read_be_u64(&T[32..]);
+            self.k[23] = read_be_u64(&T[40..]);
 
             rot_128(&kB, 111_u32, &mut T[32..]);
-            self.kw[2] = (&T[32..]).get_u64();
-            self.kw[3] = (&T[40..]).get_u64();
+            self.kw[2] = read_be_u64(&T[32..]);
+            self.kw[3] = read_be_u64(&T[40..]);
         }
 
         T.zeroize();
@@ -299,15 +307,10 @@ impl Camellia {
         if inout.len() != self.block_size() {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
-        let mut L: u64;
-        let mut R: u64;
+        let mut L: u64 = read_be_u64(&inout[0..]);
+        let mut R: u64 = read_be_u64(&inout[8..]);
         let mut a: u32;
         let mut b: u32;
-        {
-            let mut pt = &*inout;
-            L = pt.get_u64();
-            R = pt.get_u64();
-        }
 
         L ^= self.kw[0];
         R ^= self.kw[1];
@@ -370,11 +373,8 @@ impl Camellia {
         L ^= self.kw[3];
         R ^= self.kw[2];
 
-        {
-            let mut inout = inout;
-            inout.put_u64(R);
-            inout.put_u64(L);
-        }
+        write_be_u64(&mut inout[0..], R);
+        write_be_u64(&mut inout[8..], L);
 
         Ok(())
     }
@@ -383,15 +383,10 @@ impl Camellia {
         if inout.len() != self.block_size() {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
-        let mut L: u64;
-        let mut R: u64;
+        let mut R: u64 = read_be_u64(&inout[0..]);
+        let mut L: u64 = read_be_u64(&inout[8..]);
         let mut a: u32;
         let mut b: u32;
-        {
-            let mut pt = &*inout;
-            R = pt.get_u64();
-            L = pt.get_u64();
-        }
 
         L ^= self.kw[3];
         R ^= self.kw[2];
@@ -454,9 +449,8 @@ impl Camellia {
         R ^= self.kw[1];
         L ^= self.kw[0];
 
-        let mut inout = inout;
-        inout.put_u64(L);
-        inout.put_u64(R);
+        write_be_u64(&mut inout[0..], L);
+        write_be_u64(&mut inout[8..], R);
 
         Ok(())
     }

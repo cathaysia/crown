@@ -1,4 +1,13 @@
+use sha1::Digest;
+
 use super::*;
+
+fn reference_md5_sha1(data: &[u8]) -> [u8; 36] {
+    let mut out = [0u8; 36];
+    out[..16].copy_from_slice(&md5::compute(data).0);
+    out[16..].copy_from_slice(&sha1::Sha1::digest(data));
+    out
+}
 
 #[test]
 fn empty() {
@@ -30,9 +39,8 @@ fn abc() {
 
 #[test]
 fn streaming_matches_oneshot() {
-    let data: alloc::vec::Vec<u8> = (0..200u32).map(|i| (i * 7 + 3) as u8).collect();
-
-    let expected = sum_md5_sha1(&data);
+    let data: [u8; 200] = core::array::from_fn(|i| (i * 7 + 3) as u8);
+    let expected = reference_md5_sha1(&data);
 
     let mut h = new_md5_sha1();
     h.update(&data[..13]);
@@ -45,9 +53,66 @@ fn streaming_matches_oneshot() {
 fn reset_reuses_state() {
     let mut h = new_md5_sha1();
     h.update(b"abc");
-    assert_eq!(h.sum(), sum_md5_sha1(b"abc"));
+    assert_eq!(h.sum(), reference_md5_sha1(b"abc"));
 
     h.reset();
     h.update(b"");
-    assert_eq!(h.sum(), sum_md5_sha1(b""));
+    assert_eq!(h.sum(), reference_md5_sha1(b""));
+}
+
+#[test]
+fn unified_constructors_and_default() {
+    let msg = b"the quick brown fox jumps over the lazy dog";
+    let expected = reference_md5_sha1(msg);
+
+    let mut h = Md5Sha1::new();
+    h.update(msg);
+    assert_eq!(h.finalize(), expected);
+
+    let mut d = Md5Sha1::default();
+    d.update(msg);
+    assert_eq!(d.finalize(), expected);
+
+    #[cfg(feature = "marshal")]
+    {
+        use crate::error::CryptoError;
+        use crate::mac::hmac::Marshalable;
+
+        let long_msg: [u8; 220] =
+            core::array::from_fn(|i| (i.wrapping_mul(19).wrapping_add(5)) as u8);
+        let long_expected = reference_md5_sha1(&long_msg);
+        let prefix_len = 2 * BLOCK_SIZE + 13;
+
+        let mut a = Md5Sha1::new();
+        a.update(&long_msg[..prefix_len]);
+        let needed = a.marshal_size();
+        let mut buf = [0u8; 512];
+        assert_eq!(
+            a.marshal_into(&mut buf[..needed - 1]),
+            Err(CryptoError::BufferTooSmall)
+        );
+        let n = a.marshal_into(&mut buf).unwrap();
+        assert_eq!(n, needed);
+
+        let mut b = Md5Sha1::new();
+        b.update(&[0xFFu8; 3 * BLOCK_SIZE + 5]);
+        b.unmarshal_binary(&buf[..n]).unwrap();
+
+        a.update(&long_msg[prefix_len..]);
+        b.update(&long_msg[prefix_len..]);
+        assert_eq!(a.finalize(), long_expected);
+        assert_eq!(b.finalize(), long_expected);
+
+        let mut bad_magic = buf;
+        bad_magic[0] ^= 0xFF;
+        let mut err_target = Md5Sha1::new();
+        assert_eq!(
+            err_target.unmarshal_binary(&bad_magic[..n]),
+            Err(CryptoError::InvalidHashIdentifier)
+        );
+        assert_eq!(
+            err_target.unmarshal_binary(&buf[..n - 1]),
+            Err(CryptoError::InvalidHashState)
+        );
+    }
 }

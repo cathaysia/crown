@@ -177,11 +177,10 @@ mod zeroize_tests {
 
     #[test]
     fn aes_siv_zeroize_clears_subkeys() {
+        let key_buf: [u8; 64] =
+            core::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(0x11));
         for key_len in [32usize, 48, 64] {
-            let key: alloc::vec::Vec<u8> = (0..key_len)
-                .map(|i| (i as u8).wrapping_mul(37).wrapping_add(0x11))
-                .collect();
-            let mut siv = AesSiv::new(&key).unwrap();
+            let mut siv = AesSiv::new(&key_buf[..key_len]).unwrap();
 
             let mut buf = *b"0123456789abcdefprobe";
             let pt = buf;

@@ -190,8 +190,8 @@ pub(crate) fn h_msg(
 
 /// Small helper to hold either SHA-256 or SHA-512 while streaming H_msg input.
 enum EitherHash {
-    Small(sha256::Sha256<32, false>),
-    Big(sha512::Sha512<64>),
+    Small(sha256::Sha256),
+    Big(sha512::Sha512),
 }
 
 impl EitherHash {

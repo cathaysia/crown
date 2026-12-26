@@ -8,8 +8,6 @@
 #[cfg(test)]
 mod tests;
 
-use bytes::BufMut;
-
 use crate::{
     block::{BlockCipher, BlockCipherMarker},
     error::{CryptoError, CryptoResult},
@@ -191,11 +189,10 @@ impl BlockCipher for Rc2 {
             j += 1;
         }
 
-        let mut inout = inout;
-        inout.put_u16_le(r0);
-        inout.put_u16_le(r1);
-        inout.put_u16_le(r2);
-        inout.put_u16_le(r3);
+        inout[0..2].copy_from_slice(&r0.to_le_bytes());
+        inout[2..4].copy_from_slice(&r1.to_le_bytes());
+        inout[4..6].copy_from_slice(&r2.to_le_bytes());
+        inout[6..8].copy_from_slice(&r3.to_le_bytes());
         Ok(())
     }
 
@@ -335,11 +332,10 @@ impl BlockCipher for Rc2 {
             j -= 1;
         }
 
-        let mut inout = inout;
-        inout.put_u16_le(r0);
-        inout.put_u16_le(r1);
-        inout.put_u16_le(r2);
-        inout.put_u16_le(r3);
+        inout[0..2].copy_from_slice(&r0.to_le_bytes());
+        inout[2..4].copy_from_slice(&r1.to_le_bytes());
+        inout[4..6].copy_from_slice(&r2.to_le_bytes());
+        inout[6..8].copy_from_slice(&r3.to_le_bytes());
         Ok(())
     }
 }

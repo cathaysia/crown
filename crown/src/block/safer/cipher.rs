@@ -3,13 +3,27 @@ use crate::{
     aead::ocb3::Ocb3Marker,
     block::{BlockCipher, BlockCipherMarker},
     error::{CryptoError, CryptoResult},
+    utils::StackBuf,
 };
-use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 #[derive(Clone)]
 pub struct Safer {
     pub(crate) rounds: u8,
-    pub(crate) expanded_key: Vec<u8>,
+    pub(crate) expanded_key: StackBuf<256>,
+}
+
+impl Zeroize for Safer {
+    fn zeroize(&mut self) {
+        self.rounds.zeroize();
+        self.expanded_key.zeroize();
+    }
+}
+
+impl Drop for Safer {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl BlockCipherMarker for Safer {}
@@ -344,14 +358,15 @@ fn safer_expand_userkey(
     userkey_2: &[u8],
     nof_rounds: u32,
     strengthened: bool,
-) -> Vec<u8> {
-    let mut key = Vec::with_capacity(1 + 2 * nof_rounds as usize * 8 + 8);
+) -> StackBuf<256> {
+    let nof_rounds = nof_rounds.min(13);
+    let mut key = StackBuf::<256>::zeroed(1 + 2 * nof_rounds as usize * 8 + 8);
+    let mut pos = 0usize;
     let mut ka = [0u8; 9];
     let mut kb = [0u8; 9];
 
-    let nof_rounds = nof_rounds.min(13);
-
-    key.push(nof_rounds as u8);
+    key[pos] = nof_rounds as u8;
+    pos += 1;
 
     ka[8] = 0;
     kb[8] = 0;
@@ -360,7 +375,8 @@ fn safer_expand_userkey(
         ka[j] = userkey_1[j].rotate_left(5);
         ka[8] ^= ka[j];
         kb[j] = userkey_2[j];
-        key.push(kb[j]);
+        key[pos] = kb[j];
+        pos += 1;
         kb[8] ^= kb[j];
     }
 
@@ -382,13 +398,15 @@ fn safer_expand_userkey(
             let bias_idx = (18 * i + j as u32 + 1) & 0xFF;
             let bias = SAFER_EBOX[SAFER_EBOX[bias_idx as usize] as usize];
             if strengthened {
-                key.push(ka[k].wrapping_add(bias));
+                key[pos] = ka[k].wrapping_add(bias);
+                pos += 1;
                 k += 1;
                 if k == 9 {
                     k = 0;
                 }
             } else {
-                key.push(ka[j].wrapping_add(bias));
+                key[pos] = ka[j].wrapping_add(bias);
+                pos += 1;
             }
         }
 
@@ -403,15 +421,20 @@ fn safer_expand_userkey(
             let bias_idx = (18 * i + j as u32 + 10) & 0xFF;
             let bias = SAFER_EBOX[SAFER_EBOX[bias_idx as usize] as usize];
             if strengthened {
-                key.push(kb[k].wrapping_add(bias));
+                key[pos] = kb[k].wrapping_add(bias);
+                pos += 1;
                 k += 1;
                 if k == 9 {
                     k = 0;
                 }
             } else {
-                key.push(kb[j].wrapping_add(bias));
+                key[pos] = kb[j].wrapping_add(bias);
+                pos += 1;
             }
         }
     }
+    debug_assert_eq!(pos, key.len());
+    ka.zeroize();
+    kb.zeroize();
     key
 }

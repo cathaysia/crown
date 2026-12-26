@@ -218,7 +218,7 @@ fn block_u32(state: &mut [u32; 8], block: &[u8]) {
 }
 
 pub fn block_generic<const N: usize, const IS_224: bool>(
-    dig: &mut super::Sha256<N, IS_224>,
+    dig: &mut super::Sha256Core<N, IS_224>,
     p: &[u8],
 ) {
     // Local copy avoids repeated bounds checks / aliasing stores.

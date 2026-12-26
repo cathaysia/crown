@@ -1,4 +1,5 @@
-use super::Cfb;
+use super::{Cfb, CfbBitsCipher, CfbCipher};
+use crate::error::CryptoError;
 use crate::stream::StreamCipher;
 
 const TEST_CASES: [[&str; 4]; 4] = [
@@ -110,5 +111,117 @@ fn cfb1_cfb8_openssl_golden() {
                 .unwrap();
         }
         assert_eq!(buf, pt, "{name} decrypt");
+    }
+}
+
+#[test]
+fn cfb_rejects_invalid_iv_size_and_bit_widths() {
+    let aes = crate::block::aes::Aes::new(&[0x11u8; 16]).unwrap();
+    let valid_iv = [0x22u8; 16];
+    let iv_buf = [0x33u8; 32];
+
+    for bad_len in [0usize, 1, 8, 15, 17, 32] {
+        let bad_iv = &iv_buf[..bad_len];
+        assert_eq!(
+            CfbCipher::new_encryptor(aes.clone(), bad_iv).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+        assert_eq!(
+            CfbCipher::new_decryptor(aes.clone(), bad_iv).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+        assert_eq!(
+            aes.clone().to_cfb_encryptor(bad_iv).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+        assert_eq!(
+            aes.clone().to_cfb_decryptor(bad_iv).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+
+        assert_eq!(
+            CfbBitsCipher::new_cfb1_encryptor(aes.clone(), bad_iv).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+        assert_eq!(
+            CfbBitsCipher::new_cfb1_decryptor(aes.clone(), bad_iv).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+        assert_eq!(
+            CfbBitsCipher::new_cfb8_encryptor(aes.clone(), bad_iv).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+        assert_eq!(
+            CfbBitsCipher::new_cfb8_decryptor(aes.clone(), bad_iv).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+        assert_eq!(
+            CfbBitsCipher::new_bits(aes.clone(), bad_iv, 1, false).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+        assert_eq!(
+            CfbBitsCipher::new_bits(aes.clone(), bad_iv, 8, true).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+    }
+
+    for bad_bits in [0u8, 2, 4, 16, 128] {
+        for decrypt in [false, true] {
+            assert_eq!(
+                CfbBitsCipher::new_bits(aes.clone(), &valid_iv, bad_bits, decrypt).err(),
+                Some(CryptoError::InvalidParameter("cfb: bits must be 1 or 8"))
+            );
+        }
+    }
+}
+
+#[test]
+fn cfb_chunked_streaming_parity() {
+    let aes = crate::block::aes::Aes::new(&[0x42u8; 16]).unwrap();
+    let iv = [0x99u8; 16];
+    let pt: [u8; 67] = core::array::from_fn(|i| (i as u8).wrapping_mul(19).wrapping_add(5));
+
+    // Full-block CFB chunked encrypt/decrypt matches one-shot.
+    let mut one_shot = pt;
+    CfbCipher::new_encryptor(aes.clone(), &iv)
+        .unwrap()
+        .apply_keystream(&mut one_shot)
+        .unwrap();
+    assert_ne!(one_shot, pt);
+
+    let mut chunked = pt;
+    let mut enc = CfbCipher::new_encryptor(aes.clone(), &iv).unwrap();
+    for chunk in chunked.chunks_mut(7) {
+        enc.apply_keystream(chunk).unwrap();
+    }
+    assert_eq!(chunked, one_shot);
+
+    let mut dec = CfbCipher::new_decryptor(aes.clone(), &iv).unwrap();
+    for chunk in chunked.chunks_mut(11) {
+        dec.apply_keystream(chunk).unwrap();
+    }
+    assert_eq!(chunked, pt);
+
+    // CFB1 and CFB8 chunked encrypt/decrypt matches one-shot.
+    for bits in [1u8, 8] {
+        let mut one_shot = pt;
+        CfbBitsCipher::new_bits(aes.clone(), &iv, bits, false)
+            .unwrap()
+            .apply_keystream(&mut one_shot)
+            .unwrap();
+        assert_ne!(one_shot, pt);
+
+        let mut chunked = pt;
+        let mut enc = CfbBitsCipher::new_bits(aes.clone(), &iv, bits, false).unwrap();
+        for chunk in chunked.chunks_mut(5) {
+            enc.apply_keystream(chunk).unwrap();
+        }
+        assert_eq!(chunked, one_shot, "cfb{bits} encrypt");
+
+        let mut dec = CfbBitsCipher::new_bits(aes.clone(), &iv, bits, true).unwrap();
+        for chunk in chunked.chunks_mut(9) {
+            dec.apply_keystream(chunk).unwrap();
+        }
+        assert_eq!(chunked, pt, "cfb{bits} decrypt");
     }
 }

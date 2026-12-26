@@ -164,7 +164,7 @@ fn zero_output_is_err() {
     let zero_pub = X448PublicKey::from_bytes([0u8; PUBLIC_KEY_SIZE]);
     assert_eq!(
         priv_key.diffie_hellman(&zero_pub),
-        Err(CryptoError::StrError("x448: low-order peer public key"))
+        Err(CryptoError::InvalidKey("x448: low-order peer public key"))
     );
 }
 

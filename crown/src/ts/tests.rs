@@ -1,7 +1,6 @@
 //! Unit tests for the `ts` module: ESS attributes and DER round trips.
 
 use alloc::vec;
-use alloc::vec::Vec;
 
 use crate::asn1::der;
 use crate::asn1::time::Asn1Time;

@@ -7,9 +7,9 @@ mod asm;
 ))]
 mod intrinsics;
 
-use super::Sha256;
+use super::Sha256Core;
 
-pub(super) fn block<const N: usize, const IS_224: bool>(d: &mut Sha256<N, IS_224>, p: &[u8]) {
+pub(super) fn block<const N: usize, const IS_224: bool>(d: &mut Sha256Core<N, IS_224>, p: &[u8]) {
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     {
         // riscv64 has only the vector body, so a CPU without Zvkb/Zvknha/b

@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 mod test;
 
-use bytes::{Buf, BufMut};
-
 use crate::{
     aead::ocb3::Ocb3Marker,
     block::BlockCipher,
@@ -201,10 +199,10 @@ impl Kseed {
             });
         }
 
-        let (mut k1, mut k2, mut k3, mut k4) = {
-            let mut key = key;
-            (key.get_u32(), key.get_u32(), key.get_u32(), key.get_u32())
-        };
+        let mut k1 = u32::from_be_bytes(key[0..4].try_into().unwrap());
+        let mut k2 = u32::from_be_bytes(key[4..8].try_into().unwrap());
+        let mut k3 = u32::from_be_bytes(key[8..12].try_into().unwrap());
+        let mut k4 = u32::from_be_bytes(key[12..16].try_into().unwrap());
 
         let mut i = 0;
         let mut tmp: u32;
@@ -238,39 +236,33 @@ impl Kseed {
     }
 
     fn encrypt(&self, inout: &mut [u8]) {
-        let mut p: [u32; 4] = [0; 4];
-        {
-            let mut pt = &*inout;
-            p[0] = pt.get_u32();
-            p[1] = pt.get_u32();
-            p[2] = pt.get_u32();
-            p[3] = pt.get_u32();
-        }
+        let mut p = [
+            u32::from_be_bytes(inout[0..4].try_into().unwrap()),
+            u32::from_be_bytes(inout[4..8].try_into().unwrap()),
+            u32::from_be_bytes(inout[8..12].try_into().unwrap()),
+            u32::from_be_bytes(inout[12..16].try_into().unwrap()),
+        ];
 
         Self::rounds(&mut p, &self.k);
-        let mut inout = inout;
-        inout.put_u32(p[2]);
-        inout.put_u32(p[3]);
-        inout.put_u32(p[0]);
-        inout.put_u32(p[1]);
+        inout[0..4].copy_from_slice(&p[2].to_be_bytes());
+        inout[4..8].copy_from_slice(&p[3].to_be_bytes());
+        inout[8..12].copy_from_slice(&p[0].to_be_bytes());
+        inout[12..16].copy_from_slice(&p[1].to_be_bytes());
     }
 
     fn decrypt(&self, inout: &mut [u8]) {
-        let mut p: [u32; 4] = [0; 4];
-        {
-            let mut pt = &*inout;
-            p[0] = pt.get_u32();
-            p[1] = pt.get_u32();
-            p[2] = pt.get_u32();
-            p[3] = pt.get_u32();
-        }
+        let mut p = [
+            u32::from_be_bytes(inout[0..4].try_into().unwrap()),
+            u32::from_be_bytes(inout[4..8].try_into().unwrap()),
+            u32::from_be_bytes(inout[8..12].try_into().unwrap()),
+            u32::from_be_bytes(inout[12..16].try_into().unwrap()),
+        ];
         Self::rounds(&mut p, &self.dk);
 
-        let mut inout = inout;
-        inout.put_u32(p[2]);
-        inout.put_u32(p[3]);
-        inout.put_u32(p[0]);
-        inout.put_u32(p[1]);
+        inout[0..4].copy_from_slice(&p[2].to_be_bytes());
+        inout[4..8].copy_from_slice(&p[3].to_be_bytes());
+        inout[8..12].copy_from_slice(&p[0].to_be_bytes());
+        inout[12..16].copy_from_slice(&p[1].to_be_bytes());
     }
 }
 

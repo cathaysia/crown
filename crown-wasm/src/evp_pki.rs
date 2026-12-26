@@ -574,7 +574,7 @@ fn pkcs7_verify_inner(
 ) -> crown::error::CryptoResult<bool> {
     let pkcs7 = load_pkcs7_inner(data)?;
     let Pkcs7::SignedData(signed_data) = &pkcs7 else {
-        return Err(crown::error::CryptoError::StrError(
+        return Err(crown::error::CryptoError::PkiError(
             "not a CMS SignedData object",
         ));
     };
@@ -763,7 +763,7 @@ mod tests {
         assert!(!pkcs7_verify(CMS_DETACHED, Some(b"wrong payload".to_vec()), None).unwrap());
         assert_eq!(
             pkcs7_verify_inner(CMS_DETACHED, None, None),
-            Err(crown::error::CryptoError::StrError(
+            Err(crown::error::CryptoError::PkiError(
                 "pkcs7: detached content missing"
             ))
         );

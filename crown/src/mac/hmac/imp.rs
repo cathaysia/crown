@@ -1,17 +1,13 @@
-use tinyvec::ArrayVec;
 use zeroize::Zeroize;
 
 use crate::{
     core::Update,
     hash::{Hash, HashUser},
-    utils::subtle::constant_time_eq,
+    utils::{subtle::constant_time_eq, StackBuf},
 };
 
 use super::MaybeMarshalable;
 
-/// TODO:
-/// - add SmallVec with push and etc.
-///   alloc memory when feature = "alloc", panic else.
 const MAX_MARSHAL_SIZE: usize = 1024;
 /// HMAC structure implementing HMAC according to FIPS 198-1.
 ///
@@ -22,9 +18,9 @@ const MAX_MARSHAL_SIZE: usize = 1024;
 /// - hmac = H([key ^ opad] H([key ^ ipad] text))
 pub struct HMAC<const N: usize, H: Hash<N> + MaybeMarshalable> {
     /// Outer padding (key XOR 0x5c)
-    opad: ArrayVec<[u8; MAX_MARSHAL_SIZE]>,
+    opad: StackBuf<MAX_MARSHAL_SIZE>,
     /// Inner padding (key XOR 0x36)
-    ipad: ArrayVec<[u8; MAX_MARSHAL_SIZE]>,
+    ipad: StackBuf<MAX_MARSHAL_SIZE>,
     /// Outer hash instance
     outer: H,
     /// Inner hash instance
@@ -40,13 +36,9 @@ pub fn equal(mac1: &[u8], mac2: &[u8]) -> bool {
 
 impl<const N: usize, H: Hash<N> + MaybeMarshalable> HMAC<N, H> {
     fn zeroize_secrets(&mut self) {
-        // Zeroize the full fixed-capacity backing arrays, not just the active prefix.
-        self.opad.resize(MAX_MARSHAL_SIZE, 0);
-        self.opad.as_mut_slice().zeroize();
-        self.opad.clear();
-        self.ipad.resize(MAX_MARSHAL_SIZE, 0);
-        self.ipad.as_mut_slice().zeroize();
-        self.ipad.clear();
+        // StackBuf::zeroize clears the entire fixed-capacity backing array.
+        self.opad.zeroize();
+        self.ipad.zeroize();
         self.outer.reset();
         self.inner.reset();
         core::hint::black_box((&self.outer, &self.inner));
@@ -66,10 +58,8 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> HMAC<N, H> {
         // This is a safety check to prevent issues with shared state
 
         let block_size = inner.block_size();
-        let mut ipad: ArrayVec<[u8; MAX_MARSHAL_SIZE]> = ArrayVec::new();
-        ipad.resize(block_size, 0);
-        let mut opad: ArrayVec<[u8; MAX_MARSHAL_SIZE]> = ArrayVec::new();
-        opad.resize(block_size, 0);
+        let mut ipad = StackBuf::<MAX_MARSHAL_SIZE>::zeroed(block_size);
+        let mut opad = StackBuf::<MAX_MARSHAL_SIZE>::zeroed(block_size);
 
         // If key is longer than block size, hash it first; copy straight into
         // the pads to avoid an intermediate key buffer.
@@ -86,10 +76,10 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> HMAC<N, H> {
         }
 
         // XOR with ipad and opad constants
-        for byte in &mut ipad {
+        for byte in ipad.as_mut_slice() {
             *byte ^= 0x36;
         }
-        for byte in &mut opad {
+        for byte in opad.as_mut_slice() {
             *byte ^= 0x5c;
         }
 
@@ -128,22 +118,20 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> HashUser for HMAC<N, H> {
 
         #[cfg(feature = "marshal")]
         {
-            let mut imarshal: ArrayVec<[u8; MAX_MARSHAL_SIZE]> = ArrayVec::new();
-            imarshal.resize(self.inner.marshal_size(), 0);
+            let mut imarshal = StackBuf::<MAX_MARSHAL_SIZE>::zeroed(self.inner.marshal_size());
             let Ok(_) = self.inner.marshal_into(&mut imarshal) else {
                 return;
             };
 
             self.outer.reset();
             self.outer.update(&self.opad);
-            let mut omarshal: ArrayVec<[u8; MAX_MARSHAL_SIZE]> = ArrayVec::new();
-            omarshal.resize(self.inner.marshal_size(), 0);
+            let mut omarshal = StackBuf::<MAX_MARSHAL_SIZE>::zeroed(self.inner.marshal_size());
             let Ok(_) = self.outer.marshal_into(&mut omarshal) else {
                 return;
             };
 
-            self.ipad.as_mut_slice().zeroize();
-            self.opad.as_mut_slice().zeroize();
+            self.ipad.zeroize();
+            self.opad.zeroize();
             self.ipad = imarshal;
             self.opad = omarshal;
             self.marshaled = true;
@@ -227,16 +215,16 @@ mod zeroize_tests {
         let _ = mac.sum();
         assert!(!mac.ipad.is_empty());
         assert!(!mac.opad.is_empty());
+        assert!(mac.ipad.backing_bytes().iter().any(|&b| b != 0));
+        assert!(mac.opad.backing_bytes().iter().any(|&b| b != 0));
         assert_ne!(mac.inner.sum(), empty_hash);
         assert_ne!(mac.outer.sum(), empty_hash);
 
         mac.zeroize_secrets();
         assert!(mac.ipad.is_empty());
         assert!(mac.opad.is_empty());
-        mac.ipad.set_len(MAX_MARSHAL_SIZE);
-        mac.opad.set_len(MAX_MARSHAL_SIZE);
-        assert_eq!(mac.ipad.as_slice(), &[0u8; MAX_MARSHAL_SIZE]);
-        assert_eq!(mac.opad.as_slice(), &[0u8; MAX_MARSHAL_SIZE]);
+        assert!(mac.ipad.backing_bytes().iter().all(|&b| b == 0));
+        assert!(mac.opad.backing_bytes().iter().all(|&b| b == 0));
         assert_eq!(mac.inner.sum(), empty_hash);
         assert_eq!(mac.outer.sum(), empty_hash);
 
@@ -245,14 +233,16 @@ mod zeroize_tests {
             let mut mac_m = HMAC::new(new256, b"top-secret-hmac-key");
             mac_m.reset();
             assert!(mac_m.marshaled);
+            assert!(!mac_m.ipad.is_empty());
+            assert!(!mac_m.opad.is_empty());
+            assert!(mac_m.ipad.backing_bytes().iter().any(|&b| b != 0));
+            assert!(mac_m.opad.backing_bytes().iter().any(|&b| b != 0));
             mac_m.zeroize_secrets();
             assert!(!mac_m.marshaled);
             assert!(mac_m.ipad.is_empty());
             assert!(mac_m.opad.is_empty());
-            mac_m.ipad.set_len(MAX_MARSHAL_SIZE);
-            mac_m.opad.set_len(MAX_MARSHAL_SIZE);
-            assert_eq!(mac_m.ipad.as_slice(), &[0u8; MAX_MARSHAL_SIZE]);
-            assert_eq!(mac_m.opad.as_slice(), &[0u8; MAX_MARSHAL_SIZE]);
+            assert!(mac_m.ipad.backing_bytes().iter().all(|&b| b == 0));
+            assert!(mac_m.opad.backing_bytes().iter().all(|&b| b == 0));
             assert_eq!(mac_m.inner.sum(), empty_hash);
             assert_eq!(mac_m.outer.sum(), empty_hash);
         }

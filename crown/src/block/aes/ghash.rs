@@ -39,12 +39,12 @@ pub(crate) fn ghash_absorb(
     h: &[u8; GCM_BLOCK_SIZE],
     inputs: &[&[u8]],
 ) {
-    #[cfg(all(crown_x86_64_asm, feature = "alloc"))]
+    #[cfg(crown_x86_64_asm)]
     {
         crate::block::aes::gcm::asm::ghash_absorb(state, h, inputs);
     }
 
-    #[cfg(all(crown_aarch64_asm, feature = "alloc"))]
+    #[cfg(crown_aarch64_asm)]
     {
         if crate::block::aes::gcm::asm::ghash_pmull_supported() {
             crate::block::aes::gcm::asm::ghash_absorb(state, h, inputs);
@@ -52,7 +52,7 @@ pub(crate) fn ghash_absorb(
         }
     }
 
-    #[cfg(all(crown_riscv64_asm, feature = "alloc"))]
+    #[cfg(crown_riscv64_asm)]
     {
         // Zvkg, then Zvkb+Zvbc, then Zbc; without any of them the portable
         // constant-time implementation below stays in charge.
@@ -73,7 +73,7 @@ pub(crate) fn ghash_absorb(
         }
     }
 
-    #[cfg(not(all(crown_x86_64_asm, feature = "alloc")))]
+    #[cfg(not(crown_x86_64_asm))]
     {
         let mut table = GhashTable::new_with_state(h, state);
         for input in inputs {

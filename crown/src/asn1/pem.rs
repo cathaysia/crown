@@ -50,20 +50,20 @@ pub fn parse(input: &str) -> CryptoResult<Vec<PemBlock>> {
             continue;
         };
         let Some(label) = rest.strip_suffix("-----") else {
-            return Err(CryptoError::StrError("pem: malformed begin line"));
+            return Err(CryptoError::Asn1Error("pem: malformed begin line"));
         };
         let mut body = String::new();
         loop {
             let Some(line) = lines.next() else {
-                return Err(CryptoError::StrError("pem: missing end line"));
+                return Err(CryptoError::Asn1Error("pem: missing end line"));
             };
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("-----END ") {
                 let end_label = rest
                     .strip_suffix("-----")
-                    .ok_or(CryptoError::StrError("pem: malformed end line"))?;
+                    .ok_or(CryptoError::Asn1Error("pem: malformed end line"))?;
                 if end_label != label {
-                    return Err(CryptoError::StrError("pem: mismatched end label"));
+                    return Err(CryptoError::Asn1Error("pem: mismatched end label"));
                 }
                 break;
             }
@@ -83,7 +83,7 @@ pub fn parse(input: &str) -> CryptoResult<Vec<PemBlock>> {
         });
     }
     if blocks.is_empty() {
-        return Err(CryptoError::StrError("pem: no block found"));
+        return Err(CryptoError::Asn1Error("pem: no block found"));
     }
     Ok(blocks)
 }
@@ -93,7 +93,7 @@ pub fn parse_first(input: &str) -> CryptoResult<PemBlock> {
     parse(input)?
         .into_iter()
         .next()
-        .ok_or(CryptoError::StrError("pem: no block found"))
+        .ok_or(CryptoError::Asn1Error("pem: no block found"))
 }
 
 const BASE64_ALPHABET: &[u8; 64] =
@@ -145,9 +145,9 @@ pub(crate) fn base64_decode(text: &str) -> CryptoResult<Vec<u8>> {
             continue;
         }
         if padding != 0 {
-            return Err(CryptoError::StrError("pem: base64 data after padding"));
+            return Err(CryptoError::Asn1Error("pem: base64 data after padding"));
         }
-        let v = value(c).ok_or(CryptoError::StrError("pem: invalid base64 character"))?;
+        let v = value(c).ok_or(CryptoError::Asn1Error("pem: invalid base64 character"))?;
         acc = (acc << 6) | v;
         bits += 6;
         if bits >= 8 {
@@ -163,7 +163,7 @@ pub(crate) fn base64_decode(text: &str) -> CryptoResult<Vec<u8>> {
         || bits >= 6
         || acc & ((1 << bits) - 1) != 0
     {
-        return Err(CryptoError::StrError("pem: invalid base64 length"));
+        return Err(CryptoError::Asn1Error("pem: invalid base64 length"));
     }
     Ok(out)
 }

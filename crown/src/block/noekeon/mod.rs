@@ -5,7 +5,6 @@ mod tests;
 use crate::aead::ocb3::Ocb3Marker;
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
-use bytes::{Buf, BufMut};
 
 /// Noekeon round constants
 const RC: [u32; 17] = [
@@ -34,9 +33,8 @@ impl Noekeon {
         }
 
         let mut k = [0u32; 4];
-        let mut key_ptr = key;
         for i in 0..4 {
-            k[i] = key_ptr.get_u32();
+            k[i] = u32::from_be_bytes(key[i * 4..i * 4 + 4].try_into().unwrap());
         }
 
         let mut dk = k;
@@ -113,9 +111,8 @@ impl BlockCipher for Noekeon {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
         let mut state = [0u32; 4];
-        let mut in_ptr = &*inout;
         for i in 0..4 {
-            state[i] = in_ptr.get_u32();
+            state[i] = u32::from_be_bytes(inout[i * 4..i * 4 + 4].try_into().unwrap());
         }
 
         for i in 0..16 {
@@ -128,9 +125,8 @@ impl BlockCipher for Noekeon {
         state[0] ^= RC[16];
         Self::theta(&mut state, &self.k);
 
-        let mut out_ptr = inout;
         for i in 0..4 {
-            out_ptr.put_u32(state[i]);
+            inout[i * 4..i * 4 + 4].copy_from_slice(&state[i].to_be_bytes());
         }
         Ok(())
     }
@@ -140,9 +136,8 @@ impl BlockCipher for Noekeon {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
         let mut state = [0u32; 4];
-        let mut in_ptr = &*inout;
         for i in 0..4 {
-            state[i] = in_ptr.get_u32();
+            state[i] = u32::from_be_bytes(inout[i * 4..i * 4 + 4].try_into().unwrap());
         }
 
         for i in (1..=16).rev() {
@@ -155,9 +150,8 @@ impl BlockCipher for Noekeon {
         Self::theta(&mut state, &self.dk);
         state[0] ^= RC[0];
 
-        let mut out_ptr = inout;
         for i in 0..4 {
-            out_ptr.put_u32(state[i]);
+            inout[i * 4..i * 4 + 4].copy_from_slice(&state[i].to_be_bytes());
         }
         Ok(())
     }

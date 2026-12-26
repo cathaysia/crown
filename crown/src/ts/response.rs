@@ -65,7 +65,7 @@ impl PkiStatusInfo {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let status = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("ts: invalid PKI status"))?;
+            .map_err(|_| CryptoError::PkiError("ts: invalid PKI status"))?;
         let mut status_string = Vec::new();
         if !seq.is_empty() && seq.peek_tag()? == der::SEQUENCE {
             let mut strings = seq.read_sequence()?;
@@ -152,7 +152,7 @@ impl TimeStampResp {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "TIME STAMP RESPONSE" {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "ts: not a timestamp response PEM block",
             ));
         }
@@ -171,7 +171,7 @@ impl TimeStampResp {
 
     /// The CMS token, when present.
     pub fn token(&self) -> CryptoResult<&ContentInfo> {
-        self.time_stamp_token.as_ref().ok_or(CryptoError::StrError(
+        self.time_stamp_token.as_ref().ok_or(CryptoError::PkiError(
             "ts: response carries no timestamp token",
         ))
     }
@@ -186,10 +186,9 @@ impl TimeStampResp {
     fn token_and_info(&self) -> CryptoResult<(SignedData, TstInfo)> {
         let token = self.token()?;
         if !token.is_signed_data() {
-            return Err(CryptoError::UnsupportedOperation(alloc::format!(
-                "ts: token content type is {} not id-signedData",
-                token.content_type
-            )));
+            return Err(CryptoError::UnsupportedOperation(
+                "ts: token content type is not id-signedData",
+            ));
         }
         let signed_data = SignedData::parse(&token.content)?;
         if !signed_data
@@ -197,16 +196,15 @@ impl TimeStampResp {
             .content_type
             .matches(OID_ID_CT_TST_INFO)
         {
-            return Err(CryptoError::UnsupportedOperation(alloc::format!(
-                "ts: encapsulated content type is {} not id-ct-TSTInfo",
-                signed_data.encap_content_info.content_type
-            )));
+            return Err(CryptoError::UnsupportedOperation(
+                "ts: encapsulated content type is not id-ct-TSTInfo",
+            ));
         }
         let content = signed_data
             .encap_content_info
             .content
             .as_deref()
-            .ok_or(CryptoError::StrError("ts: timestamp token is detached"))?;
+            .ok_or(CryptoError::PkiError("ts: timestamp token is detached"))?;
         let info = TstInfo::parse(content)?;
         Ok((signed_data, info))
     }
@@ -221,7 +219,7 @@ impl TimeStampResp {
     pub fn verify(&self, tsa: &Certificate) -> CryptoResult<TstInfo> {
         let (signed_data, info) = self.token_and_info()?;
         if signed_data.signer_infos.len() != 1 {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "ts: timestamp token does not have exactly one signer",
             ));
         }
@@ -265,11 +263,11 @@ fn check_tsa_eku(certificate: &Certificate) -> CryptoResult<()> {
     let extension = certificate
         .tbs()
         .extension(oid::OID_EXTENDED_KEY_USAGE)
-        .ok_or(CryptoError::StrError(
+        .ok_or(CryptoError::PkiError(
             "ts: TSA certificate has no extendedKeyUsage",
         ))?;
     if !extension.critical {
-        return Err(CryptoError::StrError(
+        return Err(CryptoError::PkiError(
             "ts: TSA extendedKeyUsage is not critical",
         ));
     }
@@ -282,7 +280,7 @@ fn check_tsa_eku(certificate: &Certificate) -> CryptoResult<()> {
         {
             Ok(())
         }
-        _ => Err(CryptoError::StrError(
+        _ => Err(CryptoError::PkiError(
             "ts: TSA certificate lacks the timeStamping extended key usage",
         )),
     }
@@ -302,13 +300,10 @@ fn verify_signer_with_certificate(
         .encap_content_info
         .content
         .as_deref()
-        .ok_or(CryptoError::StrError("ts: timestamp token is detached"))?;
-    let hash = Hash::from_oid(&signer.digest_algorithm.oid).ok_or_else(|| {
-        CryptoError::UnsupportedOperation(alloc::format!(
-            "ts: unsupported token digest algorithm {}",
-            signer.digest_algorithm.oid
-        ))
-    })?;
+        .ok_or(CryptoError::PkiError("ts: timestamp token is detached"))?;
+    let hash = Hash::from_oid(&signer.digest_algorithm.oid).ok_or(
+        CryptoError::UnsupportedOperation("ts: unsupported digest algorithm"),
+    )?;
     let algorithm = SignatureAlgorithm::from_identifier_with_digest(
         &signer.signature_algorithm,
         Some(&signer.digest_algorithm),
@@ -318,7 +313,7 @@ fn verify_signer_with_certificate(
             let digest_attribute = attributes
                 .iter()
                 .find(|attribute| attribute.oid.matches(oid::OID_PKCS9_MESSAGE_DIGEST))
-                .ok_or(CryptoError::StrError(
+                .ok_or(CryptoError::PkiError(
                     "ts: messageDigest attribute missing from token",
                 ))?;
             let expected = hash.digest(content)?;
@@ -332,7 +327,7 @@ fn verify_signer_with_certificate(
                 let value = attribute
                     .values
                     .first()
-                    .ok_or(CryptoError::StrError("ts: empty contentType attribute"))?;
+                    .ok_or(CryptoError::PkiError("ts: empty contentType attribute"))?;
                 let mut reader = Reader::new(value);
                 if reader.read_oid()? != signed_data.encap_content_info.content_type {
                     return Err(CryptoError::AuthenticationFailed);
@@ -354,7 +349,7 @@ fn verify_signer_with_certificate(
             )?;
         }
         _ => {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "ts: inconsistent signed attributes in token",
             ));
         }
@@ -384,7 +379,7 @@ fn verify_signing_certificate(signer: &SignerInfo, certificate: &Certificate) ->
         }
         return Err(CryptoError::AuthenticationFailed);
     }
-    Err(CryptoError::StrError(
+    Err(CryptoError::PkiError(
         "ts: token has no signingCertificate attribute",
     ))
 }

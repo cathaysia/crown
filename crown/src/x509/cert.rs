@@ -68,12 +68,12 @@ impl TbsCertificate {
         let version = if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(0) {
             let mut inner = seq.read_explicit(0)?;
             u8::try_from(inner.read_integer_i64()?)
-                .map_err(|_| CryptoError::StrError("x509: unsupported certificate version"))?
+                .map_err(|_| CryptoError::PkiError("x509: unsupported certificate version"))?
         } else {
             0
         };
         if version > 2 {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "x509: unsupported certificate version",
             ));
         }
@@ -106,7 +106,7 @@ impl TbsCertificate {
                         extensions.push(Extension::parse(&mut ext_reader)?);
                     }
                 }
-                _ => return Err(CryptoError::StrError("x509: invalid TBSCertificate")),
+                _ => return Err(CryptoError::PkiError("x509: invalid TBSCertificate")),
             }
         }
         Ok(TbsCertificate {
@@ -255,7 +255,7 @@ impl Certificate {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "CERTIFICATE" && block.label != "X509 CERTIFICATE" {
-            return Err(CryptoError::StrError("x509: not a certificate PEM block"));
+            return Err(CryptoError::PkiError("x509: not a certificate PEM block"));
         }
         Self::parse(&block.data)
     }
@@ -429,24 +429,24 @@ impl Certificate {
         sm2_id: &[u8],
     ) -> CryptoResult<()> {
         if self.tbs.issuer != issuer.tbs.subject {
-            return Err(CryptoError::StrError("x509: issuer name mismatch"));
+            return Err(CryptoError::PkiError("x509: issuer name mismatch"));
         }
         if let Some(now) = now {
             if !self.tbs.validity.contains(now) {
-                return Err(CryptoError::StrError(
+                return Err(CryptoError::PkiError(
                     "x509: certificate expired or not yet valid",
                 ));
             }
         }
         let issuer_bc = issuer.tbs.basic_constraints();
         if issuer_bc.is_some_and(|bc| !bc.ca) {
-            return Err(CryptoError::StrError("x509: issuer is not a CA"));
+            return Err(CryptoError::PkiError("x509: issuer is not a CA"));
         }
         if issuer_bc.is_none() && issuer.tbs.version >= 2 && issuer.tbs.key_usage().is_some() {
-            return Err(CryptoError::StrError("x509: issuer is not a CA"));
+            return Err(CryptoError::PkiError("x509: issuer is not a CA"));
         }
         if issuer.tbs.key_usage().is_some_and(|ku| !ku.key_cert_sign) {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "x509: issuer key usage forbids signing",
             ));
         }
@@ -600,9 +600,9 @@ fn read_unique_id(reader: &mut Reader<'_>, number: u32) -> CryptoResult<Vec<u8>>
     let content = reader.read_implicit(number, false)?;
     let (unused, data) = content
         .split_first()
-        .ok_or(CryptoError::StrError("x509: empty unique id"))?;
+        .ok_or(CryptoError::PkiError("x509: empty unique id"))?;
     if *unused != 0 {
-        return Err(CryptoError::StrError("x509: unsupported unique id padding"));
+        return Err(CryptoError::PkiError("x509: unsupported unique id padding"));
     }
     Ok(data.to_vec())
 }

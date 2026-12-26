@@ -1,8 +1,6 @@
 //! MD4 block step.
 //! In its own file so that a faster assembly or C version
 //! can be substituted easily.
-use bytes::Buf;
-
 use super::{Md4, CHUNK};
 
 const SHIFT1: [u32; 4] = [3, 7, 11, 19];
@@ -20,10 +18,12 @@ pub fn block(dig: &mut Md4, mut p: &[u8]) -> usize {
     while p.len() >= CHUNK {
         let (aa, bb, cc, dd) = (a, b, c, d);
 
-        // convert bytes to 32-bit integers(little-endian)
-        (0..16).for_each(|i| {
-            x[i] = p.get_u32_le();
-        });
+        // convert bytes to 32-bit integers (little-endian)
+        for i in 0..16 {
+            let j = i * 4;
+            x[i] = u32::from_le_bytes([p[j], p[j + 1], p[j + 2], p[j + 3]]);
+        }
+        p = &p[CHUNK..];
 
         // If this needs to be made faster in the future,
         // the usual trick is to unroll each of these

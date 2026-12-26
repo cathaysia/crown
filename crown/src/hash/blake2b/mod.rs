@@ -33,7 +33,7 @@ pub(crate) const SIZE256: usize = 32;
 pub struct Blake2b<const N: usize>(Blake2bVariable);
 
 impl<const N: usize> Blake2b<N> {
-    fn new(key: Option<&[u8]>) -> CryptoResult<Blake2b<N>> {
+    pub fn new(key: Option<&[u8]>) -> CryptoResult<Blake2b<N>> {
         Ok(Self(Blake2bVariable::new(key, N)?))
     }
 }
@@ -88,38 +88,133 @@ impl<const N: usize> Hash<N> for Blake2b<N> {
     }
 }
 
-macro_rules! impl_new_for {
-    ($name:ident, $len:expr, $x:literal) => {
-        paste::paste! {
-            #[doc =
-                "Create a new [Hash] computing the " $x " checksum.\n\n"
-                "The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)"
-                "to marshal and unmarshal the internal state of the hash."
-            ]
-            pub fn $name(key: Option<&[u8]>) -> CryptoResult<Blake2b<$len>> {
-                Blake2b::new(key)
+macro_rules! define_blake2b_wrapper {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident($len:expr);
+    ) => {
+        $(#[$meta])*
+        #[repr(transparent)]
+        #[derive(Clone)]
+        pub struct $name(Blake2b<$len>);
+
+        impl $name {
+            /// Create a new unkeyed BLAKE2b hasher.
+            pub fn new() -> Self {
+                Self(Blake2b::new(None).expect("fixed BLAKE2b output size is valid"))
+            }
+
+            /// Create a new keyed BLAKE2b hasher (key length up to 64 bytes).
+            pub fn new_keyed(key: &[u8]) -> CryptoResult<Self> {
+                Ok(Self(Blake2b::new(Some(key))?))
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl Update for $name {
+            fn update(&mut self, p: &[u8]) {
+                self.0.update(p);
+            }
+        }
+
+        impl HashUser for $name {
+            fn reset(&mut self) {
+                self.0.reset();
+            }
+
+            fn size(&self) -> usize {
+                self.0.size()
+            }
+
+            fn block_size(&self) -> usize {
+                self.0.block_size()
+            }
+        }
+
+        impl Hash<$len> for $name {
+            fn sum(&mut self) -> [u8; $len] {
+                self.0.sum()
+            }
+        }
+
+        #[cfg(feature = "marshal")]
+        impl crate::mac::hmac::Marshalable for $name {
+            fn marshal_size(&self) -> usize {
+                self.0.marshal_size()
+            }
+
+            fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+                self.0.marshal_into(out)
+            }
+
+            fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+                self.0.unmarshal_binary(b)
             }
         }
     };
 }
 
-impl_new_for!(new512, 64, "Blake2b");
-impl_new_for!(new384, 48, "Blake2b");
-impl_new_for!(new256, 32, "Blake2b");
-
-macro_rules! impl_sum_for {
-    ($name:ident, $fn:expr, $len:expr, $x:literal) => {
-        paste::paste! {
-            #[doc = "Compute the " $x " checksum of the input."]
-            pub fn $name(data: &[u8]) -> [u8; $len] {
-                let mut digest = Blake2b::<$len>::new(None).unwrap();
-                digest.update(data);
-                digest.finalize()
-            }
-        }
-    };
+define_blake2b_wrapper! {
+    /// RFC 7693 BLAKE2b-256 hash implementation (32-byte digest).
+    pub struct Blake2b256(SIZE256);
 }
 
-impl_sum_for!(sum512, new512, SIZE, "BLAKE2B-512");
-impl_sum_for!(sum384, new384, SIZE384, "BLAKE2B-384");
-impl_sum_for!(sum256, new256, SIZE256, "BLAKE2B-256");
+define_blake2b_wrapper! {
+    /// RFC 7693 BLAKE2b-384 hash implementation (48-byte digest).
+    pub struct Blake2b384(SIZE384);
+}
+
+define_blake2b_wrapper! {
+    /// RFC 7693 BLAKE2b-512 hash implementation (64-byte digest).
+    pub struct Blake2b512(SIZE);
+}
+
+/// Create a new [Hash] computing the BLAKE2b-512 checksum.
+///
+/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// to marshal and unmarshal the internal state of the hash.
+pub fn new512(key: Option<&[u8]>) -> CryptoResult<Blake2b<64>> {
+    Blake2b::new(key)
+}
+
+/// Create a new [Hash] computing the BLAKE2b-384 checksum.
+///
+/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// to marshal and unmarshal the internal state of the hash.
+pub fn new384(key: Option<&[u8]>) -> CryptoResult<Blake2b<48>> {
+    Blake2b::new(key)
+}
+
+/// Create a new [Hash] computing the BLAKE2b-256 checksum.
+///
+/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// to marshal and unmarshal the internal state of the hash.
+pub fn new256(key: Option<&[u8]>) -> CryptoResult<Blake2b<32>> {
+    Blake2b::new(key)
+}
+
+/// Compute the BLAKE2b-512 checksum of the input.
+pub fn sum512(data: &[u8]) -> [u8; SIZE] {
+    let mut digest = Blake2b512::new();
+    digest.update(data);
+    digest.finalize()
+}
+
+/// Compute the BLAKE2b-384 checksum of the input.
+pub fn sum384(data: &[u8]) -> [u8; SIZE384] {
+    let mut digest = Blake2b384::new();
+    digest.update(data);
+    digest.finalize()
+}
+
+/// Compute the BLAKE2b-256 checksum of the input.
+pub fn sum256(data: &[u8]) -> [u8; SIZE256] {
+    let mut digest = Blake2b256::new();
+    digest.update(data);
+    digest.finalize()
+}

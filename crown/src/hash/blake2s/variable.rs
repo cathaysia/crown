@@ -1,13 +1,16 @@
 #[cfg(feature = "marshal")]
-use bytes::BufMut;
+use crate::hash::marshal_wire;
 #[cfg(feature = "marshal")]
-use crown_derive::Marshal;
+use crate::mac::hmac::Marshalable;
 
 use super::*;
 
+#[cfg(feature = "marshal")]
+const MAGIC: &[u8] = b"b2s";
+#[cfg(feature = "marshal")]
+const MARSHALED_SIZE: usize = 3 + 8 * 4 + 2 * 4 + 8 + BLOCK_SIZE + 8 + BLOCK_SIZE + 8;
+
 #[derive(Clone)]
-#[cfg_attr(feature = "marshal", derive(Marshal))]
-#[cfg_attr(feature = "marshal", marshal(magic = b"b2s"))]
 pub struct Blake2sVariable {
     h: [u32; 8],
     c: [u32; 2],
@@ -45,6 +48,7 @@ impl Blake2sVariable {
 
         Ok(d)
     }
+
     pub fn reset_impl(&mut self) {
         self.h = IV;
         self.h[0] ^= self.size as u32 | ((self.key_len as u32) << 8) | (1 << 16) | (1 << 24);
@@ -117,6 +121,54 @@ impl Blake2sVariable {
             let bytes = v.to_le_bytes();
             hash[4 * i..4 * i + 4].copy_from_slice(&bytes);
         }
+    }
+}
+
+#[cfg(feature = "marshal")]
+impl Marshalable for Blake2sVariable {
+    fn marshal_size(&self) -> usize {
+        MARSHALED_SIZE
+    }
+
+    fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let mut w = marshal_wire::Writer::new(out, MARSHALED_SIZE)?;
+        w.put_slice(MAGIC);
+        w.put_u32_slice_be(&self.h);
+        w.put_u32_slice_be(&self.c);
+        w.put_u64_be(self.size as u64);
+        w.put_slice(&self.block);
+        w.put_u64_be(self.offset as u64);
+        w.put_slice(&self.key);
+        w.put_u64_be(self.key_len as u64);
+        Ok(w.finish())
+    }
+
+    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+        let mut r = marshal_wire::Reader::new(b, MAGIC, MARSHALED_SIZE)?;
+        let mut h = [0u32; 8];
+        let mut c = [0u32; 2];
+        let mut block = [0u8; BLOCK_SIZE];
+        let mut key = [0u8; BLOCK_SIZE];
+        r.get_u32_slice_be(&mut h);
+        r.get_u32_slice_be(&mut c);
+        let size = r.get_u64_be() as usize;
+        r.copy_into(&mut block);
+        let offset = r.get_u64_be() as usize;
+        r.copy_into(&mut key);
+        let key_len = r.get_u64_be() as usize;
+
+        if offset > BLOCK_SIZE || !(1..=SIZE).contains(&size) || key_len > SIZE {
+            return Err(CryptoError::InvalidHashState);
+        }
+
+        self.h = h;
+        self.c = c;
+        self.size = size;
+        self.block = block;
+        self.offset = offset;
+        self.key = key;
+        self.key_len = key_len;
+        Ok(())
     }
 }
 

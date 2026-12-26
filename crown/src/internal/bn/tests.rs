@@ -728,7 +728,7 @@ fn pow_consttime_soft_edge_cases() {
     }
 
     // Zero and even moduli must be rejected cleanly.
-    let expected_odd_err = Err(CryptoError::StrError(
+    let expected_odd_err = Err(CryptoError::InvalidParameter(
         "bn: montgomery requires an odd modulus",
     ));
     assert_eq!(
@@ -916,7 +916,7 @@ fn add_mod_consttime_cases() {
 
 #[test]
 fn mod_mul_odd_consttime_cases() {
-    let expected_err = Err(CryptoError::StrError(
+    let expected_err = Err(CryptoError::InvalidParameter(
         "bn: constant-time modular multiplication requires an odd modulus > 1",
     ));
     // Even, zero, and one moduli must be rejected cleanly.
@@ -990,10 +990,10 @@ fn mod_mul_odd_consttime_cases() {
 
 #[test]
 fn mod_inv_prime_consttime_cases() {
-    let expected_mod_err = Err(CryptoError::StrError(
+    let expected_mod_err = Err(CryptoError::InvalidParameter(
         "bn: constant-time prime inverse requires an odd modulus > 2",
     ));
-    let expected_zero_err = Err(CryptoError::StrError("bn: no modular inverse"));
+    let expected_zero_err = Err(CryptoError::InvalidParameter("bn: no modular inverse"));
 
     // Zero, one, two, and even moduli must be rejected cleanly.
     for bad_p in [

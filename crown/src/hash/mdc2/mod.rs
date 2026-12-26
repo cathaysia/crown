@@ -23,11 +23,11 @@
 mod tests;
 
 #[cfg(feature = "marshal")]
-use crown_derive::Marshal;
-
-#[allow(unused_imports)]
-use bytes::BufMut;
-
+use crate::error::CryptoError;
+#[cfg(feature = "marshal")]
+use crate::hash::marshal_wire;
+#[cfg(feature = "marshal")]
+use crate::mac::hmac::Marshalable;
 use crate::{
     block::{des::Des, BlockCipher},
     core::Update,
@@ -45,8 +45,6 @@ pub const PAD_1: u8 = 1;
 pub const PAD_2: u8 = 2;
 
 #[derive(Clone)]
-#[cfg_attr(feature = "marshal", derive(Marshal))]
-#[cfg_attr(feature = "marshal", marshal(magic = b"mdc2"))]
 pub struct Mdc2 {
     h: [u8; CHUNK],
     hh: [u8; CHUNK],
@@ -60,6 +58,11 @@ impl Mdc2 {
     const BLOCK_SIZE: usize = CHUNK;
     /// The size of an MDC-2 checksum in bytes.
     const SIZE: usize = 16;
+
+    /// Create a new MDC-2 hasher using the default [`PAD_1`] padding.
+    pub fn new() -> Self {
+        Self::new_with_pad(PAD_1).expect("PAD_1 is valid")
+    }
 
     /// Create a new MDC-2 instance with the given pad type
     /// ([`PAD_1`] or [`PAD_2`]).
@@ -76,6 +79,56 @@ impl Mdc2 {
         };
         d.reset();
         Ok(d)
+    }
+}
+
+impl Default for Mdc2 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "marshal")]
+const MAGIC: &[u8] = b"mdc2";
+#[cfg(feature = "marshal")]
+const MARSHALED_SIZE: usize = 4 + CHUNK * 3 + 8 + 1;
+
+#[cfg(feature = "marshal")]
+impl Marshalable for Mdc2 {
+    fn marshal_size(&self) -> usize {
+        MARSHALED_SIZE
+    }
+
+    fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let mut w = marshal_wire::Writer::new(out, MARSHALED_SIZE)?;
+        w.put_slice(MAGIC);
+        w.put_slice(&self.h);
+        w.put_slice(&self.hh);
+        w.put_slice(&self.data);
+        w.put_u64_be(self.num as u64);
+        w.put_u8(self.pad_type);
+        Ok(w.finish())
+    }
+
+    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+        let mut r = marshal_wire::Reader::new(b, MAGIC, MARSHALED_SIZE)?;
+        let mut h = [0u8; CHUNK];
+        let mut hh = [0u8; CHUNK];
+        let mut data = [0u8; CHUNK];
+        r.copy_into(&mut h);
+        r.copy_into(&mut hh);
+        r.copy_into(&mut data);
+        let num = r.get_u64_be() as usize;
+        let pad_type = r.get_u8();
+        if num >= CHUNK || (pad_type != PAD_1 && pad_type != PAD_2) {
+            return Err(CryptoError::InvalidHashState);
+        }
+        self.h = h;
+        self.hh = hh;
+        self.data = data;
+        self.num = num;
+        self.pad_type = pad_type;
+        Ok(())
     }
 }
 
@@ -210,7 +263,7 @@ impl Hash<16> for Mdc2 {
 /// Create a new [Hash] computing the MDC-2 checksum with the default
 /// ISO/IEC 10118-2 padding ([`PAD_1`]).
 pub fn new_mdc2() -> Mdc2 {
-    Mdc2::new_with_pad(PAD_1).unwrap()
+    Mdc2::new()
 }
 
 /// Compute the MDC-2 checksum of the input (default padding).

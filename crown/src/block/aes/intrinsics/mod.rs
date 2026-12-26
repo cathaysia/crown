@@ -184,7 +184,6 @@ pub(crate) fn cbc_crypt(key: &AesIntrinsicsKey, inout: &mut [u8], iv: &mut [u8; 
 
 /// XORs `inout` with AES-CTR keystream starting from 128-bit big-endian
 /// counter `(ivhi, ivlo)`, using 4-block pipelining and zero heap allocation.
-#[cfg(any(feature = "alloc", test))]
 pub(crate) fn ctr_xor_blocks(key: &AesIntrinsicsKey, inout: &mut [u8], ivlo: u64, ivhi: u64) {
     assert!(
         matches!(key.rounds, 10 | 12 | 14),
@@ -205,7 +204,6 @@ pub(crate) fn ctr_xor_blocks(key: &AesIntrinsicsKey, inout: &mut [u8], ivlo: u64
     }
 }
 
-#[cfg(any(feature = "alloc", test))]
 #[inline(always)]
 pub(super) fn add128(lo: u64, hi: u64, x: u64) -> (u64, u64) {
     let (new_lo, carry) = lo.overflowing_add(x);
@@ -213,7 +211,6 @@ pub(super) fn add128(lo: u64, hi: u64, x: u64) -> (u64, u64) {
     (new_lo, new_hi)
 }
 
-#[cfg(any(feature = "alloc", test))]
 #[inline(always)]
 pub(super) fn counter_block(ivlo: u64, ivhi: u64) -> [u8; 16] {
     let mut blk = [0u8; 16];
@@ -500,7 +497,6 @@ mod tests {
 
         // End-to-end CBC, CTR, and AES-GCM mode checks exercising the live
         // intrinsics path (AES + PMULL/PCLMULQDQ GHASH) against software/reference.
-        #[cfg(feature = "alloc")]
         {
             use crate::aead::Aead;
             use crate::block::aes::cbc::{AesCbcDecryptor, AesCbcEncryptor};

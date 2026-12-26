@@ -120,7 +120,7 @@ impl ObjectDigestInfo {
     pub fn parse_fields(seq: &mut Reader<'_>) -> CryptoResult<Self> {
         let (tag, value) = seq.read_tlv()?;
         if tag != der::Tag::universal(0x0a) || value.len() != 1 {
-            return Err(CryptoError::StrError("x509: invalid object digest info"));
+            return Err(CryptoError::PkiError("x509: invalid object digest info"));
         }
         let digested_object_type = value[0];
         let other_object_type_id = if seq.peek_tag()? == der::OBJECT_IDENTIFIER {
@@ -192,7 +192,7 @@ impl Holder {
                     let mut inner = seq.read_implicit_constructed(2)?;
                     holder.object_digest_info = Some(ObjectDigestInfo::parse_fields(&mut inner)?);
                 }
-                _ => return Err(CryptoError::StrError("x509: invalid holder")),
+                _ => return Err(CryptoError::PkiError("x509: invalid holder")),
             }
         }
         Ok(holder)
@@ -274,7 +274,7 @@ impl V2Form {
                     let mut inner = seq.read_implicit_constructed(1)?;
                     form.object_digest_info = Some(ObjectDigestInfo::parse_fields(&mut inner)?);
                 }
-                _ => return Err(CryptoError::StrError("x509: invalid V2Form")),
+                _ => return Err(CryptoError::PkiError("x509: invalid V2Form")),
             }
         }
         Ok(form)
@@ -415,7 +415,7 @@ impl AttributeCertificateInfo {
         let mut reader = Reader::new(der);
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("x509: invalid AC version"))?;
+            .map_err(|_| CryptoError::PkiError("x509: invalid AC version"))?;
         let holder = Holder::parse(&mut seq)?;
         let issuer = AttCertIssuer::parse(&mut seq)?;
         let signature = AlgorithmIdentifier::parse(&mut seq)?;
@@ -549,7 +549,7 @@ impl AttributeCertificate {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "ATTRIBUTE CERTIFICATE" {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "x509: not an attribute certificate PEM block",
             ));
         }
@@ -615,14 +615,14 @@ impl AttributeCertificate {
     pub fn verify(&self, issuer: &Certificate, now: Option<i64>) -> CryptoResult<()> {
         if let Some(now) = now {
             if !self.is_valid_at(now) {
-                return Err(CryptoError::StrError(
+                return Err(CryptoError::PkiError(
                     "x509: attribute certificate is not valid at this time",
                 ));
             }
         }
         let names = self.info.issuer.directory_names();
         if !names.is_empty() && !names.iter().any(|name| *name == issuer.subject()) {
-            return Err(CryptoError::StrError("x509: AC issuer name mismatch"));
+            return Err(CryptoError::PkiError("x509: AC issuer name mismatch"));
         }
         self.verify_signature(issuer.public_key())
     }

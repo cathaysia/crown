@@ -10,12 +10,11 @@
 //! legacy purposes only.
 
 #[cfg(feature = "marshal")]
-use bytes::BufMut;
+use crate::error::{CryptoError, CryptoResult};
 #[cfg(feature = "marshal")]
-use crown_derive::Marshal;
-
+use crate::hash::marshal_wire;
 #[cfg(feature = "marshal")]
-use crate::error::CryptoResult;
+use crate::mac::hmac::Marshalable;
 use crate::{
     core::Update,
     hash::{Hash, HashUser},
@@ -45,8 +44,6 @@ static S: [u8; 256] = [
 ];
 
 #[derive(Clone)]
-#[cfg_attr(feature = "marshal", derive(Marshal))]
-#[cfg_attr(feature = "marshal", marshal(magic = b"md2"))]
 pub struct Md2 {
     state: [u8; Self::BLOCK_SIZE],
     cksm: [u8; Self::BLOCK_SIZE],
@@ -58,7 +55,6 @@ impl Md2 {
     pub(crate) const SIZE: usize = 16;
     pub(crate) const BLOCK_SIZE: usize = 16;
 
-    #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
         let mut md2 = Self {
             state: [0; Self::BLOCK_SIZE],
@@ -132,6 +128,53 @@ impl Md2 {
 
         // Return final hash
         self.state
+    }
+}
+
+impl Default for Md2 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "marshal")]
+const MAGIC: &[u8] = b"md2";
+#[cfg(feature = "marshal")]
+const MARSHALED_SIZE: usize = 3 + Md2::BLOCK_SIZE * 3 + 8;
+
+#[cfg(feature = "marshal")]
+impl Marshalable for Md2 {
+    fn marshal_size(&self) -> usize {
+        MARSHALED_SIZE
+    }
+
+    fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let mut w = marshal_wire::Writer::new(out, MARSHALED_SIZE)?;
+        w.put_slice(MAGIC);
+        w.put_slice(&self.state);
+        w.put_slice(&self.cksm);
+        w.put_slice(&self.data);
+        w.put_u64_be(self.num as u64);
+        Ok(w.finish())
+    }
+
+    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+        let mut r = marshal_wire::Reader::new(b, MAGIC, MARSHALED_SIZE)?;
+        let mut state = [0u8; Self::BLOCK_SIZE];
+        let mut cksm = [0u8; Self::BLOCK_SIZE];
+        let mut data = [0u8; Self::BLOCK_SIZE];
+        r.copy_into(&mut state);
+        r.copy_into(&mut cksm);
+        r.copy_into(&mut data);
+        let num = r.get_u64_be() as usize;
+        if num >= Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidHashState);
+        }
+        self.state = state;
+        self.cksm = cksm;
+        self.data = data;
+        self.num = num;
+        Ok(())
     }
 }
 

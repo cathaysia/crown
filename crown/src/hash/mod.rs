@@ -87,3 +87,136 @@ pub trait DynHash: Update + HashUser {
         ret
     }
 }
+
+#[cfg(feature = "marshal")]
+#[allow(dead_code)]
+pub(crate) mod marshal_wire {
+    use crate::error::{CryptoError, CryptoResult};
+
+    pub(crate) struct Writer<'a> {
+        buf: &'a mut [u8],
+        pos: usize,
+    }
+
+    impl<'a> Writer<'a> {
+        pub(crate) fn new(buf: &'a mut [u8], required: usize) -> CryptoResult<Self> {
+            if buf.len() < required {
+                return Err(CryptoError::BufferTooSmall);
+            }
+            Ok(Self { buf, pos: 0 })
+        }
+
+        pub(crate) fn put_slice(&mut self, src: &[u8]) {
+            let end = self.pos + src.len();
+            self.buf[self.pos..end].copy_from_slice(src);
+            self.pos = end;
+        }
+
+        pub(crate) fn put_zeros(&mut self, count: usize) {
+            let end = self.pos + count;
+            self.buf[self.pos..end].fill(0);
+            self.pos = end;
+        }
+
+        pub(crate) fn put_u8(&mut self, v: u8) {
+            self.buf[self.pos] = v;
+            self.pos += 1;
+        }
+
+        pub(crate) fn put_u32_be(&mut self, v: u32) {
+            self.put_slice(&v.to_be_bytes());
+        }
+
+        pub(crate) fn put_u64_be(&mut self, v: u64) {
+            self.put_slice(&v.to_be_bytes());
+        }
+
+        pub(crate) fn put_u32_slice_be(&mut self, src: &[u32]) {
+            for &v in src {
+                self.put_u32_be(v);
+            }
+        }
+
+        pub(crate) fn put_u64_slice_be(&mut self, src: &[u64]) {
+            for &v in src {
+                self.put_u64_be(v);
+            }
+        }
+
+        pub(crate) fn finish(self) -> usize {
+            self.pos
+        }
+    }
+
+    pub(crate) struct Reader<'a> {
+        buf: &'a [u8],
+        pos: usize,
+    }
+
+    impl<'a> Reader<'a> {
+        pub(crate) fn new(buf: &'a [u8], magic: &[u8], expected_len: usize) -> CryptoResult<Self> {
+            if buf.len() < magic.len() || &buf[..magic.len()] != magic {
+                return Err(CryptoError::InvalidHashIdentifier);
+            }
+            if buf.len() != expected_len {
+                return Err(CryptoError::InvalidHashState);
+            }
+            Ok(Self {
+                buf,
+                pos: magic.len(),
+            })
+        }
+
+        pub(crate) fn copy_into(&mut self, dst: &mut [u8]) {
+            let end = self.pos + dst.len();
+            dst.copy_from_slice(&self.buf[self.pos..end]);
+            self.pos = end;
+        }
+
+        pub(crate) fn get_u8(&mut self) -> u8 {
+            let v = self.buf[self.pos];
+            self.pos += 1;
+            v
+        }
+
+        pub(crate) fn get_u32_be(&mut self) -> u32 {
+            let end = self.pos + 4;
+            let v = u32::from_be_bytes([
+                self.buf[self.pos],
+                self.buf[self.pos + 1],
+                self.buf[self.pos + 2],
+                self.buf[self.pos + 3],
+            ]);
+            self.pos = end;
+            v
+        }
+
+        pub(crate) fn get_u64_be(&mut self) -> u64 {
+            let end = self.pos + 8;
+            let v = u64::from_be_bytes([
+                self.buf[self.pos],
+                self.buf[self.pos + 1],
+                self.buf[self.pos + 2],
+                self.buf[self.pos + 3],
+                self.buf[self.pos + 4],
+                self.buf[self.pos + 5],
+                self.buf[self.pos + 6],
+                self.buf[self.pos + 7],
+            ]);
+            self.pos = end;
+            v
+        }
+
+        pub(crate) fn get_u32_slice_be(&mut self, dst: &mut [u32]) {
+            for slot in dst.iter_mut() {
+                *slot = self.get_u32_be();
+            }
+        }
+
+        pub(crate) fn get_u64_slice_be(&mut self, dst: &mut [u64]) {
+            for slot in dst.iter_mut() {
+                *slot = self.get_u64_be();
+            }
+        }
+    }
+}

@@ -31,7 +31,9 @@ const SECRET_PAD_LENGTHS: [usize; 9] = [32, 48, 66, 128, 256, 384, 512, 768, 102
 
 fn check_nonce(nonce: &[u8]) -> CryptoResult<()> {
     if nonce.len() < MIN_NONCE_LEN || nonce.len() > MAX_NONCE_LEN {
-        return Err(CryptoError::StrError("ikev2kdf: invalid nonce length"));
+        return Err(CryptoError::InvalidParameter(
+            "ikev2kdf: invalid nonce length",
+        ));
     }
     Ok(())
 }
@@ -42,7 +44,9 @@ fn pad_secret(secret: &[u8]) -> CryptoResult<Zeroizing<Vec<u8>>> {
         return Ok(Zeroizing::new(Vec::new()));
     }
     if secret.len() < MIN_SECRET_LEN || secret.len() > MAX_SECRET_LEN {
-        return Err(CryptoError::StrError("ikev2kdf: invalid secret length"));
+        return Err(CryptoError::InvalidParameter(
+            "ikev2kdf: invalid secret length",
+        ));
     }
     if SECRET_PAD_LENGTHS.contains(&secret.len()) {
         return Ok(Zeroizing::new(secret.to_vec()));
@@ -70,7 +74,7 @@ pub fn seedkey_gen(
     check_nonce(nr)?;
     let secret = pad_secret(secret)?;
     if secret.is_empty() {
-        return Err(CryptoError::StrError("ikev2kdf: missing secret"));
+        return Err(CryptoError::InvalidParameter("ikev2kdf: missing secret"));
     }
 
     let mut nonce = Zeroizing::new(Vec::with_capacity(ni.len() + nr.len()));
@@ -95,11 +99,11 @@ pub fn seedkey_rekey(
     check_nonce(nr)?;
     let secret = pad_secret(secret)?;
     if secret.is_empty() {
-        return Err(CryptoError::StrError("ikev2kdf: missing secret"));
+        return Err(CryptoError::InvalidParameter("ikev2kdf: missing secret"));
     }
     let md_size = hmac(&[])?.size();
     if sk_d.len() != md_size {
-        return Err(CryptoError::StrError(
+        return Err(CryptoError::InvalidParameter(
             "ikev2kdf: SK_d length must match the digest",
         ));
     }
@@ -138,12 +142,12 @@ pub fn dkm(
         (Some(spi_i), Some(spi_r), None) => {
             // DKM from the seed key.
             if key.len() != md_size {
-                return Err(CryptoError::StrError(
+                return Err(CryptoError::InvalidParameter(
                     "ikev2kdf: seedkey length must match the digest",
                 ));
             }
             if spi_i.is_empty() || spi_r.is_empty() {
-                return Err(CryptoError::StrError("ikev2kdf: empty SPI"));
+                return Err(CryptoError::InvalidParameter("ikev2kdf: empty SPI"));
             }
             if out_len < md_size || out_len > MAX_DKM_LEN {
                 return Err(CryptoError::InvalidLength);
@@ -167,11 +171,13 @@ pub fn dkm(
             }
             let secret = pad_secret(shared_secret.unwrap_or(&[]))?;
             if shared_secret.is_some() && secret.is_empty() {
-                return Err(CryptoError::StrError("ikev2kdf: empty shared secret"));
+                return Err(CryptoError::InvalidParameter(
+                    "ikev2kdf: empty shared secret",
+                ));
             }
             dkm_chain(hmac, key, secret.as_slice(), ni, nr, None, out_len, md_size)
         }
-        _ => Err(CryptoError::StrError(
+        _ => Err(CryptoError::InvalidParameter(
             "ikev2kdf: invalid parameters for DKM",
         )),
     }

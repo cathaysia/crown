@@ -85,12 +85,9 @@ impl EsCertIdV2 {
     pub fn hash(&self) -> CryptoResult<Hash> {
         match &self.hash_algorithm {
             None => Ok(Hash::Sha256),
-            Some(algorithm) => Hash::from_oid(&algorithm.oid).ok_or_else(|| {
-                CryptoError::UnsupportedOperation(alloc::format!(
-                    "ts: unsupported ESSCertIDv2 hash algorithm {}",
-                    algorithm.oid
-                ))
-            }),
+            Some(algorithm) => Hash::from_oid(&algorithm.oid).ok_or(
+                CryptoError::UnsupportedOperation("ts: unsupported ESSCertIDv2 hash algorithm"),
+            ),
         }
     }
 
@@ -278,11 +275,11 @@ impl SigningCertificateV2 {
     /// Parse an `id-aa-signingCertificateV2` attribute.
     pub fn from_attribute(attribute: &Attribute) -> CryptoResult<Self> {
         if !attribute.oid.matches(OID_ID_AA_SIGNING_CERTIFICATE_V2) {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "ts: not a signingCertificateV2 attribute",
             ));
         }
-        let value = attribute.values.first().ok_or(CryptoError::StrError(
+        let value = attribute.values.first().ok_or(CryptoError::PkiError(
             "ts: empty signingCertificateV2 attribute",
         ))?;
         Self::parse(value)
@@ -361,11 +358,11 @@ impl SigningCertificate {
     /// Parse an `id-aa-signingCertificate` attribute.
     pub fn from_attribute(attribute: &Attribute) -> CryptoResult<Self> {
         if !attribute.oid.matches(OID_ID_AA_SIGNING_CERTIFICATE) {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "ts: not a signingCertificate attribute",
             ));
         }
-        let value = attribute.values.first().ok_or(CryptoError::StrError(
+        let value = attribute.values.first().ok_or(CryptoError::PkiError(
             "ts: empty signingCertificate attribute",
         ))?;
         Self::parse(value)

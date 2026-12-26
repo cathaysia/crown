@@ -20,47 +20,57 @@
 //! and GB/T 32918.3-2016 worked examples use the example curve of
 //! GB/T 32918.1-2016 annex A (a different 256-bit curve), not SM2-P-256.
 
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
-use crate::hash::sm3::sum_sm3;
-use crate::internal::bn::Bn;
-use crate::internal::ec::{coord32, Curve, Point};
-use crate::kdf::{sskdf::x963_derive_hash, HashFactory};
+use crate::hash::Hash;
+use crate::internal::ec::field::{self, AffinePoint, Limbs, StaticCurve};
 use crate::rng::CryptoRng;
 use crate::sm2::sample_k;
 
+use alloc::vec;
 use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};
 
-const KDF_SECRET_LEN: usize = 64;
 const C3_LEN: usize = 32;
+const MAX_KDF_LEN: usize = 1 << 30;
 
-fn sm3_factory() -> HashFactory {
-    crate::envelope::EvpHash::new_sm3
-}
-
-/// KDF output of exactly `msg.len()` bytes, or `None` when the mask is all
-/// zeros (the caller restarts with a fresh k, GB/T 32918.4 step C5).
+/// KDF output of exactly `msg_len` bytes using streaming SM3 (ANSI X9.63),
+/// or `None` when the mask is all zeros (caller restarts with a fresh k,
+/// GB/T 32918.4 step C5).
 fn kdf_mask(x2: &[u8; 32], y2: &[u8; 32], msg_len: usize) -> CryptoResult<Option<Vec<u8>>> {
     if msg_len == 0 {
         return Ok(Some(Vec::new()));
     }
-    let mut z = Zeroizing::new(Vec::with_capacity(KDF_SECRET_LEN));
-    z.extend_from_slice(x2);
-    z.extend_from_slice(y2);
-    let mask = x963_derive_hash(sm3_factory(), &z, &[], msg_len)?;
+    if msg_len > MAX_KDF_LEN {
+        return Err(CryptoError::InvalidLength);
+    }
+    let mut mask = Zeroizing::new(vec![0u8; msg_len]);
+    let mut counter = 1u32;
+    let mut off = 0usize;
+    while off < msg_len {
+        let mut h = crate::hash::sm3::new_sm3();
+        h.update(x2);
+        h.update(y2);
+        h.update(&counter.to_be_bytes());
+        let block = Zeroizing::new(h.finalize());
+        let take = (msg_len - off).min(block.len());
+        mask[off..off + take].copy_from_slice(&block[..take]);
+        off += take;
+        counter = counter.checked_add(1).ok_or(CryptoError::CounterOverflow)?;
+    }
     if mask.iter().all(|&b| b == 0) {
         return Ok(None);
     }
-    Ok(Some(mask))
+    Ok(Some(core::mem::take(&mut *mask)))
 }
 
-/// C3 = SM3(x2 || M || y2).
+/// Streaming `C3 = SM3(x2 || M || y2)`.
 fn compute_c3(x2: &[u8; 32], msg: &[u8], y2: &[u8; 32]) -> [u8; C3_LEN] {
-    let mut buf = Zeroizing::new(Vec::with_capacity(KDF_SECRET_LEN + msg.len()));
-    buf.extend_from_slice(x2);
-    buf.extend_from_slice(msg);
-    buf.extend_from_slice(y2);
-    sum_sm3(&buf)
+    let mut h = crate::hash::sm3::new_sm3();
+    h.update(x2);
+    h.update(msg);
+    h.update(y2);
+    h.finalize()
 }
 
 /// XOR `msg` with the KDF mask.
@@ -70,69 +80,71 @@ fn xor_mask(msg: &[u8], mask: &[u8]) -> Vec<u8> {
 
 /// Encrypt with the raw wire form `04 || x1 || y1 || C3 || C2`.
 pub(crate) fn encrypt_raw(
-    c: &Curve,
-    pub_key: &Point,
+    c: &StaticCurve,
+    pub_key: &AffinePoint,
     msg: &[u8],
     rng: &mut impl CryptoRng,
 ) -> CryptoResult<Vec<u8>> {
-    let n = &c.n;
-    if pub_key.is_infinity() || !pub_key.is_on_curve(c) {
-        return Err(CryptoError::StrError("sm2: public key not on curve"));
+    if pub_key.is_infinity() || !field::is_on_curve(c, pub_key) {
+        return Err(CryptoError::InvalidKey("sm2: public key not on curve"));
     }
     for _ in 0..128 {
-        let k = Zeroizing::new(sample_k(n, rng)?);
-        let c1 = crate::internal::ec::mul_base(c, &k);
-        let mut kp = pub_key.mul_with(c, &k);
+        let mut k = sample_k(&c.scalar, rng)?;
+        let c1 = field::scalar_mul_base(c, &k);
+        let mut kp = field::scalar_mul(c, pub_key, &k);
+        k.zeroize();
         if kp.is_infinity() {
-            kp.x.zeroize();
-            kp.y.zeroize();
+            kp.zeroize();
             continue;
         }
-        let x2 = Zeroizing::new(coord32(&kp.x));
-        let y2 = Zeroizing::new(coord32(&kp.y));
-        kp.x.zeroize();
-        kp.y.zeroize();
+        let mut x2 = Zeroizing::new([0u8; 32]);
+        let mut y2 = Zeroizing::new([0u8; 32]);
+        field::to_be_bytes_padded(&kp.x, &mut *x2);
+        field::to_be_bytes_padded(&kp.y, &mut *y2);
+        kp.zeroize();
         let Some(mask) = kdf_mask(&x2, &y2, msg.len())? else {
             continue;
         };
         let mask = Zeroizing::new(mask);
         let c3 = compute_c3(&x2, msg, &y2);
         let mut out = Vec::with_capacity(1 + 64 + C3_LEN + msg.len());
-        out.push(0x04);
-        out.extend_from_slice(&coord32(&c1.x));
-        out.extend_from_slice(&coord32(&c1.y));
+        let mut c1_bytes = [0u8; 65];
+        field::encode_uncompressed(c, &c1, &mut c1_bytes)?;
+        out.extend_from_slice(&c1_bytes);
         out.extend_from_slice(&c3);
         out.extend_from_slice(&xor_mask(msg, &mask));
         return Ok(out);
     }
-    Err(CryptoError::StrError("sm2: failed to produce ciphertext"))
+    Err(CryptoError::InvalidParameter(
+        "sm2: failed to produce ciphertext",
+    ))
 }
 
 /// Decrypt the raw wire form produced by [`encrypt_raw`].
-pub(crate) fn decrypt_raw(c: &Curve, d: &Bn, ct: &[u8]) -> CryptoResult<Vec<u8>> {
-    let n = &c.n;
+pub(crate) fn decrypt_raw(c: &StaticCurve, d: &Limbs, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     if ct.len() < 1 + 64 + C3_LEN {
         return Err(CryptoError::InvalidLength);
     }
     if ct[0] != 0x04 {
-        return Err(CryptoError::StrError("sm2: expected uncompressed point"));
+        return Err(CryptoError::DecryptionFailed);
     }
-    let c1 = crate::internal::ec::decode_strict_uncompressed(c, &ct[..65])
-        .map_err(|_| CryptoError::StrError("sm2: C1 not on curve"))?;
+    let c1 = field::decode_strict_uncompressed(c, &ct[..65])
+        .map_err(|_| CryptoError::DecryptionFailed)?;
     let c3 = &ct[65..65 + C3_LEN];
     let c2 = &ct[65 + C3_LEN..];
 
-    let d_mod = Zeroizing::new(d.modulus(n));
-    let mut shared = c1.mul_with(c, &d_mod);
+    let mut d_mod = field::sc_reduce_limbs(d, &c.scalar);
+    let mut shared = field::scalar_mul(c, &c1, &d_mod);
+    d_mod.zeroize();
     if shared.is_infinity() {
-        shared.x.zeroize();
-        shared.y.zeroize();
-        return Err(CryptoError::StrError("sm2: [d]C1 is infinity"));
+        shared.zeroize();
+        return Err(CryptoError::DecryptionFailed);
     }
-    let x2 = Zeroizing::new(coord32(&shared.x));
-    let y2 = Zeroizing::new(coord32(&shared.y));
-    shared.x.zeroize();
-    shared.y.zeroize();
+    let mut x2 = Zeroizing::new([0u8; 32]);
+    let mut y2 = Zeroizing::new([0u8; 32]);
+    field::to_be_bytes_padded(&shared.x, &mut *x2);
+    field::to_be_bytes_padded(&shared.y, &mut *y2);
+    shared.zeroize();
     let Some(mask) = kdf_mask(&x2, &y2, c2.len())? else {
         return Err(CryptoError::AuthenticationFailed);
     };
@@ -149,8 +161,8 @@ pub(crate) fn decrypt_raw(c: &Curve, d: &Bn, ct: &[u8]) -> CryptoResult<Vec<u8>>
 /// Encrypt with the DER form OpenSSL produces:
 /// `SEQUENCE { C1x INTEGER, C1y INTEGER, C3 OCTET STRING, C2 OCTET STRING }`.
 pub(crate) fn encrypt(
-    c: &Curve,
-    pub_key: &Point,
+    c: &StaticCurve,
+    pub_key: &AffinePoint,
     msg: &[u8],
     rng: &mut impl CryptoRng,
 ) -> CryptoResult<Vec<u8>> {
@@ -165,33 +177,35 @@ pub(crate) fn encrypt(
 }
 
 /// Decrypt the DER form consumed by OpenSSL.
-pub(crate) fn decrypt(c: &Curve, d: &Bn, ct: &[u8]) -> CryptoResult<Vec<u8>> {
+pub(crate) fn decrypt(c: &StaticCurve, d: &Limbs, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     let mut top = crate::rsa::der::Parser::new(ct);
-    let mut seq = top.read_sequence()?;
+    let mut seq = top
+        .read_sequence()
+        .map_err(|_| CryptoError::DecryptionFailed)?;
     if !top.is_empty() {
-        return Err(CryptoError::StrError(
-            "sm2: trailing bytes in DER ciphertext",
-        ));
+        return Err(CryptoError::DecryptionFailed);
     }
-    let x1 = seq.read_integer()?;
-    let y1 = seq.read_integer()?;
-    let (tag, c3) = seq.next_tlv()?;
+    let x1 = seq
+        .read_integer()
+        .map_err(|_| CryptoError::DecryptionFailed)?;
+    let y1 = seq
+        .read_integer()
+        .map_err(|_| CryptoError::DecryptionFailed)?;
+    let (tag, c3) = seq.next_tlv().map_err(|_| CryptoError::DecryptionFailed)?;
     if tag != 0x04 {
-        return Err(CryptoError::StrError("sm2: expected OCTET STRING C3"));
+        return Err(CryptoError::DecryptionFailed);
     }
-    let (tag, c2) = seq.next_tlv()?;
+    let (tag, c2) = seq.next_tlv().map_err(|_| CryptoError::DecryptionFailed)?;
     if tag != 0x04 {
-        return Err(CryptoError::StrError("sm2: expected OCTET STRING C2"));
+        return Err(CryptoError::DecryptionFailed);
     }
     if !seq.is_empty() {
-        return Err(CryptoError::StrError(
-            "sm2: trailing fields in DER ciphertext",
-        ));
+        return Err(CryptoError::DecryptionFailed);
     }
     let x1 = strip_leading_zero(&x1)?;
     let y1 = strip_leading_zero(&y1)?;
     if x1.len() > 32 || y1.len() > 32 {
-        return Err(CryptoError::StrError("sm2: C1 coordinates out of range"));
+        return Err(CryptoError::DecryptionFailed);
     }
     let mut raw = Vec::with_capacity(1 + 64 + c3.len() + c2.len());
     raw.push(0x04);
@@ -201,7 +215,7 @@ pub(crate) fn decrypt(c: &Curve, d: &Bn, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     raw.resize(raw.len() + 32 - y1.len(), 0);
     raw.extend_from_slice(y1);
     if c3.len() != C3_LEN {
-        return Err(CryptoError::StrError("sm2: C3 length mismatch"));
+        return Err(CryptoError::DecryptionFailed);
     }
     raw.extend_from_slice(c3);
     raw.extend_from_slice(c2);
@@ -211,10 +225,10 @@ pub(crate) fn decrypt(c: &Curve, d: &Bn, ct: &[u8]) -> CryptoResult<Vec<u8>> {
 /// DER INTEGER contents may carry a leading zero for the sign bit.
 fn strip_leading_zero(v: &[u8]) -> CryptoResult<&[u8]> {
     if v.is_empty() || (v[0] & 0x80) != 0 {
-        return Err(CryptoError::StrError("sm2: invalid DER integer"));
+        return Err(CryptoError::DecryptionFailed);
     }
     if v.len() > 1 && v[0] == 0 && v[1] & 0x80 == 0 {
-        return Err(CryptoError::StrError("sm2: non-canonical DER integer"));
+        return Err(CryptoError::DecryptionFailed);
     }
     let start = usize::from(v.len() > 1 && v[0] == 0 && v[1] & 0x80 != 0);
     Ok(&v[start..])

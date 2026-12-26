@@ -1,13 +1,10 @@
 //! CFB (Cipher Feedback) Mode implementation.
 
-use crate::block::BlockCipher;
-use crate::block::BlockCipherMarker;
+use crate::block::{BlockCipher, BlockCipherMarker, MAX_BLOCK_SIZE};
 use crate::error::{CryptoError, CryptoResult};
 use crate::stream::StreamCipher;
 use crate::utils::copy;
 use crate::utils::subtle::xor::xor_bytes;
-use alloc::vec;
-use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(test)]
@@ -16,8 +13,9 @@ mod tests;
 /// Full-block CFB stream cipher over any [`BlockCipher`].
 pub struct CfbCipher<B: BlockCipher> {
     b: B,
-    next: Vec<u8>,
-    out: Vec<u8>,
+    block_size: usize,
+    next: [u8; MAX_BLOCK_SIZE],
+    out: [u8; MAX_BLOCK_SIZE],
     out_used: usize,
     decrypt: bool,
 }
@@ -39,19 +37,20 @@ impl<B: BlockCipher> CfbCipher<B> {
 
     fn new_inner(block: B, iv: &[u8], decrypt: bool) -> CryptoResult<Self> {
         let block_size = block.block_size();
-        if block_size == 0 {
-            return Err(CryptoError::InvalidBlockSize(0));
+        if block_size == 0 || block_size > MAX_BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(block_size));
         }
         if iv.len() != block_size {
             return Err(CryptoError::InvalidIvSize(iv.len()));
         }
 
-        let mut next = vec![0u8; block_size];
-        copy(&mut next, iv);
+        let mut next = [0u8; MAX_BLOCK_SIZE];
+        next[..block_size].copy_from_slice(iv);
 
         Ok(Self {
             b: block,
-            out: vec![0u8; block_size],
+            block_size,
+            out: [0u8; MAX_BLOCK_SIZE],
             next,
             out_used: block_size,
             decrypt,
@@ -61,10 +60,11 @@ impl<B: BlockCipher> CfbCipher<B> {
 
 impl<B: BlockCipher> Zeroize for CfbCipher<B> {
     fn zeroize(&mut self) {
-        self.next.as_mut_slice().zeroize();
-        self.out.as_mut_slice().zeroize();
+        self.next.zeroize();
+        self.out.zeroize();
         self.out_used.zeroize();
         self.decrypt.zeroize();
+        self.block_size.zeroize();
     }
 }
 
@@ -139,12 +139,13 @@ where
 
 impl<B: BlockCipher> StreamCipher for CfbCipher<B> {
     fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+        let bs = self.block_size;
         let mut inout = inout;
 
         while !inout.is_empty() {
-            if self.out_used == self.out.len() {
-                self.out.copy_from_slice(&self.next);
-                self.b.encrypt_block(&mut self.out)?;
+            if self.out_used == bs {
+                self.out[..bs].copy_from_slice(&self.next[..bs]);
+                self.b.encrypt_block(&mut self.out[..bs])?;
                 self.out_used = 0;
             }
 
@@ -153,14 +154,14 @@ impl<B: BlockCipher> StreamCipher for CfbCipher<B> {
                 // keystream on decryption. This will allow
                 // larger batches for xor, and we should be
                 // able to match CTR/OFB performance.
-                let copy_len = copy(&mut self.next[self.out_used..], inout);
+                let copy_len = copy(&mut self.next[self.out_used..bs], inout);
                 let _ = copy_len; // Suppress unused variable warning
             }
 
-            let n = xor_bytes(inout, &self.out[self.out_used..]);
+            let n = xor_bytes(inout, &self.out[self.out_used..bs]);
 
             if !self.decrypt {
-                let copy_len = copy(&mut self.next[self.out_used..], &inout[..n]);
+                let copy_len = copy(&mut self.next[self.out_used..bs], &inout[..n]);
                 let _ = copy_len; // Suppress unused variable warning
             }
 
@@ -179,7 +180,8 @@ impl<B: BlockCipher> StreamCipher for CfbCipher<B> {
 /// (decryption).
 pub struct CfbBitsCipher<B: BlockCipher> {
     b: B,
-    reg: Vec<u8>,
+    block_size: usize,
+    reg: [u8; MAX_BLOCK_SIZE],
     bits: u8,
     decrypt: bool,
 }
@@ -208,18 +210,21 @@ impl<B: BlockCipher> CfbBitsCipher<B> {
     /// Creates a new 1- or 8-bit feedback CFB stream cipher. `bits` must be 1 or 8.
     pub fn new_bits(cipher: B, iv: &[u8], bits: u8, decrypt: bool) -> CryptoResult<Self> {
         if bits != 1 && bits != 8 {
-            return Err(CryptoError::InvalidParameterStr("cfb: bits must be 1 or 8"));
+            return Err(CryptoError::InvalidParameter("cfb: bits must be 1 or 8"));
         }
         let block_size = cipher.block_size();
-        if block_size == 0 {
-            return Err(CryptoError::InvalidBlockSize(0));
+        if block_size == 0 || block_size > MAX_BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(block_size));
         }
         if iv.len() != block_size {
             return Err(CryptoError::InvalidIvSize(iv.len()));
         }
+        let mut reg = [0u8; MAX_BLOCK_SIZE];
+        reg[..block_size].copy_from_slice(iv);
         Ok(Self {
             b: cipher,
-            reg: iv.to_vec(),
+            block_size,
+            reg,
             bits,
             decrypt,
         })
@@ -228,9 +233,10 @@ impl<B: BlockCipher> CfbBitsCipher<B> {
 
 impl<B: BlockCipher> Zeroize for CfbBitsCipher<B> {
     fn zeroize(&mut self) {
-        self.reg.as_mut_slice().zeroize();
+        self.reg.zeroize();
         self.bits.zeroize();
         self.decrypt.zeroize();
+        self.block_size.zeroize();
     }
 }
 
@@ -242,22 +248,22 @@ impl<B: BlockCipher> Drop for CfbBitsCipher<B> {
 
 impl<B: BlockCipher> StreamCipher for CfbBitsCipher<B> {
     fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-        let bs = self.b.block_size();
-        let mut ks = Zeroizing::new(vec![0u8; bs]);
+        let bs = self.block_size;
+        let mut ks = Zeroizing::new([0u8; MAX_BLOCK_SIZE]);
         for byte in inout.iter_mut() {
             if self.bits == 8 {
-                ks.copy_from_slice(&self.reg);
-                self.b.encrypt_block(&mut ks)?;
+                ks[..bs].copy_from_slice(&self.reg[..bs]);
+                self.b.encrypt_block(&mut ks[..bs])?;
                 let feedback = if self.decrypt { *byte } else { *byte ^ ks[0] };
                 *byte ^= ks[0];
-                self.reg.copy_within(1.., 0);
+                self.reg.copy_within(1..bs, 0);
                 self.reg[bs - 1] = feedback;
             } else {
                 // One bit at a time, MSB first (packed bitstream).
                 let mut out_byte = 0u8;
                 for i in 0..8 {
-                    ks.copy_from_slice(&self.reg);
-                    self.b.encrypt_block(&mut ks)?;
+                    ks[..bs].copy_from_slice(&self.reg[..bs]);
+                    self.b.encrypt_block(&mut ks[..bs])?;
                     let in_bit = (*byte >> (7 - i)) & 1;
                     let out_bit = in_bit ^ (ks[0] >> 7);
                     let feedback = if self.decrypt { in_bit } else { out_bit };
@@ -288,27 +294,29 @@ mod zeroize_tests {
         let mut cfb = CfbCipher::new_decryptor(Aes::new(&key).unwrap(), &iv).unwrap();
         let mut buf = [0x77u8; 20];
         cfb.apply_keystream(&mut buf).unwrap();
-        assert!(cfb.next.iter().any(|&b| b != 0));
-        assert!(cfb.out.iter().any(|&b| b != 0));
+        assert!(cfb.next[..16].iter().any(|&b| b != 0));
+        assert!(cfb.out[..16].iter().any(|&b| b != 0));
         assert_eq!(cfb.out_used, 4);
         assert!(cfb.decrypt);
 
         cfb.zeroize();
-        assert_eq!(cfb.next, vec![0u8; 16]);
-        assert_eq!(cfb.out, vec![0u8; 16]);
+        assert_eq!(cfb.next, [0u8; MAX_BLOCK_SIZE]);
+        assert_eq!(cfb.out, [0u8; MAX_BLOCK_SIZE]);
         assert_eq!(cfb.out_used, 0);
         assert!(!cfb.decrypt);
+        assert_eq!(cfb.block_size, 0);
 
         let mut cfb8 = CfbBitsCipher::new_cfb8_decryptor(Aes::new(&key).unwrap(), &iv).unwrap();
         let mut buf2 = [0x88u8; 12];
         cfb8.apply_keystream(&mut buf2).unwrap();
-        assert!(cfb8.reg.iter().any(|&b| b != 0));
+        assert!(cfb8.reg[..16].iter().any(|&b| b != 0));
         assert_eq!(cfb8.bits, 8);
         assert!(cfb8.decrypt);
 
         cfb8.zeroize();
-        assert_eq!(cfb8.reg, vec![0u8; 16]);
+        assert_eq!(cfb8.reg, [0u8; MAX_BLOCK_SIZE]);
         assert_eq!(cfb8.bits, 0);
         assert!(!cfb8.decrypt);
+        assert_eq!(cfb8.block_size, 0);
     }
 }

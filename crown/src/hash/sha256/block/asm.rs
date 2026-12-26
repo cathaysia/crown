@@ -2,7 +2,7 @@
 //! (sha512-x86_64.pl / sha512-armv8.pl, SHA-256 mode;
 //! sha256-riscv64-zvkb-zvknha_or_zvknhb.pl on riscv64).
 
-use super::super::Sha256;
+use super::super::Sha256Core;
 
 #[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
@@ -68,7 +68,7 @@ pub(super) fn supported() -> bool {
 /// `OPENSSL_ia32cap_P` / `OPENSSL_armcap_P`, the latter published here
 /// first); the riscv64 vector body is only correct on a CPU that passes
 /// [`supported`], which the caller checks.
-pub(super) fn block<const N: usize, const IS_224: bool>(d: &mut Sha256<N, IS_224>, p: &[u8]) {
+pub(super) fn block<const N: usize, const IS_224: bool>(d: &mut Sha256Core<N, IS_224>, p: &[u8]) {
     let len = p.len();
     if len == 0 {
         return;

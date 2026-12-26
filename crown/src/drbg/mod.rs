@@ -113,7 +113,7 @@ impl HmacDrbg {
     /// Generate `out.len()` bytes. `additional` may be empty.
     pub fn generate(&mut self, out: &mut [u8], additional: &[u8]) -> CryptoResult<()> {
         if self.reseed_counter > RESEED_INTERVAL {
-            return Err(CryptoError::InvalidParameterStr("reseed required"));
+            return Err(CryptoError::InvalidParameter("reseed required"));
         }
         if !additional.is_empty() {
             hmac_drbg_update(additional, &mut self.k, &mut self.v);
@@ -312,7 +312,7 @@ impl HashDrbg {
     /// Generate `out.len()` bytes. `additional` may be empty.
     pub fn generate(&mut self, out: &mut [u8], additional: &[u8]) -> CryptoResult<()> {
         if self.reseed_counter > RESEED_INTERVAL {
-            return Err(CryptoError::InvalidParameterStr("reseed required"));
+            return Err(CryptoError::InvalidParameter("reseed required"));
         }
         if !additional.is_empty() {
             let mut v_in = Vec::with_capacity(1 + HASH_SEED_LEN + additional.len());
@@ -583,7 +583,7 @@ mod tests {
         let mut err_buf = [0xAAu8; 32];
         assert_eq!(
             r_os1.generate(&mut err_buf, b""),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(err_buf, [0xAAu8; 32]);
 
@@ -651,7 +651,7 @@ mod tests {
         let mut err_buf = [0x55u8; 32];
         assert_eq!(
             r_os1.generate(&mut err_buf, b""),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(err_buf, [0x55u8; 32]);
 
@@ -736,20 +736,20 @@ mod tests {
         let mut sentinel = [0xAAu8; 16];
         assert_eq!(
             rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut sentinel),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(sentinel, [0xAAu8; 16]);
         assert_eq!(
             rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut []),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(
             rand_core::TryRngCore::try_next_u32(&mut via_trait),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(
             rand_core::TryRngCore::try_next_u64(&mut via_trait),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(via_trait.reseed_counter, RESEED_INTERVAL + 1);
 
@@ -817,20 +817,20 @@ mod tests {
         let mut sentinel = [0x55u8; 16];
         assert_eq!(
             rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut sentinel),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(sentinel, [0x55u8; 16]);
         assert_eq!(
             rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut []),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(
             rand_core::TryRngCore::try_next_u32(&mut via_trait),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(
             rand_core::TryRngCore::try_next_u64(&mut via_trait),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(via_trait.reseed_counter, RESEED_INTERVAL + 1);
 
@@ -885,12 +885,12 @@ mod tests {
         let mut sentinel = [0xAAu8; 16];
         assert_eq!(
             crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut sentinel),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(sentinel, [0xAAu8; 16]);
         assert_eq!(
             crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut []),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(trait_hmac.reseed_counter, RESEED_INTERVAL + 1);
 
@@ -947,12 +947,12 @@ mod tests {
         let mut sentinel_hash = [0x55u8; 16];
         assert_eq!(
             crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut sentinel_hash),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(sentinel_hash, [0x55u8; 16]);
         assert_eq!(
             crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut []),
-            Err(CryptoError::InvalidParameterStr("reseed required"))
+            Err(CryptoError::InvalidParameter("reseed required"))
         );
         assert_eq!(trait_hash.reseed_counter, RESEED_INTERVAL + 1);
 

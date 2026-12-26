@@ -451,7 +451,9 @@ fn wycheproof_sign_vectors() {
                 let sk = MlDsaPrivateKey::from_bytes(c.variant, &c.sk).unwrap();
                 assert_eq!(
                     sk.sign(&c.msg, &c.ctx, Some(&c.rnd)),
-                    Err(CryptoError::StrError("ml-dsa context string too long"))
+                    Err(CryptoError::InvalidParameter(
+                        "ml-dsa context string too long"
+                    ))
                 );
                 continue;
             }
@@ -490,7 +492,9 @@ fn wycheproof_verify_vectors() {
                 let pk = MlDsaPublicKey::from_bytes(c.variant, &c.pk).unwrap();
                 assert_eq!(
                     pk.verify(&c.msg, &c.ctx, &c.sig),
-                    Err(CryptoError::StrError("ml-dsa context string too long"))
+                    Err(CryptoError::InvalidParameter(
+                        "ml-dsa context string too long"
+                    ))
                 );
                 continue;
             }
@@ -624,11 +628,15 @@ fn context_length_limit() {
     let long = [0u8; MAX_CONTEXT_STRING_LEN + 1];
     assert_eq!(
         sk.sign(b"m", &long, None),
-        Err(CryptoError::StrError("ml-dsa context string too long"))
+        Err(CryptoError::InvalidParameter(
+            "ml-dsa context string too long"
+        ))
     );
     assert_eq!(
         pk.verify(b"m", &long, &[]),
-        Err(CryptoError::StrError("ml-dsa context string too long"))
+        Err(CryptoError::InvalidParameter(
+            "ml-dsa context string too long"
+        ))
     );
     let ok_ctx = [0u8; MAX_CONTEXT_STRING_LEN];
     let sig = sk.sign(b"m", &ok_ctx, None).unwrap();

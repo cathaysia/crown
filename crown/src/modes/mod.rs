@@ -5,16 +5,14 @@
 //! block modes and stream modes. These modes transform block ciphers into different
 //! operational forms, enabling block ciphers to work as stream ciphers or enhanced block ciphers.
 
-#[cfg(feature = "alloc")]
 pub mod cbc;
-#[cfg(all(feature = "alloc", feature = "legacy"))]
+#[cfg(feature = "legacy")]
 pub mod cfb;
-#[cfg(feature = "alloc")]
 pub mod ctr;
-#[cfg(all(feature = "alloc", feature = "legacy"))]
+#[cfg(feature = "legacy")]
 pub mod ecb;
 
-#[cfg(all(feature = "alloc", feature = "legacy"))]
+#[cfg(feature = "legacy")]
 pub mod ofb;
 
 #[cfg(feature = "alloc")]

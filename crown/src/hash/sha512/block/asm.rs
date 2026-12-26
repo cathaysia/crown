@@ -2,7 +2,7 @@
 //! (sha512-x86_64.pl / sha512-armv8.pl, SHA-512 mode;
 //! sha512-riscv64-zvkb-zvknhb.pl on riscv64).
 
-use super::super::Sha512;
+use super::super::Sha512Core;
 
 #[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
@@ -64,7 +64,7 @@ pub(crate) fn supported() -> bool {
 /// `OPENSSL_ia32cap_P` / `OPENSSL_armcap_P`, the latter published here
 /// first); the riscv64 vector body is only correct on a CPU that passes
 /// [`supported`], which the caller checks.
-pub(crate) fn block<const N: usize>(d: &mut Sha512<N>, p: &[u8]) -> CryptoResult<()> {
+pub(crate) fn block<const N: usize>(d: &mut Sha512Core<N>, p: &[u8]) -> CryptoResult<()> {
     let len = p.len();
     if len == 0 {
         return Ok(());

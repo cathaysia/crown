@@ -40,7 +40,7 @@ impl DigestedData {
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("cms: invalid digested data version"))?;
+            .map_err(|_| CryptoError::PkiError("cms: invalid digested data version"))?;
         let digest_algorithm = AlgorithmIdentifier::parse(&mut seq)?;
         let encap_content_info = EncapsulatedContentInfo::parse(&mut seq)?;
         let digest = seq.read_octet_string()?.to_vec();
@@ -64,7 +64,11 @@ impl DigestedData {
 
     /// Parse the content of an `id-digestedData` `ContentInfo`.
     pub fn from_content_info(info: &ContentInfo) -> CryptoResult<Self> {
-        super::check_content_type(info, OID_PKCS7_DIGESTED_DATA, "digested data")?;
+        super::check_content_type(
+            info,
+            OID_PKCS7_DIGESTED_DATA,
+            "cms: content type is not DigestedData",
+        )?;
         Self::parse(&info.content)
     }
 
@@ -85,7 +89,7 @@ impl DigestedData {
     pub fn from_pem(text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(text)?;
         if block.label != "CMS" {
-            return Err(CryptoError::StrError("cms: unexpected PEM label"));
+            return Err(CryptoError::PkiError("cms: unexpected PEM label"));
         }
         Self::from_content_info(&ContentInfo::parse(&block.data)?)
     }
@@ -109,17 +113,14 @@ impl DigestedData {
         self.encap_content_info
             .content
             .as_deref()
-            .ok_or(CryptoError::StrError("cms: content missing"))
+            .ok_or(CryptoError::PkiError("cms: content missing"))
     }
 
     /// Verify the digest over the encapsulated content.
     pub fn verify(&self) -> CryptoResult<()> {
-        let hash = Hash::from_oid(&self.digest_algorithm.oid).ok_or_else(|| {
-            CryptoError::UnsupportedOperation(alloc::format!(
-                "cms: unsupported digest {}",
-                self.digest_algorithm.oid
-            ))
-        })?;
+        let hash = Hash::from_oid(&self.digest_algorithm.oid).ok_or(
+            CryptoError::UnsupportedOperation("cms: unsupported digest algorithm"),
+        )?;
         let expected = hash.digest(self.content()?)?;
         if !constant_time_eq(&expected, &self.digest) {
             return Err(CryptoError::AuthenticationFailed);

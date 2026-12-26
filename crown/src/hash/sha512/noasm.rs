@@ -3,7 +3,7 @@ use super::block::block_generic;
 use super::*;
 use crate::error::CryptoResult;
 
-impl<const N: usize> Sha512<N> {
+impl<const N: usize> Sha512Core<N> {
     pub(crate) fn block(&mut self, p: &[u8]) -> CryptoResult<()> {
         #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
         {

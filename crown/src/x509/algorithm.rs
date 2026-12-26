@@ -1,6 +1,5 @@
 //! Algorithm identifiers, digests and signature algorithm dispatch.
 
-use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use crate::asn1::der::{self, Reader};
@@ -380,7 +379,7 @@ impl SignatureAlgorithm {
             }
         }
         Err(CryptoError::UnsupportedOperation(
-            "unsupported signature algorithm".to_string(),
+            "x509: unsupported signature algorithm",
         ))
     }
 
@@ -397,11 +396,9 @@ impl SignatureAlgorithm {
         if alg.oid.matches(oid::OID_RSA_ENCRYPTION) {
             let hash = digest
                 .and_then(|digest| Hash::from_oid(&digest.oid))
-                .ok_or_else(|| {
-                    CryptoError::UnsupportedOperation(
-                        "CMS rsaEncryption signature without a known digest".to_string(),
-                    )
-                })?;
+                .ok_or(CryptoError::UnsupportedOperation(
+                    "cms: rsaEncryption signature without a known digest",
+                ))?;
             return Ok(SignatureAlgorithm::RsaPkcs1v15(hash));
         }
         Self::from_identifier(alg)
@@ -569,20 +566,20 @@ impl SignatureAlgorithm {
                 key.verify_pss(hash.factory(), msg, sig, salt_len)
             }
             (SignatureAlgorithm::Ecdsa(hash), PublicKey::Ec(key)) => {
-                let digest = hash.digest_id().ok_or_else(|| {
-                    CryptoError::UnsupportedOperation("digest not usable with ECDSA".to_string())
-                })?;
+                let digest = hash.digest_id().ok_or(CryptoError::UnsupportedOperation(
+                    "x509: digest not usable with ECDSA",
+                ))?;
                 let sig = EcdsaSignature::from_der(sig)?;
                 key.verify(digest, msg, &sig)
             }
             (SignatureAlgorithm::Ed25519, PublicKey::Ed25519(public)) => {
                 let sig = Ed25519Signature::from_slice(sig)
-                    .map_err(|_| CryptoError::StrError("x509: invalid Ed25519 signature"))?;
+                    .map_err(|_| CryptoError::PkiError("x509: invalid Ed25519 signature"))?;
                 public.verify(msg, &sig)
             }
             (SignatureAlgorithm::Ed448, PublicKey::Ed448(public)) => {
                 let sig = Ed448Signature::from_slice(sig)
-                    .map_err(|_| CryptoError::StrError("x509: invalid Ed448 signature"))?;
+                    .map_err(|_| CryptoError::PkiError("x509: invalid Ed448 signature"))?;
                 public.verify(msg, b"", &sig)
             }
             (SignatureAlgorithm::Sm2, PublicKey::Sm2(public)) => {
@@ -592,9 +589,9 @@ impl SignatureAlgorithm {
             }
             #[cfg(feature = "legacy")]
             (SignatureAlgorithm::Dsa(hash), PublicKey::Dsa(public)) => {
-                let digest = hash.digest_id().ok_or_else(|| {
-                    CryptoError::UnsupportedOperation("digest not usable with DSA".to_string())
-                })?;
+                let digest = hash.digest_id().ok_or(CryptoError::UnsupportedOperation(
+                    "x509: digest not usable with DSA",
+                ))?;
                 let sig = DsaSignature::from_der(sig)?;
                 public.verify(digest, msg, &sig)
             }
@@ -611,7 +608,7 @@ impl SignatureAlgorithm {
                 key.verify(msg, b"", sig, false)
             }
             _ => Err(CryptoError::UnsupportedOperation(
-                "signature algorithm does not match public key".to_string(),
+                "x509: signature algorithm does not match public key",
             )),
         }
     }
@@ -639,31 +636,30 @@ impl SignatureAlgorithm {
                     0 => {
                         let mut inner = seq.read_explicit(0)?;
                         let alg = AlgorithmIdentifier::parse(&mut inner)?;
-                        hash = Hash::from_oid(&alg.oid).ok_or_else(|| {
-                            CryptoError::UnsupportedOperation(
-                                "unsupported PSS hash algorithm".to_string(),
-                            )
-                        })?;
+                        hash =
+                            Hash::from_oid(&alg.oid).ok_or(CryptoError::UnsupportedOperation(
+                                "x509: unsupported PSS hash algorithm",
+                            ))?;
                     }
                     1 => {
                         let mut inner = seq.read_explicit(1)?;
                         let alg = AlgorithmIdentifier::parse(&mut inner)?;
                         if !alg.oid.matches(oid::OID_MGF1) {
                             return Err(CryptoError::UnsupportedOperation(
-                                "unsupported PSS mask generation function".to_string(),
+                                "x509: unsupported PSS mask generation function",
                             ));
                         }
                         let params = alg
                             .parameters
                             .as_deref()
-                            .ok_or(CryptoError::StrError("x509: missing MGF1 parameters"))?;
+                            .ok_or(CryptoError::PkiError("x509: missing MGF1 parameters"))?;
                         let mut inner = Reader::new(params);
                         let hash_alg = AlgorithmIdentifier::parse(&mut inner)?;
-                        mgf_hash = Hash::from_oid(&hash_alg.oid).ok_or_else(|| {
+                        mgf_hash = Hash::from_oid(&hash_alg.oid).ok_or(
                             CryptoError::UnsupportedOperation(
-                                "unsupported MGF1 hash algorithm".to_string(),
-                            )
-                        })?;
+                                "x509: unsupported MGF1 hash algorithm",
+                            ),
+                        )?;
                     }
                     2 => {
                         const MAX_PSS_SALT_LEN: usize = 4096;
@@ -672,26 +668,26 @@ impl SignatureAlgorithm {
                         salt_len = usize::try_from(value)
                             .ok()
                             .filter(|&len| len <= MAX_PSS_SALT_LEN)
-                            .ok_or(CryptoError::StrError("x509: invalid PSS salt length"))?;
+                            .ok_or(CryptoError::PkiError("x509: invalid PSS salt length"))?;
                     }
                     3 => {
                         let mut inner = seq.read_explicit(3)?;
                         let value = inner.read_integer_i64()?;
                         if value != 1 {
                             return Err(CryptoError::UnsupportedOperation(
-                                "unsupported PSS trailer field".to_string(),
+                                "x509: unsupported PSS trailer field",
                             ));
                         }
                     }
                     _ => {
-                        return Err(CryptoError::StrError("x509: invalid PSS parameters"));
+                        return Err(CryptoError::PkiError("x509: invalid PSS parameters"));
                     }
                 }
             }
         }
         if mgf_hash != hash {
             return Err(CryptoError::UnsupportedOperation(
-                "PSS MGF1 hash differs from the message hash".to_string(),
+                "x509: PSS MGF1 hash differs from the message hash",
             ));
         }
         Ok(SignatureAlgorithm::RsaPss { hash, salt_len })

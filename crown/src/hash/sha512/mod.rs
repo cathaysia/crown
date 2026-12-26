@@ -5,7 +5,9 @@
 //! [SHA-2](https://en.wikipedia.org/wiki/SHA-2) family of hash functions.
 
 #[cfg(feature = "marshal")]
-use crate::error::CryptoResult;
+use crate::error::{CryptoError, CryptoResult};
+#[cfg(feature = "marshal")]
+use crate::hash::marshal_wire;
 #[cfg(feature = "marshal")]
 use crate::mac::hmac::Marshalable;
 use crate::{
@@ -81,21 +83,32 @@ const MAGIC_512: &[u8] = b"sha\x07";
 #[cfg(feature = "marshal")]
 const MARSHALED_SIZE: usize = 4 + 8 * 8 + CHUNK + 8;
 
-/// [Sha512] is a SHA-384, SHA-512, SHA-512/224, or SHA-512/256 hash implementation
+/// Internal generic SHA-384 / SHA-512 / SHA-512/224 / SHA-512/256 engine.
 #[derive(Clone)]
-pub struct Sha512<const N: usize> {
-    h: [u64; 8],
+pub(crate) struct Sha512Core<const N: usize> {
+    pub(super) h: [u64; 8],
     x: [u8; CHUNK],
     nx: usize,
     len: u64,
 }
 
-impl<const N: usize> Sha512<N> {
+impl<const N: usize> Sha512Core<N> {
     const SIZE_512: usize = 64;
     const SIZE_224: usize = 28;
     const SIZE_256: usize = 32;
     const SIZE_384: usize = 48;
     const BLOCK_SIZE: usize = 128;
+
+    fn new() -> Self {
+        let mut d = Self {
+            h: [0; 8],
+            x: [0; CHUNK],
+            nx: 0,
+            len: 0,
+        };
+        d.reset();
+        d
+    }
 
     fn check_sum(&mut self) -> [u8; 64] {
         // Padding. Add a 1 bit and 0 bits until 112 bytes mod 128.
@@ -134,101 +147,50 @@ impl<const N: usize> Sha512<N> {
 }
 
 #[cfg(feature = "marshal")]
-impl<const N: usize> Marshalable for Sha512<N> {
+impl<const N: usize> Marshalable for Sha512Core<N> {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE
     }
 
     /// Marshal the digest state to binary format
-    fn marshal_into(&self, mut out: &mut [u8]) -> CryptoResult<usize> {
-        use bytes::BufMut;
-        let len = out.len();
-
-        match N {
-            Self::SIZE_384 => out.put_slice(MAGIC_384),
-            Self::SIZE_224 => out.put_slice(MAGIC_512_224),
-            Self::SIZE_256 => out.put_slice(MAGIC_512_256),
-            Self::SIZE_512 => out.put_slice(MAGIC_512),
+    fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let magic = match N {
+            Self::SIZE_384 => MAGIC_384,
+            Self::SIZE_224 => MAGIC_512_224,
+            Self::SIZE_256 => MAGIC_512_256,
+            Self::SIZE_512 => MAGIC_512,
             _ => panic!("unknown size"),
-        }
-
-        // Append hash state (big-endian)
-        for &h in &self.h {
-            out.put_u64(h);
-        }
-
-        // Append buffer
-        out.put_slice(&self.x[..self.nx]);
-        out.put_bytes(0, CHUNK - self.nx);
-
-        // Append length
-        out.put_u64(self.len);
-
-        Ok(len - out.len())
-    }
-    /// Unmarshal digest state from binary format
-    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
-        use crate::error::CryptoError;
-
-        if b.len() < 4 {
-            return Err(CryptoError::InvalidHashIdentifier);
-        }
-
-        let valid = match N {
-            Self::SIZE_384 => b.starts_with(MAGIC_384),
-            Self::SIZE_224 => b.starts_with(MAGIC_512_224),
-            Self::SIZE_256 => b.starts_with(MAGIC_512_256),
-            Self::SIZE_512 => b.starts_with(MAGIC_512),
-            _ => false,
         };
 
-        if !valid {
-            return Err(CryptoError::InvalidHashIdentifier);
-        }
+        let mut w = marshal_wire::Writer::new(out, MARSHALED_SIZE)?;
+        w.put_slice(magic);
+        w.put_u64_slice_be(&self.h);
+        w.put_slice(&self.x[..self.nx]);
+        w.put_zeros(CHUNK - self.nx);
+        w.put_u64_be(self.len);
+        Ok(w.finish())
+    }
 
-        if b.len() != MARSHALED_SIZE {
-            return Err(CryptoError::InvalidHashState);
-        }
+    /// Unmarshal digest state from binary format
+    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+        let magic = match N {
+            Self::SIZE_384 => MAGIC_384,
+            Self::SIZE_224 => MAGIC_512_224,
+            Self::SIZE_256 => MAGIC_512_256,
+            Self::SIZE_512 => MAGIC_512,
+            _ => return Err(CryptoError::InvalidHashIdentifier),
+        };
 
-        let mut offset = 4;
-
-        // Read hash state
-        for i in 0..8 {
-            self.h[i] = u64::from_be_bytes([
-                b[offset],
-                b[offset + 1],
-                b[offset + 2],
-                b[offset + 3],
-                b[offset + 4],
-                b[offset + 5],
-                b[offset + 6],
-                b[offset + 7],
-            ]);
-            offset += 8;
-        }
-
-        // Read buffer
-        self.x.copy_from_slice(&b[offset..offset + CHUNK]);
-        offset += CHUNK;
-
-        // Read length
-        self.len = u64::from_be_bytes([
-            b[offset],
-            b[offset + 1],
-            b[offset + 2],
-            b[offset + 3],
-            b[offset + 4],
-            b[offset + 5],
-            b[offset + 6],
-            b[offset + 7],
-        ]);
-
+        let mut r = marshal_wire::Reader::new(b, magic, MARSHALED_SIZE)?;
+        r.get_u64_slice_be(&mut self.h);
+        r.copy_into(&mut self.x);
+        self.len = r.get_u64_be();
         self.nx = (self.len % CHUNK as u64) as usize;
         Ok(())
     }
 }
 
-impl<const N: usize> Update for Sha512<N> {
+impl<const N: usize> Update for Sha512Core<N> {
     fn update(&mut self, mut p: &[u8]) {
         self.len += p.len() as u64;
 
@@ -259,7 +221,7 @@ impl<const N: usize> Update for Sha512<N> {
     }
 }
 
-impl<const N: usize> HashUser for Sha512<N> {
+impl<const N: usize> HashUser for Sha512Core<N> {
     /// Get the output size of this digest
     fn size(&self) -> usize {
         N
@@ -284,7 +246,7 @@ impl<const N: usize> HashUser for Sha512<N> {
     }
 }
 
-impl<const N: usize> Hash<N> for Sha512<N> {
+impl<const N: usize> Hash<N> for Sha512Core<N> {
     /// Compute the final hash and append it to the input
     fn sum(&mut self) -> [u8; N] {
         // Make a copy so caller can keep writing and summing
@@ -304,47 +266,152 @@ impl<const N: usize> Hash<N> for Sha512<N> {
     }
 }
 
-macro_rules! impl_new_for {
-    ($name:ident, $len:expr, $x:literal) => {
-        paste::paste! {
-            #[doc =
-                "Create a new [Hash] computing the " $x " checksum.\n\n"
-                "The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)"
-                "to marshal and unmarshal the internal state of the hash."
-            ]
-            pub fn $name() -> Sha512<$len> {
-                let mut d = Sha512 {
-                    h: [0; 8],
-                    x: [0; CHUNK],
-                    nx: 0,
-                    len: 0,
-                };
-                d.reset();
-                d
+macro_rules! define_sha512_wrapper {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident($len:expr);
+    ) => {
+        $(#[$meta])*
+        #[repr(transparent)]
+        #[derive(Clone)]
+        pub struct $name(Sha512Core<$len>);
+
+        impl $name {
+            /// Create a new hasher initialized to its standard IV.
+            pub fn new() -> Self {
+                Self(Sha512Core::new())
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl Update for $name {
+            fn update(&mut self, p: &[u8]) {
+                self.0.update(p);
+            }
+        }
+
+        impl HashUser for $name {
+            fn reset(&mut self) {
+                self.0.reset();
+            }
+
+            fn size(&self) -> usize {
+                self.0.size()
+            }
+
+            fn block_size(&self) -> usize {
+                self.0.block_size()
+            }
+        }
+
+        impl Hash<$len> for $name {
+            fn sum(&mut self) -> [u8; $len] {
+                self.0.sum()
+            }
+
+            fn finalize(self) -> [u8; $len] {
+                self.0.finalize()
+            }
+        }
+
+        #[cfg(feature = "marshal")]
+        impl Marshalable for $name {
+            fn marshal_size(&self) -> usize {
+                self.0.marshal_size()
+            }
+
+            fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+                self.0.marshal_into(out)
+            }
+
+            fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+                self.0.unmarshal_binary(b)
             }
         }
     };
 }
 
-impl_new_for!(new512, 64, "SHA-512");
-impl_new_for!(new384, 48, "SHA-384");
-impl_new_for!(new512_224, 28, "SHA-512/224");
-impl_new_for!(new512_256, 32, "SHA-512/256");
-
-macro_rules! impl_sum_for {
-    ($name:ident, $fn:expr, $len:expr, $x:literal) => {
-        paste::paste! {
-            #[doc = "Compute the " $x " checksum of the input."]
-            pub fn $name(input: &[u8]) -> [u8; $len] {
-                let mut d = $fn();
-                d.update(input);
-                d.finalize()
-            }
-        }
-    };
+define_sha512_wrapper! {
+    /// FIPS 180-4 SHA-512 hash implementation (64-byte digest).
+    pub struct Sha512(64);
 }
 
-impl_sum_for!(sum512, new512, 64, "SHA-512");
-impl_sum_for!(sum384, new384, 48, "SHA-384");
-impl_sum_for!(sum512_224, new512_224, 28, "SHA-512/224");
-impl_sum_for!(sum512_256, new512_256, 32, "SHA-512/256");
+define_sha512_wrapper! {
+    /// FIPS 180-4 SHA-384 hash implementation (48-byte digest).
+    pub struct Sha384(48);
+}
+
+define_sha512_wrapper! {
+    /// FIPS 180-4 SHA-512/224 hash implementation (28-byte digest).
+    pub struct Sha512_224(28);
+}
+
+define_sha512_wrapper! {
+    /// FIPS 180-4 SHA-512/256 hash implementation (32-byte digest).
+    pub struct Sha512_256(32);
+}
+
+/// Create a new [Hash] computing the SHA-512 checksum.
+///
+/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// to marshal and unmarshal the internal state of the hash.
+pub fn new512() -> Sha512 {
+    Sha512::new()
+}
+
+/// Create a new [Hash] computing the SHA-384 checksum.
+///
+/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// to marshal and unmarshal the internal state of the hash.
+pub fn new384() -> Sha384 {
+    Sha384::new()
+}
+
+/// Create a new [Hash] computing the SHA-512/224 checksum.
+///
+/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// to marshal and unmarshal the internal state of the hash.
+pub fn new512_224() -> Sha512_224 {
+    Sha512_224::new()
+}
+
+/// Create a new [Hash] computing the SHA-512/256 checksum.
+///
+/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// to marshal and unmarshal the internal state of the hash.
+pub fn new512_256() -> Sha512_256 {
+    Sha512_256::new()
+}
+
+/// Compute the SHA-512 checksum of the input.
+pub fn sum512(input: &[u8]) -> [u8; 64] {
+    let mut d = Sha512::new();
+    d.update(input);
+    d.finalize()
+}
+
+/// Compute the SHA-384 checksum of the input.
+pub fn sum384(input: &[u8]) -> [u8; 48] {
+    let mut d = Sha384::new();
+    d.update(input);
+    d.finalize()
+}
+
+/// Compute the SHA-512/224 checksum of the input.
+pub fn sum512_224(input: &[u8]) -> [u8; 28] {
+    let mut d = Sha512_224::new();
+    d.update(input);
+    d.finalize()
+}
+
+/// Compute the SHA-512/256 checksum of the input.
+pub fn sum512_256(input: &[u8]) -> [u8; 32] {
+    let mut d = Sha512_256::new();
+    d.update(input);
+    d.finalize()
+}

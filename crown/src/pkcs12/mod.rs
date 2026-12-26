@@ -53,12 +53,12 @@ impl MacData {
         let salt = seq.read_octet_string()?.to_vec();
         let iterations = if !seq.is_empty() {
             u32::try_from(seq.read_integer_i64()?)
-                .map_err(|_| CryptoError::StrError("pkcs12: invalid MAC iterations"))?
+                .map_err(|_| CryptoError::PkiError("pkcs12: invalid MAC iterations"))?
         } else {
             1
         };
         if iterations == 0 || iterations > pbe::MAX_PBE_ITERATIONS {
-            return Err(CryptoError::StrError("pkcs12: invalid MAC iterations"));
+            return Err(CryptoError::PkiError("pkcs12: invalid MAC iterations"));
         }
         seq.expect_end()?;
         Ok(MacData {
@@ -131,7 +131,7 @@ impl SafeBag {
 
     fn parse_depth(reader: &mut Reader<'_>, depth: usize) -> CryptoResult<Self> {
         if depth > MAX_SAFE_BAG_DEPTH {
-            return Err(CryptoError::StrError("pkcs12: safe bag nesting too deep"));
+            return Err(CryptoError::PkiError("pkcs12: safe bag nesting too deep"));
         }
         let mut seq = reader.read_sequence()?;
         let oid = seq.read_oid()?;
@@ -312,7 +312,7 @@ impl Pfx {
         let mut reader = Reader::new(der);
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("pkcs12: invalid version"))?;
+            .map_err(|_| CryptoError::PkiError("pkcs12: invalid version"))?;
         let auth_safe = crate::pkcs7::ContentInfo::parse_reader(&mut seq)?;
         let mac = if !seq.is_empty() {
             Some(MacData::parse(&mut seq)?)
@@ -322,7 +322,7 @@ impl Pfx {
         seq.expect_end()?;
         reader.expect_end()?;
         if !auth_safe.content_type.matches(oid::OID_PKCS7_DATA) {
-            return Err(CryptoError::StrError("pkcs12: authSafe is not id-data"));
+            return Err(CryptoError::PkiError("pkcs12: authSafe is not id-data"));
         }
         Ok(Pfx {
             version,
@@ -335,7 +335,7 @@ impl Pfx {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "PKCS12" {
-            return Err(CryptoError::StrError("pkcs12: not a PKCS#12 PEM block"));
+            return Err(CryptoError::PkiError("pkcs12: not a PKCS#12 PEM block"));
         }
         Self::parse(&block.data)
     }
@@ -368,9 +368,9 @@ impl Pfx {
         let Some(mac) = &self.mac else {
             return Ok(());
         };
-        let hash = Hash::from_oid(&mac.digest_algorithm.oid).ok_or_else(|| {
-            CryptoError::UnsupportedOperation("pkcs12: unsupported MAC digest".into())
-        })?;
+        let hash = Hash::from_oid(&mac.digest_algorithm.oid).ok_or(
+            CryptoError::UnsupportedOperation("pkcs12: unsupported MAC digest"),
+        )?;
         if mac.digest.len() != hash.output_len() {
             return Err(CryptoError::AuthenticationFailed);
         }
@@ -401,7 +401,7 @@ impl Pfx {
                 bags.extend(parse_safe_contents(&plaintext)?);
             } else {
                 return Err(CryptoError::UnsupportedOperation(
-                    "pkcs12: unsupported AuthenticatedSafe content type".into(),
+                    "pkcs12: unsupported AuthenticatedSafe content type",
                 ));
             }
         }
@@ -508,7 +508,7 @@ fn mac_key(
     len: usize,
 ) -> CryptoResult<Vec<u8>> {
     if iterations == 0 || iterations > pbe::MAX_PBE_ITERATIONS {
-        return Err(CryptoError::StrError("pkcs12: invalid MAC iterations"));
+        return Err(CryptoError::PkiError("pkcs12: invalid MAC iterations"));
     }
     let bmp = pbe::pkcs12_password(password);
     crate::kdf::pkcs12kdf::derive(hash.factory(), &bmp, salt, 3, iterations as u64, len)

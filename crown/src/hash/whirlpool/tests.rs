@@ -86,25 +86,32 @@ fn million_a() {
 
 #[test]
 fn streaming_matches_oneshot() {
-    let data: alloc::vec::Vec<u8> = (0..250u32).map(|i| (i * 37 + 11) as u8).collect();
-    let expected = sum_whirlpool(&data);
+    use whirlpool::Digest;
+
+    let data: [u8; 250] = core::array::from_fn(|i| (i * 37 + 11) as u8);
+    let expected = whirlpool::Whirlpool::digest(data);
 
     let mut h = new_whirlpool();
     h.update(&data[..13]);
     h.update(&data[13..127]);
     h.update(&data[127..]);
-    assert_eq!(h.sum(), expected);
+    assert_eq!(h.sum().as_slice(), &expected[..]);
 }
 
 #[test]
 fn reset_reuses_state() {
+    use whirlpool::Digest;
+
     let mut h = new_whirlpool();
     h.update(b"abc");
-    assert_eq!(h.sum(), sum_whirlpool(b"abc"));
+    assert_eq!(
+        h.sum().as_slice(),
+        &whirlpool::Whirlpool::digest(b"abc")[..]
+    );
 
     h.reset();
     h.update(b"a");
-    assert_eq!(h.sum(), sum_whirlpool(b"a"));
+    assert_eq!(h.sum().as_slice(), &whirlpool::Whirlpool::digest(b"a")[..]);
 }
 
 #[test]
@@ -145,6 +152,65 @@ fn matches_rustcrypto_whirlpool() {
             "case #{idx} len={} prefix={:02x?}",
             data.len(),
             &data[..data.len().min(8)]
+        );
+    }
+}
+
+#[test]
+fn unified_constructors_and_default() {
+    use whirlpool::Digest;
+
+    let msg = b"the quick brown fox jumps over the lazy dog";
+    let expected = whirlpool::Whirlpool::digest(msg);
+
+    let mut h = Whirlpool::new();
+    h.update(msg);
+    assert_eq!(h.finalize().as_slice(), &expected[..]);
+
+    let mut d = Whirlpool::default();
+    d.update(msg);
+    assert_eq!(d.finalize().as_slice(), &expected[..]);
+
+    #[cfg(feature = "marshal")]
+    {
+        use crate::error::CryptoError;
+        use crate::mac::hmac::Marshalable;
+
+        let long_msg: [u8; 220] =
+            core::array::from_fn(|i| (i.wrapping_mul(59).wrapping_add(3)) as u8);
+        let long_expected = whirlpool::Whirlpool::digest(long_msg);
+        let prefix_len = 2 * CHUNK + 13;
+
+        let mut a = Whirlpool::new();
+        a.update(&long_msg[..prefix_len]);
+        let needed = a.marshal_size();
+        let mut buf = [0u8; 256];
+        assert_eq!(
+            a.marshal_into(&mut buf[..needed - 1]),
+            Err(CryptoError::BufferTooSmall)
+        );
+        let n = a.marshal_into(&mut buf).unwrap();
+        assert_eq!(n, needed);
+
+        let mut b = Whirlpool::new();
+        b.update(&[0xFFu8; 3 * CHUNK + 5]);
+        b.unmarshal_binary(&buf[..n]).unwrap();
+
+        a.update(&long_msg[prefix_len..]);
+        b.update(&long_msg[prefix_len..]);
+        assert_eq!(a.finalize().as_slice(), &long_expected[..]);
+        assert_eq!(b.finalize().as_slice(), &long_expected[..]);
+
+        let mut bad_magic = buf;
+        bad_magic[0] ^= 0xFF;
+        let mut err_target = Whirlpool::new();
+        assert_eq!(
+            err_target.unmarshal_binary(&bad_magic[..n]),
+            Err(CryptoError::InvalidHashIdentifier)
+        );
+        assert_eq!(
+            err_target.unmarshal_binary(&buf[..n - 1]),
+            Err(CryptoError::InvalidHashState)
         );
     }
 }

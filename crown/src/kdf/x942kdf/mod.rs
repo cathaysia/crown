@@ -88,12 +88,14 @@ pub fn derive(
     }
     // The two options encode to the same field.
     if use_keybits && !supp_pub.is_empty() {
-        return Err(CryptoError::StrError(
+        return Err(CryptoError::InvalidParameter(
             "x942kdf: supp_pub conflicts with use_keybits",
         ));
     }
     if partyu.len() >= MAX_IN_LEN {
-        return Err(CryptoError::StrError("x942kdf: ukm length too large"));
+        return Err(CryptoError::InvalidParameter(
+            "x942kdf: ukm length too large",
+        ));
     }
 
     // The suppPubInfo carries 8 * the KEK length of the wrapping algorithm

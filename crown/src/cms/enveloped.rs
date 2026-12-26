@@ -1,6 +1,6 @@
 //! `EnvelopedData` (RFC 5652 section 6), its builder and decryption.
 
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -170,7 +170,7 @@ impl EnvelopedData {
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("cms: invalid enveloped data version"))?;
+            .map_err(|_| CryptoError::PkiError("cms: invalid enveloped data version"))?;
         let originator_info =
             if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(0) {
                 let mut inner = seq.read_implicit_constructed(0)?;
@@ -230,7 +230,11 @@ impl EnvelopedData {
 
     /// Parse the content of an `id-envelopedData` `ContentInfo`.
     pub fn from_content_info(info: &ContentInfo) -> CryptoResult<Self> {
-        super::check_content_type(info, OID_PKCS7_ENVELOPED_DATA, "enveloped data")?;
+        super::check_content_type(
+            info,
+            OID_PKCS7_ENVELOPED_DATA,
+            "cms: content type is not EnvelopedData",
+        )?;
         Self::parse(&info.content)
     }
 
@@ -251,7 +255,7 @@ impl EnvelopedData {
     pub fn from_pem(text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(text)?;
         if block.label != "CMS" {
-            return Err(CryptoError::StrError("cms: unexpected PEM label"));
+            return Err(CryptoError::PkiError("cms: unexpected PEM label"));
         }
         Self::from_content_info(&ContentInfo::parse(&block.data)?)
     }
@@ -279,7 +283,7 @@ impl EnvelopedData {
                 _ => {}
             }
         }
-        Err(CryptoError::StrError("cms: no matching recipient"))
+        Err(CryptoError::PkiError("cms: no matching recipient"))
     }
 
     /// Decrypt a password-based (`pwri`) recipient with PBKDF2.
@@ -290,7 +294,7 @@ impl EnvelopedData {
                 return self.decrypt_content(&cek);
             }
         }
-        Err(CryptoError::StrError("cms: no password recipient"))
+        Err(CryptoError::PkiError("cms: no password recipient"))
     }
 
     /// Decrypt a `kekri` recipient whose `keyIdentifier` equals `key_id`.
@@ -303,7 +307,7 @@ impl EnvelopedData {
                 }
             }
         }
-        Err(CryptoError::StrError("cms: no matching KEK recipient"))
+        Err(CryptoError::PkiError("cms: no matching KEK recipient"))
     }
 
     /// Decrypt the content with a recovered content-encryption key.
@@ -313,7 +317,7 @@ impl EnvelopedData {
         let encrypted = info
             .encrypted_content
             .as_deref()
-            .ok_or(CryptoError::StrError("cms: encrypted content missing"))?;
+            .ok_or(CryptoError::PkiError("cms: encrypted content missing"))?;
         cipher.decrypt(cek, encrypted)
     }
 }
@@ -451,12 +455,12 @@ impl EnvelopedDataBuilder {
         }
         let cipher = self
             .cipher
-            .ok_or(CryptoError::StrError("cms: no recipients"))?;
+            .ok_or(CryptoError::PkiError("cms: no recipients"))?;
         self.ensure_cek(cipher, rng)?;
         let cek = self
             .cek
             .clone()
-            .ok_or(CryptoError::StrError("cms: missing CEK"))?;
+            .ok_or(CryptoError::PkiError("cms: missing CEK"))?;
 
         for (kek, key_id) in core::mem::take(&mut self.pending_kek) {
             let info = KekRecipientInfo::wrap(&kek, &key_id, &cek)?;
@@ -467,7 +471,7 @@ impl EnvelopedDataBuilder {
             self.recipients.push(RecipientInfo::Password(info));
         }
         if self.recipients.is_empty() {
-            return Err(CryptoError::StrError("cms: no recipients"));
+            return Err(CryptoError::PkiError("cms: no recipients"));
         }
         let content_cipher = cipher.new_content_cipher(rng)?;
         let encrypted_content = content_cipher.encrypt(&cek, &self.content)?;
@@ -505,7 +509,7 @@ impl EnvelopedDataBuilder {
         match self.cipher {
             Some(existing) if existing != cipher => {
                 self.fail(CryptoError::UnsupportedOperation(
-                    "cms: inconsistent content cipher".to_string(),
+                    "cms: inconsistent content cipher",
                 ));
             }
             Some(_) => {}

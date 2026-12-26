@@ -8,13 +8,16 @@ use zeroize::Zeroize;
 #[cfg(feature = "marshal")]
 use crate::error::{CryptoError, CryptoResult};
 #[cfg(feature = "marshal")]
+use crate::hash::marshal_wire;
+#[cfg(feature = "marshal")]
 use crate::mac::hmac::Marshalable;
 
 use super::*;
 
 /// Squeezing-phase reader for SHAKE128/256, cSHAKE, and KECCAK-KMAC XOFs.
 ///
-/// Obtained by consuming an absorbing [`Shake`] via
+/// Obtained by consuming an absorbing [`Shake`], [`Shake128`], [`Shake256`],
+/// or cSHAKE hasher via
 /// [`ExtendableOutput::finalize_xof`](crate::core::ExtendableOutput::finalize_xof).
 /// Once in this state, additional input can no longer be absorbed at compile time.
 #[derive(Clone)]
@@ -174,13 +177,13 @@ impl<const N: usize> crate::hash::Hash<N> for Sha3<N> {
 
 // Constants for marshaling
 #[cfg(feature = "marshal")]
-const MAGIC_SHA3: &str = "sha\x08";
+const MAGIC_SHA3: &[u8] = b"sha\x08";
 #[cfg(feature = "marshal")]
-const MAGIC_SHAKE: &str = "sha\x09";
+const MAGIC_SHAKE: &[u8] = b"sha\x09";
 #[cfg(feature = "marshal")]
-const MAGIC_CSHAKE: &str = "sha\x0a";
+const MAGIC_CSHAKE: &[u8] = b"sha\x0a";
 #[cfg(feature = "marshal")]
-const MAGIC_KECCAK: &str = "sha\x0b";
+const MAGIC_KECCAK: &[u8] = b"sha\x0b";
 // magic || rate || main state || n || sponge direction (0 = absorbing)
 #[cfg(feature = "marshal")]
 pub(crate) const MARSHALED_SIZE: usize = 4 + 1 + 200 + 1 + 1;
@@ -191,26 +194,22 @@ impl<const N: usize> Marshalable for Sha3<N> {
         MARSHALED_SIZE
     }
 
-    fn marshal_into(&self, mut b: &mut [u8]) -> CryptoResult<usize> {
-        use bytes::BufMut;
-
-        let len = b.len();
-        if len < MARSHALED_SIZE {
-            return Err(CryptoError::BufferTooSmall);
-        }
-        match self.dsbyte {
-            DSBYTE_SHA3 => b.put_slice(MAGIC_SHA3.as_bytes()),
-            DSBYTE_SHAKE => b.put_slice(MAGIC_SHAKE.as_bytes()),
-            DSBYTE_CSHAKE => b.put_slice(MAGIC_CSHAKE.as_bytes()),
-            DSBYTE_KECCAK => b.put_slice(MAGIC_KECCAK.as_bytes()),
+    fn marshal_into(&self, b: &mut [u8]) -> CryptoResult<usize> {
+        let magic = match self.dsbyte {
+            DSBYTE_SHA3 => MAGIC_SHA3,
+            DSBYTE_SHAKE => MAGIC_SHAKE,
+            DSBYTE_CSHAKE => MAGIC_CSHAKE,
+            DSBYTE_KECCAK => MAGIC_KECCAK,
             _ => panic!("unknown dsbyte"),
-        }
+        };
+        let mut w = marshal_wire::Writer::new(b, MARSHALED_SIZE)?;
+        w.put_slice(magic);
         // rate is at most 168, and n is at most rate.
-        b.put_u8(self.rate as u8);
-        b.put_slice(&self.a);
-        b.put_u8(self.n as u8);
-        b.put_u8(0);
-        Ok(len - b.len())
+        w.put_u8(self.rate as u8);
+        w.put_slice(&self.a);
+        w.put_u8(self.n as u8);
+        w.put_u8(0);
+        Ok(w.finish())
     }
 
     fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
@@ -218,7 +217,7 @@ impl<const N: usize> Marshalable for Sha3<N> {
             return Err(CryptoError::InvalidHashState);
         }
 
-        let magic = core::str::from_utf8(&b[..MAGIC_SHA3.len()])?;
+        let magic = &b[..MAGIC_SHA3.len()];
         let b = &b[MAGIC_SHA3.len()..];
 
         let valid = match magic {

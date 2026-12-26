@@ -4,7 +4,7 @@
 //!
 //! OpenSSL emits this structure for `cms -encrypt -aes-256-gcm`.
 
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::asn1::der::{self, Reader};
@@ -53,7 +53,7 @@ impl AuthEnvelopedData {
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("cms: invalid auth enveloped data version"))?;
+            .map_err(|_| CryptoError::PkiError("cms: invalid auth enveloped data version"))?;
         let originator_info =
             if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(0) {
                 let mut inner = seq.read_implicit_constructed(0)?;
@@ -118,7 +118,11 @@ impl AuthEnvelopedData {
 
     /// Parse the content of an `id-smime-ct-authEnvelopedData` `ContentInfo`.
     pub fn from_content_info(info: &ContentInfo) -> CryptoResult<Self> {
-        super::check_content_type(info, OID_AUTH_ENVELOPED_DATA, "auth enveloped data")?;
+        super::check_content_type(
+            info,
+            OID_AUTH_ENVELOPED_DATA,
+            "cms: content type is not AuthEnvelopedData",
+        )?;
         Self::parse(&info.content)
     }
 
@@ -139,7 +143,7 @@ impl AuthEnvelopedData {
     pub fn from_pem(text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(text)?;
         if block.label != "CMS" {
-            return Err(CryptoError::StrError("cms: unexpected PEM label"));
+            return Err(CryptoError::PkiError("cms: unexpected PEM label"));
         }
         Self::from_content_info(&ContentInfo::parse(&block.data)?)
     }
@@ -149,17 +153,15 @@ impl AuthEnvelopedData {
     pub fn from_enveloped_data(data: EnvelopedData) -> CryptoResult<Self> {
         let cipher =
             ContentCipher::parse(&data.encrypted_content_info.content_encryption_algorithm)?;
-        let tag_len = cipher.tag_len().ok_or_else(|| {
-            CryptoError::UnsupportedOperation(
-                "cms: AuthEnvelopedData requires an AEAD content cipher".to_string(),
-            )
-        })?;
+        let tag_len = cipher.tag_len().ok_or(CryptoError::UnsupportedOperation(
+            "cms: AuthEnvelopedData requires an AEAD content cipher",
+        ))?;
         let encrypted = data
             .encrypted_content_info
             .encrypted_content
-            .ok_or(CryptoError::StrError("cms: encrypted content missing"))?;
+            .ok_or(CryptoError::PkiError("cms: encrypted content missing"))?;
         if encrypted.len() < tag_len {
-            return Err(CryptoError::StrError("cms: truncated AEAD ciphertext"));
+            return Err(CryptoError::PkiError("cms: truncated AEAD ciphertext"));
         }
         let (content, mac) = encrypted.split_at(encrypted.len() - tag_len);
         Ok(AuthEnvelopedData {
@@ -202,7 +204,7 @@ impl AuthEnvelopedData {
                 _ => {}
             }
         }
-        Err(CryptoError::StrError("cms: no matching recipient"))
+        Err(CryptoError::PkiError("cms: no matching recipient"))
     }
 
     /// Decrypt a password-based (`pwri`) recipient with PBKDF2.
@@ -213,7 +215,7 @@ impl AuthEnvelopedData {
                 return self.decrypt_content(&cek);
             }
         }
-        Err(CryptoError::StrError("cms: no password recipient"))
+        Err(CryptoError::PkiError("cms: no password recipient"))
     }
 
     /// Decrypt a `kekri` recipient whose `keyIdentifier` equals `key_id`.
@@ -226,7 +228,7 @@ impl AuthEnvelopedData {
                 }
             }
         }
-        Err(CryptoError::StrError("cms: no matching KEK recipient"))
+        Err(CryptoError::PkiError("cms: no matching KEK recipient"))
     }
 
     /// The AEAD associated data: the DER `SET OF` encoding of `authAttrs`,
@@ -246,7 +248,7 @@ impl AuthEnvelopedData {
         let encrypted = info
             .encrypted_content
             .as_deref()
-            .ok_or(CryptoError::StrError("cms: encrypted content missing"))?;
+            .ok_or(CryptoError::PkiError("cms: encrypted content missing"))?;
         let aad = self.associated_data();
         cipher.decrypt_with_tag(cek, encrypted, &self.mac, &aad)
     }

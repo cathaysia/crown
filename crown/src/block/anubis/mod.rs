@@ -2,8 +2,6 @@
 #[cfg(test)]
 mod tests;
 
-use bytes::{Buf, BufMut};
-
 use crate::{
     aead::ocb3::Ocb3Marker,
     block::BlockCipher,
@@ -293,11 +291,8 @@ impl Anubis {
         if num_rounds != 0 && num_rounds != self.rounds {
             return Err(CryptoError::InvalidRound(num_rounds as _));
         }
-        {
-            let mut key = key;
-            for i in 0..n {
-                kappa[i] = key.get_u32();
-            }
+        for i in 0..n {
+            kappa[i] = u32::from_be_bytes(key[i * 4..i * 4 + 4].try_into().unwrap());
         }
         for r in 0..=round {
             k0 = ANUBIS_T4[((kappa[n - 1] >> 24) & 0xff) as usize];
@@ -378,11 +373,9 @@ impl Anubis {
     fn crypt_block(inout: &mut [u8], round_key: &[[u32; 4]], rounds: usize) {
         let mut state: [u32; 4] = [0; 4];
         let mut inter: [u32; 4] = [0; 4];
-        {
-            let mut inout = &*inout;
-            for i in 0..4 {
-                state[i] = inout.get_u32() ^ round_key[0][i];
-            }
+        for i in 0..4 {
+            state[i] =
+                u32::from_be_bytes(inout[i * 4..i * 4 + 4].try_into().unwrap()) ^ round_key[0][i];
         }
 
         for r in 1..rounds {
@@ -429,10 +422,9 @@ impl Anubis {
             ^ ANUBIS_T3[(state[3] & 0xff) as usize] & 0xff
             ^ round_key[rounds][3];
 
-        let mut inout = inout;
-        inout.put_u32(inter[0]);
-        inout.put_u32(inter[1]);
-        inout.put_u32(inter[2]);
-        inout.put_u32(inter[3]);
+        inout[0..4].copy_from_slice(&inter[0].to_be_bytes());
+        inout[4..8].copy_from_slice(&inter[1].to_be_bytes());
+        inout[8..12].copy_from_slice(&inter[2].to_be_bytes());
+        inout[12..16].copy_from_slice(&inter[3].to_be_bytes());
     }
 }

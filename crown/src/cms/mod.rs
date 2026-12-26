@@ -62,15 +62,12 @@ pub use recipient::{
 pub(crate) fn check_content_type(
     info: &ContentInfo,
     expected: &[u64],
-    name: &str,
+    err_msg: &'static str,
 ) -> CryptoResult<()> {
     if info.content_type.matches(expected) {
         Ok(())
     } else {
-        Err(CryptoError::UnsupportedOperation(alloc::format!(
-            "cms: not {name} (content type {})",
-            info.content_type
-        )))
+        Err(CryptoError::UnsupportedOperation(err_msg))
     }
 }
 

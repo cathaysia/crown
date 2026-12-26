@@ -1,9 +1,7 @@
 mod consts;
 use consts::*;
 
-#[cfg(feature = "alloc")]
 pub(crate) mod cbc;
-#[cfg(feature = "alloc")]
 pub(crate) mod ctr;
 mod generic;
 
@@ -50,7 +48,6 @@ pub(crate) mod ghash_intrinsics;
 
 pub(crate) mod ghash;
 
-#[cfg(feature = "alloc")]
 pub(crate) mod gcm;
 
 #[cfg(all(target_arch = "x86_64", feature = "unstable"))]
@@ -59,7 +56,7 @@ mod x86_64;
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(feature = "alloc", feature = "legacy"))]
+#[cfg(feature = "legacy")]
 use crate::modes::{cfb::CfbMarker, ofb::OfbMarker};
 
 use crate::{
@@ -95,10 +92,10 @@ pub struct Aes {
     pub(crate) hw_key: intrinsics::AesIntrinsicsKey,
 }
 
-#[cfg(all(feature = "alloc", feature = "legacy"))]
+#[cfg(feature = "legacy")]
 impl OfbMarker for Aes {}
 
-#[cfg(all(feature = "alloc", feature = "legacy"))]
+#[cfg(feature = "legacy")]
 impl CfbMarker for Aes {}
 
 impl Aes {
@@ -303,12 +300,9 @@ impl Aes {
 
     /// XORs `inout` with AES-CTR keystream using hardware intrinsics when
     /// available, returning `true` if handled.
-    #[cfg(all(
-        feature = "alloc",
-        any(
-            all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
-            all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
-        )
+    #[cfg(any(
+        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
     ))]
     pub(crate) fn ctr_xor_blocks(&self, inout: &mut [u8], ivlo: u64, ivhi: u64) -> bool {
         if self.hw_key.is_active() {

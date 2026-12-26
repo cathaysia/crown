@@ -20,16 +20,16 @@ impl ObjectIdentifier {
     /// Build an OID from its arcs, validating the first two.
     pub fn new(arcs: &[u64]) -> CryptoResult<Self> {
         if arcs.len() < 2 {
-            return Err(CryptoError::StrError("asn1: oid needs at least two arcs"));
+            return Err(CryptoError::Asn1Error("asn1: oid needs at least two arcs"));
         }
         if arcs[0] > 2 {
-            return Err(CryptoError::StrError("asn1: invalid oid first arc"));
+            return Err(CryptoError::Asn1Error("asn1: invalid oid first arc"));
         }
         if arcs[0] < 2 && arcs[1] > 39 {
-            return Err(CryptoError::StrError("asn1: invalid oid second arc"));
+            return Err(CryptoError::Asn1Error("asn1: invalid oid second arc"));
         }
         if arcs[0] == 2 && arcs[1] > u64::MAX - 80 {
-            return Err(CryptoError::StrError("asn1: invalid oid second arc"));
+            return Err(CryptoError::Asn1Error("asn1: invalid oid second arc"));
         }
         Ok(ObjectIdentifier {
             arcs: arcs.to_vec(),
@@ -39,7 +39,7 @@ impl ObjectIdentifier {
     /// Parse an OID from the content octets of an OBJECT IDENTIFIER TLV.
     pub fn from_der_content(content: &[u8]) -> CryptoResult<Self> {
         if content.is_empty() {
-            return Err(CryptoError::StrError("asn1: empty oid"));
+            return Err(CryptoError::Asn1Error("asn1: empty oid"));
         }
         let mut arcs = Vec::new();
         let mut value: u64 = 0;
@@ -48,7 +48,7 @@ impl ObjectIdentifier {
             value = value
                 .checked_mul(128)
                 .and_then(|v| v.checked_add((byte & 0x7f) as u64))
-                .ok_or(CryptoError::StrError("asn1: oid arc too large"))?;
+                .ok_or(CryptoError::Asn1Error("asn1: oid arc too large"))?;
             started = true;
             if byte & 0x80 == 0 {
                 if arcs.is_empty() {
@@ -70,7 +70,7 @@ impl ObjectIdentifier {
             }
         }
         if started {
-            return Err(CryptoError::StrError("asn1: truncated oid"));
+            return Err(CryptoError::Asn1Error("asn1: truncated oid"));
         }
         ObjectIdentifier::new(&arcs)
     }
@@ -107,7 +107,7 @@ impl ObjectIdentifier {
         for part in value.split('.') {
             let arc: u64 = part
                 .parse()
-                .map_err(|_| CryptoError::StrError("asn1: invalid oid string"))?;
+                .map_err(|_| CryptoError::Asn1Error("asn1: invalid oid string"))?;
             arcs.push(arc);
         }
         ObjectIdentifier::new(&arcs)

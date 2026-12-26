@@ -7,7 +7,7 @@ use super::{derive, expand, extract, extract_multi, Hkdf};
 use crate::error::CryptoError;
 use crate::hash::sha256;
 
-static SHA256_HKDF: LazyLock<[(fn() -> crate::hash::sha256::Sha256<32, false>, Vec<Vec<u8>>); 4]> =
+static SHA256_HKDF: LazyLock<[(fn() -> crate::hash::sha256::Sha256, Vec<Vec<u8>>); 4]> =
     LazyLock::new(|| {
         [
             (
@@ -341,7 +341,7 @@ fn test_hkdf_multi_slice_reuse_and_boundaries() {
     let mut too_large = vec![0xCCu8; 255 * 32 + 1];
     assert_eq!(
         reusable.expand(info1, &mut too_large),
-        Err(CryptoError::StrError("hkdf: entropy limit reached"))
+        Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"))
     );
     assert!(too_large.iter().all(|&b| b == 0xCC));
 

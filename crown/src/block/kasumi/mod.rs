@@ -2,8 +2,6 @@
 #[cfg(test)]
 mod tests;
 
-use bytes::{Buf, BufMut};
-
 use crate::{
     aead::ocb3::Ocb3Marker,
     block::BlockCipher,
@@ -124,10 +122,8 @@ impl Kasumi {
         let mut temp: u32;
         let mut n: i32;
 
-        let (mut left, mut right) = {
-            let mut inout = &*inout;
-            (inout.get_u32(), inout.get_u32())
-        };
+        let mut left = u32::from_be_bytes(inout[0..4].try_into().unwrap());
+        let mut right = u32::from_be_bytes(inout[4..8].try_into().unwrap());
 
         n = 0;
         while n <= 7 {
@@ -143,19 +139,16 @@ impl Kasumi {
             left ^= temp;
         }
 
-        let mut inout = inout;
-        inout.put_u32(left);
-        inout.put_u32(right);
+        inout[0..4].copy_from_slice(&left.to_be_bytes());
+        inout[4..8].copy_from_slice(&right.to_be_bytes());
     }
 
     fn decrypt(&self, inout: &mut [u8]) {
         let mut temp: u32;
         let mut n: i32;
 
-        let (mut left, mut right) = {
-            let mut inout = &*inout;
-            (inout.get_u32(), inout.get_u32())
-        };
+        let mut left = u32::from_be_bytes(inout[0..4].try_into().unwrap());
+        let mut right = u32::from_be_bytes(inout[4..8].try_into().unwrap());
         n = 7;
         while n >= 0 {
             temp = self.fo(right, n);
@@ -169,9 +162,8 @@ impl Kasumi {
             temp = self.fo(temp, fresh3);
             right ^= temp;
         }
-        let mut inout = inout;
-        inout.put_u32(left);
-        inout.put_u32(right);
+        inout[0..4].copy_from_slice(&left.to_be_bytes());
+        inout[4..8].copy_from_slice(&right.to_be_bytes());
     }
 
     pub fn setup(&mut self, key: &[u8], num_rounds: usize) -> CryptoResult<()> {

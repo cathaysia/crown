@@ -100,7 +100,7 @@ const CHUNK: usize = 128;
 
 /// Generic SHA512 block processing function, dispatching to ARMv8.2 SHA-512
 /// intrinsics on non-ELF AArch64 targets when `feature = "asm"` is enabled.
-pub fn block_generic<const N: usize>(dig: &mut Sha512<N>, p: &[u8]) -> CryptoResult<()> {
+pub fn block_generic<const N: usize>(dig: &mut Sha512Core<N>, p: &[u8]) -> CryptoResult<()> {
     #[cfg(all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)))]
     if intrinsics::supported() {
         intrinsics::block(&mut dig.h, p);
@@ -111,7 +111,7 @@ pub fn block_generic<const N: usize>(dig: &mut Sha512<N>, p: &[u8]) -> CryptoRes
 
 /// Pure-Rust portable SHA-512 block processing function.
 pub(crate) fn block_portable<const N: usize>(
-    dig: &mut Sha512<N>,
+    dig: &mut Sha512Core<N>,
     mut p: &[u8],
 ) -> CryptoResult<()> {
     let mut w = [0u64; 80];

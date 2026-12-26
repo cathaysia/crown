@@ -350,6 +350,6 @@ fn string_decoding() {
     let mut r = Reader::new(&bad);
     assert!(matches!(
         r.read_directory_string(),
-        Err(CryptoError::StrError(_))
+        Err(CryptoError::Asn1Error(_))
     ));
 }

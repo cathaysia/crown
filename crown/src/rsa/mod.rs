@@ -94,7 +94,7 @@ impl RsaPublicKey {
         let n = Bn::from_be_bytes(n);
         let e = Bn::from_be_bytes(e);
         if n.is_zero() || e.is_zero() {
-            return Err(CryptoError::StrError("rsa: zero modulus or exponent"));
+            return Err(CryptoError::InvalidKey("rsa: zero modulus or exponent"));
         }
         Ok(RsaPublicKey { n, e })
     }
@@ -122,7 +122,7 @@ impl RsaPublicKey {
     pub fn encrypt_raw(&self, m: &[u8]) -> CryptoResult<Vec<u8>> {
         let m_bn = Bn::from_be_bytes(m);
         if !m_bn.lt(&self.n) {
-            return Err(CryptoError::StrError("rsa: value out of range"));
+            return Err(CryptoError::InvalidParameter("rsa: value out of range"));
         }
         let c = m_bn.mod_pow(&self.e, &self.n)?;
         c.to_be_bytes_padded(self.size())
@@ -213,7 +213,7 @@ impl RsaPrivateKey {
         let public = RsaPublicKey::from_components(n, e)?;
         let d = Bn::from_be_bytes(d);
         if d.is_zero() {
-            return Err(CryptoError::StrError("rsa: zero private exponent"));
+            return Err(CryptoError::InvalidKey("rsa: zero private exponent"));
         }
         let opt = |v: Option<&[u8]>| v.map(Bn::from_be_bytes);
         Ok(RsaPrivateKey {
@@ -235,12 +235,14 @@ impl RsaPrivateKey {
     /// (OpenSSL-style prime generation; see [`prime`]).
     pub fn generate(bits: usize, e: u64, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         if bits < 512 || !bits.is_multiple_of(2) {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::InvalidParameter(
                 "rsa: key size must be an even number >= 512",
             ));
         }
         if e < 3 || e.is_multiple_of(2) {
-            return Err(CryptoError::StrError("rsa: exponent must be odd and >= 3"));
+            return Err(CryptoError::InvalidParameter(
+                "rsa: exponent must be odd and >= 3",
+            ));
         }
 
         let half = bits / 2;
@@ -341,7 +343,7 @@ impl RsaPrivateKey {
             }
         }
 
-        Err(CryptoError::StrError(
+        Err(CryptoError::InvalidParameter(
             "rsa: failed to derive blinding factor",
         ))
     }
@@ -377,11 +379,15 @@ impl RsaPrivateKey {
     ) -> CryptoResult<Vec<u8>> {
         let k = self.public.size();
         if c.len() != k {
-            return Err(CryptoError::StrError("rsa: ciphertext length mismatch"));
+            return Err(CryptoError::InvalidParameter(
+                "rsa: ciphertext length mismatch",
+            ));
         }
         let c_bn = Bn::from_be_bytes(c);
         if !c_bn.lt(&self.public.n) {
-            return Err(CryptoError::StrError("rsa: ciphertext out of range"));
+            return Err(CryptoError::InvalidParameter(
+                "rsa: ciphertext out of range",
+            ));
         }
 
         let (c_work, r_inv) = match self.derive_blinding_factor(c, rng)? {
@@ -426,7 +432,7 @@ impl RsaPrivateKey {
                 let fb_check = fb.mod_pow(&self.public.e, &self.public.n)?;
                 let fb_check_bytes = fb_check.to_be_bytes_padded(k)?;
                 if !constant_time_eq(&fb_check_bytes, c) {
-                    return Err(CryptoError::StrError("rsa: decryption error"));
+                    return Err(CryptoError::DecryptionFailed);
                 }
                 m = fb;
             }
@@ -534,7 +540,7 @@ fn mgf1(hash: HashFactory, seed: &[u8], mask_len: usize) -> CryptoResult<Vec<u8>
 /// nonzero padding bytes drawn from the RNG.
 fn eme_pkcs1_encode(rng: &mut impl CryptoRng, msg: &[u8], k: usize) -> CryptoResult<Vec<u8>> {
     if msg.len() > k - 11 {
-        return Err(CryptoError::StrError("rsa: message too long"));
+        return Err(CryptoError::InvalidParameter("rsa: message too long"));
     }
     let mut em = alloc::vec![0u8; k];
     em[0] = 0x00;
@@ -559,7 +565,7 @@ fn eme_pkcs1_encode(rng: &mut impl CryptoRng, msg: &[u8], k: usize) -> CryptoRes
 /// Bleichenbacher / Marvin padding-oracle side channels.
 fn eme_pkcs1_decode(em: &[u8]) -> CryptoResult<Vec<u8>> {
     if em.len() < 11 || em.len() > u32::MAX as usize {
-        return Err(CryptoError::StrError("rsa: decryption error"));
+        return Err(CryptoError::DecryptionFailed);
     }
 
     let first_byte_ok = em[0].ct_eq(&0x00);
@@ -578,7 +584,7 @@ fn eme_pkcs1_decode(em: &[u8]) -> CryptoResult<Vec<u8>> {
     let ps_len_ok = !zero_idx.ct_lt(&10u32);
     let valid = first_byte_ok & second_byte_ok & found_zero & ps_len_ok;
     if !bool::from(valid) {
-        return Err(CryptoError::StrError("rsa: decryption error"));
+        return Err(CryptoError::DecryptionFailed);
     }
     Ok(em[(zero_idx as usize) + 1..].to_vec())
 }
@@ -722,7 +728,7 @@ fn digestinfo_prefix(hash: HashFactory) -> CryptoResult<Option<&'static [u8]>> {
     if core::ptr::fn_addr_eq(EvpHash::new_md5_sha1 as HashFactory, hash) {
         return Ok(None);
     }
-    Err(CryptoError::StrError("rsa: unsupported digest"))
+    Err(CryptoError::UnsupportedOperation("rsa: unsupported digest"))
 }
 
 /// EMSA-PKCS1-v1_5 encoding (RFC 8017 section 9.2). MD5-SHA1 is special:
@@ -736,7 +742,7 @@ fn emsa_pkcs1_encode(hash: HashFactory, msg: &[u8], em_len: usize) -> CryptoResu
     let prefix = digestinfo_prefix(hash)?;
     let t_len = prefix.map_or(0, |p| p.len()) + digest.len();
     if em_len < t_len + 11 {
-        return Err(CryptoError::StrError("rsa: message too long"));
+        return Err(CryptoError::InvalidParameter("rsa: message too long"));
     }
 
     let mut em = alloc::vec![0u8; em_len];
@@ -767,7 +773,9 @@ fn emsa_pss_encode(
     let h_len = m_hash.len();
     let em_len = em_bits.div_ceil(8);
     if em_len < h_len + salt_len + 2 {
-        return Err(CryptoError::StrError("rsa: encoding error (salt too long)"));
+        return Err(CryptoError::InvalidParameter(
+            "rsa: encoding error (salt too long)",
+        ));
     }
 
     let mut salt = Zeroizing::new(alloc::vec![0u8; salt_len]);
@@ -869,10 +877,10 @@ fn eme_oaep_encode(
     // Capacity may be negative for small keys and large digests.
     let capacity = match k.checked_sub(2 * h_len + 2) {
         Some(c) => c,
-        None => return Err(CryptoError::StrError("rsa: message too long")),
+        None => return Err(CryptoError::InvalidParameter("rsa: message too long")),
     };
     if msg.len() > capacity {
-        return Err(CryptoError::StrError("rsa: message too long"));
+        return Err(CryptoError::InvalidParameter("rsa: message too long"));
     }
 
     let l_hash = digest(hash, &[label])?;
@@ -904,7 +912,7 @@ fn eme_oaep_encode(
 fn eme_oaep_decode(hash: HashFactory, em: &[u8], label: &[u8]) -> CryptoResult<Vec<u8>> {
     let h_len = hash()?.size();
     if em.len() < 2 * h_len + 2 || em.len() > u32::MAX as usize {
-        return Err(CryptoError::StrError("rsa: decryption error"));
+        return Err(CryptoError::DecryptionFailed);
     }
     let masked_seed = &em[1..1 + h_len];
     let masked_db = &em[1 + h_len..];
@@ -938,7 +946,7 @@ fn eme_oaep_decode(hash: HashFactory, em: &[u8], label: &[u8]) -> CryptoResult<V
 
     let valid = first_byte_ok & l_hash_ok & looking_done & !bad_pad;
     if !bool::from(valid) {
-        return Err(CryptoError::StrError("rsa: decryption error"));
+        return Err(CryptoError::DecryptionFailed);
     }
     Ok(db[(sep_idx as usize) + 1..].to_vec())
 }

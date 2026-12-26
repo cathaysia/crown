@@ -6,6 +6,7 @@
 //! number of verified items so a broken harness cannot silently degrade into
 //! skipping everything.
 
+use crown::error::CryptoError;
 use crown::pkcs12::{Bag, Pfx};
 use crown::pkcs7::{Pkcs7, SignedData};
 use crown::x509::cert::Certificate;
@@ -145,7 +146,10 @@ fn pyca_csrs_verify() {
     // A CSR with a broken signature must be rejected.
     let invalid = read("x509/requests/invalid_signature.pem");
     let request = CertificationRequest::from_pem(&String::from_utf8(invalid).unwrap()).unwrap();
-    assert!(request.verify_signature().is_err());
+    assert_eq!(
+        request.verify_signature(),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -278,7 +282,11 @@ fn pyca_pkcs12_parses_and_decodes() {
         }
         // Wrong password must not verify.
         if pfx.mac.is_some() && !password.is_empty() {
-            assert!(pfx.verify_mac(b"definitely-wrong").is_err(), "{path}");
+            assert_eq!(
+                pfx.verify_mac(b"definitely-wrong"),
+                Err(CryptoError::AuthenticationFailed),
+                "{path}"
+            );
         }
         checked += 1;
     }

@@ -9,15 +9,16 @@
 //!
 mod block;
 use block::block;
-use bytes::BufMut;
-#[cfg(feature = "marshal")]
-use crown_derive::Marshal;
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(feature = "marshal")]
-use crate::error::CryptoResult;
+use crate::error::{CryptoError, CryptoResult};
+#[cfg(feature = "marshal")]
+use crate::hash::marshal_wire;
+#[cfg(feature = "marshal")]
+use crate::mac::hmac::Marshalable;
 use crate::{
     core::Update,
     hash::{Hash, HashUser},
@@ -32,8 +33,6 @@ const INIT4: u32 = 0xC3D2E1F0;
 
 /// [Sha1] is a SHA-1 hash implementation.
 #[derive(Clone)]
-#[cfg_attr(feature = "marshal", derive(Marshal))]
-#[cfg_attr(feature = "marshal", marshal(magic = b"sha\x01"))]
 pub struct Sha1 {
     h: [u32; 5],
     x: [u8; CHUNK],
@@ -44,6 +43,18 @@ pub struct Sha1 {
 impl Sha1 {
     pub const SIZE: usize = 20;
     pub const BLOCK_SIZE: usize = 64;
+
+    /// Create a new SHA-1 hasher initialized to its standard IV.
+    pub fn new() -> Self {
+        let mut d = Self {
+            h: [0; 5],
+            x: [0; CHUNK],
+            nx: 0,
+            len: 0,
+        };
+        d.reset();
+        d
+    }
 
     fn check_sum(&mut self) -> [u8; Sha1::SIZE] {
         let len = self.len;
@@ -70,13 +81,8 @@ impl Sha1 {
         }
 
         let mut digest = [0u8; Sha1::SIZE];
-        {
-            let mut digest = digest.as_mut_slice();
-            digest.put_u32(self.h[0]);
-            digest.put_u32(self.h[1]);
-            digest.put_u32(self.h[2]);
-            digest.put_u32(self.h[3]);
-            digest.put_u32(self.h[4]);
+        for (i, &w) in self.h.iter().enumerate() {
+            digest[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
         }
 
         digest
@@ -215,16 +221,55 @@ impl Hash<20> for Sha1 {
     }
 }
 
+impl Default for Sha1 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "marshal")]
+const MAGIC: &[u8] = b"sha\x01";
+#[cfg(feature = "marshal")]
+const MARSHALED_SIZE: usize = 4 + 5 * 4 + CHUNK + 8 + 8;
+
+#[cfg(feature = "marshal")]
+impl Marshalable for Sha1 {
+    fn marshal_size(&self) -> usize {
+        MARSHALED_SIZE
+    }
+
+    fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let mut w = marshal_wire::Writer::new(out, MARSHALED_SIZE)?;
+        w.put_slice(MAGIC);
+        w.put_u32_slice_be(&self.h);
+        w.put_slice(&self.x);
+        w.put_u64_be(self.nx as u64);
+        w.put_u64_be(self.len);
+        Ok(w.finish())
+    }
+
+    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+        let mut r = marshal_wire::Reader::new(b, MAGIC, MARSHALED_SIZE)?;
+        let mut h = [0u32; 5];
+        let mut x = [0u8; CHUNK];
+        r.get_u32_slice_be(&mut h);
+        r.copy_into(&mut x);
+        let nx = r.get_u64_be() as usize;
+        let len = r.get_u64_be();
+        if nx >= CHUNK {
+            return Err(CryptoError::InvalidHashState);
+        }
+        self.h = h;
+        self.x = x;
+        self.nx = nx;
+        self.len = len;
+        Ok(())
+    }
+}
+
 /// Create a new [Hash] computing the SHA1 checksum.
 pub fn new() -> Sha1 {
-    let mut d = Sha1 {
-        h: [0; 5],
-        x: [0; CHUNK],
-        nx: 0,
-        len: 0,
-    };
-    d.reset();
-    d
+    Sha1::new()
 }
 
 /// Compute the SHA-1 checksum of the data.

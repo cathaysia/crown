@@ -10,8 +10,6 @@ macro_rules! ROR {
     };
 }
 
-use bytes::{Buf, BufMut};
-
 use super::Rc5;
 use crate::error::{CryptoError, CryptoResult};
 
@@ -97,14 +95,12 @@ impl Rc5 {
         }
         Ok(())
     }
-    pub(crate) fn encrypt_generic(&self, mut inout: &mut [u8]) -> CryptoResult<()> {
+    pub(crate) fn encrypt_generic(&self, inout: &mut [u8]) -> CryptoResult<()> {
         if self.rounds < 12 || self.rounds > 24 {
             return Err(CryptoError::InvalidRound(self.rounds));
         }
-        let (mut a, mut b) = {
-            let mut inout = &*inout;
-            (inout.get_u32_le(), inout.get_u32_le())
-        };
+        let mut a = u32::from_le_bytes(inout[0..4].try_into().unwrap());
+        let mut b = u32::from_le_bytes(inout[4..8].try_into().unwrap());
 
         a = a.wrapping_add(self.key[0]);
         b = b.wrapping_add(self.key[1]);
@@ -125,19 +121,17 @@ impl Rc5 {
             });
         }
 
-        inout.put_u32_le(a);
-        inout.put_u32_le(b);
+        inout[0..4].copy_from_slice(&a.to_le_bytes());
+        inout[4..8].copy_from_slice(&b.to_le_bytes());
         Ok(())
     }
 
-    pub(crate) fn decrypt_generic(&self, mut inout: &mut [u8]) -> CryptoResult<()> {
+    pub(crate) fn decrypt_generic(&self, inout: &mut [u8]) -> CryptoResult<()> {
         if self.rounds < 12 || self.rounds > 24 {
             return Err(CryptoError::InvalidRound(self.rounds));
         }
-        let (mut a, mut b) = {
-            let mut inout = &*inout;
-            (inout.get_u32_le(), inout.get_u32_le())
-        };
+        let mut a = u32::from_le_bytes(inout[0..4].try_into().unwrap());
+        let mut b = u32::from_le_bytes(inout[4..8].try_into().unwrap());
         let mut idx = self.rounds << 1;
         if self.rounds as i32 & 1 == 0 {
             idx -= 2;
@@ -158,8 +152,8 @@ impl Rc5 {
         a = a.wrapping_sub(self.key[0]);
         b = b.wrapping_sub(self.key[1]);
 
-        inout.put_u32_le(a);
-        inout.put_u32_le(b);
+        inout[0..4].copy_from_slice(&a.to_le_bytes());
+        inout[4..8].copy_from_slice(&b.to_le_bytes());
         Ok(())
     }
 }

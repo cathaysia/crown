@@ -439,12 +439,12 @@ fn map_ocsp_verify_error(
         CryptoError::AuthenticationFailed => {
             Error::InvalidCertificate(CertificateError::BadSignature)
         }
-        CryptoError::StrError(msg)
+        CryptoError::PkiError(msg)
             if msg.contains("OCSP signing") || msg.contains("extended key usage") =>
         {
             Error::InvalidCertificate(CertificateError::InvalidPurpose)
         }
-        CryptoError::StrError(msg) if msg.contains("expired or not yet valid") => {
+        CryptoError::PkiError(msg) if msg.contains("expired or not yet valid") => {
             let produced = basic.tbs_response_data.produced_at.to_unix();
             if produced < responder.validity().not_before.to_unix() {
                 Error::InvalidCertificate(CertificateError::NotValidYet)

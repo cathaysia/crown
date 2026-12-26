@@ -24,8 +24,6 @@
 use core::convert::TryInto;
 use core::ops::Add;
 
-use bytes::Buf;
-
 use crate::utils::copy;
 
 const TAG_SIZE: usize = 16;
@@ -195,10 +193,14 @@ pub(crate) fn update(state: &mut MacState, msg: &[u8]) {
         // hide leading zeroes. For full chunks, that's 1 << 128, so we can just
         // add 1 to the most significant (2¹²⁸) limb, h2.
         if msg_slice.len() >= TAG_SIZE {
-            let (new_h0, carry) = h0.overflowing_add(msg_slice.get_u64_le());
+            let m0 = u64::from_le_bytes(msg_slice[0..8].try_into().unwrap());
+            let m1 = u64::from_le_bytes(msg_slice[8..16].try_into().unwrap());
+            msg_slice = &msg_slice[TAG_SIZE..];
+
+            let (new_h0, carry) = h0.overflowing_add(m0);
             h0 = new_h0;
 
-            let (new_h1, carry1) = h1.overflowing_add(msg_slice.get_u64_le());
+            let (new_h1, carry1) = h1.overflowing_add(m1);
             let (new_h1, carry2) = new_h1.overflowing_add(carry as u64);
             h1 = new_h1;
 
@@ -209,12 +211,14 @@ pub(crate) fn update(state: &mut MacState, msg: &[u8]) {
             let mut buf = [0u8; TAG_SIZE];
             buf[..msg_slice.len()].copy_from_slice(msg_slice);
             buf[msg_slice.len()] = 1;
-            let mut buf = buf.as_slice();
 
-            let (new_h0, carry) = h0.overflowing_add(buf.get_u64_le());
+            let m0 = u64::from_le_bytes(buf[0..8].try_into().unwrap());
+            let m1 = u64::from_le_bytes(buf[8..16].try_into().unwrap());
+
+            let (new_h0, carry) = h0.overflowing_add(m0);
             h0 = new_h0;
 
-            let (new_h1, carry1) = h1.overflowing_add(buf.get_u64_le());
+            let (new_h1, carry1) = h1.overflowing_add(m1);
             let (new_h1, carry2) = new_h1.overflowing_add(carry as u64);
             h1 = new_h1;
 

@@ -93,7 +93,7 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> Hkdf<N, H> {
         }
         let max_len = 255usize.saturating_mul(N);
         if okm.len() > max_len {
-            return Err(CryptoError::StrError("hkdf: entropy limit reached"));
+            return Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"));
         }
 
         let mut prev = Zeroizing::new([0u8; N]);
@@ -168,7 +168,7 @@ impl<'a, const N: usize, H: Hash<N> + MaybeMarshalable> HkdfStream<'a, N, H> {
             .buf_remain()
             .saturating_add(blocks_left.saturating_mul(N));
         if remains < need {
-            return Err(CryptoError::StrError("hkdf: entropy limit reached"));
+            return Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"));
         }
 
         let mut n = copy(out, &self.buf[self.buf_pos..self.buf_len]);
@@ -287,22 +287,22 @@ mod zeroize_tests {
         let info = b"info";
         const MAX_LEN: usize = 255 * 32;
 
-        let mut expected_max = alloc::vec![0u8; MAX_LEN];
+        let mut expected_max = [0u8; MAX_LEN];
         Hkdf::from_prk(new256, &prk)
             .expand(info, &mut expected_max)
             .unwrap();
 
         let mut stream = Hkdf::from_prk(new256, &prk).into_stream(info);
-        let mut head = alloc::vec![0u8; MAX_LEN - 5];
+        let mut head = [0u8; MAX_LEN - 5];
         stream.fill(&mut head).unwrap();
-        assert_eq!(head, expected_max[..MAX_LEN - 5]);
+        assert_eq!(head[..], expected_max[..MAX_LEN - 5]);
 
         // Requesting 6 bytes when only 5 remain must fail atomically without
         // modifying `overshoot` or consuming the remaining buffered bytes.
         let mut overshoot = [0xAAu8; 6];
         assert_eq!(
             stream.fill(&mut overshoot),
-            Err(CryptoError::StrError("hkdf: entropy limit reached"))
+            Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"))
         );
         assert_eq!(overshoot, [0xAAu8; 6]);
 
@@ -315,7 +315,7 @@ mod zeroize_tests {
         let mut extra = [0xBBu8; 1];
         assert_eq!(
             stream.fill(&mut extra),
-            Err(CryptoError::StrError("hkdf: entropy limit reached"))
+            Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"))
         );
         assert_eq!(extra, [0xBBu8; 1]);
     }

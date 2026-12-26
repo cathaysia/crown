@@ -423,7 +423,7 @@ fn verification_falls_back_to_supplied_certificate() {
     // A certificate without the timeStamping EKU must be rejected.
     assert_eq!(
         stripped.verify(&certificate("ts_tsa_no_eku.pem")),
-        Err(CryptoError::StrError(
+        Err(CryptoError::PkiError(
             "ts: TSA certificate has no extendedKeyUsage"
         ))
     );
@@ -508,7 +508,7 @@ fn missing_eku_is_rejected() {
         .reply(&request, policy(), &[0x01], sample_time(), None, rng)
         .unwrap();
     // The embedded certificate has no timeStamping EKU.
-    let expected = Err(CryptoError::StrError(
+    let expected = Err(CryptoError::PkiError(
         "ts: TSA certificate has no extendedKeyUsage",
     ));
     assert_eq!(response.verify(&no_eku), expected);

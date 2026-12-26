@@ -13,7 +13,6 @@
 use crate::error::{CryptoError, CryptoResult};
 use crate::stream::StreamCipher;
 use crate::utils::subtle::xor::xor_bytes;
-use bytes::{Buf, BufMut};
 
 #[cfg(test)]
 mod tests;
@@ -79,11 +78,10 @@ impl Rabbit {
     }
 
     fn setup(&mut self, key: &[u8]) -> CryptoResult<()> {
-        let mut k = key;
-        let k0 = k.get_u32_le();
-        let k1 = k.get_u32_le();
-        let k2 = k.get_u32_le();
-        let k3 = k.get_u32_le();
+        let k0 = u32::from_le_bytes(key[0..4].try_into().unwrap());
+        let k1 = u32::from_le_bytes(key[4..8].try_into().unwrap());
+        let k2 = u32::from_le_bytes(key[8..12].try_into().unwrap());
+        let k3 = u32::from_le_bytes(key[12..16].try_into().unwrap());
 
         // Generate initial state variables
         self.master_ctx.x[0] = k0;
@@ -128,9 +126,8 @@ impl Rabbit {
             return Err(CryptoError::InvalidIvSize(iv.len()));
         }
 
-        let mut i_ptr = iv;
-        let i0 = i_ptr.get_u32_le();
-        let i2 = i_ptr.get_u32_le();
+        let i0 = u32::from_le_bytes(iv[0..4].try_into().unwrap());
+        let i2 = u32::from_le_bytes(iv[4..8].try_into().unwrap());
         let i1 = (i0 >> 16) | (i2 & 0xFFFF0000);
         let i3 = (i2 << 16) | (i0 & 0x0000FFFF);
 
@@ -168,11 +165,10 @@ impl Rabbit {
         next_state(&mut self.work_ctx);
 
         let x = &self.work_ctx.x;
-        let mut out = &mut self.buf[..];
-        out.put_u32_le(x[0] ^ (x[5] >> 16) ^ (x[3] << 16));
-        out.put_u32_le(x[2] ^ (x[7] >> 16) ^ (x[5] << 16));
-        out.put_u32_le(x[4] ^ (x[1] >> 16) ^ (x[7] << 16));
-        out.put_u32_le(x[6] ^ (x[3] >> 16) ^ (x[1] << 16));
+        self.buf[0..4].copy_from_slice(&(x[0] ^ (x[5] >> 16) ^ (x[3] << 16)).to_le_bytes());
+        self.buf[4..8].copy_from_slice(&(x[2] ^ (x[7] >> 16) ^ (x[5] << 16)).to_le_bytes());
+        self.buf[8..12].copy_from_slice(&(x[4] ^ (x[1] >> 16) ^ (x[7] << 16)).to_le_bytes());
+        self.buf[12..16].copy_from_slice(&(x[6] ^ (x[3] >> 16) ^ (x[1] << 16)).to_le_bytes());
 
         self.len = BLOCK_SIZE;
     }

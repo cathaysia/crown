@@ -1,18 +1,4 @@
 use super::*;
-use crate::internal::ec::{mul_base, Curve};
-
-fn example_curve() -> Curve {
-    // GB/T 32918.1-2016 annex A example curve (used by the worked examples
-    // of GB/T 32918.3/.4-2016).
-    Curve::from_parts(
-        bn("8542D69E4C044F18E8B92435BF6FF7DE457283915C45517D722EDB8B08F1DFC3"),
-        bn("787968B4FA32C3FD2417842E73BBFEFF2F3C848B6831D7E0EC65228B3937E498"),
-        bn("63E4C6D3B23B0C849CF84241484BFE48F61D59A5B16BA06E6E12D1DA27C5249A"),
-        bn("421DEBD61B62EAB6746434EBC3CC315E32220B3BADD50BDC4C4E6C147FEDD43D"),
-        bn("0680512BCBB42C07D47349D2153B70C4E5D7FDFCBFA36EA1A85841B9E46E09A2"),
-        bn("8542D69E4C044F18E8B92435BF6FF7DD297720630485628D5AE74EE7C32E79B7"),
-    )
-}
 
 fn hex(s: &str) -> Vec<u8> {
     (0..s.len())
@@ -21,8 +7,9 @@ fn hex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-fn bn(s: &str) -> Bn {
-    Bn::from_be_bytes(&hex(s))
+fn limbs(s: &str) -> Limbs {
+    let b = hex(s);
+    field::from_be_bytes(&b, 32)
 }
 
 /// Rng yielding one fixed 32-byte value (the ephemeral k).
@@ -56,15 +43,15 @@ const MSG: &[u8] = b"encryption standard";
 
 #[test]
 fn bouncycastle_fixed_k_kats() {
-    let d = bn(D);
-    let c = example_curve();
-    let pub_key = mul_base(&c, &d);
+    let d = limbs(D);
+    let c = &field::GBT_EXAMPLE_CURVE;
+    let pub_key = field::scalar_mul_base(c, &d);
 
     let mut rng = FixedK {
         k: hex(K).try_into().unwrap(),
         used: false,
     };
-    let got = encrypt_raw(&c, &pub_key, MSG, &mut rng).unwrap();
+    let got = encrypt_raw(c, &pub_key, MSG, &mut rng).unwrap();
 
     // Reorder the C1C2C3 vector into the C1C3C2 wire form:
     // 04 || x1(32) || y1(32) || C2(19) || C3(32).
@@ -79,21 +66,21 @@ fn bouncycastle_fixed_k_kats() {
     assert_eq!(got, hex(C13C2_CT), "C1C3C2 vector");
 
     // Decrypt recovers the message from both orderings.
-    assert_eq!(decrypt_raw(&c, &d, &got).unwrap(), MSG);
+    assert_eq!(decrypt_raw(c, &d, &got).unwrap(), MSG);
     let v = hex(C13C2_CT);
-    assert_eq!(decrypt_raw(&c, &d, &v).unwrap(), MSG);
+    assert_eq!(decrypt_raw(c, &d, &v).unwrap(), MSG);
 
     // Tampering with C2 or C3 fails the C3 authentication check.
     let mut bad_c2 = got.clone();
     bad_c2[100] ^= 0x01;
     assert_eq!(
-        decrypt_raw(&c, &d, &bad_c2),
+        decrypt_raw(c, &d, &bad_c2),
         Err(CryptoError::AuthenticationFailed)
     );
     let mut bad_c3 = got.clone();
     bad_c3[70] ^= 0x01;
     assert_eq!(
-        decrypt_raw(&c, &d, &bad_c3),
+        decrypt_raw(c, &d, &bad_c3),
         Err(CryptoError::AuthenticationFailed)
     );
 
@@ -102,21 +89,21 @@ fn bouncycastle_fixed_k_kats() {
     let mut bad_c1_off_curve = got.clone();
     bad_c1_off_curve[64] ^= 0x01;
     assert_eq!(
-        decrypt_raw(&c, &d, &bad_c1_off_curve),
-        Err(CryptoError::StrError("sm2: C1 not on curve"))
+        decrypt_raw(c, &d, &bad_c1_off_curve),
+        Err(CryptoError::DecryptionFailed)
     );
     let mut bad_c1_on_curve = got.clone();
-    bad_c1_on_curve[1..33].copy_from_slice(&coord32(&c.gx));
-    bad_c1_on_curve[33..65].copy_from_slice(&coord32(&c.gy));
+    field::to_be_bytes_padded(&c.gx, &mut bad_c1_on_curve[1..33]);
+    field::to_be_bytes_padded(&c.gy, &mut bad_c1_on_curve[33..65]);
     assert_eq!(
-        decrypt_raw(&c, &d, &bad_c1_on_curve),
+        decrypt_raw(c, &d, &bad_c1_on_curve),
         Err(CryptoError::AuthenticationFailed)
     );
 
     // Decrypting with a different private key fails C3 authentication.
-    let wrong_d = d.add(&Bn::one());
+    let wrong_d = field::sc_add(&d, &field::limbs_one(), c);
     assert_eq!(
-        decrypt_raw(&c, &wrong_d, &got),
+        decrypt_raw(c, &wrong_d, &got),
         Err(CryptoError::AuthenticationFailed)
     );
 }
@@ -134,67 +121,63 @@ fn random_roundtrip_raw_and_der() {
         }
     }
     let mut rng = R(0x5B17_4B7C_0000_0001);
-    let c = example_curve();
-    let d = bn("3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8");
-    let pub_key = mul_base(&c, &d);
+    let c = &field::GBT_EXAMPLE_CURVE;
+    let d = limbs("3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8");
+    let pub_key = field::scalar_mul_base(c, &d);
     for len in [0usize, 1, 16, 32, 100, 1000] {
         let msg: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
-        let raw = encrypt_raw(&c, &pub_key, &msg, &mut rng).unwrap();
+        let raw = encrypt_raw(c, &pub_key, &msg, &mut rng).unwrap();
         assert_eq!(raw.len(), 1 + 64 + 32 + len);
-        assert_eq!(decrypt_raw(&c, &d, &raw).unwrap(), msg);
-        // Component helpers round-trip and keep the DER form consistent.
+        assert_eq!(decrypt_raw(c, &d, &raw).unwrap(), msg);
         let parsed = parse_raw(&raw).unwrap();
         assert_eq!(to_raw(&parsed), raw);
         let der = to_der(&parsed);
-        assert_eq!(decrypt(&c, &d, &der).unwrap(), msg);
+        assert_eq!(decrypt(c, &d, &der).unwrap(), msg);
     }
 }
 
 /// The DER form re-encodes a raw C1C2C3-parsed ciphertext so that
-/// OpenSSL's `pkeyutl` can consume it (see the interop scratch checks).
+/// OpenSSL's `pkeyutl` can consume it.
 #[test]
 fn der_from_bouncycastle_vector() {
-    let d = bn(D);
-    let c = example_curve();
+    let d = limbs(D);
+    let c = &field::GBT_EXAMPLE_CURVE;
     let v = hex(C13C2_CT);
     let parsed = parse_raw(&v).unwrap();
     let der = to_der(&parsed);
-    assert_eq!(decrypt(&c, &d, &der).unwrap(), MSG);
+    assert_eq!(decrypt(c, &d, &der).unwrap(), MSG);
 
-    // DER tampering: trailing byte, C2 payload bit flip, C3 bit flip, C1 off-curve, and wrong key.
     let mut der_trailing = der.clone();
     der_trailing.push(0x00);
     assert_eq!(
-        decrypt(&c, &d, &der_trailing),
-        Err(CryptoError::StrError(
-            "sm2: trailing bytes in DER ciphertext"
-        ))
+        decrypt(c, &d, &der_trailing),
+        Err(CryptoError::DecryptionFailed)
     );
 
     let mut der_bad_c2 = der.clone();
     *der_bad_c2.last_mut().unwrap() ^= 0x01;
     assert_eq!(
-        decrypt(&c, &d, &der_bad_c2),
+        decrypt(c, &d, &der_bad_c2),
         Err(CryptoError::AuthenticationFailed)
     );
 
     let mut bad_c3_parts = parsed.clone();
     bad_c3_parts.c3[0] ^= 0x01;
     assert_eq!(
-        decrypt(&c, &d, &to_der(&bad_c3_parts)),
+        decrypt(c, &d, &to_der(&bad_c3_parts)),
         Err(CryptoError::AuthenticationFailed)
     );
 
     let mut bad_c1_parts = parsed;
     bad_c1_parts.c1[63] ^= 0x01;
     assert_eq!(
-        decrypt(&c, &d, &to_der(&bad_c1_parts)),
-        Err(CryptoError::StrError("sm2: C1 not on curve"))
+        decrypt(c, &d, &to_der(&bad_c1_parts)),
+        Err(CryptoError::DecryptionFailed)
     );
 
-    let wrong_d = d.add(&Bn::one());
+    let wrong_d = field::sc_add(&d, &field::limbs_one(), c);
     assert_eq!(
-        decrypt(&c, &wrong_d, &der),
+        decrypt(c, &wrong_d, &der),
         Err(CryptoError::AuthenticationFailed)
     );
 }
@@ -202,7 +185,7 @@ fn der_from_bouncycastle_vector() {
 /// OpenSSL CLI interop (system 3.0.13): `openssl genpkey -algorithm SM2`
 /// + `openssl pkeyutl -encrypt` ciphertext decrypted by crown, and a
 /// crown-produced DER ciphertext that OpenSSL's `pkeyutl -decrypt`
-/// accepted (both directions checked while recording these vectors).
+/// accepted.
 #[test]
 fn openssl_cli_interop_vectors() {
     let sk = crate::sm2::Sm2PrivateKey::from_bytes(&hex(
@@ -266,18 +249,13 @@ fn sm2_p256_encrypt_decrypt_roundtrip() {
 
         let mut bad_c1 = ct_raw.clone();
         bad_c1[64] ^= 0x01;
-        assert_eq!(
-            sk.decrypt_raw(&bad_c1),
-            Err(CryptoError::StrError("sm2: C1 not on curve"))
-        );
+        assert_eq!(sk.decrypt_raw(&bad_c1), Err(CryptoError::DecryptionFailed));
 
         let mut bad_der_trailing = ct_der.clone();
         bad_der_trailing.push(0x00);
         assert_eq!(
             sk.decrypt(&bad_der_trailing),
-            Err(CryptoError::StrError(
-                "sm2: trailing bytes in DER ciphertext"
-            ))
+            Err(CryptoError::DecryptionFailed)
         );
         if !msg.is_empty() {
             let mut bad_der_c2 = ct_der;

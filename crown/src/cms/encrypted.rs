@@ -3,7 +3,7 @@
 //! Supports the raw-key form OpenSSL's `cms -EncryptedData_encrypt` produces
 //! and a PBES2 (PBKDF2 + AES-CBC) password form.
 
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -45,7 +45,7 @@ impl EncryptedData {
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("cms: invalid encrypted data version"))?;
+            .map_err(|_| CryptoError::PkiError("cms: invalid encrypted data version"))?;
         let encrypted_content_info = EncryptedContentInfo::parse(&mut seq)?;
         let mut unprotected_attrs = Vec::new();
         if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(1) {
@@ -78,7 +78,11 @@ impl EncryptedData {
 
     /// Parse the content of an `id-encryptedData` `ContentInfo`.
     pub fn from_content_info(info: &ContentInfo) -> CryptoResult<Self> {
-        super::check_content_type(info, OID_PKCS7_ENCRYPTED_DATA, "encrypted data")?;
+        super::check_content_type(
+            info,
+            OID_PKCS7_ENCRYPTED_DATA,
+            "cms: content type is not EncryptedData",
+        )?;
         Self::parse(&info.content)
     }
 
@@ -99,7 +103,7 @@ impl EncryptedData {
     pub fn from_pem(text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(text)?;
         if block.label != "CMS" {
-            return Err(CryptoError::StrError("cms: unexpected PEM label"));
+            return Err(CryptoError::PkiError("cms: unexpected PEM label"));
         }
         Self::from_content_info(&ContentInfo::parse(&block.data)?)
     }
@@ -132,7 +136,7 @@ impl EncryptedData {
             .encrypted_content_info
             .encrypted_content
             .as_deref()
-            .ok_or(CryptoError::StrError("cms: encrypted content missing"))?;
+            .ok_or(CryptoError::PkiError("cms: encrypted content missing"))?;
         cipher.decrypt(key, encrypted)
     }
 
@@ -173,7 +177,7 @@ impl EncryptedData {
             .encrypted_content_info
             .encrypted_content
             .as_deref()
-            .ok_or(CryptoError::StrError("cms: encrypted content missing"))?;
+            .ok_or(CryptoError::PkiError("cms: encrypted content missing"))?;
         pbes2.decrypt(encrypted, password)
     }
 }
@@ -196,7 +200,7 @@ fn pbes2_cipher(cipher: Cipher, rng: &mut impl CryptoRng) -> CryptoResult<Pbes2C
             Ok(Pbes2Cipher::DesEde3Cbc { iv })
         }
         _ => Err(CryptoError::UnsupportedOperation(
-            "cms: password encryption requires a CBC cipher".to_string(),
+            "cms: password encryption requires a CBC cipher",
         )),
     }
 }

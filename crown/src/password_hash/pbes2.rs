@@ -92,12 +92,12 @@ fn derive_key_iv(
     let dk = Zeroizing::new(match kdf {
         Pbes2Kdf::Pbkdf2 { hash, iterations } => {
             if *iterations == 0 {
-                return Err(CryptoError::InvalidParameterStr("iterations must be > 0"));
+                return Err(CryptoError::InvalidParameter("iterations must be > 0"));
             }
             pbkdf2_derive(pass, salt, *iterations, *hash, total)
         }
         Pbes2Kdf::Hkdf { .. } => {
-            return Err(CryptoError::InvalidParameterStr(
+            return Err(CryptoError::UnsupportedOperation(
                 "HKDF PBES2 is not implemented; use Pbkdf2",
             ));
         }

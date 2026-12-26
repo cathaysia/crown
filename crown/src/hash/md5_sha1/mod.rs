@@ -16,19 +16,13 @@
 #[cfg(test)]
 mod tests;
 
-use bytes::BufMut;
 #[cfg(feature = "marshal")]
-use crown_derive::Marshal;
-
+use crate::error::{CryptoError, CryptoResult};
 #[cfg(feature = "marshal")]
-use crate::error::CryptoResult;
+use crate::mac::hmac::Marshalable;
 use crate::{
     core::Update,
-    hash::{
-        md5::{self, Md5},
-        sha1::{self, Sha1},
-        Hash, HashUser,
-    },
+    hash::{md5::Md5, sha1::Sha1, Hash, HashUser},
 };
 
 /// The size of the combined MD5-SHA1 digest in bytes.
@@ -37,11 +31,64 @@ pub const SIZE: usize = 36;
 pub const BLOCK_SIZE: usize = 64;
 
 #[derive(Clone)]
-#[cfg_attr(feature = "marshal", derive(Marshal))]
-#[cfg_attr(feature = "marshal", marshal(magic = b"md5s"))]
 pub struct Md5Sha1 {
     md5: Md5,
     sha1: Sha1,
+}
+
+impl Md5Sha1 {
+    /// Create a new MD5+SHA1 composite hasher.
+    pub fn new() -> Self {
+        Self {
+            md5: Md5::new(),
+            sha1: Sha1::new(),
+        }
+    }
+}
+
+impl Default for Md5Sha1 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "marshal")]
+const MAGIC: &[u8] = b"md5s";
+
+#[cfg(feature = "marshal")]
+impl Marshalable for Md5Sha1 {
+    fn marshal_size(&self) -> usize {
+        MAGIC.len() + self.md5.marshal_size() + self.sha1.marshal_size()
+    }
+
+    fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let total = self.marshal_size();
+        if out.len() < total {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        out[..MAGIC.len()].copy_from_slice(MAGIC);
+        let md5_len = self.md5.marshal_into(&mut out[MAGIC.len()..])?;
+        let sha1_len = self.sha1.marshal_into(&mut out[MAGIC.len() + md5_len..])?;
+        Ok(MAGIC.len() + md5_len + sha1_len)
+    }
+
+    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+        if b.len() < MAGIC.len() || &b[..MAGIC.len()] != MAGIC {
+            return Err(CryptoError::InvalidHashIdentifier);
+        }
+        let md5_size = self.md5.marshal_size();
+        let sha1_size = self.sha1.marshal_size();
+        if b.len() != MAGIC.len() + md5_size + sha1_size {
+            return Err(CryptoError::InvalidHashState);
+        }
+        let mut md5 = self.md5.clone();
+        let mut sha1 = self.sha1.clone();
+        md5.unmarshal_binary(&b[MAGIC.len()..MAGIC.len() + md5_size])?;
+        sha1.unmarshal_binary(&b[MAGIC.len() + md5_size..])?;
+        self.md5 = md5;
+        self.sha1 = sha1;
+        Ok(())
+    }
 }
 
 impl Update for Md5Sha1 {
@@ -72,11 +119,8 @@ impl Hash<36> for Md5Sha1 {
         let sha1 = self.sha1.sum();
 
         let mut result = [0u8; 36];
-        {
-            let mut result = result.as_mut_slice();
-            result.put_slice(&md5);
-            result.put_slice(&sha1);
-        }
+        result[..16].copy_from_slice(&md5);
+        result[16..].copy_from_slice(&sha1);
         result
     }
 
@@ -85,21 +129,15 @@ impl Hash<36> for Md5Sha1 {
         let sha1 = self.sha1.finalize();
 
         let mut result = [0u8; 36];
-        {
-            let mut result = result.as_mut_slice();
-            result.put_slice(&md5);
-            result.put_slice(&sha1);
-        }
+        result[..16].copy_from_slice(&md5);
+        result[16..].copy_from_slice(&sha1);
         result
     }
 }
 
 /// Create a new [Hash] computing the MD5+SHA1 composite digest.
 pub fn new_md5_sha1() -> Md5Sha1 {
-    Md5Sha1 {
-        md5: md5::new_md5(),
-        sha1: sha1::new(),
-    }
+    Md5Sha1::new()
 }
 
 /// Compute the MD5+SHA1 composite digest of the input.

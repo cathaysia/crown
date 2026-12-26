@@ -125,7 +125,8 @@ impl MlDsaPublicKey {
         }
         // Validate the packing (t1 coefficients fit in 10 bits by construction,
         // but reject a wrong length early).
-        encode::pk_decode(bytes, p.k).ok_or(CryptoError::StrError("ml-dsa invalid public key"))?;
+        encode::pk_decode(bytes, p.k)
+            .ok_or(CryptoError::InvalidKey("ml-dsa invalid public key"))?;
         Ok(MlDsaPublicKey {
             variant,
             bytes: bytes.to_vec(),

@@ -1,12 +1,13 @@
 #[cfg(feature = "marshal")]
-use crate::error::CryptoResult;
+use crate::error::{CryptoError, CryptoResult};
+#[cfg(feature = "marshal")]
+use crate::hash::marshal_wire;
+#[cfg(feature = "marshal")]
+use crate::mac::hmac::Marshalable;
 use crate::{
     core::Update,
     hash::{Hash, HashUser},
 };
-use bytes::{Buf, BufMut};
-#[cfg(feature = "marshal")]
-use crown_derive::Marshal;
 
 #[cfg(test)]
 mod test;
@@ -24,8 +25,6 @@ const SM3_G: u32 = 0xe38dee4d;
 const SM3_H: u32 = 0xb0fb0e4e;
 
 #[derive(Clone)]
-#[cfg_attr(feature = "marshal", derive(Marshal))]
-#[cfg_attr(feature = "marshal", marshal(magic = b"sm3"))]
 pub struct Sm3 {
     a: u32,
     b: u32,
@@ -125,7 +124,25 @@ impl Sm3 {
     const SM3_CBLOCK: usize = 64;
     const SM3_LBLOCK: usize = (Self::SM3_CBLOCK / 4);
 
-    pub fn block_data_order(&mut self, mut data: &[u8], num_blocks: usize) {
+    /// Create a new SM3 hasher initialized to its standard IV.
+    pub fn new() -> Self {
+        Self {
+            a: SM3_A,
+            b: SM3_B,
+            c: SM3_C,
+            d: SM3_D,
+            e: SM3_E,
+            f: SM3_F,
+            g: SM3_G,
+            h: SM3_H,
+            nl: 0,
+            nh: 0,
+            data: [0; Self::SM3_LBLOCK],
+            num: 0,
+        }
+    }
+
+    pub fn block_data_order(&mut self, data: &[u8], num_blocks: usize) {
         #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
         {
             if asm::sm3_supported() {
@@ -134,7 +151,8 @@ impl Sm3 {
             }
         }
 
-        for _ in 0..num_blocks {
+        for blk_idx in 0..num_blocks {
+            let block = &data[blk_idx * Self::SM3_CBLOCK..(blk_idx + 1) * Self::SM3_CBLOCK];
             let mut a = self.a;
             let mut b = self.b;
             let mut c = self.c;
@@ -145,9 +163,10 @@ impl Sm3 {
             let mut h = self.h;
 
             let mut w = [0u32; 16];
-            (0..16).for_each(|i| {
-                w[i] = data.get_u32();
-            });
+            for i in 0..16 {
+                let j = i * 4;
+                w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+            }
 
             let mut w00 = w[0];
             let mut w01 = w[1];
@@ -297,16 +316,11 @@ impl Sm3 {
 
     fn write_digest(&self) -> [u8; 32] {
         let mut ret = [0u8; 32];
-        {
-            let mut ret = ret.as_mut_slice();
-            ret.put_u32(self.a);
-            ret.put_u32(self.b);
-            ret.put_u32(self.c);
-            ret.put_u32(self.d);
-            ret.put_u32(self.e);
-            ret.put_u32(self.f);
-            ret.put_u32(self.g);
-            ret.put_u32(self.h);
+        let words = [
+            self.a, self.b, self.c, self.d, self.e, self.f, self.g, self.h,
+        ];
+        for (i, w) in words.iter().enumerate() {
+            ret[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
         }
         ret
     }
@@ -316,9 +330,78 @@ impl Sm3 {
     }
 }
 
+impl Default for Sm3 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "marshal")]
+const MAGIC: &[u8] = b"sm3";
+#[cfg(feature = "marshal")]
+const MARSHALED_SIZE: usize = 3 + 10 * 4 + Sm3::SM3_LBLOCK * 4 + 8;
+
+#[cfg(feature = "marshal")]
+impl Marshalable for Sm3 {
+    fn marshal_size(&self) -> usize {
+        MARSHALED_SIZE
+    }
+
+    fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let mut w = marshal_wire::Writer::new(out, MARSHALED_SIZE)?;
+        w.put_slice(MAGIC);
+        w.put_u32_be(self.a);
+        w.put_u32_be(self.b);
+        w.put_u32_be(self.c);
+        w.put_u32_be(self.d);
+        w.put_u32_be(self.e);
+        w.put_u32_be(self.f);
+        w.put_u32_be(self.g);
+        w.put_u32_be(self.h);
+        w.put_u32_be(self.nl);
+        w.put_u32_be(self.nh);
+        w.put_u32_slice_be(&self.data);
+        w.put_u64_be(self.num as u64);
+        Ok(w.finish())
+    }
+
+    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+        let mut r = marshal_wire::Reader::new(b, MAGIC, MARSHALED_SIZE)?;
+        let a = r.get_u32_be();
+        let b_val = r.get_u32_be();
+        let c = r.get_u32_be();
+        let d = r.get_u32_be();
+        let e = r.get_u32_be();
+        let f = r.get_u32_be();
+        let g = r.get_u32_be();
+        let h = r.get_u32_be();
+        let nl = r.get_u32_be();
+        let nh = r.get_u32_be();
+        let mut data = [0u32; Self::SM3_LBLOCK];
+        r.get_u32_slice_be(&mut data);
+        let num = r.get_u64_be() as usize;
+        if num >= Self::SM3_CBLOCK {
+            return Err(CryptoError::InvalidHashState);
+        }
+        self.a = a;
+        self.b = b_val;
+        self.c = c;
+        self.d = d;
+        self.e = e;
+        self.f = f;
+        self.g = g;
+        self.h = h;
+        self.nl = nl;
+        self.nh = nh;
+        self.data = data;
+        self.num = num;
+        Ok(())
+    }
+}
+
 impl HashUser for Sm3 {
     fn reset(&mut self) {
-        *self = new_sm3();
+        *self = Sm3::new();
     }
 
     fn size(&self) -> usize {
@@ -346,7 +429,7 @@ impl Update for Sm3 {
         if self.num != 0 {
             let space = Self::SM3_CBLOCK - self.num;
             if remaining >= space {
-                let mut temp_data = tinyvec::array_vec![0u8; Self::SM3_CBLOCK];
+                let mut temp_data = [0u8; Self::SM3_CBLOCK];
 
                 (0..self.num).for_each(|i| {
                     temp_data[i] = ((self.data[i / 4] >> (8 * (3 - (i % 4)))) & 0xff) as u8;
@@ -443,20 +526,7 @@ impl Sm3 {
 }
 
 pub fn new_sm3() -> Sm3 {
-    Sm3 {
-        a: SM3_A,
-        b: SM3_B,
-        c: SM3_C,
-        d: SM3_D,
-        e: SM3_E,
-        f: SM3_F,
-        g: SM3_G,
-        h: SM3_H,
-        nl: 0,
-        nh: 0,
-        data: [0; Sm3::SM3_LBLOCK],
-        num: 0,
-    }
+    Sm3::new()
 }
 
 pub fn sum_sm3(input: &[u8]) -> [u8; 32] {

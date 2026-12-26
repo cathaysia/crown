@@ -16,11 +16,9 @@ pub use encryptor::CbcEncryptor;
 
 pub use crate::block::aes::cbc::{AesCbcDecryptor, AesCbcEncryptor};
 
-use crate::block::{BlockCipher, BlockCipherMarker};
+use crate::block::{BlockCipher, BlockCipherMarker, MAX_BLOCK_SIZE};
 use crate::error::{CryptoError, CryptoResult};
 use crate::modes::{BlockDecryptor, BlockEncryptor};
-use alloc::vec;
-use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 /// Conversion trait for turning a block cipher into CBC encryptor / decryptor
@@ -81,32 +79,34 @@ where
 struct CbcImpl<B: BlockCipher> {
     b: B,
     block_size: usize,
-    iv: Vec<u8>,
-    tmp: Vec<u8>,
+    iv: [u8; MAX_BLOCK_SIZE],
+    tmp: [u8; MAX_BLOCK_SIZE],
 }
 
 impl<B: BlockCipher> CbcImpl<B> {
     fn new(b: B, iv: &[u8]) -> CryptoResult<Self> {
         let block_size = b.block_size();
-        if block_size == 0 {
-            return Err(CryptoError::InvalidBlockSize(0));
+        if block_size == 0 || block_size > MAX_BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(block_size));
         }
         if iv.len() != block_size {
             return Err(CryptoError::InvalidIvSize(iv.len()));
         }
+        let mut iv_buf = [0u8; MAX_BLOCK_SIZE];
+        iv_buf[..block_size].copy_from_slice(iv);
         Ok(Self {
             b,
             block_size,
-            iv: iv.to_vec(),
-            tmp: vec![0u8; block_size],
+            iv: iv_buf,
+            tmp: [0u8; MAX_BLOCK_SIZE],
         })
     }
 }
 
 impl<B: BlockCipher> Zeroize for CbcImpl<B> {
     fn zeroize(&mut self) {
-        self.iv.as_mut_slice().zeroize();
-        self.tmp.as_mut_slice().zeroize();
+        self.iv.zeroize();
+        self.tmp.zeroize();
         self.block_size.zeroize();
     }
 }
@@ -134,23 +134,23 @@ mod zeroize_tests {
         assert_eq!(enc.0.block_size, 16);
 
         enc.zeroize();
-        assert_eq!(enc.0.iv, alloc::vec![0u8; 16]);
+        assert_eq!(enc.0.iv, [0u8; MAX_BLOCK_SIZE]);
         assert_eq!(enc.0.block_size, 0);
 
         let mut dec = CbcDecryptor::new(Sm4::new(&key).unwrap(), &iv).unwrap();
         dec.decrypt(&mut buf).unwrap();
         // CbcDecryptor::decrypt swaps the old IV into tmp and must scrub it.
-        assert_eq!(dec.0.tmp, alloc::vec![0u8; 16]);
-        assert!(dec.0.iv.iter().any(|&b| b != 0));
+        assert_eq!(dec.0.tmp, [0u8; MAX_BLOCK_SIZE]);
+        assert!(dec.0.iv[..16].iter().any(|&b| b != 0));
         assert_eq!(dec.0.block_size, 16);
 
         // Populate tmp with non-zero bytes to verify CbcDecryptor::zeroize clears it too.
-        dec.0.tmp.copy_from_slice(&[0xaa; 16]);
+        dec.0.tmp[..16].copy_from_slice(&[0xaa; 16]);
         assert!(dec.0.tmp.iter().any(|&b| b != 0));
 
         dec.zeroize();
-        assert_eq!(dec.0.iv, alloc::vec![0u8; 16]);
-        assert_eq!(dec.0.tmp, alloc::vec![0u8; 16]);
+        assert_eq!(dec.0.iv, [0u8; MAX_BLOCK_SIZE]);
+        assert_eq!(dec.0.tmp, [0u8; MAX_BLOCK_SIZE]);
         assert_eq!(dec.0.block_size, 0);
     }
 }

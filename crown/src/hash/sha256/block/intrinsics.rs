@@ -266,15 +266,15 @@ mod tests {
                 .map(|i| (i as u8).wrapping_mul(31).wrapping_add(17))
                 .collect();
 
-            let mut sw256 = new256();
+            let mut sw256 = new256().0;
             generic::block_generic(&mut sw256, &data);
-            let mut hw_state = new256().h;
+            let mut hw_state = new256().0.h;
             block(&mut hw_state, &data);
             assert_eq!(hw_state, sw256.h, "SHA-256 block count={num_blocks}");
 
-            let mut sw224 = new224();
+            let mut sw224 = new224().0;
             generic::block_generic(&mut sw224, &data);
-            let mut hw224_state = new224().h;
+            let mut hw224_state = new224().0.h;
             block(&mut hw224_state, &data);
             assert_eq!(hw224_state, sw224.h, "SHA-224 block count={num_blocks}");
         }

@@ -3,7 +3,6 @@
 //! The wire representation ([`ContentCipher`]) carries the IV or GCM nonce,
 //! while [`Cipher`] is the bare algorithm choice used by the builders.
 
-use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -220,24 +219,21 @@ impl ContentCipher {
 
     /// Parse the `contentEncryptionAlgorithm` field.
     pub fn parse(alg: &AlgorithmIdentifier) -> CryptoResult<Self> {
-        let cipher = Cipher::from_oid(&alg.oid).ok_or_else(|| {
-            CryptoError::UnsupportedOperation(alloc::format!(
-                "cms: unsupported content cipher {}",
-                alg.oid
-            ))
-        })?;
+        let cipher = Cipher::from_oid(&alg.oid).ok_or(CryptoError::UnsupportedOperation(
+            "cms: unsupported content encryption cipher",
+        ))?;
         match cipher {
             Cipher::Aes128Cbc | Cipher::Aes192Cbc | Cipher::Aes256Cbc | Cipher::DesEde3Cbc => {
                 let params = alg
                     .parameters
                     .as_deref()
-                    .ok_or(CryptoError::StrError("cms: missing cipher parameters"))?;
+                    .ok_or(CryptoError::PkiError("cms: missing cipher parameters"))?;
                 let mut reader = Reader::new(params);
                 let iv = reader.read_octet_string()?.to_vec();
                 reader.expect_end()?;
                 let expected = if cipher == Cipher::DesEde3Cbc { 8 } else { 16 };
                 if iv.len() != expected {
-                    return Err(CryptoError::StrError("cms: invalid cipher IV"));
+                    return Err(CryptoError::PkiError("cms: invalid cipher IV"));
                 }
                 Ok(match cipher {
                     Cipher::Aes128Cbc => ContentCipher::Aes128Cbc { iv },
@@ -281,7 +277,7 @@ impl ContentCipher {
     /// GCM tag.
     pub fn encrypt(&self, key: &[u8], plaintext: &[u8]) -> CryptoResult<Vec<u8>> {
         if key.len() != self.key_len() {
-            return Err(CryptoError::StrError("cms: invalid content key size"));
+            return Err(CryptoError::PkiError("cms: invalid content key size"));
         }
         match self {
             ContentCipher::Aes128Cbc { iv }
@@ -312,14 +308,14 @@ impl ContentCipher {
     /// the GCM tag.
     pub fn decrypt(&self, key: &[u8], ciphertext: &[u8]) -> CryptoResult<Vec<u8>> {
         if key.len() != self.key_len() {
-            return Err(CryptoError::StrError("cms: invalid content key size"));
+            return Err(CryptoError::PkiError("cms: invalid content key size"));
         }
         match self {
             ContentCipher::Aes128Cbc { iv }
             | ContentCipher::Aes192Cbc { iv }
             | ContentCipher::Aes256Cbc { iv } => {
                 if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
-                    return Err(CryptoError::StrError("cms: invalid CBC ciphertext length"));
+                    return Err(CryptoError::PkiError("cms: invalid CBC ciphertext length"));
                 }
                 let mut buffer = ciphertext.to_vec();
                 cbc_decrypt(key, iv, &mut buffer, false)?;
@@ -327,7 +323,7 @@ impl ContentCipher {
             }
             ContentCipher::DesEde3Cbc { iv } => {
                 if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(8) {
-                    return Err(CryptoError::StrError("cms: invalid CBC ciphertext length"));
+                    return Err(CryptoError::PkiError("cms: invalid CBC ciphertext length"));
                 }
                 let mut buffer = ciphertext.to_vec();
                 cbc_decrypt(key, iv, &mut buffer, true)?;
@@ -337,7 +333,7 @@ impl ContentCipher {
             | ContentCipher::Aes192Gcm { nonce, tag_len }
             | ContentCipher::Aes256Gcm { nonce, tag_len } => {
                 if *tag_len > ciphertext.len() {
-                    return Err(CryptoError::StrError("cms: truncated GCM ciphertext"));
+                    return Err(CryptoError::PkiError("cms: truncated GCM ciphertext"));
                 }
                 let (data, tag) = ciphertext.split_at(ciphertext.len() - tag_len);
                 gcm_open(key, nonce, data, tag, &[])
@@ -355,14 +351,14 @@ impl ContentCipher {
         aad: &[u8],
     ) -> CryptoResult<Vec<u8>> {
         if key.len() != self.key_len() {
-            return Err(CryptoError::StrError("cms: invalid content key size"));
+            return Err(CryptoError::PkiError("cms: invalid content key size"));
         }
         match self {
             ContentCipher::Aes128Gcm { nonce, .. }
             | ContentCipher::Aes192Gcm { nonce, .. }
             | ContentCipher::Aes256Gcm { nonce, .. } => gcm_open(key, nonce, ciphertext, tag, aad),
             _ => Err(CryptoError::UnsupportedOperation(
-                "cms: detached AEAD tag requires a GCM cipher".to_string(),
+                "cms: detached AEAD tag requires a GCM cipher",
             )),
         }
     }
@@ -371,12 +367,12 @@ impl ContentCipher {
 /// Decode `GCMParameters ::= SEQUENCE { aes-nonce OCTET STRING OPTIONAL,
 /// aes-ICVlen INTEGER DEFAULT 12 }`.
 fn parse_gcm_parameters(params: Option<&[u8]>) -> CryptoResult<(Vec<u8>, usize)> {
-    let params = params.ok_or(CryptoError::StrError("cms: missing GCM parameters"))?;
+    let params = params.ok_or(CryptoError::PkiError("cms: missing GCM parameters"))?;
     let mut reader = Reader::new(params);
     let mut seq = reader.read_sequence()?;
     let nonce = seq.read_octet_string()?.to_vec();
     if nonce.is_empty() {
-        return Err(CryptoError::StrError("cms: empty GCM nonce"));
+        return Err(CryptoError::PkiError("cms: empty GCM nonce"));
     }
     // The RFC 5084 default is 12, but every OpenSSL-produced message carries
     // an explicit aes-ICVlen of 16; absent means 16 here to match the tag the
@@ -385,12 +381,12 @@ fn parse_gcm_parameters(params: Option<&[u8]>) -> CryptoResult<(Vec<u8>, usize)>
         16
     } else {
         usize::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("cms: invalid GCM tag length"))?
+            .map_err(|_| CryptoError::PkiError("cms: invalid GCM tag length"))?
     };
     seq.expect_end()?;
     reader.expect_end()?;
     if !(12..=16).contains(&tag_len) {
-        return Err(CryptoError::StrError("cms: invalid GCM tag length"));
+        return Err(CryptoError::PkiError("cms: invalid GCM tag length"));
     }
     Ok((nonce, tag_len))
 }
@@ -422,7 +418,7 @@ fn gcm_open(
         14 => open::<14>(key, nonce, ciphertext, tag, aad),
         15 => open::<15>(key, nonce, ciphertext, tag, aad),
         16 => open::<16>(key, nonce, ciphertext, tag, aad),
-        _ => Err(CryptoError::StrError("cms: unsupported GCM tag length")),
+        _ => Err(CryptoError::PkiError("cms: unsupported GCM tag length")),
     }
 }
 
@@ -430,10 +426,10 @@ fn gcm_open(
 fn cbc_encrypt(key: &[u8], iv: &[u8], data: &mut [u8], des: bool) -> CryptoResult<()> {
     let block_size = if des { 8 } else { 16 };
     if iv.len() != block_size {
-        return Err(CryptoError::StrError("cms: invalid cipher IV"));
+        return Err(CryptoError::PkiError("cms: invalid cipher IV"));
     }
     if !data.len().is_multiple_of(block_size) {
-        return Err(CryptoError::StrError("cms: invalid CBC input length"));
+        return Err(CryptoError::PkiError("cms: invalid CBC input length"));
     }
     if des {
         let cipher = TripleDes::new(key)?;
@@ -449,10 +445,10 @@ fn cbc_encrypt(key: &[u8], iv: &[u8], data: &mut [u8], des: bool) -> CryptoResul
 fn cbc_decrypt(key: &[u8], iv: &[u8], data: &mut [u8], des: bool) -> CryptoResult<()> {
     let block_size = if des { 8 } else { 16 };
     if iv.len() != block_size {
-        return Err(CryptoError::StrError("cms: invalid cipher IV"));
+        return Err(CryptoError::PkiError("cms: invalid cipher IV"));
     }
     if !data.len().is_multiple_of(block_size) {
-        return Err(CryptoError::StrError("cms: invalid CBC ciphertext length"));
+        return Err(CryptoError::PkiError("cms: invalid CBC ciphertext length"));
     }
     if des {
         let cipher = TripleDes::new(key)?;
@@ -476,12 +472,12 @@ pub(crate) fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
 pub(crate) fn pkcs7_unpad(mut data: Vec<u8>, block_size: usize) -> CryptoResult<Vec<u8>> {
     let pad = *data
         .last()
-        .ok_or(CryptoError::StrError("cms: empty ciphertext"))? as usize;
+        .ok_or(CryptoError::PkiError("cms: empty ciphertext"))? as usize;
     if pad == 0 || pad > block_size || pad > data.len() {
-        return Err(CryptoError::StrError("cms: invalid padding"));
+        return Err(CryptoError::PkiError("cms: invalid padding"));
     }
     if data[data.len() - pad..].iter().any(|&b| b as usize != pad) {
-        return Err(CryptoError::StrError("cms: invalid padding"));
+        return Err(CryptoError::PkiError("cms: invalid padding"));
     }
     data.truncate(data.len() - pad);
     Ok(data)
@@ -524,9 +520,9 @@ impl KeyWrapAlgorithm {
             16 => Ok(KeyWrapAlgorithm::Aes128),
             24 => Ok(KeyWrapAlgorithm::Aes192),
             32 => Ok(KeyWrapAlgorithm::Aes256),
-            _ => Err(CryptoError::UnsupportedOperation(alloc::format!(
-                "cms: unsupported AES key wrap key size {len}"
-            ))),
+            _ => Err(CryptoError::UnsupportedOperation(
+                "cms: unsupported AES key wrap key size",
+            )),
         }
     }
 
@@ -540,10 +536,9 @@ impl KeyWrapAlgorithm {
         } else if alg.oid.matches(OID_AES_256_WRAP) {
             Ok(KeyWrapAlgorithm::Aes256)
         } else {
-            Err(CryptoError::UnsupportedOperation(alloc::format!(
-                "cms: unsupported key wrap algorithm {}",
-                alg.oid
-            )))
+            Err(CryptoError::UnsupportedOperation(
+                "cms: unsupported key wrap algorithm",
+            ))
         }
     }
 
@@ -555,7 +550,7 @@ impl KeyWrapAlgorithm {
     /// RFC 3394 key wrap.
     pub fn wrap(self, kek: &[u8], key: &[u8]) -> CryptoResult<Vec<u8>> {
         if kek.len() != self.key_len() {
-            return Err(CryptoError::StrError("cms: invalid KEK size"));
+            return Err(CryptoError::PkiError("cms: invalid KEK size"));
         }
         kw::key_wrap(&Aes::new(kek)?, key)
     }
@@ -563,7 +558,7 @@ impl KeyWrapAlgorithm {
     /// RFC 3394 key unwrap.
     pub fn unwrap(self, kek: &[u8], wrapped: &[u8]) -> CryptoResult<Vec<u8>> {
         if kek.len() != self.key_len() {
-            return Err(CryptoError::StrError("cms: invalid KEK size"));
+            return Err(CryptoError::PkiError("cms: invalid KEK size"));
         }
         kw::key_unwrap(&Aes::new(kek)?, wrapped)
     }
@@ -632,20 +627,19 @@ impl KekCipher {
         } else if alg.oid.matches(OID_DES_EDE3_CBC) {
             KekCipher::DesEde3
         } else {
-            return Err(CryptoError::UnsupportedOperation(alloc::format!(
-                "cms: unsupported PWRI key encryption algorithm {}",
-                alg.oid
-            )));
+            return Err(CryptoError::UnsupportedOperation(
+                "cms: unsupported PWRI key encryption algorithm",
+            ));
         };
         let params = alg
             .parameters
             .as_deref()
-            .ok_or(CryptoError::StrError("cms: missing PWRI cipher parameters"))?;
+            .ok_or(CryptoError::PkiError("cms: missing PWRI cipher parameters"))?;
         let mut reader = Reader::new(params);
         let iv = reader.read_octet_string()?.to_vec();
         reader.expect_end()?;
         if iv.len() != cipher.block_size() {
-            return Err(CryptoError::StrError("cms: invalid PWRI cipher IV"));
+            return Err(CryptoError::PkiError("cms: invalid PWRI cipher IV"));
         }
         Ok((cipher, iv))
     }
@@ -674,7 +668,7 @@ impl KekCipher {
     ) -> CryptoResult<Vec<u8>> {
         let block_size = self.block_size();
         if cek.len() < 3 || cek.len() > 0xff {
-            return Err(CryptoError::StrError("cms: invalid CEK length"));
+            return Err(CryptoError::PkiError("cms: invalid CEK length"));
         }
         let mut len = (cek.len() + 4).div_ceil(block_size) * block_size;
         if len < 2 * block_size {

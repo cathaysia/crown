@@ -41,20 +41,21 @@ impl<B: BlockCipher> BlockEncryptor for CbcEncryptor<B> {
             return Ok(());
         }
 
-        let mut iv = Zeroizing::new(self.0.iv.clone());
-        let dst_chunks = inout.chunks_exact_mut(self.0.block_size);
+        let block_size = self.0.block_size;
+        let mut iv = Zeroizing::new(self.0.iv);
+        let dst_chunks = inout.chunks_exact_mut(block_size);
 
         for dst_block in dst_chunks {
             // Write the xor to dst, then encrypt in place
-            xor_bytes(dst_block, &iv);
+            xor_bytes(dst_block, &iv[..block_size]);
             self.0.b.encrypt_block(dst_block)?;
 
             // Move to the next block with this block as the next iv
-            iv.copy_from_slice(dst_block);
+            iv[..block_size].copy_from_slice(dst_block);
         }
 
         // Save the iv for the next encrypt call
-        self.0.iv.copy_from_slice(&iv);
+        self.0.iv[..block_size].copy_from_slice(&iv[..block_size]);
         Ok(())
     }
 }

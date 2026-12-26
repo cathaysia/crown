@@ -1348,7 +1348,7 @@ fn sign_rejects_oversized_context() {
     let oversized = [0u8; MAX_CONTEXT_SIZE + 1];
     assert_eq!(
         secret.sign(b"msg", &oversized),
-        Err(CryptoError::InvalidParameterStr(
+        Err(CryptoError::InvalidParameter(
             "ed448: context exceeds 255 bytes",
         ))
     );
@@ -1361,7 +1361,7 @@ fn sign_ph_rejects_oversized_context() {
     let oversized = [0u8; MAX_CONTEXT_SIZE + 1];
     assert_eq!(
         secret.sign_ph(&ph, &oversized),
-        Err(CryptoError::InvalidParameterStr(
+        Err(CryptoError::InvalidParameter(
             "ed448: context exceeds 255 bytes",
         ))
     );
