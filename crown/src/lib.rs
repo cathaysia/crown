@@ -109,6 +109,8 @@ pub mod ed25519;
 pub mod ed448;
 pub mod envelope;
 pub mod hash;
+#[cfg(all(feature = "asymmetric", feature = "alloc"))]
+pub mod hpke;
 pub mod kdf;
 pub mod mac;
 #[cfg(feature = "pqc")]

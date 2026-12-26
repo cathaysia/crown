@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 description = "rustls CryptoProvider and X.509 certificate verifiers backed by crown."
 license.workspace = true
+readme = "./README.md"
 repository.workspace = true
 keywords = ["rustls", "tls", "cryptography", "post-quantum", "x509"]
 categories = ["cryptography", "network-programming"]
@@ -29,3 +30,6 @@ rustls-pki-types = { version = "1", default-features = false, features = [
   "alloc",
 ] }
 zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
