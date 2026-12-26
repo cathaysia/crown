@@ -3,8 +3,8 @@
 //!
 //! Signature is represented by [`EcdsaSignature`] (`(r, s)` with raw FIPS 186-4
 //! semantics — low-`s` normalization is not forced) and supports ASN.1 DER
-//! ([`EcdsaSignature::to_der`] / [`EcdsaSignature::from_der`]) and fixed-width
-//! IEEE P1363 encoding ([`EcdsaSignature::to_fixed_bytes`] /
+//! ([`EcdsaSignature::to_der_into`] / [`EcdsaSignature::from_der`]) and
+//! fixed-width IEEE P1363 encoding ([`EcdsaSignature::to_fixed_bytes_into`] /
 //! [`EcdsaSignature::from_fixed_bytes`]).
 //!
 //! Randomized signing draws nonces from a caller-supplied [`CryptoRng`] via
@@ -13,31 +13,29 @@
 //! [`EcdsaPrivateKey::sign_deterministic`] and
 //! [`EcdsaPrivateKey::sign_prehash_deterministic`].
 //!
-//! Digest selection follows the usual pairing: P-256/SHA-256,
-//! P-384/SHA-384, P-521/SHA-512, though any supported [`DigestId`] may be
-//! used with any curve.
+//! All core key, signing, verification, and encoding operations run on the
+//! stack with zero heap allocations (`no_std` without `alloc`).
 
 use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha256::sum256;
 use crate::hash::sha512::{sum384, sum512};
 use crate::hash::Hash;
-use crate::internal::bn::Bn;
-use crate::internal::ec::{
-    curve, decode_der_sig, decode_strict_sec1, encode_der_sig, generator, mul_base, Curve, Point,
+use crate::internal::ec::field::{
+    self, AffinePoint, Limbs, ModParams, StaticCurve, MAX_DER_SIG_LEN, MAX_FIELD_BYTES, MAX_LIMBS,
 };
 use crate::mac::hmac::{MaybeMarshalable, HMAC};
 use crate::rng::CryptoRng;
-use crate::utils::subtle::constant_time_eq;
 
 pub use crate::internal::ec::CurveId;
 
+#[cfg(feature = "alloc")]
+use crate::internal::bn::Bn;
+#[cfg(feature = "alloc")]
 use alloc::vec;
+#[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};
-
-/// Maximum coordinate / scalar width in bytes across supported curves (P-521).
-const MAX_FIELD_BYTES: usize = 66;
 
 /// Hash algorithm used to digest the message before signing/verifying.
 /// Mirrors the digest set OpenSSL's default provider registers for
@@ -57,97 +55,199 @@ pub enum DigestId {
     Ripemd160,
 }
 
-/// Compute the digest of `msg` under `id`.
-pub fn digest(id: DigestId, msg: &[u8]) -> Vec<u8> {
-    match id {
-        DigestId::Sha1 => crate::hash::sha1::sum(msg).to_vec(),
-        DigestId::Sha224 => crate::hash::sha256::sum224(msg).to_vec(),
-        DigestId::Sha256 => sum256(msg).to_vec(),
-        DigestId::Sha384 => sum384(msg).to_vec(),
-        DigestId::Sha512 => sum512(msg).to_vec(),
-        DigestId::Sha3_224 => crate::hash::sha3::sum224(msg).to_vec(),
-        DigestId::Sha3_256 => crate::hash::sha3::sum256(msg).to_vec(),
-        DigestId::Sha3_384 => crate::hash::sha3::sum384(msg).to_vec(),
-        DigestId::Sha3_512 => crate::hash::sha3::sum512(msg).to_vec(),
-        DigestId::Sm3 => crate::hash::sm3::sum_sm3(msg).to_vec(),
-        DigestId::Ripemd160 => crate::hash::ripemd160::sum_ripemd160(msg).to_vec(),
-    }
+/// Compute the digest of `msg` under `id` into a stack buffer, returning
+/// `(buf, len)` with zero heap allocation.
+fn digest_stack(id: DigestId, msg: &[u8]) -> ([u8; 64], usize) {
+    let mut out = [0u8; 64];
+    let len = match id {
+        DigestId::Sha1 => {
+            let h = crate::hash::sha1::sum(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+        DigestId::Sha224 => {
+            let h = crate::hash::sha256::sum224(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+        DigestId::Sha256 => {
+            let h = sum256(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+        DigestId::Sha384 => {
+            let h = sum384(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+        DigestId::Sha512 => {
+            let h = sum512(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+        DigestId::Sha3_224 => {
+            let h = crate::hash::sha3::sum224(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+        DigestId::Sha3_256 => {
+            let h = crate::hash::sha3::sum256(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+        DigestId::Sha3_384 => {
+            let h = crate::hash::sha3::sum384(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+        DigestId::Sha3_512 => {
+            let h = crate::hash::sha3::sum512(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+        DigestId::Sm3 => {
+            let h = crate::hash::sm3::sum_sm3(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+        DigestId::Ripemd160 => {
+            let h = crate::hash::ripemd160::sum_ripemd160(msg);
+            out[..h.len()].copy_from_slice(&h);
+            h.len()
+        }
+    };
+    (out, len)
 }
 
-/// Write `x` in big-endian form left-padded to `out.len()` bytes without
-/// branching on `x`'s byte length.
-fn write_bn_be_padded(x: &Bn, out: &mut [u8]) {
-    let len = out.len();
-    debug_assert!(x.byte_len() <= len);
-    for i in 0..len {
-        let limb = x.limbs.get(i / 8).copied().unwrap_or(0);
-        out[len - 1 - i] = (limb >> ((i % 8) * 8)) as u8;
-    }
+/// Compute the digest of `msg` under `id`.
+#[cfg(feature = "alloc")]
+pub fn digest(id: DigestId, msg: &[u8]) -> Vec<u8> {
+    let (buf, len) = digest_stack(id, msg);
+    buf[..len].to_vec()
+}
+
+fn trim_leading_zeros(bytes: &[u8]) -> &[u8] {
+    let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+    &bytes[first..]
 }
 
 /// An ECDSA signature `(r, s)` with non-zero components.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EcdsaSignature {
-    r: Bn,
-    s: Bn,
+    r: Limbs,
+    s: Limbs,
 }
 
 impl EcdsaSignature {
     /// Construct a signature from big-endian `r` and `s` component byte slices.
-    /// Rejects empty or zero components.
+    /// Rejects empty, zero, or oversized (`> 66` significant bytes) components.
     pub fn from_components(r: &[u8], s: &[u8]) -> CryptoResult<Self> {
         if r.is_empty() || s.is_empty() {
-            return Err(CryptoError::InvalidParameterStr(
+            return Err(CryptoError::InvalidSignature(
                 "ecdsa: empty signature component",
             ));
         }
-        Self::from_bn(Bn::from_be_bytes(r), Bn::from_be_bytes(s))
+        let r_trim = trim_leading_zeros(r);
+        let s_trim = trim_leading_zeros(s);
+        if r_trim.is_empty() || s_trim.is_empty() {
+            return Err(CryptoError::InvalidSignature(
+                "ecdsa: zero signature component",
+            ));
+        }
+        if r_trim.len() > MAX_FIELD_BYTES || s_trim.len() > MAX_FIELD_BYTES {
+            return Err(CryptoError::InvalidSignature(
+                "ecdsa: signature component too large",
+            ));
+        }
+        Ok(Self {
+            r: field::from_be_bytes(r_trim, MAX_FIELD_BYTES),
+            s: field::from_be_bytes(s_trim, MAX_FIELD_BYTES),
+        })
     }
 
-    pub(crate) fn from_bn(r: Bn, s: Bn) -> CryptoResult<Self> {
-        if r.is_zero() || s.is_zero() {
-            return Err(CryptoError::InvalidParameterStr(
+    pub(crate) fn from_limbs(r: Limbs, s: Limbs) -> CryptoResult<Self> {
+        if bool::from(field::limbs_is_zero(&r, MAX_LIMBS) | field::limbs_is_zero(&s, MAX_LIMBS)) {
+            return Err(CryptoError::InvalidSignature(
                 "ecdsa: zero signature component",
+            ));
+        }
+        if field::limbs_byte_len(&r) > MAX_FIELD_BYTES
+            || field::limbs_byte_len(&s) > MAX_FIELD_BYTES
+        {
+            return Err(CryptoError::InvalidSignature(
+                "ecdsa: signature component too large",
             ));
         }
         Ok(Self { r, s })
     }
 
     /// Minimal big-endian byte representation of `r`.
+    #[cfg(feature = "alloc")]
     pub fn r_bytes(&self) -> Vec<u8> {
-        self.r.to_be_bytes()
+        let mut buf = [0u8; MAX_LIMBS * 8];
+        field::to_minimal_be_slice(&self.r, &mut buf).to_vec()
     }
 
     /// Minimal big-endian byte representation of `s`.
+    #[cfg(feature = "alloc")]
     pub fn s_bytes(&self) -> Vec<u8> {
-        self.s.to_be_bytes()
+        let mut buf = [0u8; MAX_LIMBS * 8];
+        field::to_minimal_be_slice(&self.s, &mut buf).to_vec()
+    }
+
+    /// Encode as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }` into `out`,
+    /// returning the number of bytes written (at most 141 bytes for P-521).
+    pub fn to_der_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let mut tmp = [0u8; MAX_DER_SIG_LEN];
+        let len = field::encode_der_sig_stack(&self.r, &self.s, MAX_FIELD_BYTES, &mut tmp);
+        if out.len() < len {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        out[..len].copy_from_slice(&tmp[..len]);
+        Ok(len)
     }
 
     /// Encode as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
+    #[cfg(feature = "alloc")]
     pub fn to_der(&self) -> Vec<u8> {
-        encode_der_sig(&self.r, &self.s)
+        let mut tmp = [0u8; MAX_DER_SIG_LEN];
+        let len = field::encode_der_sig_stack(&self.r, &self.s, MAX_FIELD_BYTES, &mut tmp);
+        tmp[..len].to_vec()
     }
 
     /// Decode from canonical ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`,
     /// rejecting zero `r` or `s`.
     pub fn from_der(der: &[u8]) -> CryptoResult<Self> {
-        let (r, s) = decode_der_sig(der)?;
-        Self::from_bn(r, s)
+        let (r, s) = field::decode_der_sig_stack(der, MAX_FIELD_BYTES)?;
+        Self::from_limbs(r, s)
+    }
+
+    /// Encode as fixed-width `r || s` (IEEE P1363) into `out`, each padded to
+    /// `curve_id.field_bytes()`, returning `2 * curve_id.field_bytes()`.
+    pub fn to_fixed_bytes_into(&self, curve_id: CurveId, out: &mut [u8]) -> CryptoResult<usize> {
+        let width = curve_id.field_bytes();
+        if field::limbs_byte_len(&self.r) > width || field::limbs_byte_len(&self.s) > width {
+            return Err(CryptoError::InvalidSignature(
+                "ecdsa: signature component exceeds curve width",
+            ));
+        }
+        let total = 2 * width;
+        if out.len() < total {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        field::to_be_bytes_padded(&self.r, &mut out[..width]);
+        field::to_be_bytes_padded(&self.s, &mut out[width..total]);
+        Ok(total)
     }
 
     /// Encode as fixed-width `r || s` (IEEE P1363), each padded to
     /// `curve_id.field_bytes()`. Returns an error if `r` or `s` exceeds the
     /// curve's field width.
+    #[cfg(feature = "alloc")]
     pub fn to_fixed_bytes(&self, curve_id: CurveId) -> CryptoResult<Vec<u8>> {
         let width = curve_id.field_bytes();
-        if self.r.byte_len() > width || self.s.byte_len() > width {
-            return Err(CryptoError::InvalidParameterStr(
-                "ecdsa: signature component exceeds curve width",
-            ));
-        }
         let mut out = vec![0u8; 2 * width];
-        write_bn_be_padded(&self.r, &mut out[..width]);
-        write_bn_be_padded(&self.s, &mut out[width..]);
+        self.to_fixed_bytes_into(curve_id, &mut out)?;
         Ok(out)
     }
 
@@ -158,10 +258,9 @@ impl EcdsaSignature {
         if bytes.len() != 2 * width {
             return Err(CryptoError::InvalidLength);
         }
-        Self::from_bn(
-            Bn::from_be_bytes(&bytes[..width]),
-            Bn::from_be_bytes(&bytes[width..]),
-        )
+        let r = field::from_be_bytes(&bytes[..width], width);
+        let s = field::from_be_bytes(&bytes[width..], width);
+        Self::from_limbs(r, s)
     }
 }
 
@@ -169,7 +268,7 @@ impl EcdsaSignature {
 #[derive(Clone, PartialEq, Eq)]
 pub struct EcdsaPublicKey {
     curve: CurveId,
-    point: Point,
+    point: AffinePoint,
 }
 
 impl core::fmt::Debug for EcdsaPublicKey {
@@ -191,39 +290,49 @@ impl EcdsaPublicKey {
     /// infinity, non-canonical coordinates (`>= p`), quadratic non-residues,
     /// and off-curve points.
     pub fn from_sec1_bytes(curve_id: CurveId, bytes: &[u8]) -> CryptoResult<Self> {
-        let c = curve(curve_id);
-        let point = decode_strict_sec1(&c, bytes)?;
+        let c = field::curve_for(curve_id);
+        let point = field::decode_strict_sec1(c, bytes)?;
         Ok(Self {
             curve: curve_id,
             point,
         })
     }
 
+    /// Encode this public key in uncompressed SEC1 form (`0x04 || x || y`) into `out`,
+    /// returning the number of bytes written (`1 + 2 * self.curve().field_bytes()`).
+    pub fn to_sec1_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        field::encode_uncompressed(field::curve_for(self.curve), &self.point, out)
+    }
+
     /// Encode this public key in uncompressed SEC1 form (`0x04 || x || y`).
+    #[cfg(feature = "alloc")]
     pub fn to_sec1_bytes(&self) -> Vec<u8> {
         let width = self.curve.field_bytes();
         let mut out = vec![0u8; 1 + 2 * width];
-        out[0] = 0x04;
-        write_bn_be_padded(&self.point.x, &mut out[1..1 + width]);
-        write_bn_be_padded(&self.point.y, &mut out[1 + width..]);
+        let written = self
+            .to_sec1_into(&mut out)
+            .expect("validated public key fits uncompressed SEC1 width");
+        debug_assert_eq!(written, out.len());
         out
     }
 
     #[cfg(test)]
-    pub(crate) fn from_point(curve_id: CurveId, point: Point) -> CryptoResult<Self> {
-        let c = curve(curve_id);
+    pub(crate) fn from_affine(curve_id: CurveId, point: AffinePoint) -> CryptoResult<Self> {
+        let c = field::curve_for(curve_id);
         if point.is_infinity() {
-            return Err(CryptoError::InvalidParameterStr("ecdsa: point at infinity"));
+            return Err(CryptoError::InvalidKey("ecdsa: point at infinity"));
         }
-        if !point.x.lt(&c.p) || !point.y.lt(&c.p) {
-            return Err(CryptoError::InvalidParameterStr(
+        let s = c.field.limbs;
+        if !bool::from(
+            field::limbs_lt_canonical(&point.x, &c.field.m, s)
+                & field::limbs_lt_canonical(&point.y, &c.field.m, s),
+        ) {
+            return Err(CryptoError::InvalidKey(
                 "ecdsa: non-canonical point coordinate",
             ));
         }
-        if !point.is_on_curve(&c) {
-            return Err(CryptoError::InvalidParameterStr(
-                "ecdsa: point not on curve",
-            ));
+        if !field::is_on_curve(c, &point) {
+            return Err(CryptoError::InvalidKey("ecdsa: point not on curve"));
         }
         Ok(Self {
             curve: curve_id,
@@ -239,39 +348,41 @@ impl EcdsaPublicKey {
         msg: &[u8],
         sig: &EcdsaSignature,
     ) -> CryptoResult<()> {
-        let h = digest(digest_id, msg);
-        self.verify_prehash(&h, sig)
+        let (buf, len) = digest_stack(digest_id, msg);
+        self.verify_prehash(&buf[..len], sig)
     }
 
     /// Verify `sig` over an already-computed `digest_bytes`.
     /// Returns `Err(CryptoError::AuthenticationFailed)` if the signature is invalid.
     pub fn verify_prehash(&self, digest_bytes: &[u8], sig: &EcdsaSignature) -> CryptoResult<()> {
-        let c = curve(self.curve);
-        let n = &c.n;
-        if self.point.is_infinity() || !self.point.is_on_curve(&c) {
+        let c = field::curve_for(self.curve);
+        let ns = c.scalar.limbs;
+        if self.point.is_infinity() || !field::is_on_curve(c, &self.point) {
             return Err(CryptoError::AuthenticationFailed);
         }
-        if sig.r.is_zero() || !sig.r.lt(n) || sig.s.is_zero() || !sig.s.lt(n) {
+        if !bool::from(
+            field::limbs_in_range_1_to(&sig.r, &c.scalar.m, ns)
+                & field::limbs_in_range_1_to(&sig.s, &c.scalar.m, ns),
+        ) {
             return Err(CryptoError::AuthenticationFailed);
         }
-        let e = bits2int_mod(digest_bytes, n);
+        let e = field::ecdsa_bits2int_mod(digest_bytes, &c.scalar);
 
-        let w = sig
-            .s
-            .mod_inverse(n)
-            .map_err(|_| CryptoError::AuthenticationFailed)?;
-        let u1 = e.modmul(&w, n);
-        let u2 = sig.r.modmul(&w, n);
+        let w = field::sc_inv_ct(&sig.s, c);
+        if bool::from(field::limbs_is_zero(&w, ns)) {
+            return Err(CryptoError::AuthenticationFailed);
+        }
+        let u1 = field::sc_mul(&e, &w, c);
+        let u2 = field::sc_mul(&sig.r, &w, c);
 
-        let g = generator(&c);
-        let p1 = g.mul_with(&c, &u1);
-        let p2 = self.point.mul_with(&c, &u2);
-        let x = p1.add_with(&c, &p2);
+        let p1 = field::scalar_mul_base(c, &u1);
+        let p2 = field::scalar_mul(c, &self.point, &u2);
+        let x = field::point_add_affine(c, &p1, &p2);
         if x.is_infinity() {
             return Err(CryptoError::AuthenticationFailed);
         }
-        let v = x.x.modulus(n);
-        if v == sig.r {
+        let v = field::sc_reduce_limbs(&x.x, &c.scalar);
+        if bool::from(field::limbs_eq(&v, &sig.r, ns)) {
             Ok(())
         } else {
             Err(CryptoError::AuthenticationFailed)
@@ -286,7 +397,7 @@ impl EcdsaPublicKey {
 #[derive(Clone)]
 pub struct EcdsaPrivateKey {
     curve: CurveId,
-    scalar: Bn,
+    d: Limbs,
 }
 
 impl core::fmt::Debug for EcdsaPrivateKey {
@@ -308,12 +419,8 @@ impl PartialEq for EcdsaPrivateKey {
         if self.curve != other.curve {
             return false;
         }
-        let width = self.curve.field_bytes();
-        let mut a = Zeroizing::new([0u8; MAX_FIELD_BYTES]);
-        let mut b = Zeroizing::new([0u8; MAX_FIELD_BYTES]);
-        write_bn_be_padded(&self.scalar, &mut a[..width]);
-        write_bn_be_padded(&other.scalar, &mut b[..width]);
-        constant_time_eq(&a[..width], &b[..width])
+        let s = field::curve_for(self.curve).scalar.limbs;
+        bool::from(field::limbs_eq(&self.d, &other.d, s))
     }
 }
 
@@ -321,15 +428,14 @@ impl Eq for EcdsaPrivateKey {}
 
 impl EcdsaPrivateKey {
     fn zeroize_secrets(&mut self) {
-        self.scalar.zeroize();
+        self.d.zeroize();
     }
 
     /// Generate a fresh private key on `curve_id` using `rng`.
     pub fn generate(curve_id: CurveId, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
-        let c = curve(curve_id);
-        let buf_len = curve_id.field_bytes();
-        let n_bits = c.n.bit_len();
-        let excess_bits = buf_len * 8 - n_bits;
+        let c = field::curve_for(curve_id);
+        let buf_len = c.scalar.byte_len;
+        let excess_bits = buf_len * 8 - c.scalar.bit_len;
         let mut buf = Zeroizing::new([0u8; MAX_FIELD_BYTES]);
         let slice = &mut buf[..buf_len];
         for _ in 0..128 {
@@ -337,16 +443,15 @@ impl EcdsaPrivateKey {
             if excess_bits > 0 {
                 slice[0] &= 0xffu8 >> excess_bits;
             }
-            let mut d = Bn::from_be_bytes(slice);
-            if d.ct_in_range_1_to(&c.n) {
-                return Ok(Self {
-                    curve: curve_id,
-                    scalar: d,
-                });
+            let mut d = field::from_be_bytes(slice, buf_len);
+            if bool::from(field::limbs_in_range_1_to(&d, &c.scalar.m, c.scalar.limbs)) {
+                return Ok(Self { curve: curve_id, d });
             }
             d.zeroize();
         }
-        Err(CryptoError::StrError("ecdsa: failed to sample private key"))
+        Err(CryptoError::InvalidKey(
+            "ecdsa: failed to sample private key",
+        ))
     }
 
     /// Construct a private key from big-endian scalar bytes (`1 <= bytes.len() <= field_bytes`
@@ -363,26 +468,52 @@ impl EcdsaPrivateKey {
                 actual: bytes.len(),
             });
         }
-        Self::from_bn(curve_id, Bn::from_be_bytes(bytes))
+        let c = field::curve_for(curve_id);
+        let mut d = field::from_be_bytes(bytes, max_len);
+        if !bool::from(field::limbs_in_range_1_to(&d, &c.scalar.m, c.scalar.limbs)) {
+            d.zeroize();
+            return Err(CryptoError::InvalidKey("ecdsa: private key out of range"));
+        }
+        Ok(Self { curve: curve_id, d })
     }
 
+    #[cfg(feature = "alloc")]
+    #[allow(dead_code)]
     pub(crate) fn from_bn(curve_id: CurveId, mut scalar: Bn) -> CryptoResult<Self> {
-        let c = curve(curve_id);
-        if !scalar.ct_in_range_1_to(&c.n) {
+        let c = field::curve_for(curve_id);
+        if scalar.limbs.len() > c.scalar.limbs {
             scalar.zeroize();
-            return Err(CryptoError::StrError("ecdsa: private key out of range"));
+            return Err(CryptoError::InvalidKey("ecdsa: private key out of range"));
         }
-        Ok(Self {
-            curve: curve_id,
-            scalar,
-        })
+        let mut d = field::limbs_zero();
+        for (dst, &src) in d.iter_mut().zip(scalar.limbs.iter()) {
+            *dst = src;
+        }
+        scalar.zeroize();
+        if !bool::from(field::limbs_in_range_1_to(&d, &c.scalar.m, c.scalar.limbs)) {
+            d.zeroize();
+            return Err(CryptoError::InvalidKey("ecdsa: private key out of range"));
+        }
+        Ok(Self { curve: curve_id, d })
+    }
+
+    /// Serialize the private scalar as big-endian bytes padded to
+    /// `self.curve().field_bytes()` into `out`, returning the bytes written.
+    pub fn to_bytes_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let width = self.curve.field_bytes();
+        if out.len() < width {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        field::to_be_bytes_padded(&self.d, &mut out[..width]);
+        Ok(width)
     }
 
     /// Serialize the private scalar as big-endian bytes padded to `self.curve().field_bytes()`.
+    #[cfg(feature = "alloc")]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let width = self.curve.field_bytes();
         let mut out = Zeroizing::new(vec![0u8; width]);
-        write_bn_be_padded(&self.scalar, &mut out);
+        field::to_be_bytes_padded(&self.d, &mut out);
         out
     }
 
@@ -393,8 +524,8 @@ impl EcdsaPrivateKey {
 
     /// Derive the corresponding [`EcdsaPublicKey`] (`d * G`).
     pub fn public_key(&self) -> EcdsaPublicKey {
-        let c = curve(self.curve);
-        let point = mul_base(&c, &self.scalar);
+        let c = field::curve_for(self.curve);
+        let point = field::scalar_mul_base(c, &self.d);
         EcdsaPublicKey {
             curve: self.curve,
             point,
@@ -408,8 +539,8 @@ impl EcdsaPrivateKey {
         msg: &[u8],
         rng: &mut impl CryptoRng,
     ) -> CryptoResult<EcdsaSignature> {
-        let h = digest(digest_id, msg);
-        self.sign_prehash(&h, rng)
+        let (buf, len) = digest_stack(digest_id, msg);
+        self.sign_prehash(&buf[..len], rng)
     }
 
     /// Sign an already-computed `digest_bytes` (FIPS 186-4: leftmost `min(N, outlen)`
@@ -419,20 +550,27 @@ impl EcdsaPrivateKey {
         digest_bytes: &[u8],
         rng: &mut impl CryptoRng,
     ) -> CryptoResult<EcdsaSignature> {
-        let c = curve(self.curve);
-        let n = &c.n;
-        if !self.scalar.ct_in_range_1_to(n) {
-            return Err(CryptoError::StrError("ecdsa: private key out of range"));
+        let c = field::curve_for(self.curve);
+        if !bool::from(field::limbs_in_range_1_to(
+            &self.d,
+            &c.scalar.m,
+            c.scalar.limbs,
+        )) {
+            return Err(CryptoError::InvalidKey("ecdsa: private key out of range"));
         }
-        let e_mod = bits2int_mod(digest_bytes, n);
+        let e_mod = field::ecdsa_bits2int_mod(digest_bytes, &c.scalar);
 
         for _ in 0..128 {
-            let k = Zeroizing::new(sample_k(n, rng)?);
-            if let Some((r, s)) = sign_with_k(&c, &self.scalar, &e_mod, &k)? {
+            let mut k = sample_k(&c.scalar, rng)?;
+            let sig = sign_with_k(c, &self.d, &e_mod, &k);
+            k.zeroize();
+            if let Some((r, s)) = sig {
                 return Ok(EcdsaSignature { r, s });
             }
         }
-        Err(CryptoError::StrError("ecdsa: failed to produce signature"))
+        Err(CryptoError::SigningFailed(
+            "ecdsa: failed to produce signature",
+        ))
     }
 
     /// Deterministically sign `msg` under `digest_id` per RFC 6979.
@@ -441,8 +579,8 @@ impl EcdsaPrivateKey {
         digest_id: DigestId,
         msg: &[u8],
     ) -> CryptoResult<EcdsaSignature> {
-        let h = digest(digest_id, msg);
-        self.sign_prehash_deterministic(digest_id, &h)
+        let (buf, len) = digest_stack(digest_id, msg);
+        self.sign_prehash_deterministic(digest_id, &buf[..len])
     }
 
     /// Deterministically sign an already-computed `digest_bytes` per RFC 6979.
@@ -455,70 +593,67 @@ impl EcdsaPrivateKey {
         digest_bytes: &[u8],
     ) -> CryptoResult<EcdsaSignature> {
         let (r, s) = match digest_id {
-            DigestId::Sha1 => sign_digest_rfc6979_with(
-                self.curve,
-                crate::hash::sha1::new,
-                &self.scalar,
-                digest_bytes,
-            ),
+            DigestId::Sha1 => {
+                sign_digest_rfc6979_with(self.curve, crate::hash::sha1::new, &self.d, digest_bytes)
+            }
             DigestId::Sha224 => sign_digest_rfc6979_with(
                 self.curve,
                 crate::hash::sha256::new224,
-                &self.scalar,
+                &self.d,
                 digest_bytes,
             ),
             DigestId::Sha256 => sign_digest_rfc6979_with(
                 self.curve,
                 crate::hash::sha256::new256,
-                &self.scalar,
+                &self.d,
                 digest_bytes,
             ),
             DigestId::Sha384 => sign_digest_rfc6979_with(
                 self.curve,
                 crate::hash::sha512::new384,
-                &self.scalar,
+                &self.d,
                 digest_bytes,
             ),
             DigestId::Sha512 => sign_digest_rfc6979_with(
                 self.curve,
                 crate::hash::sha512::new512,
-                &self.scalar,
+                &self.d,
                 digest_bytes,
             ),
             DigestId::Sha3_224 => sign_digest_rfc6979_with(
                 self.curve,
                 crate::hash::sha3::new224,
-                &self.scalar,
+                &self.d,
                 digest_bytes,
             ),
             DigestId::Sha3_256 => sign_digest_rfc6979_with(
                 self.curve,
                 crate::hash::sha3::new256,
-                &self.scalar,
+                &self.d,
                 digest_bytes,
             ),
             DigestId::Sha3_384 => sign_digest_rfc6979_with(
                 self.curve,
                 crate::hash::sha3::new384,
-                &self.scalar,
+                &self.d,
                 digest_bytes,
             ),
             DigestId::Sha3_512 => sign_digest_rfc6979_with(
                 self.curve,
                 crate::hash::sha3::new512,
-                &self.scalar,
+                &self.d,
                 digest_bytes,
             ),
             DigestId::Sm3 => sign_digest_rfc6979_with(
                 self.curve,
                 crate::hash::sm3::new_sm3,
-                &self.scalar,
+                &self.d,
                 digest_bytes,
             ),
             DigestId::Ripemd160 => sign_digest_rfc6979_with(
                 self.curve,
                 crate::hash::ripemd160::new_ripemd160,
-                &self.scalar,
+                &self.d,
                 digest_bytes,
             ),
         }?;
@@ -526,46 +661,10 @@ impl EcdsaPrivateKey {
     }
 }
 
-/// RFC 6979 §2.3.2: convert bit string `b` into an integer of at most `qlen`
-/// bits (keeping the leftmost `qlen` bits when `8 * b.len() > qlen`).
-fn rfc6979_bits2int(b: &[u8], qlen: usize) -> Bn {
-    let blen = b.len() * 8;
-    if blen <= qlen {
-        return Bn::from_be_bytes(b);
-    }
-    let take_bytes = qlen.div_ceil(8);
-    let excess = take_bytes * 8 - qlen;
-    if excess == 0 {
-        return Bn::from_be_bytes(&b[..take_bytes]);
-    }
-    let mut shifted = Zeroizing::new(vec![0u8; take_bytes]);
-    let mut carry = 0u8;
-    for i in 0..take_bytes {
-        let byte = b[i];
-        shifted[i] = (byte >> excess) | carry;
-        carry = byte << (8 - excess);
-    }
-    Bn::from_be_bytes(&shifted)
-}
-
-/// RFC 6979 §2.3.3: encode integer `x` in `[0, n-1]` as exactly `rlen`
-/// big-endian octets without branching on `x`'s byte length.
-fn int2octets(x: &Bn, rlen: usize) -> Zeroizing<Vec<u8>> {
-    let mut out = Zeroizing::new(vec![0u8; rlen]);
-    write_bn_be_padded(x, &mut out);
-    out
-}
-
-/// FIPS 186-4 B.2 / RFC 6979 §2.3.4: `e = bits2int(hash) mod n`.
-fn bits2int_mod(hash: &[u8], n: &Bn) -> Bn {
-    rfc6979_bits2int(hash, n.bit_len()).modulus(n)
-}
-
-/// Sample `k` uniformly in `[1, n-1]`.
-fn sample_k(n: &Bn, rng: &mut impl CryptoRng) -> CryptoResult<Bn> {
-    let n_bits = n.bit_len();
-    let buf_len = n_bits.div_ceil(8);
-    let excess_bits = buf_len * 8 - n_bits;
+/// Sample `k` uniformly in `[1, n-1]` on the stack.
+fn sample_k(params: &ModParams, rng: &mut impl CryptoRng) -> CryptoResult<Limbs> {
+    let buf_len = params.byte_len;
+    let excess_bits = buf_len * 8 - params.bit_len;
     let mut buf = Zeroizing::new([0u8; MAX_FIELD_BYTES]);
     let slice = &mut buf[..buf_len];
     for _ in 0..128 {
@@ -573,37 +672,42 @@ fn sample_k(n: &Bn, rng: &mut impl CryptoRng) -> CryptoResult<Bn> {
         if excess_bits > 0 {
             slice[0] &= 0xffu8 >> excess_bits;
         }
-        let mut k = Bn::from_be_bytes(slice);
-        if k.ct_in_range_1_to(n) {
+        let mut k = field::from_be_bytes(slice, buf_len);
+        if bool::from(field::limbs_in_range_1_to(&k, &params.m, params.limbs)) {
             return Ok(k);
         }
         k.zeroize();
     }
-    Err(CryptoError::StrError("ecdsa: failed to sample nonce"))
+    Err(CryptoError::SigningFailed("ecdsa: failed to sample nonce"))
 }
 
 /// Compute `(r, s)` for a validated nonce `k` in `[1, n-1]` and validated
-/// private scalar `d` in `[1, n-1]` using constant-time scalar math.
-/// Returns `Ok(None)` when `r == 0` or `s == 0` so the caller can retry.
-fn sign_with_k(c: &Curve, d: &Bn, e_mod: &Bn, k: &Bn) -> CryptoResult<Option<(Bn, Bn)>> {
-    let n = &c.n;
-    let r_point = mul_base(c, k);
+/// private scalar `d` in `[1, n-1]` using constant-time pure-stack scalar math.
+/// Returns `None` when `r == 0` or `s == 0` so the caller can retry.
+fn sign_with_k(c: &StaticCurve, d: &Limbs, e_mod: &Limbs, k: &Limbs) -> Option<(Limbs, Limbs)> {
+    let ns = c.scalar.limbs;
+    let mut r_point = field::scalar_mul_base(c, k);
     if r_point.is_infinity() {
-        return Ok(None);
+        r_point.zeroize();
+        return None;
     }
-    let r = r_point.x.modulus(n);
-    if r.is_zero() {
-        return Ok(None);
+    let r = field::sc_reduce_limbs(&r_point.x, &c.scalar);
+    r_point.zeroize();
+    if bool::from(field::limbs_is_zero(&r, ns)) {
+        return None;
     }
     // s = k^{-1} * (e + r * d) mod n
-    let kinv = Zeroizing::new(k.mod_inv_prime_consttime(n)?);
-    let rd = Zeroizing::new(r.mod_mul_odd_consttime(d, n)?);
-    let num = Zeroizing::new(e_mod.add_mod_consttime(&rd, n));
-    let s = kinv.mod_mul_odd_consttime(&num, n)?;
-    if s.is_zero() {
-        return Ok(None);
+    let mut kinv = field::sc_inv_ct(k, c);
+    let mut rd = field::sc_mul(&r, d, c);
+    let mut num = field::sc_add(e_mod, &rd, c);
+    let s = field::sc_mul(&kinv, &num, c);
+    kinv.zeroize();
+    rd.zeroize();
+    num.zeroize();
+    if bool::from(field::limbs_is_zero(&s, ns)) {
+        return None;
     }
-    Ok(Some((r, s)))
+    Some((r, s))
 }
 
 fn hmac_pieces<const N: usize, H, F>(hash_fn: F, key: &[u8], pieces: &[&[u8]]) -> [u8; N]
@@ -619,122 +723,154 @@ where
 }
 
 /// RFC 6979 §3.2 deterministic ECDSA signing over an already-computed digest.
+/// Pure stack, zero heap allocation.
 fn sign_digest_rfc6979_with<const HLEN: usize, H, F>(
     curve_id: CurveId,
     hash_fn: F,
-    d: &Bn,
+    d: &Limbs,
     digest_bytes: &[u8],
-) -> CryptoResult<(Bn, Bn)>
+) -> CryptoResult<(Limbs, Limbs)>
 where
     H: Hash<HLEN> + MaybeMarshalable,
     F: Fn() -> H + Copy,
 {
-    let c = curve(curve_id);
-    let n = &c.n;
-    if !d.ct_in_range_1_to(n) {
-        return Err(CryptoError::StrError("ecdsa: private key out of range"));
+    debug_assert!(HLEN <= 64);
+    let c = field::curve_for(curve_id);
+    let ns = c.scalar.limbs;
+    if !bool::from(field::limbs_in_range_1_to(d, &c.scalar.m, ns)) {
+        return Err(CryptoError::InvalidKey("ecdsa: private key out of range"));
     }
 
-    let qlen = n.bit_len();
-    let rlen = qlen.div_ceil(8);
-    let e_mod = bits2int_mod(digest_bytes, n);
+    let qlen = c.scalar.bit_len;
+    let rlen = c.scalar.byte_len;
+    let e_mod = field::ecdsa_bits2int_mod(digest_bytes, &c.scalar);
 
     // §3.2 (a): x_octets = int2octets(x), h1_octets = bits2octets(h1)
-    let x_octets = int2octets(d, rlen);
-    let h1_octets = int2octets(&e_mod, rlen);
+    let mut x_octets = Zeroizing::new([0u8; MAX_FIELD_BYTES]);
+    let mut h1_octets = Zeroizing::new([0u8; MAX_FIELD_BYTES]);
+    field::to_be_bytes_padded(d, &mut x_octets[..rlen]);
+    field::to_be_bytes_padded(&e_mod, &mut h1_octets[..rlen]);
 
     // §3.2 (b)-(c)
     let mut v = Zeroizing::new([0x01u8; HLEN]);
     let mut k_key = Zeroizing::new([0x00u8; HLEN]);
 
     // §3.2 (d)-(e)
-    *k_key = hmac_pieces(hash_fn, &*k_key, &[&*v, &[0x00], &x_octets, &h1_octets]);
+    *k_key = hmac_pieces(
+        hash_fn,
+        &*k_key,
+        &[&*v, &[0x00], &x_octets[..rlen], &h1_octets[..rlen]],
+    );
     *v = hmac_pieces(hash_fn, &*k_key, &[&*v]);
 
     // §3.2 (f)-(g)
-    *k_key = hmac_pieces(hash_fn, &*k_key, &[&*v, &[0x01], &x_octets, &h1_octets]);
+    *k_key = hmac_pieces(
+        hash_fn,
+        &*k_key,
+        &[&*v, &[0x01], &x_octets[..rlen], &h1_octets[..rlen]],
+    );
     *v = hmac_pieces(hash_fn, &*k_key, &[&*v]);
 
     // §3.2 (h)
+    let mut t = Zeroizing::new([0u8; MAX_FIELD_BYTES + 64]);
     for _ in 0..128 {
-        let mut t = Zeroizing::new(Vec::with_capacity(rlen + HLEN));
-        while t.len() < rlen {
+        let mut tlen = 0usize;
+        while tlen < rlen {
             *v = hmac_pieces(hash_fn, &*k_key, &[&*v]);
-            t.extend_from_slice(&*v);
+            t[tlen..tlen + HLEN].copy_from_slice(&*v);
+            tlen += HLEN;
         }
 
-        let k = Zeroizing::new(rfc6979_bits2int(&t, qlen));
-        if k.ct_in_range_1_to(n) {
-            if let Some(sig) = sign_with_k(&c, d, &e_mod, &k)? {
+        let mut k = field::bits2int(&t[..tlen], qlen);
+        if bool::from(field::limbs_in_range_1_to(&k, &c.scalar.m, ns)) {
+            if let Some(sig) = sign_with_k(c, d, &e_mod, &k) {
+                k.zeroize();
                 return Ok(sig);
             }
         }
+        k.zeroize();
 
         *k_key = hmac_pieces(hash_fn, &*k_key, &[&*v, &[0x00]]);
         *v = hmac_pieces(hash_fn, &*k_key, &[&*v]);
     }
 
-    Err(CryptoError::StrError("ecdsa: failed to produce signature"))
+    Err(CryptoError::SigningFailed(
+        "ecdsa: failed to produce signature",
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::format;
-    use alloc::string::String;
 
-    fn hex_bytes(s: &str) -> Vec<u8> {
-        let mut s: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
-        if s.len() % 2 == 1 {
-            s.insert(0, '0');
+    fn decode_hex_stack(s: &str, out: &mut [u8]) -> usize {
+        // Count hex digits first to left-pad odd-length hex strings (P-521 RFC 6979 vectors).
+        let hex_count = s.bytes().filter(|b| b.is_ascii_hexdigit()).count();
+        let mut nibble = if hex_count % 2 == 1 { Some(0u8) } else { None };
+        let mut pos = 0;
+        for b in s.bytes() {
+            let val = match b {
+                b'0'..=b'9' => b - b'0',
+                b'a'..=b'f' => b - b'a' + 10,
+                b'A'..=b'F' => b - b'A' + 10,
+                _ => continue,
+            };
+            if let Some(hi) = nibble.take() {
+                out[pos] = (hi << 4) | val;
+                pos += 1;
+            } else {
+                nibble = Some(val);
+            }
         }
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
+        assert!(nibble.is_none());
+        pos
     }
 
-    fn bn_hex(s: &str) -> Bn {
-        Bn::from_be_bytes(&hex_bytes(s))
+    fn limbs_hex(s: &str) -> Limbs {
+        let mut buf = [0u8; MAX_FIELD_BYTES];
+        let n = decode_hex_stack(s, &mut buf);
+        field::from_be_bytes(&buf[..n], MAX_FIELD_BYTES)
     }
 
     fn sk_hex(curve_id: CurveId, s: &str) -> EcdsaPrivateKey {
-        EcdsaPrivateKey::from_bytes(curve_id, &hex_bytes(s)).unwrap()
-    }
-
-    fn padded(b: &Bn, n: usize) -> Vec<u8> {
-        crate::internal::ec::coord_padded(b, n)
+        let mut buf = [0u8; MAX_FIELD_BYTES];
+        let n = decode_hex_stack(s, &mut buf);
+        EcdsaPrivateKey::from_bytes(curve_id, &buf[..n]).unwrap()
     }
 
     /// Rng that yields a single pre-chosen nonce (RFC 6979 `k`).
     struct FixedK {
-        k: Vec<u8>,
+        k: [u8; MAX_FIELD_BYTES],
+        len: usize,
         used: bool,
     }
     impl CryptoRng for FixedK {
         fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             if !self.used {
-                let n = out.len().min(self.k.len());
-                let off = self.k.len().saturating_sub(out.len());
-                if self.k.len() >= out.len() {
-                    out[..n].copy_from_slice(&self.k[off..off + n]);
+                let src = &self.k[..self.len];
+                let n = out.len().min(src.len());
+                let off = src.len().saturating_sub(out.len());
+                if src.len() >= out.len() {
+                    out[..n].copy_from_slice(&src[off..off + n]);
                 } else {
-                    let start = out.len() - self.k.len();
-                    out[start..].copy_from_slice(&self.k);
+                    let start = out.len() - src.len();
+                    out[..start].fill(0);
+                    out[start..].copy_from_slice(src);
                 }
                 self.used = true;
             } else {
-                for b in out.iter_mut() {
-                    *b = 0;
-                }
+                out.fill(0);
             }
             Ok(())
         }
     }
 
-    fn fixed_k(k: &Bn, order_bytes: usize) -> FixedK {
+    fn fixed_k(k: &Limbs, order_bytes: usize) -> FixedK {
+        let mut buf = [0u8; MAX_FIELD_BYTES];
+        field::to_be_bytes_padded(k, &mut buf[..order_bytes]);
         FixedK {
-            k: padded(k, order_bytes),
+            k: buf,
+            len: order_bytes,
             used: false,
         }
     }
@@ -773,10 +909,10 @@ mod tests {
             CurveId::P256,
             "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721",
         );
-        let k = bn_hex("A6E3C57DD01ABE90086538398355DD4C3B17AA873382B0F24D6129493D8AAD60");
-        let expect = EcdsaSignature::from_bn(
-            bn_hex("EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716"),
-            bn_hex("F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8"),
+        let k = limbs_hex("A6E3C57DD01ABE90086538398355DD4C3B17AA873382B0F24D6129493D8AAD60");
+        let expect = EcdsaSignature::from_limbs(
+            limbs_hex("EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716"),
+            limbs_hex("F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8"),
         )
         .unwrap();
 
@@ -800,10 +936,10 @@ mod tests {
             CurveId::P256,
             "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721",
         );
-        let k = bn_hex("D16B6AE827F17175E040871A1C7EC3500192C4C92677336EC2537ACAEE0008E0");
-        let expect = EcdsaSignature::from_bn(
-            bn_hex("F1ABB023518351CD71D881567B1EA663ED3EFCF6C5132B354F28D3B0B7D38367"),
-            bn_hex("019F4113742A2B14BD25926B49C649155F267E60D3814B4C0CC84250E46F0083"),
+        let k = limbs_hex("D16B6AE827F17175E040871A1C7EC3500192C4C92677336EC2537ACAEE0008E0");
+        let expect = EcdsaSignature::from_limbs(
+            limbs_hex("F1ABB023518351CD71D881567B1EA663ED3EFCF6C5132B354F28D3B0B7D38367"),
+            limbs_hex("019F4113742A2B14BD25926B49C649155F267E60D3814B4C0CC84250E46F0083"),
         )
         .unwrap();
 
@@ -823,16 +959,16 @@ mod tests {
             "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D8
              96D5724E4C70A825F872C9EA60D2EDF5",
         );
-        let k = bn_hex(
+        let k = limbs_hex(
             "94ED910D1A099DAD3254E9242AE85ABDE4BA15168EAF0CA87A555FD56D10FBCA
              2907E3E83BA95368623B8C4686915CF9",
         );
-        let expect = EcdsaSignature::from_bn(
-            bn_hex(
+        let expect = EcdsaSignature::from_limbs(
+            limbs_hex(
                 "94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C
                  81A648152E44ACF96E36DD1E80FABE46",
             ),
-            bn_hex(
+            limbs_hex(
                 "99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94F
                  A329C145786E679E7B82C71A38628AC8",
             ),
@@ -860,16 +996,16 @@ mod tests {
             "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D8
              96D5724E4C70A825F872C9EA60D2EDF5",
         );
-        let k = bn_hex(
+        let k = limbs_hex(
             "015EE46A5BF88773ED9123A5AB0807962D193719503C527B031B4C2D225092AD
              A71F4A459BC0DA98ADB95837DB8312EA",
         );
-        let expect = EcdsaSignature::from_bn(
-            bn_hex(
+        let expect = EcdsaSignature::from_limbs(
+            limbs_hex(
                 "8203B63D3C853E8D77227FB377BCF7B7B772E97892A80F36AB775D509D7A5FEB
                  0542A7F0812998DA8F1DD3CA3CF023DB",
             ),
-            bn_hex(
+            limbs_hex(
                 "DDD0760448D42D8A43AF45AF836FCE4DE8BE06B485E9B61B827C2F13173923E0
                  6A739F040649A667BF3B828246BAA5A5",
             ),
@@ -893,18 +1029,18 @@ mod tests {
              AA896EB32F1F47C70855836A6D16FCC1466F6D8FBEC67DB89EC0C08B0E996B83
              538",
         );
-        let k = bn_hex(
+        let k = limbs_hex(
             "1DAE2EA071F8110DC26882D4D5EAE0621A3256FC8847FB9022E2B7D28E6F1019
              8B1574FDD03A9053C08A1854A168AA5A57470EC97DD5CE090124EF52A2F7ECBF
              FD3",
         );
-        let expect = EcdsaSignature::from_bn(
-            bn_hex(
+        let expect = EcdsaSignature::from_limbs(
+            limbs_hex(
                 "0C328FAFCBD79DD77850370C46325D987CB525569FB63C5D3BC53950E6D4C5F1
                  74E25A1EE9017B5D450606ADD152B534931D7D4E8455CC91F9B15BF05EC36E37
                  7FA",
             ),
-            bn_hex(
+            limbs_hex(
                 "0617CCE7CF5064806C467F678D3B4080D6F1CC50AF26CA209417308281B68AF2
                  82623EAA63E5B5C0723D8B8C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A
                  67A",
@@ -935,14 +1071,20 @@ mod tests {
             (CurveId::P521, DigestId::Sha512),
         ];
         for (cid, did) in cases {
+            let width = cid.field_bytes();
             let sk = EcdsaPrivateKey::generate(cid, &mut rng).unwrap();
             assert_eq!(sk.curve(), cid);
-            let sk_rt = EcdsaPrivateKey::from_bytes(cid, &sk.to_bytes()).unwrap();
+            let mut sk_buf = [0u8; MAX_FIELD_BYTES];
+            assert_eq!(sk.to_bytes_into(&mut sk_buf[..width]).unwrap(), width);
+            let sk_rt = EcdsaPrivateKey::from_bytes(cid, &sk_buf[..width]).unwrap();
             assert_eq!(sk_rt, sk);
 
             let pk = sk.public_key();
             assert_eq!(pk.curve(), cid);
-            let pk_rt = EcdsaPublicKey::from_sec1_bytes(cid, &pk.to_sec1_bytes()).unwrap();
+            let sec1_len = 1 + 2 * width;
+            let mut sec1 = [0u8; 1 + 2 * MAX_FIELD_BYTES];
+            assert_eq!(pk.to_sec1_into(&mut sec1[..sec1_len]).unwrap(), sec1_len);
+            let pk_rt = EcdsaPublicKey::from_sec1_bytes(cid, &sec1[..sec1_len]).unwrap();
             assert_eq!(pk_rt, pk);
 
             let msg = b"hello asymmetric world";
@@ -971,11 +1113,12 @@ mod tests {
         let mut rng = CounterRng(0x0123_4567_89ab_cdef);
         for (sk, digest_len) in [(&sk_p256, 32usize), (&sk_p384, 48usize)] {
             let pk = sk.public_key();
-            let h: Vec<u8> = (0..digest_len)
-                .map(|i| (i as u8).wrapping_mul(7).wrapping_add(1))
-                .collect();
-            let sig = sk.sign_prehash(&h, &mut rng).unwrap();
-            pk.verify_prehash(&h, &sig).unwrap();
+            let mut h = [0u8; 48];
+            for (i, slot) in h[..digest_len].iter_mut().enumerate() {
+                *slot = (i as u8).wrapping_mul(7).wrapping_add(1);
+            }
+            let sig = sk.sign_prehash(&h[..digest_len], &mut rng).unwrap();
+            pk.verify_prehash(&h[..digest_len], &sig).unwrap();
         }
     }
 
@@ -990,19 +1133,18 @@ mod tests {
         let pk = sk.public_key();
         let msg = b"cross-check message";
 
-        // Message-level sign, digest-level verify.
-        let k = bn_hex("A6E3C57DD01ABE90086538398355DD4C3B17AA873382B0F24D6129493D8AAD60");
+        let k = limbs_hex("A6E3C57DD01ABE90086538398355DD4C3B17AA873382B0F24D6129493D8AAD60");
         let mut rng = fixed_k(&k, 32);
         let sig = sk.sign(DigestId::Sha256, msg, &mut rng).unwrap();
-        let h = digest(DigestId::Sha256, msg);
-        pk.verify_prehash(&h, &sig).unwrap();
+        let (h_buf, h_len) = digest_stack(DigestId::Sha256, msg);
+        let h = &h_buf[..h_len];
+        pk.verify_prehash(h, &sig).unwrap();
         pk.verify(DigestId::Sha256, msg, &sig).unwrap();
 
-        // Digest-level sign, message-level verify.
         let mut rng = CounterRng(0xfeed_face_dead_beef);
-        let sig2 = sk.sign_prehash(&h, &mut rng).unwrap();
+        let sig2 = sk.sign_prehash(h, &mut rng).unwrap();
         pk.verify(DigestId::Sha256, msg, &sig2).unwrap();
-        pk.verify_prehash(&h, &sig2).unwrap();
+        pk.verify_prehash(h, &sig2).unwrap();
     }
 
     /// `verify_prehash` must reject a corrupted or truncated digest.
@@ -1013,20 +1155,19 @@ mod tests {
             "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721",
         );
         let pk = sk.public_key();
-        let mut h = digest(DigestId::Sha256, b"negative test message");
+        let (mut h_buf, h_len) = digest_stack(DigestId::Sha256, b"negative test message");
+        let h = &mut h_buf[..h_len];
         let mut rng = CounterRng(7);
-        let sig = sk.sign_prehash(&h, &mut rng).unwrap();
-        pk.verify_prehash(&h, &sig).unwrap();
+        let sig = sk.sign_prehash(h, &mut rng).unwrap();
+        pk.verify_prehash(h, &sig).unwrap();
 
-        // Single-bit flip.
         h[0] ^= 0x01;
         assert_eq!(
-            pk.verify_prehash(&h, &sig).unwrap_err(),
+            pk.verify_prehash(h, &sig).unwrap_err(),
             CryptoError::AuthenticationFailed
         );
         h[0] ^= 0x01;
 
-        // Truncated digest (different `e`).
         assert_eq!(
             pk.verify_prehash(&h[..31], &sig).unwrap_err(),
             CryptoError::AuthenticationFailed
@@ -1054,9 +1195,13 @@ mod tests {
 
     #[test]
     fn broken_rng_returns_error_instead_of_nonce_one() {
-        let d_bytes = hex_bytes("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
+        let mut d_bytes = [0u8; 32];
+        decode_hex_stack(
+            "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721",
+            &mut d_bytes,
+        );
         let msg = b"broken rng must never produce k=1 signature";
-        let expected_err = Err(CryptoError::StrError("ecdsa: failed to sample nonce"));
+        let expected_err = Err(CryptoError::SigningFailed("ecdsa: failed to sample nonce"));
 
         for (cid, did) in [
             (CurveId::P256, DigestId::Sha256),
@@ -1080,7 +1225,6 @@ mod tests {
                 assert_eq!(broken.calls, 128, "must attempt all 128 retries on {cid:?}");
             }
 
-            // Boundary: 127 invalid draws followed by a valid draw on attempt 128 succeeds.
             let mut boundary_ok = StagedRng {
                 invalid_draws: 127,
                 invalid_byte: 0x00,
@@ -1093,8 +1237,7 @@ mod tests {
         }
     }
 
-    /// RFC 6979 A.2.5 — built-in deterministic signing on P-256 with SHA-256
-    /// for messages "sample" and "test".
+    /// RFC 6979 A.2.5 — built-in deterministic signing on P-256 with SHA-256.
     #[test]
     fn rfc6979_deterministic_p256_sha256_vectors() {
         let sk = sk_hex(
@@ -1117,21 +1260,23 @@ mod tests {
         ];
 
         for (msg, exp_r_hex, exp_s_hex) in vectors {
-            let expect = EcdsaSignature::from_bn(bn_hex(exp_r_hex), bn_hex(exp_s_hex)).unwrap();
+            let expect =
+                EcdsaSignature::from_limbs(limbs_hex(exp_r_hex), limbs_hex(exp_s_hex)).unwrap();
 
             let sig = sk.sign_deterministic(DigestId::Sha256, msg).unwrap();
             assert_eq!(sig, expect, "P-256 deterministic");
             pk.verify(DigestId::Sha256, msg, &sig).unwrap();
 
-            let h = digest(DigestId::Sha256, msg);
-            let sig2 = sk.sign_prehash_deterministic(DigestId::Sha256, &h).unwrap();
+            let (h_buf, h_len) = digest_stack(DigestId::Sha256, msg);
+            let sig2 = sk
+                .sign_prehash_deterministic(DigestId::Sha256, &h_buf[..h_len])
+                .unwrap();
             assert_eq!(sig2, sig);
-            pk.verify_prehash(&h, &expect).unwrap();
+            pk.verify_prehash(&h_buf[..h_len], &expect).unwrap();
         }
     }
 
-    /// RFC 6979 A.2.6 — built-in deterministic signing on P-384 with SHA-384
-    /// for messages "sample" and "test".
+    /// RFC 6979 A.2.6 — built-in deterministic signing on P-384 with SHA-384.
     #[test]
     fn rfc6979_deterministic_p384_sha384_vectors() {
         let sk = sk_hex(
@@ -1159,21 +1304,23 @@ mod tests {
         ];
 
         for (msg, exp_r_hex, exp_s_hex) in vectors {
-            let expect = EcdsaSignature::from_bn(bn_hex(exp_r_hex), bn_hex(exp_s_hex)).unwrap();
+            let expect =
+                EcdsaSignature::from_limbs(limbs_hex(exp_r_hex), limbs_hex(exp_s_hex)).unwrap();
 
             let sig = sk.sign_deterministic(DigestId::Sha384, msg).unwrap();
             assert_eq!(sig, expect, "P-384 deterministic");
             pk.verify(DigestId::Sha384, msg, &sig).unwrap();
 
-            let h = digest(DigestId::Sha384, msg);
-            let sig2 = sk.sign_prehash_deterministic(DigestId::Sha384, &h).unwrap();
+            let (h_buf, h_len) = digest_stack(DigestId::Sha384, msg);
+            let sig2 = sk
+                .sign_prehash_deterministic(DigestId::Sha384, &h_buf[..h_len])
+                .unwrap();
             assert_eq!(sig2, sig);
-            pk.verify_prehash(&h, &expect).unwrap();
+            pk.verify_prehash(&h_buf[..h_len], &expect).unwrap();
         }
     }
 
-    /// RFC 6979 A.2.7 — built-in deterministic signing on P-521 with SHA-512,
-    /// exercising `qlen = 521` / `rlen = 66` and right-shifting `bits2int`.
+    /// RFC 6979 A.2.7 — built-in deterministic signing on P-521 with SHA-512.
     #[test]
     fn rfc6979_deterministic_p521_sha512_vector() {
         let sk = sk_hex(
@@ -1182,13 +1329,13 @@ mod tests {
              AA896EB32F1F47C70855836A6D16FCC1466F6D8FBEC67DB89EC0C08B0E996B83
              538",
         );
-        let expect = EcdsaSignature::from_bn(
-            bn_hex(
+        let expect = EcdsaSignature::from_limbs(
+            limbs_hex(
                 "0C328FAFCBD79DD77850370C46325D987CB525569FB63C5D3BC53950E6D4C5F1
                  74E25A1EE9017B5D450606ADD152B534931D7D4E8455CC91F9B15BF05EC36E37
                  7FA",
             ),
-            bn_hex(
+            limbs_hex(
                 "0617CCE7CF5064806C467F678D3B4080D6F1CC50AF26CA209417308281B68AF2
                  82623EAA63E5B5C0723D8B8C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A
                  67A",
@@ -1200,8 +1347,10 @@ mod tests {
         let sig = sk.sign_deterministic(DigestId::Sha512, msg).unwrap();
         assert_eq!(sig, expect, "P-521 deterministic");
 
-        let h = digest(DigestId::Sha512, msg);
-        let sig2 = sk.sign_prehash_deterministic(DigestId::Sha512, &h).unwrap();
+        let (h_buf, h_len) = digest_stack(DigestId::Sha512, msg);
+        let sig2 = sk
+            .sign_prehash_deterministic(DigestId::Sha512, &h_buf[..h_len])
+            .unwrap();
         assert_eq!(sig2, sig);
 
         let pk = sk.public_key();
@@ -1214,43 +1363,50 @@ mod tests {
 
     #[test]
     fn rfc6979_bits2int_p521_shift_exact() {
-        // 128-byte buffer (1024 bits) truncated to leftmost 521 bits must equal
-        // Bn::from_be_bytes(&buf) >> (1024 - 521).
-        let buf: Vec<u8> = (0..128)
-            .map(|i| (i as u8).wrapping_mul(37).wrapping_add(0x81))
-            .collect();
-        let got = rfc6979_bits2int(&buf, 521);
-        let mut want = Bn::from_be_bytes(&buf);
-        for _ in 0..(1024 - 521) {
-            want.shr1();
+        let mut buf = [0u8; 128];
+        for (i, slot) in buf.iter_mut().enumerate() {
+            *slot = (i as u8).wrapping_mul(37).wrapping_add(0x81);
         }
-        assert_eq!(got, want);
-        assert_eq!(got.bit_len(), 521);
+        let got = field::bits2int(&buf, 521);
 
-        // Byte-aligned truncation (`excess == 0`) must keep the leftmost `qlen / 8` bytes.
+        // Verify bit-by-bit against the leftmost 521 bits of `buf`.
+        for b in 0..521 {
+            // Bit `b` (LSB = 0) corresponds to bit `(520 - b)` from MSB of `buf`.
+            let msb_pos = 520 - b;
+            let expect_bit = ((buf[msb_pos / 8] >> (7 - (msb_pos % 8))) & 1) as u64;
+            let actual_bit = (got[b / 64] >> (b % 64)) & 1;
+            assert_eq!(actual_bit, expect_bit, "bit {b}");
+        }
+        assert_eq!(got[8] >> 9, 0);
+
+        // Byte-aligned truncation (`excess == 0`).
         assert_eq!(
-            rfc6979_bits2int(&buf[..64], 256),
-            Bn::from_be_bytes(&buf[..32])
+            field::bits2int(&buf[..64], 256),
+            field::from_be_bytes(&buf[..32], 32)
         );
         assert_eq!(
-            rfc6979_bits2int(&buf[..64], 384),
-            Bn::from_be_bytes(&buf[..48])
+            field::bits2int(&buf[..64], 384),
+            field::from_be_bytes(&buf[..48], 48)
         );
 
-        // Exact boundary (`blen == qlen`) and short inputs (`blen < qlen`) must not shift.
+        // Exact boundary and short inputs must not shift.
         assert_eq!(
-            rfc6979_bits2int(&buf[..32], 256),
-            Bn::from_be_bytes(&buf[..32])
+            field::bits2int(&buf[..32], 256),
+            field::from_be_bytes(&buf[..32], 32)
         );
         assert_eq!(
-            rfc6979_bits2int(&buf[..64], 521),
-            Bn::from_be_bytes(&buf[..64])
+            field::bits2int(&buf[..64], 521),
+            field::from_be_bytes(&buf[..64], 64)
         );
     }
 
     #[test]
     fn rfc6979_cross_hashes_determinism_and_all_digests() {
-        let d_bytes = hex_bytes("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
+        let mut d_bytes = [0u8; 32];
+        decode_hex_stack(
+            "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721",
+            &mut d_bytes,
+        );
         let msg = b"deterministic cross-hash vector";
         let combos = [
             (CurveId::P256, DigestId::Sha512),
@@ -1276,11 +1432,10 @@ mod tests {
             assert_ne!(sig1, sig3);
         }
 
-        // Exercise all 11 DigestId HMAC dispatches on the same precomputed digest
-        // and verify every variant produces a valid, distinct deterministic signature.
         let sk_p256 = EcdsaPrivateKey::from_bytes(CurveId::P256, &d_bytes).unwrap();
         let pk_p256 = sk_p256.public_key();
-        let fixed_digest = digest(DigestId::Sha256, msg);
+        let (fixed_buf, fixed_len) = digest_stack(DigestId::Sha256, msg);
+        let fixed_digest = &fixed_buf[..fixed_len];
         let all_digests = [
             DigestId::Sha1,
             DigestId::Sha224,
@@ -1294,21 +1449,24 @@ mod tests {
             DigestId::Sm3,
             DigestId::Ripemd160,
         ];
-        let sigs: Vec<_> = all_digests
-            .iter()
-            .map(|&did| {
+        let mut sigs = [const { None }; 11];
+        for (i, &did) in all_digests.iter().enumerate() {
+            sigs[i] = Some(
                 sk_p256
-                    .sign_prehash_deterministic(did, &fixed_digest)
-                    .unwrap()
-            })
-            .collect();
+                    .sign_prehash_deterministic(did, fixed_digest)
+                    .unwrap(),
+            );
+        }
         for i in 0..sigs.len() {
-            pk_p256.verify_prehash(&fixed_digest, &sigs[i]).unwrap();
+            let si = sigs[i].as_ref().unwrap();
+            pk_p256.verify_prehash(fixed_digest, si).unwrap();
             for j in (i + 1)..sigs.len() {
                 assert_ne!(
-                    sigs[i], sigs[j],
+                    si,
+                    sigs[j].as_ref().unwrap(),
                     "{:?} and {:?} must not collide",
-                    all_digests[i], all_digests[j]
+                    all_digests[i],
+                    all_digests[j]
                 );
             }
         }
@@ -1320,14 +1478,13 @@ mod tests {
             CurveId::P256,
             "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721",
         );
-        let c = curve(CurveId::P256);
         let pk = sk.public_key();
 
-        // 2^256 - 1 > P256_N: RFC 6979 §2.3.4 bits2octets must reduce bits2int(h1) mod n.
         let digest_ge_n = [0xffu8; 32];
-        let reduced_bn = Bn::from_be_bytes(&digest_ge_n).modulus(&c.n);
-        let digest_reduced = reduced_bn.to_be_bytes_padded(32).unwrap();
-        assert_ne!(digest_ge_n.as_slice(), digest_reduced.as_slice());
+        let reduced = field::sc_reduce_be_bytes(&digest_ge_n, &field::P256.scalar);
+        let mut digest_reduced = [0u8; 32];
+        field::to_be_bytes_padded(&reduced, &mut digest_reduced);
+        assert_ne!(digest_ge_n, digest_reduced);
 
         let sig_hi = sk
             .sign_prehash_deterministic(DigestId::Sha256, &digest_ge_n)
@@ -1338,8 +1495,6 @@ mod tests {
         assert_eq!(sig_hi, sig_red, "bits2octets must reduce h1 >= n mod n");
         pk.verify_prehash(&digest_ge_n, &sig_hi).unwrap();
 
-        // Overlong 64-byte digest with leftmost 256 bits == 2^256 - 1 (> n) must
-        // truncate to 256 bits and reduce identically under SHA-512.
         let digest_overlong = [0xffu8; 64];
         let sig_over = sk
             .sign_prehash_deterministic(DigestId::Sha512, &digest_overlong)
@@ -1350,7 +1505,6 @@ mod tests {
         assert_eq!(sig_over, sig_over_red);
         pk.verify_prehash(&digest_overlong, &sig_over).unwrap();
 
-        // Empty digest encodes to 0 and matches an all-zero 32-byte digest.
         let sig_empty = sk
             .sign_prehash_deterministic(DigestId::Sha256, &[])
             .unwrap();
@@ -1376,38 +1530,67 @@ mod tests {
             let msg = b"der and fixed encoding roundtrip";
             let sig = sk.sign_deterministic(did, msg).unwrap();
 
-            // Component roundtrip.
-            let from_comp =
-                EcdsaSignature::from_components(&sig.r_bytes(), &sig.s_bytes()).unwrap();
-            assert_eq!(from_comp, sig);
-
-            // DER roundtrip.
-            let der = sig.to_der();
-            assert_eq!(der[0], 0x30);
-            let from_der = EcdsaSignature::from_der(&der).unwrap();
+            // Stack DER roundtrip.
+            let mut der_buf = [0u8; MAX_DER_SIG_LEN];
+            let der_len = sig.to_der_into(&mut der_buf).unwrap();
+            assert_eq!(der_buf[0], 0x30);
+            assert_eq!(
+                sig.to_der_into(&mut der_buf[..der_len - 1]).unwrap_err(),
+                CryptoError::BufferTooSmall
+            );
+            let from_der = EcdsaSignature::from_der(&der_buf[..der_len]).unwrap();
             assert_eq!(from_der, sig);
             pk.verify(did, msg, &from_der).unwrap();
 
-            // Fixed-width roundtrip.
-            let fixed = sig.to_fixed_bytes(cid).unwrap();
-            assert_eq!(fixed.len(), 2 * cid.field_bytes());
-            let from_fixed = EcdsaSignature::from_fixed_bytes(cid, &fixed).unwrap();
+            // Stack fixed-width roundtrip.
+            let width = cid.field_bytes();
+            let mut fixed_buf = [0u8; 2 * MAX_FIELD_BYTES];
+            assert_eq!(
+                sig.to_fixed_bytes_into(cid, &mut fixed_buf[..2 * width - 1])
+                    .unwrap_err(),
+                CryptoError::BufferTooSmall
+            );
+            let fixed_len = sig
+                .to_fixed_bytes_into(cid, &mut fixed_buf[..2 * width])
+                .unwrap();
+            assert_eq!(fixed_len, 2 * width);
+            let from_fixed =
+                EcdsaSignature::from_fixed_bytes(cid, &fixed_buf[..fixed_len]).unwrap();
             assert_eq!(from_fixed, sig);
             pk.verify(did, msg, &from_fixed).unwrap();
+
+            #[cfg(feature = "alloc")]
+            {
+                let from_comp =
+                    EcdsaSignature::from_components(&sig.r_bytes(), &sig.s_bytes()).unwrap();
+                assert_eq!(from_comp, sig);
+                assert_eq!(sig.to_der().as_slice(), &der_buf[..der_len]);
+                assert_eq!(
+                    sig.to_fixed_bytes(cid).unwrap().as_slice(),
+                    &fixed_buf[..fixed_len]
+                );
+            }
         }
 
         // Small components pad cleanly to fixed width and roundtrip through DER.
         let small = EcdsaSignature::from_components(&[0x01], &[0x80]).unwrap();
-        assert_eq!(small.r_bytes(), vec![0x01]);
-        assert_eq!(small.s_bytes(), vec![0x80]);
-        let small_der = small.to_der();
+        let mut small_der = [0u8; MAX_DER_SIG_LEN];
+        let small_der_len = small.to_der_into(&mut small_der).unwrap();
         assert_eq!(
-            small_der,
-            vec![0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x02, 0x00, 0x80]
+            &small_der[..small_der_len],
+            &[0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x02, 0x00, 0x80]
         );
-        assert_eq!(EcdsaSignature::from_der(&small_der).unwrap(), small);
-        let small_fixed = small.to_fixed_bytes(CurveId::P256).unwrap();
-        assert_eq!(small_fixed.len(), 64);
+        assert_eq!(
+            EcdsaSignature::from_der(&small_der[..small_der_len]).unwrap(),
+            small
+        );
+        let mut small_fixed = [0u8; 64];
+        assert_eq!(
+            small
+                .to_fixed_bytes_into(CurveId::P256, &mut small_fixed)
+                .unwrap(),
+            64
+        );
         assert_eq!(small_fixed[31], 0x01);
         assert_eq!(small_fixed[63], 0x80);
         assert_eq!(
@@ -1415,78 +1598,80 @@ mod tests {
             small
         );
 
-        // Component exceeding target curve width must fail `to_fixed_bytes`.
+        #[cfg(feature = "alloc")]
+        {
+            assert_eq!(small.r_bytes(), vec![0x01]);
+            assert_eq!(small.s_bytes(), vec![0x80]);
+        }
+
+        // Component exceeding target curve width must fail `to_fixed_bytes_into`.
         let wide = EcdsaSignature::from_components(&[0x01; 33], &[0x01]).unwrap();
+        let mut out = [0u8; 96];
         assert_eq!(
-            wide.to_fixed_bytes(CurveId::P256).unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: signature component exceeds curve width")
+            wide.to_fixed_bytes_into(CurveId::P256, &mut out[..64])
+                .unwrap_err(),
+            CryptoError::InvalidSignature("ecdsa: signature component exceeds curve width")
         );
-        assert!(wide.to_fixed_bytes(CurveId::P384).is_ok());
+        assert!(wide.to_fixed_bytes_into(CurveId::P384, &mut out).is_ok());
     }
 
     /// Invalid signatures, malformed DER/fixed encodings, and invalid keys are rejected.
     #[test]
     fn reject_invalid_keys_and_signatures() {
-        // Invalid signatures via components / bn / DER / fixed.
         assert_eq!(
             EcdsaSignature::from_components(&[], &[1]).unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: empty signature component")
+            CryptoError::InvalidSignature("ecdsa: empty signature component")
         );
         assert_eq!(
             EcdsaSignature::from_components(&[1], &[]).unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: empty signature component")
+            CryptoError::InvalidSignature("ecdsa: empty signature component")
         );
         assert_eq!(
             EcdsaSignature::from_components(&[0, 0], &[1]).unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: zero signature component")
+            CryptoError::InvalidSignature("ecdsa: zero signature component")
         );
         assert_eq!(
             EcdsaSignature::from_components(&[1], &[0]).unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: zero signature component")
+            CryptoError::InvalidSignature("ecdsa: zero signature component")
         );
         assert_eq!(
-            EcdsaSignature::from_bn(Bn::zero(), Bn::one()).unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: zero signature component")
+            EcdsaSignature::from_limbs(field::limbs_zero(), field::limbs_one()).unwrap_err(),
+            CryptoError::InvalidSignature("ecdsa: zero signature component")
         );
         assert_eq!(
-            EcdsaSignature::from_bn(Bn::one(), Bn::zero()).unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: zero signature component")
+            EcdsaSignature::from_limbs(field::limbs_one(), field::limbs_zero()).unwrap_err(),
+            CryptoError::InvalidSignature("ecdsa: zero signature component")
         );
 
         // Malformed / non-canonical / zero-component DER signatures.
         assert_eq!(
             EcdsaSignature::from_der(&[]).unwrap_err(),
-            CryptoError::InvalidParameterStr("der: invalid tag")
+            CryptoError::Asn1Error("der: invalid tag")
         );
-        // Zero r: SEQUENCE { INTEGER 0, INTEGER 1 }
         assert_eq!(
             EcdsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01])
                 .unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: zero signature component")
+            CryptoError::InvalidSignature("ecdsa: zero signature component")
         );
-        // Zero s: SEQUENCE { INTEGER 1, INTEGER 0 }
         assert_eq!(
             EcdsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00])
                 .unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: zero signature component")
+            CryptoError::InvalidSignature("ecdsa: zero signature component")
         );
-        // Negative integer (MSB set without leading 0x00).
         assert_eq!(
             EcdsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01])
                 .unwrap_err(),
-            CryptoError::InvalidParameterStr("der: invalid unsigned integer")
+            CryptoError::Asn1Error("der: invalid unsigned integer")
         );
-        // Non-canonical leading zero.
         assert_eq!(
             EcdsaSignature::from_der(&[0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01])
                 .unwrap_err(),
-            CryptoError::InvalidParameterStr("der: non-canonical integer")
+            CryptoError::Asn1Error("der: non-canonical integer")
         );
-        // Trailing byte after SEQUENCE.
         assert_eq!(
             EcdsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00])
                 .unwrap_err(),
-            CryptoError::InvalidParameterStr("der: trailing bytes")
+            CryptoError::Asn1Error("der: trailing bytes")
         );
 
         // Invalid fixed-width signatures: wrong length or zero r/s.
@@ -1506,19 +1691,20 @@ mod tests {
         zero_r[63] = 1;
         assert_eq!(
             EcdsaSignature::from_fixed_bytes(CurveId::P256, &zero_r).unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: zero signature component")
+            CryptoError::InvalidSignature("ecdsa: zero signature component")
         );
         let mut zero_s = [0u8; 64];
         zero_s[31] = 1;
         assert_eq!(
             EcdsaSignature::from_fixed_bytes(CurveId::P256, &zero_s).unwrap_err(),
-            CryptoError::InvalidParameterStr("ecdsa: zero signature component")
+            CryptoError::InvalidSignature("ecdsa: zero signature component")
         );
 
-        // Invalid private & public keys on every curve, plus out-of-range sig verification.
         for cid in [CurveId::P256, CurveId::P384, CurveId::P521] {
-            let c = curve(cid);
+            let c = field::curve_for(cid);
             let width = cid.field_bytes();
+            let s = c.field.limbs;
+            let p = &c.field.m;
             let expected_key_size = match cid {
                 CurveId::P256 => "1..=32",
                 CurveId::P384 => "1..=48",
@@ -1532,148 +1718,158 @@ mod tests {
                     actual: 0,
                 }
             );
-            let mut overlong = vec![0u8; width + 1];
+            let mut overlong = [0u8; MAX_FIELD_BYTES + 1];
             overlong[width] = 1;
             assert_eq!(
-                EcdsaPrivateKey::from_bytes(cid, &overlong).unwrap_err(),
+                EcdsaPrivateKey::from_bytes(cid, &overlong[..width + 1]).unwrap_err(),
                 CryptoError::InvalidKeySize {
                     expected: expected_key_size,
                     actual: width + 1,
                 }
             );
+            let zeros = [0u8; MAX_FIELD_BYTES];
             assert_eq!(
-                EcdsaPrivateKey::from_bytes(cid, &vec![0u8; width]).unwrap_err(),
-                CryptoError::StrError("ecdsa: private key out of range")
+                EcdsaPrivateKey::from_bytes(cid, &zeros[..width]).unwrap_err(),
+                CryptoError::InvalidKey("ecdsa: private key out of range")
             );
+            let mut n_bytes = [0u8; MAX_FIELD_BYTES];
+            field::to_be_bytes_padded(&c.scalar.m, &mut n_bytes[..width]);
             assert_eq!(
-                EcdsaPrivateKey::from_bytes(cid, &c.n.to_be_bytes_padded(width).unwrap())
-                    .unwrap_err(),
-                CryptoError::StrError("ecdsa: private key out of range")
-            );
-            assert_eq!(
-                EcdsaPrivateKey::from_bn(cid, Bn::zero()).unwrap_err(),
-                CryptoError::StrError("ecdsa: private key out of range")
-            );
-            assert_eq!(
-                EcdsaPrivateKey::from_bn(cid, c.n.clone()).unwrap_err(),
-                CryptoError::StrError("ecdsa: private key out of range")
-            );
-            assert_eq!(
-                EcdsaPrivateKey::from_bn(cid, c.n.add(&Bn::one())).unwrap_err(),
-                CryptoError::StrError("ecdsa: private key out of range")
-            );
-            assert_eq!(
-                EcdsaPrivateKey::from_bn(cid, c.n.add(&c.n)).unwrap_err(),
-                CryptoError::StrError("ecdsa: private key out of range")
-            );
-            assert_eq!(
-                EcdsaPrivateKey::generate(cid, &mut ConstRng(0x00)).unwrap_err(),
-                CryptoError::StrError("ecdsa: failed to sample private key")
-            );
-            assert_eq!(
-                EcdsaPrivateKey::generate(cid, &mut ConstRng(0xff)).unwrap_err(),
-                CryptoError::StrError("ecdsa: failed to sample private key")
+                EcdsaPrivateKey::from_bytes(cid, &n_bytes[..width]).unwrap_err(),
+                CryptoError::InvalidKey("ecdsa: private key out of range")
             );
 
-            // Public key validation: empty, infinity, invalid prefixes, off-curve, non-canonical.
-            assert_eq!(
-                EcdsaPublicKey::from_sec1_bytes(cid, &[]).unwrap_err(),
-                CryptoError::InvalidParameterStr("ec: empty point encoding")
-            );
-            assert_eq!(
-                EcdsaPublicKey::from_sec1_bytes(cid, &[0x00]).unwrap_err(),
-                CryptoError::InvalidParameterStr("ec: bad point encoding")
-            );
-            for bad_prefix in [0x01u8, 0x05u8, 0x06u8] {
-                let mut bad = vec![bad_prefix; 1 + width];
-                bad[1..].copy_from_slice(&crate::internal::ec::coord_padded(&c.gx, width));
+            #[cfg(feature = "alloc")]
+            {
+                let bn_c = crate::internal::ec::curve(cid);
                 assert_eq!(
-                    EcdsaPublicKey::from_sec1_bytes(cid, &bad).unwrap_err(),
-                    CryptoError::InvalidParameterStr("ec: bad point encoding")
+                    EcdsaPrivateKey::from_bn(cid, Bn::zero()).unwrap_err(),
+                    CryptoError::InvalidKey("ecdsa: private key out of range")
+                );
+                assert_eq!(
+                    EcdsaPrivateKey::from_bn(cid, bn_c.n.clone()).unwrap_err(),
+                    CryptoError::InvalidKey("ecdsa: private key out of range")
+                );
+                assert_eq!(
+                    EcdsaPrivateKey::from_bn(cid, bn_c.n.add(&Bn::one())).unwrap_err(),
+                    CryptoError::InvalidKey("ecdsa: private key out of range")
+                );
+                assert_eq!(
+                    EcdsaPrivateKey::from_bn(cid, bn_c.n.add(&bn_c.n)).unwrap_err(),
+                    CryptoError::InvalidKey("ecdsa: private key out of range")
                 );
             }
 
-            let off_curve = Point {
-                x: c.gx.clone(),
-                y: c.gy.add(&Bn::one()).modulus(&c.p),
-                infinity: false,
-            };
-            let mut sec1_off = vec![0u8; 1 + 2 * width];
-            sec1_off[0] = 0x04;
-            write_bn_be_padded(&off_curve.x, &mut sec1_off[1..1 + width]);
-            write_bn_be_padded(&off_curve.y, &mut sec1_off[1 + width..]);
             assert_eq!(
-                EcdsaPublicKey::from_sec1_bytes(cid, &sec1_off).unwrap_err(),
-                CryptoError::InvalidParameterStr("ec: point not on curve")
+                EcdsaPrivateKey::generate(cid, &mut ConstRng(0x00)).unwrap_err(),
+                CryptoError::InvalidKey("ecdsa: failed to sample private key")
+            );
+            assert_eq!(
+                EcdsaPrivateKey::generate(cid, &mut ConstRng(0xff)).unwrap_err(),
+                CryptoError::InvalidKey("ecdsa: failed to sample private key")
             );
 
-            // True non-canonical SEC1 encoding: lift an on-curve point (x, y) to (x + p, y).
-            let mut exp = c.p.add(&Bn::one());
-            exp.shr1();
-            exp.shr1();
+            assert_eq!(
+                EcdsaPublicKey::from_sec1_bytes(cid, &[]).unwrap_err(),
+                CryptoError::InvalidKey("ec: empty point encoding")
+            );
+            assert_eq!(
+                EcdsaPublicKey::from_sec1_bytes(cid, &[0x00]).unwrap_err(),
+                CryptoError::InvalidKey("ec: bad point encoding")
+            );
+            for bad_prefix in [0x01u8, 0x05u8, 0x06u8] {
+                let mut bad = [0u8; 1 + MAX_FIELD_BYTES];
+                bad[0] = bad_prefix;
+                field::to_be_bytes_padded(&c.gx, &mut bad[1..1 + width]);
+                assert_eq!(
+                    EcdsaPublicKey::from_sec1_bytes(cid, &bad[..1 + width]).unwrap_err(),
+                    CryptoError::InvalidKey("ec: bad point encoding")
+                );
+            }
+
+            let off_curve = AffinePoint {
+                x: c.gx,
+                y: field::mod_add(&c.gy, &field::limbs_one(), p, s),
+                infinity: false,
+            };
+            let mut sec1_off = [0u8; 1 + 2 * MAX_FIELD_BYTES];
+            sec1_off[0] = 0x04;
+            field::to_be_bytes_padded(&off_curve.x, &mut sec1_off[1..1 + width]);
+            field::to_be_bytes_padded(&off_curve.y, &mut sec1_off[1 + width..1 + 2 * width]);
+            assert_eq!(
+                EcdsaPublicKey::from_sec1_bytes(cid, &sec1_off[..1 + 2 * width]).unwrap_err(),
+                CryptoError::InvalidKey("ec: point not on curve")
+            );
+
+            // True non-canonical SEC1 encoding: lift a small-x point to (x + p, y).
             let (x_small, y_valid) = (1u64..128)
                 .find_map(|xv| {
-                    let x = Bn::from_u64(xv);
-                    let rhs = x
-                        .modmul(&x, &c.p)
-                        .modmul(&x, &c.p)
-                        .add(&c.a.modmul(&x, &c.p))
-                        .add(&c.b)
-                        .modulus(&c.p);
-                    let y = rhs.mod_pow(&exp, &c.p).ok()?;
-                    (y.modmul(&y, &c.p) == rhs).then_some((x, y))
+                    let mut x = field::limbs_zero();
+                    x[0] = xv;
+                    let x_d = field::fe_to_domain(&x, c);
+                    let x2_d = field::fe_sqr(&x_d, c);
+                    let x3_d = field::fe_mul(&x2_d, &x_d, c);
+                    let ax_d = field::fe_mul(&c.a_domain, &x_d, c);
+                    let rhs_d =
+                        field::mod_add(&field::mod_add(&x3_d, &ax_d, p, s), &c.b_domain, p, s);
+                    let y_d = field::fe_sqrt_ct(&rhs_d, c);
+                    if bool::from(field::limbs_eq(&field::fe_sqr(&y_d, c), &rhs_d, s)) {
+                        Some((x, field::fe_from_domain(&y_d, c)))
+                    } else {
+                        None
+                    }
                 })
                 .expect("NIST curve has a small-x point");
 
-            let mut sec1_canon = vec![0u8; 1 + 2 * width];
+            let mut sec1_canon = [0u8; 1 + 2 * MAX_FIELD_BYTES];
             sec1_canon[0] = 0x04;
-            write_bn_be_padded(&x_small, &mut sec1_canon[1..1 + width]);
-            write_bn_be_padded(&y_valid, &mut sec1_canon[1 + width..]);
-            assert!(EcdsaPublicKey::from_sec1_bytes(cid, &sec1_canon).is_ok());
+            field::to_be_bytes_padded(&x_small, &mut sec1_canon[1..1 + width]);
+            field::to_be_bytes_padded(&y_valid, &mut sec1_canon[1 + width..1 + 2 * width]);
+            assert!(EcdsaPublicKey::from_sec1_bytes(cid, &sec1_canon[..1 + 2 * width]).is_ok());
 
-            let x_plus_p = x_small.add(&c.p);
-            assert!(x_plus_p.byte_len() <= width);
-            let lifted = Point {
-                x: x_plus_p.clone(),
-                y: y_valid.clone(),
-                infinity: false,
-            };
-            assert!(lifted.is_on_curve(&c));
-
-            let mut sec1_non_canon = vec![0u8; 1 + 2 * width];
+            let mut x_plus_p = field::limbs_zero();
+            let mut carry = 0u64;
+            for j in 0..s {
+                let (v1, c1) = x_small[j].overflowing_add(p[j]);
+                let (v2, c2) = v1.overflowing_add(carry);
+                x_plus_p[j] = v2;
+                carry = (c1 as u64) | (c2 as u64);
+            }
+            assert_eq!(carry, 0);
+            let mut sec1_non_canon = [0u8; 1 + 2 * MAX_FIELD_BYTES];
             sec1_non_canon[0] = 0x04;
-            write_bn_be_padded(&x_plus_p, &mut sec1_non_canon[1..1 + width]);
-            write_bn_be_padded(&y_valid, &mut sec1_non_canon[1 + width..]);
+            field::to_be_bytes_padded(&x_plus_p, &mut sec1_non_canon[1..1 + width]);
+            field::to_be_bytes_padded(&y_valid, &mut sec1_non_canon[1 + width..1 + 2 * width]);
             assert_eq!(
-                EcdsaPublicKey::from_sec1_bytes(cid, &sec1_non_canon).unwrap_err(),
-                CryptoError::InvalidParameterStr("ec: non-canonical point coordinate")
+                EcdsaPublicKey::from_sec1_bytes(cid, &sec1_non_canon[..1 + 2 * width]).unwrap_err(),
+                CryptoError::InvalidKey("ec: non-canonical point coordinate")
             );
 
             assert_eq!(
-                EcdsaPublicKey::from_point(cid, Point::infinity()).unwrap_err(),
-                CryptoError::InvalidParameterStr("ecdsa: point at infinity")
+                EcdsaPublicKey::from_affine(cid, AffinePoint::infinity()).unwrap_err(),
+                CryptoError::InvalidKey("ecdsa: point at infinity")
             );
             assert_eq!(
-                EcdsaPublicKey::from_point(
+                EcdsaPublicKey::from_affine(
                     cid,
-                    Point {
-                        x: c.gx.add(&c.p),
-                        y: c.gy.clone(),
+                    AffinePoint {
+                        x: c.field.m,
+                        y: c.gy,
                         infinity: false,
                     }
                 )
                 .unwrap_err(),
-                CryptoError::InvalidParameterStr("ecdsa: non-canonical point coordinate")
+                CryptoError::InvalidKey("ecdsa: non-canonical point coordinate")
             );
             assert_eq!(
-                EcdsaPublicKey::from_point(cid, off_curve).unwrap_err(),
-                CryptoError::InvalidParameterStr("ecdsa: point not on curve")
+                EcdsaPublicKey::from_affine(cid, off_curve).unwrap_err(),
+                CryptoError::InvalidKey("ecdsa: point not on curve")
             );
 
             // Verification must reject r >= n and s >= n with AuthenticationFailed.
             let pk = EcdsaPrivateKey::from_bytes(cid, &[1]).unwrap().public_key();
-            let sig_r_ge_n = EcdsaSignature::from_bn(c.n.clone(), Bn::one()).unwrap();
-            let sig_s_ge_n = EcdsaSignature::from_bn(Bn::one(), c.n.clone()).unwrap();
+            let sig_r_ge_n = EcdsaSignature::from_limbs(c.scalar.m, field::limbs_one()).unwrap();
+            let sig_s_ge_n = EcdsaSignature::from_limbs(field::limbs_one(), c.scalar.m).unwrap();
             assert_eq!(
                 pk.verify(DigestId::Sha256, b"msg", &sig_r_ge_n)
                     .unwrap_err(),
@@ -1704,18 +1900,24 @@ mod tests {
         assert_ne!(sk1, sk_p384);
 
         let pk1 = sk1.public_key();
-        assert_eq!(format!("{sk1:?}"), "EcdsaPrivateKey { curve: P256, .. }");
-        assert_eq!(format!("{pk1:?}"), "EcdsaPublicKey { curve: P256, .. }");
+        #[cfg(feature = "alloc")]
+        {
+            assert_eq!(
+                alloc::format!("{sk1:?}"),
+                "EcdsaPrivateKey { curve: P256, .. }"
+            );
+            assert_eq!(
+                alloc::format!("{pk1:?}"),
+                "EcdsaPublicKey { curve: P256, .. }"
+            );
+        }
+        let _ = pk1;
 
         sk1.zeroize_secrets();
-        assert!(sk1.scalar.is_zero());
-        assert!(sk1.scalar.limbs.is_empty());
+        assert_eq!(sk1.d, field::limbs_zero());
     }
 
-    /// Compressed SEC1 decoding across P-256, P-384, and P-521:
-    /// valid 0x02/0x03 round-trip matching uncompressed key, flipped parity
-    /// gives -P whose verify fails, non-canonical x >= p rejected, quadratic
-    /// non-residue rejected, and wrong lengths rejected.
+    /// Compressed SEC1 decoding across P-256, P-384, and P-521.
     #[test]
     fn compressed_sec1_decoding_roundtrip_and_rejection() {
         let msg = b"compressed sec1 verification test";
@@ -1725,17 +1927,20 @@ mod tests {
             (CurveId::P384, DigestId::Sha384),
             (CurveId::P521, DigestId::Sha512),
         ] {
-            let c = curve(cid);
+            let c = field::curve_for(cid);
             let width = cid.field_bytes();
+            let s = c.field.limbs;
+            let p = &c.field.m;
 
-            // Exercise both even (0x02) and odd (0x03) y-parities on every curve.
             let mut saw_even = false;
             let mut saw_odd = false;
             for d_val in 1u64..=16 {
                 let sk = EcdsaPrivateKey::from_bytes(cid, &d_val.to_be_bytes()).unwrap();
                 let pk = sk.public_key();
-                let uncomp = pk.to_sec1_bytes();
-                let y_is_odd = (uncomp[uncomp.len() - 1] & 1) == 1;
+                let uncomp_len = 1 + 2 * width;
+                let mut uncomp = [0u8; 1 + 2 * MAX_FIELD_BYTES];
+                pk.to_sec1_into(&mut uncomp[..uncomp_len]).unwrap();
+                let y_is_odd = (uncomp[uncomp_len - 1] & 1) == 1;
                 if y_is_odd {
                     if saw_odd {
                         continue;
@@ -1751,25 +1956,28 @@ mod tests {
                 let good_tag = if y_is_odd { 0x03u8 } else { 0x02u8 };
                 let bad_tag = if y_is_odd { 0x02u8 } else { 0x03u8 };
 
-                let mut comp = vec![0u8; 1 + width];
+                let mut comp = [0u8; 1 + MAX_FIELD_BYTES];
                 comp[0] = good_tag;
-                comp[1..].copy_from_slice(&uncomp[1..1 + width]);
+                comp[1..1 + width].copy_from_slice(&uncomp[1..1 + width]);
 
-                let pk_from_comp = EcdsaPublicKey::from_sec1_bytes(cid, &comp).unwrap();
+                let pk_from_comp =
+                    EcdsaPublicKey::from_sec1_bytes(cid, &comp[..1 + width]).unwrap();
                 assert_eq!(pk_from_comp, pk, "{cid:?}: compressed decode mismatch");
-                assert_eq!(pk_from_comp.to_sec1_bytes(), uncomp);
+                let mut rt_uncomp = [0u8; 1 + 2 * MAX_FIELD_BYTES];
+                pk_from_comp
+                    .to_sec1_into(&mut rt_uncomp[..uncomp_len])
+                    .unwrap();
+                assert_eq!(&rt_uncomp[..uncomp_len], &uncomp[..uncomp_len]);
 
                 let sig = sk.sign_deterministic(did, msg).unwrap();
                 assert_eq!(pk_from_comp.verify(did, msg, &sig), Ok(()));
 
-                // Flipping parity (0x02 <-> 0x03) yields -P = (x, p - y),
-                // which is on the curve but MUST fail signature verification.
-                let mut flipped = comp.clone();
+                let mut flipped = comp;
                 flipped[0] = bad_tag;
-                let neg_pk = EcdsaPublicKey::from_sec1_bytes(cid, &flipped).unwrap();
+                let neg_pk = EcdsaPublicKey::from_sec1_bytes(cid, &flipped[..1 + width]).unwrap();
                 assert_ne!(neg_pk, pk);
                 assert_eq!(neg_pk.point.x, pk.point.x);
-                assert_eq!(neg_pk.point.y, c.p.sub(&pk.point.y).unwrap());
+                assert_eq!(neg_pk.point.y, field::mod_neg(&pk.point.y, p, s));
                 assert_eq!(
                     neg_pk.verify(did, msg, &sig),
                     Err(CryptoError::AuthenticationFailed)
@@ -1784,57 +1992,64 @@ mod tests {
                 "{cid:?}: expected both even and odd y points"
             );
 
-            // Non-canonical x == p and x == x_small + p (fits in `width` bytes).
-            let mut x_eq_p = vec![0x02u8; 1 + width];
-            write_bn_be_padded(&c.p, &mut x_eq_p[1..]);
+            // Non-canonical x == p and x == p + 1.
+            let mut x_eq_p = [0u8; 1 + MAX_FIELD_BYTES];
+            x_eq_p[0] = 0x02;
+            field::to_be_bytes_padded(p, &mut x_eq_p[1..1 + width]);
             assert_eq!(
-                EcdsaPublicKey::from_sec1_bytes(cid, &x_eq_p).unwrap_err(),
-                CryptoError::InvalidParameterStr("ec: non-canonical point coordinate")
+                EcdsaPublicKey::from_sec1_bytes(cid, &x_eq_p[..1 + width]).unwrap_err(),
+                CryptoError::InvalidKey("ec: non-canonical point coordinate")
             );
-            let x_gt_p = c.p.add(&Bn::one());
-            assert!(x_gt_p.byte_len() <= width);
-            let mut x_over_p = vec![0x03u8; 1 + width];
-            write_bn_be_padded(&x_gt_p, &mut x_over_p[1..]);
+            let mut x_gt_p = *p;
+            let mut carry = 1u64;
+            for j in 0..s {
+                let (v, o) = x_gt_p[j].overflowing_add(carry);
+                x_gt_p[j] = v;
+                carry = o as u64;
+            }
+            assert_eq!(carry, 0);
+            let mut x_over_p = [0u8; 1 + MAX_FIELD_BYTES];
+            x_over_p[0] = 0x03;
+            field::to_be_bytes_padded(&x_gt_p, &mut x_over_p[1..1 + width]);
             assert_eq!(
-                EcdsaPublicKey::from_sec1_bytes(cid, &x_over_p).unwrap_err(),
-                CryptoError::InvalidParameterStr("ec: non-canonical point coordinate")
+                EcdsaPublicKey::from_sec1_bytes(cid, &x_over_p[..1 + width]).unwrap_err(),
+                CryptoError::InvalidKey("ec: non-canonical point coordinate")
             );
 
-            // Quadratic non-residue x (x^3 + a*x + b has no square root mod p).
-            let mut exp = c.p.add(&Bn::one());
-            exp.shr1();
-            exp.shr1();
+            // Quadratic non-residue x.
             let non_residue_x = (1u64..128)
                 .find_map(|xv| {
-                    let x = Bn::from_u64(xv);
-                    let rhs = x
-                        .modmul(&x, &c.p)
-                        .modmul(&x, &c.p)
-                        .add(&c.a.modmul(&x, &c.p))
-                        .add(&c.b)
-                        .modulus(&c.p);
-                    let y = rhs.mod_pow(&exp, &c.p).ok()?;
-                    (y.modmul(&y, &c.p) != rhs).then_some(x)
+                    let mut x = field::limbs_zero();
+                    x[0] = xv;
+                    let x_d = field::fe_to_domain(&x, c);
+                    let x2_d = field::fe_sqr(&x_d, c);
+                    let x3_d = field::fe_mul(&x2_d, &x_d, c);
+                    let ax_d = field::fe_mul(&c.a_domain, &x_d, c);
+                    let rhs_d =
+                        field::mod_add(&field::mod_add(&x3_d, &ax_d, p, s), &c.b_domain, p, s);
+                    let y_d = field::fe_sqrt_ct(&rhs_d, c);
+                    (!bool::from(field::limbs_eq(&field::fe_sqr(&y_d, c), &rhs_d, s))).then_some(x)
                 })
                 .expect("NIST curve has a small-x quadratic non-residue");
 
             for tag in [0x02u8, 0x03u8] {
-                let mut non_res = vec![tag; 1 + width];
-                write_bn_be_padded(&non_residue_x, &mut non_res[1..]);
+                let mut non_res = [0u8; 1 + MAX_FIELD_BYTES];
+                non_res[0] = tag;
+                field::to_be_bytes_padded(&non_residue_x, &mut non_res[1..1 + width]);
                 assert_eq!(
-                    EcdsaPublicKey::from_sec1_bytes(cid, &non_res).unwrap_err(),
-                    CryptoError::InvalidParameterStr("ec: point not on curve")
+                    EcdsaPublicKey::from_sec1_bytes(cid, &non_res[..1 + width]).unwrap_err(),
+                    CryptoError::InvalidKey("ec: point not on curve")
                 );
             }
 
             // Wrong lengths for compressed points.
             for tag in [0x02u8, 0x03u8] {
                 for bad_len in [1usize, width, 2 + width, 1 + 2 * width] {
-                    let mut bad = vec![0u8; bad_len];
+                    let mut bad = [0u8; 1 + 2 * MAX_FIELD_BYTES];
                     bad[0] = tag;
                     assert_eq!(
-                        EcdsaPublicKey::from_sec1_bytes(cid, &bad).unwrap_err(),
-                        CryptoError::InvalidParameterStr("ec: bad point encoding")
+                        EcdsaPublicKey::from_sec1_bytes(cid, &bad[..bad_len]).unwrap_err(),
+                        CryptoError::InvalidKey("ec: bad point encoding")
                     );
                 }
             }

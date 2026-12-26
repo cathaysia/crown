@@ -3,7 +3,6 @@ mod noasm;
 pub use noasm::*;
 
 use crate::{stream::StreamCipher, utils::subtle::xor::xor_bytes};
-use alloc::vec;
 pub struct Ctr {
     b: Aes,
     ivlo: u64,

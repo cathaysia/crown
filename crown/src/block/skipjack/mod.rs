@@ -2,8 +2,6 @@
 #[cfg(test)]
 mod tests;
 
-use bytes::{Buf, BufMut};
-
 use crate::{
     aead::ocb3::Ocb3Marker,
     block::{BlockCipher, BlockCipherMarker},
@@ -92,11 +90,10 @@ impl Skipjack {
     }
 
     fn encrypt_block_inner(&self, inout: &mut [u8]) {
-        let mut buf = &*inout;
-        let mut w1 = buf.get_u16();
-        let mut w2 = buf.get_u16();
-        let mut w3 = buf.get_u16();
-        let mut w4 = buf.get_u16();
+        let mut w1 = u16::from_be_bytes(inout[0..2].try_into().unwrap());
+        let mut w2 = u16::from_be_bytes(inout[2..4].try_into().unwrap());
+        let mut w3 = u16::from_be_bytes(inout[4..6].try_into().unwrap());
+        let mut w4 = u16::from_be_bytes(inout[6..8].try_into().unwrap());
 
         let mut kp = 0;
 
@@ -134,19 +131,17 @@ impl Skipjack {
             w2 = tmp;
         }
 
-        let mut buf = inout;
-        buf.put_u16(w1);
-        buf.put_u16(w2);
-        buf.put_u16(w3);
-        buf.put_u16(w4);
+        inout[0..2].copy_from_slice(&w1.to_be_bytes());
+        inout[2..4].copy_from_slice(&w2.to_be_bytes());
+        inout[4..6].copy_from_slice(&w3.to_be_bytes());
+        inout[6..8].copy_from_slice(&w4.to_be_bytes());
     }
 
     fn decrypt_block_inner(&self, inout: &mut [u8]) {
-        let mut buf = &*inout;
-        let mut w1 = buf.get_u16();
-        let mut w2 = buf.get_u16();
-        let mut w3 = buf.get_u16();
-        let mut w4 = buf.get_u16();
+        let mut w1 = u16::from_be_bytes(inout[0..2].try_into().unwrap());
+        let mut w2 = u16::from_be_bytes(inout[2..4].try_into().unwrap());
+        let mut w3 = u16::from_be_bytes(inout[4..6].try_into().unwrap());
+        let mut w4 = u16::from_be_bytes(inout[6..8].try_into().unwrap());
 
         let mut kp = 8;
 
@@ -182,11 +177,10 @@ impl Skipjack {
             w4 = tmp;
         }
 
-        let mut buf = inout;
-        buf.put_u16(w1);
-        buf.put_u16(w2);
-        buf.put_u16(w3);
-        buf.put_u16(w4);
+        inout[0..2].copy_from_slice(&w1.to_be_bytes());
+        inout[2..4].copy_from_slice(&w2.to_be_bytes());
+        inout[4..6].copy_from_slice(&w3.to_be_bytes());
+        inout[6..8].copy_from_slice(&w4.to_be_bytes());
     }
 }
 

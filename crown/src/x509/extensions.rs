@@ -268,7 +268,7 @@ impl BasicConstraints {
             let value = seq.read_integer_i64()?;
             Some(
                 u32::try_from(value)
-                    .map_err(|_| CryptoError::StrError("x509: invalid path length"))?,
+                    .map_err(|_| CryptoError::PkiError("x509: invalid path length"))?,
             )
         } else {
             None
@@ -324,7 +324,7 @@ impl KeyUsage {
             .len()
             .checked_mul(8)
             .and_then(|len| len.checked_sub(unused as usize))
-            .ok_or(CryptoError::StrError("x509: invalid key usage"))?;
+            .ok_or(CryptoError::PkiError("x509: invalid key usage"))?;
         let get = |index: usize| -> bool {
             if index >= bit_len {
                 return false;
@@ -462,12 +462,12 @@ impl GeneralName {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let (tag, content) = reader.read_tlv()?;
         if tag.class != der::Class::ContextSpecific {
-            return Err(CryptoError::StrError("x509: invalid general name"));
+            return Err(CryptoError::PkiError("x509: invalid general name"));
         }
         let text = |content: &[u8]| -> CryptoResult<String> {
             core::str::from_utf8(content)
                 .map(String::from)
-                .map_err(|_| CryptoError::StrError("x509: invalid general name string"))
+                .map_err(|_| CryptoError::PkiError("x509: invalid general name string"))
         };
         Ok(match (tag.number, tag.constructed) {
             (0, true) => {
@@ -578,7 +578,7 @@ impl AuthorityKeyIdentifier {
                     let mut inner = Reader::new(content);
                     out.authority_cert_serial = Some(inner.read_integer()?.to_vec());
                 }
-                _ => return Err(CryptoError::StrError("x509: invalid authority key id")),
+                _ => return Err(CryptoError::PkiError("x509: invalid authority key id")),
             }
         }
         Ok(out)
@@ -676,7 +676,7 @@ impl CrlDistributionPoints {
                         let content = point.read_implicit(1, false)?;
                         let (unused, data) = content
                             .split_first()
-                            .ok_or(CryptoError::StrError("x509: invalid reason flags"))?;
+                            .ok_or(CryptoError::PkiError("x509: invalid reason flags"))?;
                         parsed.reasons = Some(bit_string_bits(*unused, data));
                     }
                     (der::Class::ContextSpecific, 2) => {
@@ -685,7 +685,7 @@ impl CrlDistributionPoints {
                             parsed.crl_issuer.push(GeneralName::parse(&mut inner)?);
                         }
                     }
-                    _ => return Err(CryptoError::StrError("x509: invalid crlDistributionPoints")),
+                    _ => return Err(CryptoError::PkiError("x509: invalid crlDistributionPoints")),
                 }
             }
             points.push(parsed);
@@ -861,7 +861,7 @@ impl DisplayText {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let (tag, content) = reader.read_tlv()?;
         if tag.class != der::Class::Universal || tag.constructed {
-            return Err(CryptoError::StrError("x509: invalid display text"));
+            return Err(CryptoError::PkiError("x509: invalid display text"));
         }
         Ok(DisplayText {
             tag,
@@ -912,11 +912,11 @@ impl PolicyQualifier {
         }
         let (tag, content) = seq.read_tlv()?;
         if tag.class != der::Class::Universal {
-            return Err(CryptoError::StrError("x509: invalid policy qualifier"));
+            return Err(CryptoError::PkiError("x509: invalid policy qualifier"));
         }
         if oid.matches(oid::OID_QT_CPS) && tag.number == der::IA5_STRING.number {
             let text = core::str::from_utf8(content)
-                .map_err(|_| CryptoError::StrError("x509: invalid CPS URI"))?;
+                .map_err(|_| CryptoError::PkiError("x509: invalid CPS URI"))?;
             return Ok(PolicyQualifier::CpsUri(String::from(text)));
         }
         Ok(PolicyQualifier::Other {
@@ -987,7 +987,7 @@ impl NoticeReference {
         while !numbers.is_empty() {
             notice_numbers.push(
                 u64::try_from(numbers.read_integer_i64()?)
-                    .map_err(|_| CryptoError::StrError("x509: invalid notice number"))?,
+                    .map_err(|_| CryptoError::PkiError("x509: invalid notice number"))?,
             );
         }
         seq.expect_end()?;
@@ -1304,7 +1304,7 @@ impl GeneralSubtree {
                 (der::Class::ContextSpecific, 1) => {
                     maximum = Some(implicit_u32(&mut seq, 1)?);
                 }
-                _ => return Err(CryptoError::StrError("x509: invalid general subtree")),
+                _ => return Err(CryptoError::PkiError("x509: invalid general subtree")),
             }
         }
         Ok(GeneralSubtree {
@@ -1484,7 +1484,7 @@ impl NameConstraints {
                     }
                     constraints.excluded = Some(subtrees);
                 }
-                _ => return Err(CryptoError::StrError("x509: invalid name constraints")),
+                _ => return Err(CryptoError::PkiError("x509: invalid name constraints")),
             }
         }
         Ok(constraints)
@@ -1591,7 +1591,7 @@ impl PolicyConstraints {
                 (der::Class::ContextSpecific, 1) => {
                     constraints.inhibit_policy_mapping = Some(implicit_u32(&mut seq, 1)?);
                 }
-                _ => return Err(CryptoError::StrError("x509: invalid policy constraint")),
+                _ => return Err(CryptoError::PkiError("x509: invalid policy constraint")),
             }
         }
         Ok(constraints)
@@ -1626,7 +1626,7 @@ impl InhibitAnyPolicy {
         reader.expect_end()?;
         Ok(InhibitAnyPolicy {
             skip_certs: u32::try_from(value)
-                .map_err(|_| CryptoError::StrError("x509: invalid inhibitAnyPolicy"))?,
+                .map_err(|_| CryptoError::PkiError("x509: invalid inhibitAnyPolicy"))?,
         })
     }
 
@@ -1785,7 +1785,7 @@ impl CrlReason {
             8 => CrlReason::RemoveFromCrl,
             9 => CrlReason::PrivilegeWithdrawn,
             10 => CrlReason::AaCompromise,
-            _ => return Err(CryptoError::StrError("x509: unknown CRL reason value")),
+            _ => return Err(CryptoError::PkiError("x509: unknown CRL reason value")),
         })
     }
 
@@ -1829,7 +1829,7 @@ impl CrlReason {
         let enumerated = tag.class == der::Class::Universal && tag.number == 0x0a;
         let context = tag.class == der::Class::ContextSpecific && tag.number == 0;
         if !(enumerated || context) || tag.constructed || content.len() != 1 {
-            return Err(CryptoError::StrError("x509: invalid crl reason code"));
+            return Err(CryptoError::PkiError("x509: invalid crl reason code"));
         }
         reader.expect_end()?;
         CrlReason::from_u8(content[0])
@@ -1942,7 +1942,7 @@ impl IssuingDistributionPoint {
                 }
                 (der::Class::ContextSpecific, 3) => {
                     let content = seq.read_implicit(3, false)?;
-                    let (unused, data) = content.split_first().ok_or(CryptoError::StrError(
+                    let (unused, data) = content.split_first().ok_or(CryptoError::PkiError(
                         "x509: invalid issuingDistributionPoint reasons",
                     ))?;
                     point.only_some_reasons = Some(bit_string_bits(*unused, data));
@@ -1954,7 +1954,7 @@ impl IssuingDistributionPoint {
                     point.only_contains_attribute_certs = implicit_boolean(&mut seq, 5)?;
                 }
                 _ => {
-                    return Err(CryptoError::StrError(
+                    return Err(CryptoError::PkiError(
                         "x509: invalid issuingDistributionPoint",
                     ));
                 }
@@ -2034,7 +2034,7 @@ fn parse_distribution_point_name(reader: &mut Reader<'_>) -> CryptoResult<Distri
                 relative_name: Some(super::name::Rdn { attributes }),
             })
         }
-        _ => Err(CryptoError::StrError(
+        _ => Err(CryptoError::PkiError(
             "x509: invalid distribution point name",
         )),
     }
@@ -2088,7 +2088,7 @@ fn bit_string_bytes(bits: u16) -> Vec<u8> {
 fn implicit_u32(reader: &mut Reader<'_>, number: u32) -> CryptoResult<u32> {
     let content = reader.read_implicit(number, false)?;
     if content.is_empty() || content.len() > 4 {
-        return Err(CryptoError::StrError("x509: invalid implicit integer"));
+        return Err(CryptoError::PkiError("x509: invalid implicit integer"));
     }
     Ok(content
         .iter()
@@ -2101,7 +2101,7 @@ fn implicit_boolean(reader: &mut Reader<'_>, number: u32) -> CryptoResult<bool> 
     content
         .first()
         .map(|&byte| byte != 0)
-        .ok_or(CryptoError::StrError("x509: invalid implicit boolean"))
+        .ok_or(CryptoError::PkiError("x509: invalid implicit boolean"))
 }
 
 /// `TLSFeature ::= SEQUENCE OF INTEGER`.
@@ -2120,7 +2120,7 @@ impl TlsFeature {
         while !seq.is_empty() {
             features.push(
                 u64::try_from(seq.read_integer_i64()?)
-                    .map_err(|_| CryptoError::StrError("x509: invalid TLS feature value"))?,
+                    .map_err(|_| CryptoError::PkiError("x509: invalid TLS feature value"))?,
             );
         }
         Ok(TlsFeature { features })

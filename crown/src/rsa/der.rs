@@ -70,7 +70,7 @@ impl<'a> Parser<'a> {
     /// Read one TLV; returns `(tag, content)`.
     pub fn next_tlv(&mut self) -> CryptoResult<(u8, &'a [u8])> {
         if self.data.len() < 2 {
-            return Err(CryptoError::StrError("der: truncated"));
+            return Err(CryptoError::Asn1Error("der: truncated"));
         }
         let tag = self.data[0];
         let b1 = self.data[1] as usize;
@@ -79,7 +79,7 @@ impl<'a> Parser<'a> {
         } else {
             let n = b1 & 0x7f;
             if n == 0 || n > 2 || self.data.len() < 1 + 1 + n {
-                return Err(CryptoError::StrError("der: bad length"));
+                return Err(CryptoError::Asn1Error("der: bad length"));
             }
             let mut v = 0usize;
             for i in 0..n {
@@ -89,7 +89,7 @@ impl<'a> Parser<'a> {
         };
         let start = 1 + len_len;
         if self.data.len() < start + len {
-            return Err(CryptoError::StrError("der: truncated"));
+            return Err(CryptoError::Asn1Error("der: truncated"));
         }
         let content = &self.data[start..start + len];
         self.data = &self.data[start + len..];
@@ -100,7 +100,7 @@ impl<'a> Parser<'a> {
     pub fn read_sequence(&mut self) -> CryptoResult<Parser<'a>> {
         let (tag, content) = self.next_tlv()?;
         if tag != 0x30 {
-            return Err(CryptoError::StrError("der: expected sequence"));
+            return Err(CryptoError::Asn1Error("der: expected sequence"));
         }
         Ok(Parser { data: content })
     }
@@ -114,7 +114,7 @@ impl<'a> Parser<'a> {
     pub fn read_integer_of_tag(&mut self, expect: u8) -> CryptoResult<Vec<u8>> {
         let (tag, content) = self.next_tlv()?;
         if tag != expect {
-            return Err(CryptoError::StrError("der: unexpected tag"));
+            return Err(CryptoError::Asn1Error("der: unexpected tag"));
         }
         let mut v = content;
         while expect == 0x02 && v.len() > 1 && v[0] == 0x00 && v[1] & 0x80 == 0 {
@@ -175,7 +175,7 @@ pub fn parse_rsa_private_key(
     let mut seq = top.read_sequence()?;
     let version = seq.read_integer()?;
     if version != [0] {
-        return Err(CryptoError::StrError("der: unsupported rsa key version"));
+        return Err(CryptoError::Asn1Error("der: unsupported rsa key version"));
     }
     let n = seq.read_integer()?;
     let e = seq.read_integer()?;
@@ -200,21 +200,21 @@ pub fn parse_pkcs8_rsa_private_key(der: &[u8]) -> CryptoResult<RsaPrivateCompone
     let mut seq = top.read_sequence()?;
     let version = seq.read_integer()?;
     if version != [0] {
-        return Err(CryptoError::StrError("der: unsupported pkcs8 version"));
+        return Err(CryptoError::Asn1Error("der: unsupported pkcs8 version"));
     }
     let (tag, alg) = seq.next_tlv()?;
     if tag != 0x30 {
-        return Err(CryptoError::StrError("der: expected algorithm identifier"));
+        return Err(CryptoError::Asn1Error("der: expected algorithm identifier"));
     }
     let mut alg_parser = Parser::new(alg);
     let oid = alg_parser.read_integer_of_tag(0x06)?;
     // rsaEncryption = 1.2.840.113549.1.1.1
     if oid != [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01] {
-        return Err(CryptoError::StrError("der: not an rsa key"));
+        return Err(CryptoError::Asn1Error("der: not an rsa key"));
     }
     let (tag, key) = seq.next_tlv()?;
     if tag != 0x04 {
-        return Err(CryptoError::StrError("der: expected octet string"));
+        return Err(CryptoError::Asn1Error("der: expected octet string"));
     }
     parse_rsa_private_key(key)
 }

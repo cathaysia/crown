@@ -203,7 +203,7 @@ impl X448PrivateKey {
         let mut out = Zeroizing::new([0u8; SHARED_SECRET_SIZE]);
         scalar_mult(&mut out, &self.0, &peer.0);
         if constant_time_eq(out.as_slice(), &[0u8; SHARED_SECRET_SIZE]) {
-            return Err(CryptoError::StrError("x448: low-order peer public key"));
+            return Err(CryptoError::InvalidKey("x448: low-order peer public key"));
         }
         Ok(SharedSecret::new(*out))
     }
@@ -229,5 +229,5 @@ impl Drop for X448PrivateKey {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod tests;

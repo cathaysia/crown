@@ -3,7 +3,7 @@
 //! Gated on `feature = "asm"` + `target_arch = "x86_64"`; the module is
 //! empty otherwise.
 
-#![cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+#![cfg(all(feature = "alloc", any(crown_x86_64_asm, crown_aarch64_asm)))]
 
 use super::asm;
 use crate::internal::bn::{Bn, Montgomery};

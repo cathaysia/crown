@@ -30,7 +30,7 @@ impl Accuracy {
             let value = seq.read_integer_i64()?;
             Some(
                 u32::try_from(value)
-                    .map_err(|_| CryptoError::StrError("ts: invalid accuracy seconds"))?,
+                    .map_err(|_| CryptoError::PkiError("ts: invalid accuracy seconds"))?,
             )
         } else {
             None
@@ -71,7 +71,7 @@ fn read_accuracy_component(reader: &mut Reader<'_>, number: u32) -> CryptoResult
     let mut integer = Reader::new(&integer_der);
     let value = integer.read_integer_i64()?;
     if !(1..=999).contains(&value) {
-        return Err(CryptoError::StrError("ts: invalid accuracy component"));
+        return Err(CryptoError::PkiError("ts: invalid accuracy component"));
     }
     Ok(Some(value as u16))
 }
@@ -174,9 +174,9 @@ impl TstInfo {
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("ts: invalid TSTInfo version"))?;
+            .map_err(|_| CryptoError::PkiError("ts: invalid TSTInfo version"))?;
         if version != 1 {
-            return Err(CryptoError::StrError("ts: unsupported TSTInfo version"));
+            return Err(CryptoError::PkiError("ts: unsupported TSTInfo version"));
         }
         let policy = seq.read_oid()?;
         let message_imprint = MessageImprint::parse(&mut seq)?;

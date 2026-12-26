@@ -277,13 +277,13 @@ fn negative_cases_are_rejected() {
     bad_der.signature[0] ^= 0x01;
     assert_eq!(
         OcspResponse::successful(&bad_der).verify(&ca),
-        Err(CryptoError::InvalidParameterStr("der: invalid tag"))
+        Err(CryptoError::Asn1Error("der: invalid tag"))
     );
 
     // Wrong issuer.
     assert_eq!(
         response.verify(&leaf),
-        Err(CryptoError::StrError("x509: issuer name mismatch"))
+        Err(CryptoError::PkiError("x509: issuer name mismatch"))
     );
 
     // Wrong nonce and unexpected nonce.
@@ -293,7 +293,7 @@ fn negative_cases_are_rejected() {
     );
     assert_eq!(
         response.check_nonce(None),
-        Err(CryptoError::StrError("ocsp: unexpected response nonce"))
+        Err(CryptoError::PkiError("ocsp: unexpected response nonce"))
     );
 
     // Missing nonce when a nonce is expected.
@@ -321,7 +321,7 @@ fn negative_cases_are_rejected() {
     );
     assert_eq!(
         no_nonce.check_nonce(Some(b"expected-nonce")),
-        Err(CryptoError::StrError("ocsp: response has no nonce"))
+        Err(CryptoError::PkiError("ocsp: response has no nonce"))
     );
 
     // Wrong certificate for the response entry.
@@ -335,7 +335,7 @@ fn negative_cases_are_rejected() {
     let bad = OcspResponse::parse(include_bytes!("data/pki/ocsp_response_bad_eku.der")).unwrap();
     assert_eq!(
         bad.verify(&ca),
-        Err(CryptoError::StrError(
+        Err(CryptoError::PkiError(
             "ocsp: responder certificate is not authorized for OCSP signing"
         ))
     );

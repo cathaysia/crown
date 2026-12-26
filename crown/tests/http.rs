@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use crown::error::CryptoError;
 use crown::x509::http;
 
 /// A fake server: every accepted connection is answered by `handler(request)`.
@@ -29,10 +30,7 @@ impl Server {
                 let Ok(mut stream) = stream else { break };
                 let mut buffer = Vec::new();
                 let mut chunk = [0u8; 4096];
-                loop {
-                    let Ok(read) = stream.read(&mut chunk) else {
-                        break;
-                    };
+                while let Ok(read) = stream.read(&mut chunk) {
                     if read == 0 {
                         break;
                     }
@@ -210,35 +208,51 @@ fn post_sends_the_body_and_content_type() {
 
 #[test]
 fn https_and_oversized_responses_are_rejected() {
-    for url in [
-        "https://example.com/crl",
-        "ftp://example.com/crl",
-        "not a url",
-        "http://",
+    for (url, expected) in [
+        (
+            "https://example.com/crl",
+            CryptoError::HttpError("http: only plain http:// URLs are supported"),
+        ),
+        (
+            "ftp://example.com/crl",
+            CryptoError::HttpError("http: only plain http:// URLs are supported"),
+        ),
+        ("not a url", CryptoError::HttpError("http: invalid URL")),
+        ("http://", CryptoError::HttpError("http: empty host")),
     ] {
-        assert!(
-            http::parse_url(url).is_err(),
+        assert_eq!(
+            http::parse_url(url),
+            Err(expected),
             "{url} must not parse as a plain-HTTP URL"
         );
-        assert!(http::get(url, None).is_err(), "{url} must not be fetched");
+        assert_eq!(
+            http::get(url, None).unwrap_err(),
+            expected,
+            "{url} must not be fetched"
+        );
     }
 
     // A redirect to https fails explicitly.
     let server = Server::start(|_| response("302 Found", "Location: https://x/y\r\n", b""));
-    let error = http::get(&server.url("/a"), None).unwrap_err();
-    assert!(
-        error.to_string().contains("https"),
-        "unexpected error: {error}"
+    assert_eq!(
+        http::get(&server.url("/a"), None).unwrap_err(),
+        CryptoError::HttpError("http: redirect to https is not supported")
     );
 
     // An advertised over-limit body is refused before reading it.
     let server =
         Server::start(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 999999999\r\n\r\n".to_vec());
-    assert!(http::get(&server.url("/huge"), None).is_err());
+    assert_eq!(
+        http::get(&server.url("/huge"), None).unwrap_err(),
+        CryptoError::HttpError("http: response too large")
+    );
 
     // A truncated body (short Content-Length) fails too.
     let server = Server::start(|_| b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort".to_vec());
-    assert!(http::get(&server.url("/short"), None).is_err());
+    assert_eq!(
+        http::get(&server.url("/short"), None).unwrap_err(),
+        CryptoError::HttpError("http: truncated response body")
+    );
 }
 
 #[test]
@@ -283,9 +297,8 @@ fn ocsp_post_to_parses_the_responder_reply() {
 
     // A non-200 reply is an error, not a parse failure.
     let server = Server::start(|_| response("500 Internal Server Error", "", b""));
-    let error = request.post_to(&server.url("/ocsp"), None).unwrap_err();
-    assert!(
-        error.to_string().contains("HTTP"),
-        "unexpected error: {error}"
+    assert_eq!(
+        request.post_to(&server.url("/ocsp"), None).unwrap_err(),
+        CryptoError::HttpError("ocsp: HTTP error from responder")
     );
 }

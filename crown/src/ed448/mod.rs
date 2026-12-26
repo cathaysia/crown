@@ -96,7 +96,7 @@ fn sign_inner(
     phflag: u8,
 ) -> CryptoResult<Ed448Signature> {
     if context.len() > MAX_CONTEXT_SIZE {
-        return Err(CryptoError::InvalidParameterStr(
+        return Err(CryptoError::InvalidParameter(
             "ed448: context exceeds 255 bytes",
         ));
     }
@@ -329,7 +329,7 @@ impl Ed448PrivateKey {
 
     /// Sign `msg` under `context` (at most 255 octets, may be empty).
     ///
-    /// Returns [`CryptoError::InvalidParameterStr`] if `context.len() > MAX_CONTEXT_SIZE`.
+    /// Returns [`CryptoError::InvalidParameter`] if `context.len() > MAX_CONTEXT_SIZE`.
     pub fn sign(&self, msg: &[u8], context: &[u8]) -> CryptoResult<Ed448Signature> {
         sign_inner(&self.0, msg, context, 0)
     }
@@ -337,7 +337,7 @@ impl Ed448PrivateKey {
     /// Sign a prehashed message (`SHAKE256(msg, 64)`) with Ed448ph
     /// (RFC 8032 §5.2, phflag = 1).
     ///
-    /// Returns [`CryptoError::InvalidParameterStr`] if `context.len() > MAX_CONTEXT_SIZE`.
+    /// Returns [`CryptoError::InvalidParameter`] if `context.len() > MAX_CONTEXT_SIZE`.
     pub fn sign_ph(
         &self,
         prehashed: &[u8; PREHASH_SIZE],

@@ -23,7 +23,7 @@ pub mod cast5;
 pub mod des;
 #[cfg(all(
     not(feature = "legacy"),
-    any(feature = "password", feature = "pki", all(test, feature = "alloc"))
+    any(feature = "password", feature = "pki", test)
 ))]
 pub(crate) mod des;
 #[cfg(feature = "legacy")]

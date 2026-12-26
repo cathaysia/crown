@@ -242,7 +242,6 @@ mod x86_64_clmul {
 mod tests {
     use super::*;
     use crate::block::aes::ghash::generic_ghash;
-    use alloc::vec;
     use alloc::vec::Vec;
 
     fn decode_hex(s: &str) -> Vec<u8> {

@@ -124,7 +124,7 @@ fn test_invalid_hash_errors() {
         check("new_from_hash", &iht.err, err);
 
         let ret = compare_hash_and_password(iht.hash, b"anything");
-        assert_eq!(ret, Err(iht.err.clone()));
+        assert_eq!(ret, Err(iht.err));
     }
 }
 

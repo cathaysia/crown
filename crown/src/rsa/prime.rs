@@ -52,7 +52,7 @@ fn small_primes() -> Vec<u64> {
 /// `gcd(p - 1, e) == 1`).
 pub fn generate_prime(bits: usize, e: u64, rng: &mut impl CryptoRng) -> CryptoResult<Bn> {
     if bits < 128 {
-        return Err(CryptoError::StrError("rsa: prime too small"));
+        return Err(CryptoError::InvalidParameter("rsa: prime too small"));
     }
     let primes = small_primes();
 

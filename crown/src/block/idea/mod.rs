@@ -2,8 +2,6 @@
 #[cfg(test)]
 mod tests;
 
-use bytes::{Buf, BufMut};
-
 use crate::{
     aead::ocb3::Ocb3Marker,
     block::{BlockCipher, BlockCipherMarker},
@@ -74,12 +72,12 @@ impl Idea {
         Ok(skey)
     }
 
-    fn init(&mut self, mut key: &[u8]) -> CryptoResult<()> {
+    fn init(&mut self, key: &[u8]) -> CryptoResult<()> {
         let e_key = &mut self.ek;
         let d_key = &mut self.dk;
 
         (0..8).for_each(|i| {
-            e_key[i] = key.get_u16();
+            e_key[i] = u16::from_be_bytes(key[i * 2..i * 2 + 2].try_into().unwrap());
         });
         for i in 8..(LTC_IDEA_KEYLEN as isize) {
             let j = (i - i % 8) - 8;
@@ -110,10 +108,10 @@ impl Idea {
         let mut t0;
         let mut t1;
 
-        let (mut x0, mut x1, mut x2, mut x3) = {
-            let mut buf = &*inout;
-            (buf.get_u16(), buf.get_u16(), buf.get_u16(), buf.get_u16())
-        };
+        let mut x0 = u16::from_be_bytes(inout[0..2].try_into().unwrap());
+        let mut x1 = u16::from_be_bytes(inout[2..4].try_into().unwrap());
+        let mut x2 = u16::from_be_bytes(inout[4..6].try_into().unwrap());
+        let mut x3 = u16::from_be_bytes(inout[6..8].try_into().unwrap());
 
         for i in 0..LTC_IDEA_ROUNDS {
             MUL!(x0, m_key[i * 6]);
@@ -137,11 +135,10 @@ impl Idea {
         x1 = x1.wrapping_add(m_key[LTC_IDEA_ROUNDS * 6 + 2]);
         MUL!(x3, m_key[LTC_IDEA_ROUNDS * 6 + 3]);
 
-        let mut buf = inout;
-        buf.put_u16(x0);
-        buf.put_u16(x2);
-        buf.put_u16(x1);
-        buf.put_u16(x3);
+        inout[0..2].copy_from_slice(&x0.to_be_bytes());
+        inout[2..4].copy_from_slice(&x2.to_be_bytes());
+        inout[4..6].copy_from_slice(&x1.to_be_bytes());
+        inout[6..8].copy_from_slice(&x3.to_be_bytes());
 
         Ok(())
     }

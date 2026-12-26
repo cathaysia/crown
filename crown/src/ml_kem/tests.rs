@@ -554,7 +554,7 @@ fn key_from_bytes_rejects_invalid_encodings() {
             bad_pk[1] = (bad_pk[1] & 0xf0) | ((bad_coeff >> 8) as u8);
             assert_eq!(
                 MlKemPublicKey::from_bytes(variant, &bad_pk).err(),
-                Some(CryptoError::StrError("ml-kem: coefficient out of range"))
+                Some(CryptoError::InvalidKey("ml-kem: coefficient out of range"))
             );
         }
 
@@ -565,7 +565,7 @@ fn key_from_bytes_rejects_invalid_encodings() {
             bad_sk[off + 1] = (bad_sk[off + 1] & 0xf0) | ((Q >> 8) as u8);
             assert_eq!(
                 MlKemPrivateKey::from_bytes(variant, &bad_sk).err(),
-                Some(CryptoError::StrError("ml-kem: coefficient out of range"))
+                Some(CryptoError::InvalidKey("ml-kem: coefficient out of range"))
             );
         }
 
@@ -574,14 +574,14 @@ fn key_from_bytes_rejects_invalid_encodings() {
         bad_hash_sk[vec_bytes + pk_len] ^= 0x01;
         assert_eq!(
             MlKemPrivateKey::from_bytes(variant, &bad_hash_sk).err(),
-            Some(CryptoError::StrError("ml-kem: public key hash mismatch"))
+            Some(CryptoError::InvalidKey("ml-kem: public key hash mismatch"))
         );
 
         let mut bad_ek_rho_sk = sk.to_bytes().to_vec();
         bad_ek_rho_sk[vec_bytes + pk_len - 1] ^= 0x01;
         assert_eq!(
             MlKemPrivateKey::from_bytes(variant, &bad_ek_rho_sk).err(),
-            Some(CryptoError::StrError("ml-kem: public key hash mismatch"))
+            Some(CryptoError::InvalidKey("ml-kem: public key hash mismatch"))
         );
     }
 }

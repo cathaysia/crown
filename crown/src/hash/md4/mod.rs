@@ -16,12 +16,12 @@ mod block;
 #[cfg(test)]
 mod tests;
 
-use bytes::BufMut;
 #[cfg(feature = "marshal")]
-use crown_derive::Marshal;
-
+use crate::error::{CryptoError, CryptoResult};
 #[cfg(feature = "marshal")]
-use crate::error::CryptoResult;
+use crate::hash::marshal_wire;
+#[cfg(feature = "marshal")]
+use crate::mac::hmac::Marshalable;
 use crate::{
     core::Update,
     hash::{Hash, HashUser},
@@ -34,8 +34,6 @@ const INIT2: u32 = 0x98BADCFE;
 const INIT3: u32 = 0x10325476;
 
 #[derive(Clone)]
-#[cfg_attr(feature = "marshal", derive(Marshal))]
-#[cfg_attr(feature = "marshal", marshal(magic = b"md4"))]
 pub struct Md4 {
     s: [u32; 4],
     x: [u8; CHUNK],
@@ -48,6 +46,64 @@ impl Md4 {
     const BLOCK_SIZE: usize = 64;
     /// The size of an MD4 checksum in bytes.
     const SIZE: usize = 16;
+
+    /// Create a new MD4 hasher initialized to its standard IV.
+    pub fn new() -> Self {
+        let mut d = Self {
+            s: [0; 4],
+            x: [0; CHUNK],
+            nx: 0,
+            len: 0,
+        };
+        d.reset();
+        d
+    }
+}
+
+impl Default for Md4 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "marshal")]
+const MAGIC: &[u8] = b"md4";
+#[cfg(feature = "marshal")]
+const MARSHALED_SIZE: usize = 3 + 4 * 4 + CHUNK + 8 + 8;
+
+#[cfg(feature = "marshal")]
+impl Marshalable for Md4 {
+    fn marshal_size(&self) -> usize {
+        MARSHALED_SIZE
+    }
+
+    fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let mut w = marshal_wire::Writer::new(out, MARSHALED_SIZE)?;
+        w.put_slice(MAGIC);
+        w.put_u32_slice_be(&self.s);
+        w.put_slice(&self.x);
+        w.put_u64_be(self.nx as u64);
+        w.put_u64_be(self.len);
+        Ok(w.finish())
+    }
+
+    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+        let mut r = marshal_wire::Reader::new(b, MAGIC, MARSHALED_SIZE)?;
+        let mut s = [0u32; 4];
+        let mut x = [0u8; CHUNK];
+        r.get_u32_slice_be(&mut s);
+        r.copy_into(&mut x);
+        let nx = r.get_u64_be() as usize;
+        let len = r.get_u64_be();
+        if nx >= CHUNK {
+            return Err(CryptoError::InvalidHashState);
+        }
+        self.s = s;
+        self.x = x;
+        self.nx = nx;
+        self.len = len;
+        Ok(())
+    }
 }
 
 impl Update for Md4 {
@@ -120,12 +176,8 @@ impl Md4 {
         }
 
         let mut result = [0u8; 16];
-        {
-            let mut result = result.as_mut_slice();
-            result.put_u32_le(self.s[0]);
-            result.put_u32_le(self.s[1]);
-            result.put_u32_le(self.s[2]);
-            result.put_u32_le(self.s[3]);
+        for (i, &w) in self.s.iter().enumerate() {
+            result[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
         }
         result
     }
@@ -147,14 +199,7 @@ impl Hash<16> for Md4 {
 /// The Hash also implements [crate::mac::hmac::Marshalable] to marshal and unmarshal
 /// the internal state of the hash.
 pub fn new_md4() -> Md4 {
-    let mut d = Md4 {
-        s: [0; 4],
-        x: [0; CHUNK],
-        nx: 0,
-        len: 0,
-    };
-    d.reset();
-    d
+    Md4::new()
 }
 
 /// Compute the Md4 checksum of the input.

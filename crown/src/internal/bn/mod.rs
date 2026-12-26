@@ -112,7 +112,7 @@ impl Bn {
     pub fn to_be_bytes_padded(&self, len: usize) -> CryptoResult<Vec<u8>> {
         let need = self.byte_len();
         if need > len {
-            return Err(CryptoError::StrError("bn: value does not fit"));
+            return Err(CryptoError::BufferTooSmall);
         }
         let mut out = alloc::vec![0u8; len];
         self.write_be_bytes(&mut out[len - need..]);
@@ -221,7 +221,7 @@ impl Bn {
     /// `self - other`; errors on underflow.
     pub fn sub(&self, other: &Bn) -> CryptoResult<Bn> {
         if self.lt(other) {
-            return Err(CryptoError::StrError("bn: subtraction underflow"));
+            return Err(CryptoError::InvalidParameter("bn: subtraction underflow"));
         }
         let mut out = Vec::with_capacity(self.limbs.len());
         let mut borrow = 0i64;
@@ -270,7 +270,7 @@ impl Bn {
         use core::cmp::Ordering;
 
         if divisor.is_zero() {
-            return Err(CryptoError::StrError("bn: division by zero"));
+            return Err(CryptoError::InvalidParameter("bn: division by zero"));
         }
         match self.cmp(divisor) {
             Ordering::Less => return Ok((Bn::zero(), self.clone())),
@@ -407,7 +407,7 @@ impl Bn {
     /// moduli) and falls back to extended Euclid otherwise.
     pub fn mod_inverse(&self, modulus: &Bn) -> CryptoResult<Bn> {
         if modulus.is_zero() || modulus.is_one() {
-            return Err(CryptoError::StrError("bn: no inverse"));
+            return Err(CryptoError::InvalidParameter("bn: no inverse"));
         }
         if modulus.is_odd() {
             return self.mod_inverse_odd(modulus);
@@ -437,7 +437,7 @@ impl Bn {
         }
 
         if !old_r.is_one() {
-            return Err(CryptoError::StrError("bn: no modular inverse"));
+            return Err(CryptoError::InvalidParameter("bn: no modular inverse"));
         }
         Ok(old_s)
     }
@@ -454,7 +454,7 @@ impl Bn {
 
         while !u.is_one() && !v.is_one() {
             if u.is_zero() || v.is_zero() {
-                return Err(CryptoError::StrError("bn: no modular inverse"));
+                return Err(CryptoError::InvalidParameter("bn: no modular inverse"));
             }
             while u.is_even() {
                 u.shr1();
@@ -541,7 +541,7 @@ impl Bn {
     /// in base `R` via Montgomery multiplication and constant-time addition.
     pub fn mod_mul_odd_consttime(&self, other: &Bn, modulus: &Bn) -> CryptoResult<Bn> {
         if !modulus.is_odd() || modulus.is_one() {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::InvalidParameter(
                 "bn: constant-time modular multiplication requires an odd modulus > 1",
             ));
         }
@@ -593,7 +593,7 @@ impl Bn {
     /// `self mod prime == 0`.
     pub fn mod_inv_prime_consttime(&self, prime: &Bn) -> CryptoResult<Bn> {
         if !prime.is_odd() || prime.is_one() {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::InvalidParameter(
                 "bn: constant-time prime inverse requires an odd modulus > 2",
             ));
         }
@@ -609,7 +609,7 @@ impl Bn {
         }
         if bool::from(nonzero.ct_eq(&0u64)) {
             base_limbs.zeroize();
-            return Err(CryptoError::StrError("bn: no modular inverse"));
+            return Err(CryptoError::InvalidParameter("bn: no modular inverse"));
         }
 
         let mut base = Bn { limbs: base_limbs };
@@ -648,6 +648,7 @@ impl Bn {
 
     /// Constant-time modular addition `(self + other) mod modulus` for
     /// `self < modulus` and `other < modulus` (`modulus > 0`).
+    #[cfg(any(feature = "legacy", test))]
     pub(crate) fn add_mod_consttime(&self, other: &Bn, modulus: &Bn) -> Bn {
         debug_assert!(!modulus.is_zero());
         debug_assert!(self.lt(modulus));
@@ -726,7 +727,7 @@ impl Bn {
     /// Montgomery when the modulus is odd, plain modmul otherwise.
     pub fn mod_pow(&self, exp: &Bn, modulus: &Bn) -> CryptoResult<Bn> {
         if modulus.is_zero() {
-            return Err(CryptoError::StrError("bn: modulus is zero"));
+            return Err(CryptoError::InvalidParameter("bn: modulus is zero"));
         }
         if modulus.is_one() {
             return Ok(Bn::zero());
@@ -854,7 +855,7 @@ impl core::fmt::Debug for Montgomery {
 impl Montgomery {
     pub fn new(n: &Bn) -> CryptoResult<Self> {
         if !n.is_odd() {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::InvalidParameter(
                 "bn: montgomery requires an odd modulus",
             ));
         }

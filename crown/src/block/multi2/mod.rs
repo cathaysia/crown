@@ -4,7 +4,6 @@ mod tests;
 
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
-use bytes::{Buf, BufMut};
 
 /// MULTI2 block cipher implementation
 pub struct Multi2 {
@@ -33,13 +32,12 @@ impl Multi2 {
 
         let mut sk = [0u32; 8];
         let mut dk = [0u32; 2];
-        let mut key_ptr = key;
 
         for i in 0..8 {
-            sk[i] = key_ptr.get_u32();
+            sk[i] = u32::from_be_bytes(key[i * 4..i * 4 + 4].try_into().unwrap());
         }
         for i in 0..2 {
-            dk[i] = key_ptr.get_u32();
+            dk[i] = u32::from_be_bytes(key[32 + i * 4..32 + i * 4 + 4].try_into().unwrap());
         }
 
         let mut uk = [0u32; 8];
@@ -113,10 +111,10 @@ impl BlockCipher for Multi2 {
         if inout.len() != Self::BLOCK_SIZE {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
-        let mut p = [0u32; 2];
-        let mut in_ptr = &*inout;
-        p[0] = in_ptr.get_u32();
-        p[1] = in_ptr.get_u32();
+        let mut p = [
+            u32::from_be_bytes(inout[0..4].try_into().unwrap()),
+            u32::from_be_bytes(inout[4..8].try_into().unwrap()),
+        ];
 
         let mut n = 0;
         let mut t = 0;
@@ -148,9 +146,8 @@ impl BlockCipher for Multi2 {
             t ^= 4;
         }
 
-        let mut out_ptr = inout;
-        out_ptr.put_u32(p[0]);
-        out_ptr.put_u32(p[1]);
+        inout[0..4].copy_from_slice(&p[0].to_be_bytes());
+        inout[4..8].copy_from_slice(&p[1].to_be_bytes());
         Ok(())
     }
 
@@ -158,10 +155,10 @@ impl BlockCipher for Multi2 {
         if inout.len() != Self::BLOCK_SIZE {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
-        let mut p = [0u32; 2];
-        let mut in_ptr = &*inout;
-        p[0] = in_ptr.get_u32();
-        p[1] = in_ptr.get_u32();
+        let mut p = [
+            u32::from_be_bytes(inout[0..4].try_into().unwrap()),
+            u32::from_be_bytes(inout[4..8].try_into().unwrap()),
+        ];
 
         let mut n = self.rounds;
         let mut t = 4 * (((n - 1) >> 2) & 1);
@@ -189,9 +186,8 @@ impl BlockCipher for Multi2 {
             t ^= 4;
         }
 
-        let mut out_ptr = inout;
-        out_ptr.put_u32(p[0]);
-        out_ptr.put_u32(p[1]);
+        inout[0..4].copy_from_slice(&p[0].to_be_bytes());
+        inout[4..8].copy_from_slice(&p[1].to_be_bytes());
         Ok(())
     }
 }

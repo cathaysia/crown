@@ -407,7 +407,7 @@ fn eme_pkcs1_decode_valid_and_invalid() {
     em_zeros.extend_from_slice(&msg_with_zeros);
     assert_eq!(eme_pkcs1_decode(&em_zeros).unwrap(), msg_with_zeros);
 
-    let expected_err = Err(CryptoError::StrError("rsa: decryption error"));
+    let expected_err = Err(CryptoError::DecryptionFailed);
 
     // Invalid: too short (< 11).
     assert_eq!(eme_pkcs1_decode(&[]), expected_err);
@@ -498,7 +498,7 @@ fn eme_oaep_decode_valid_and_invalid() {
         tricky_msg
     );
 
-    let expected_err = Err(CryptoError::StrError("rsa: decryption error"));
+    let expected_err = Err(CryptoError::DecryptionFailed);
 
     // Invalid: too short (< 2*h_len + 2).
     assert_eq!(
@@ -660,7 +660,7 @@ fn bellcore_crt_fault_detection_and_fallback() {
     let ct_pkcs1 = hex_bytes(CT_PKCS1);
     let msg = hex_bytes(MSG);
     let mut rng = TestRng(0xfa01_7000_1111);
-    let expected_err = Err(CryptoError::StrError("rsa: decryption error"));
+    let expected_err = Err(CryptoError::DecryptionFailed);
 
     // Intact CRT with faulted d must succeed via CRT without invoking fallback.
     let mut intact_crt_faulted_d = private_key();
@@ -1089,7 +1089,7 @@ fn verify_propagates_hash_factory_errors() {
     assert_eq!(
         key.public()
             .verify_pkcs1v15(EvpHash::new_keccak256, &msg, &sig),
-        Err(CryptoError::StrError("rsa: unsupported digest"))
+        Err(CryptoError::UnsupportedOperation("rsa: unsupported digest"))
     );
 }
 

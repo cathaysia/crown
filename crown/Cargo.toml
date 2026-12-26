@@ -10,12 +10,15 @@ categories.workspace = true
 repository.workspace = true
 exclude = ["tests"]
 
+[package.metadata.docs.rs]
+features = ["document-features"]
+
 [features]
 default = ["std", "password", "marshal", "asymmetric", "pqc", "pki"]
 ## Enable std (includes OS CSPRNG via `getrandom`)
 std = ["alloc", "getrandom"]
-## Enable alloc
-alloc = []
+## Enable alloc (heap-allocated APIs: envelope, DRBG, RSA, DH, DSA, Ed448, HPKE, KMAC, etc.)
+alloc = ["zeroize/alloc", "dep:paste"]
 ## Enable OS cryptographic randomness (`crown::rng::OsRng` and `fill_os_random`)
 getrandom = ["dep:getrandom"]
 ## Enable `rand_core` 0.9 trait interoperability for RNG and DRBG types
@@ -23,8 +26,8 @@ rand-core = ["dep:rand_core"]
 ## Password Hashing Scheme
 password = ["alloc", "dep:base64"]
 ## Enable marshal support.
-marshal = ["dep:crown-derive"]
-## Enable classical asymmetric cryptography (BN, RSA, EC/ECDH/ECDSA, Ed25519/Ed448, X25519/X448, SM2, DH, and legacy DSA)
+marshal = []
+## Enable classical asymmetric cryptography (X25519/X448, Ed25519, ECDH/ECDSA, SM2 without alloc; plus RSA, Ed448, HPKE, DH, and legacy DSA with alloc)
 asymmetric = []
 ## Enable post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA)
 pqc = ["alloc"]
@@ -36,19 +39,17 @@ asm = []
 unstable = []
 ## Enable legacy and cryptographically broken algorithms (MD2/MD4/MD5/Whirlpool/MDC-2, DES/3DES/DESX/Blowfish/CAST5/IDEA/RC2/RC5/RC6/TEA/XTEA/MULTI2/KASUMI/SEED/Anubis/Khazad/Noekeon/SAFER/Skipjack, RC4/Rabbit/SOBER-128/Sosemanuk, ECB/CFB/OFB, CBC-HMAC, PBKDF1, DSA).
 legacy = []
+## Generate feature-flag documentation via `document-features` (used by docs.rs)
+document-features = ["dep:document-features"]
 
 [dependencies]
-paste = { workspace = true }
-crown-derive = { workspace = true, optional = true }
-bytes = "1.10.1"
+paste = { workspace = true, optional = true }
 base64 = { version = "0.22.1", optional = true }
-document-features = "0.2.11"
-tinyvec = "1.10.0"
-block-padding = "0.4.2"
+document-features = { version = "0.2.11", optional = true }
 getrandom = { version = "0.3", optional = true }
 rand_core = { version = "0.9", default-features = false, optional = true }
 subtle = { version = "2.4", default-features = false }
-zeroize = { version = "1.8", default-features = false, features = ["alloc"] }
+zeroize = { version = "1.8", default-features = false }
 
 [dev-dependencies]
 crown = { path = '.', features = ["unstable"] }

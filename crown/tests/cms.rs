@@ -10,6 +10,7 @@ use crown::cms::{
     AuthEnvelopedData, Cipher, ContentInfo, DigestedData, EncryptedData, EnvelopedData,
     EnvelopedDataBuilder,
 };
+use crown::error::CryptoError;
 use crown::rng::CryptoRng;
 use crown::x509::algorithm::Hash;
 use crown::x509::cert::Certificate;
@@ -131,7 +132,10 @@ fn openssl_password_fixture_decrypts() {
         OPENSSL_PAYLOAD
     );
     // Wrong password must fail.
-    assert!(data.decrypt_with_password(b"wrong-password").is_err());
+    assert_eq!(
+        data.decrypt_with_password(b"wrong-password"),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -143,7 +147,10 @@ fn openssl_key_agreement_fixture_decrypts() {
     assert_eq!(data.decrypt_with_key(&key, &cert).unwrap(), OPENSSL_PAYLOAD);
     // A non-matching certificate must not select the recipient.
     let rsa_cert = certificate("leaf.pem");
-    assert!(data.decrypt_with_key(&key, &rsa_cert).is_err());
+    assert_eq!(
+        data.decrypt_with_key(&key, &rsa_cert),
+        Err(CryptoError::PkiError("cms: no matching recipient"))
+    );
 }
 
 #[test]
@@ -167,10 +174,14 @@ fn openssl_kek_fixture_decrypts() {
             .unwrap(),
         OPENSSL_PAYLOAD
     );
-    assert!(data
-        .decrypt_with_kek(&kek, &[0xde, 0xad, 0xbe, 0xef, 0x01])
-        .is_err());
-    assert!(data.decrypt_with_kek(&kek_bytes, b"other").is_err());
+    assert_eq!(
+        data.decrypt_with_kek(&kek, &[0xde, 0xad, 0xbe, 0xef, 0x01]),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        data.decrypt_with_kek(&kek_bytes, b"other"),
+        Err(CryptoError::PkiError("cms: no matching KEK recipient"))
+    );
 }
 
 #[test]
@@ -182,7 +193,10 @@ fn openssl_encrypted_data_fixture_decrypts() {
     assert_eq!(data.to_content_info().encode(), der);
     let key: Vec<u8> = (0u8..16).collect();
     assert_eq!(data.decrypt_with_key(&key).unwrap(), OPENSSL_PAYLOAD);
-    assert!(data.decrypt_with_key(&[0u8; 16]).is_err());
+    assert_eq!(
+        data.decrypt_with_key(&[0u8; 16]),
+        Err(CryptoError::PkiError("cms: invalid padding"))
+    );
 }
 
 #[test]
@@ -199,7 +213,7 @@ fn openssl_digested_fixture_verifies() {
     if let Some(content) = tampered.encap_content_info.content.as_mut() {
         content[0] ^= 1;
     }
-    assert!(tampered.verify().is_err());
+    assert_eq!(tampered.verify(), Err(CryptoError::AuthenticationFailed));
 }
 
 #[test]
@@ -224,14 +238,20 @@ fn openssl_auth_enveloped_fixture_decrypts() {
     // A tampered tag or ciphertext must fail authentication.
     let mut tampered = data.clone();
     tampered.mac[0] ^= 1;
-    assert!(tampered.decrypt_with_key(&key, &cert).is_err());
+    assert_eq!(
+        tampered.decrypt_with_key(&key, &cert),
+        Err(CryptoError::AuthenticationFailed)
+    );
     let mut tampered = data;
     tampered
         .auth_encrypted_content_info
         .encrypted_content
         .as_mut()
         .unwrap()[0] ^= 1;
-    assert!(tampered.decrypt_with_key(&key, &cert).is_err());
+    assert_eq!(
+        tampered.decrypt_with_key(&key, &cert),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +316,10 @@ fn crown_password_enveloped_round_trip() {
     assert_eq!(built.version, 3);
     assert_eq!(built.recipient_infos.len(), 2);
     assert_eq!(built.decrypt_with_password(b"crown-pass").unwrap(), PAYLOAD);
-    assert!(built.decrypt_with_password(b"nope").is_err());
+    assert_eq!(
+        built.decrypt_with_password(b"nope"),
+        Err(CryptoError::AuthenticationFailed)
+    );
     // The password recipient derives its KEK from PBKDF2-SHA-256.
     let Some(crown::cms::RecipientInfo::Password(info)) = built
         .recipient_infos
@@ -329,8 +352,14 @@ fn crown_kek_enveloped_round_trip() {
         .unwrap();
     assert_eq!(built.version, 2);
     assert_eq!(built.decrypt_with_kek(&kek, b"crown-kek").unwrap(), PAYLOAD);
-    assert!(built.decrypt_with_kek(&[0u8; 32], b"crown-kek").is_err());
-    assert!(built.decrypt_with_kek(&kek, b"other").is_err());
+    assert_eq!(
+        built.decrypt_with_kek(&[0u8; 32], b"crown-kek"),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        built.decrypt_with_kek(&kek, b"other"),
+        Err(CryptoError::PkiError("cms: no matching KEK recipient"))
+    );
     assert_eq!(built.decrypt_with_key(&key, &cert).unwrap(), PAYLOAD);
 }
 
@@ -353,7 +382,12 @@ fn crown_key_agreement_round_trip() {
     assert_eq!(built.decrypt_with_key(&key, &cert).unwrap(), PAYLOAD);
     // Wrong private key type must fail.
     let rsa_key = private_key("rsa_pkcs8.pem");
-    assert!(built.decrypt_with_key(&rsa_key, &cert).is_err());
+    assert_eq!(
+        built.decrypt_with_key(&rsa_key, &cert),
+        Err(CryptoError::UnsupportedOperation(
+            "cms: key agreement recipient requires an EC private key"
+        ))
+    );
 }
 
 #[test]
@@ -382,7 +416,10 @@ fn crown_aead_enveloped_round_trip() {
             .encrypted_content
             .as_mut()
             .unwrap()[0] ^= 1;
-        assert!(tampered.decrypt_with_key(&key, &cert).is_err());
+        assert_eq!(
+            tampered.decrypt_with_key(&key, &cert),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 }
 
@@ -416,10 +453,13 @@ fn crown_auth_enveloped_round_trip() {
     );
 
     // A non-AEAD cipher cannot produce AuthEnvelopedData.
-    assert!(EnvelopedDataBuilder::new(PAYLOAD.to_vec())
-        .add_rsa_recipient(&cert, Cipher::Aes256Cbc, rng)
-        .build_auth_enveloped(rng)
-        .is_err());
+    assert_eq!(
+        EnvelopedDataBuilder::new(PAYLOAD.to_vec())
+            .add_rsa_recipient(&cert, Cipher::Aes256Cbc, rng)
+            .build_auth_enveloped(rng)
+            .unwrap_err(),
+        CryptoError::UnsupportedOperation("cms: AuthEnvelopedData requires an AEAD content cipher")
+    );
 }
 
 fn auth_enveloped_from_der(der: &[u8]) -> AuthEnvelopedData {
@@ -434,7 +474,10 @@ fn crown_encrypted_data_round_trip() {
     let data = EncryptedData::encrypt(PAYLOAD, Cipher::Aes128Cbc, &raw_key, rng).unwrap();
     let parsed = EncryptedData::from_content_info(&data.to_content_info()).unwrap();
     assert_eq!(parsed.decrypt_with_key(&raw_key).unwrap(), PAYLOAD);
-    assert!(parsed.decrypt_with_key(&[0u8; 16]).is_err());
+    assert_eq!(
+        parsed.decrypt_with_key(&[0u8; 16]),
+        Err(CryptoError::PkiError("cms: invalid padding"))
+    );
     assert!(parsed.to_pem().starts_with("-----BEGIN CMS-----"));
     let pem = parsed.to_pem();
     assert_eq!(
@@ -456,7 +499,10 @@ fn crown_encrypted_data_round_trip() {
         parsed.decrypt_with_password(b"crown-enc-pass").unwrap(),
         PAYLOAD
     );
-    assert!(parsed.decrypt_with_password(b"wrong").is_err());
+    assert_eq!(
+        parsed.decrypt_with_password(b"wrong"),
+        Err(CryptoError::PkiError("pkcs: invalid padding"))
+    );
 }
 
 #[test]

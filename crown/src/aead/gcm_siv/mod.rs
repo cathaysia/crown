@@ -17,8 +17,7 @@ use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
 use crate::utils::subtle::constant_time_eq;
 
-use alloc::vec::Vec;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 /// AES-128-GCM-SIV tag length.
 pub const TAG_SIZE: usize = 16;
 /// AES-128-GCM-SIV nonce length.
@@ -127,20 +126,25 @@ fn gf_mul(a: u128, b: u128) -> u128 {
     res
 }
 
-/// POLYVAL over a sequence of 16-byte blocks.
+/// Absorb a slice into a running POLYVAL state, zero-padding any trailing
+/// partial 16-byte block in place on the stack.
 ///
-/// `h` must be pre-scaled with `X_INV` (see `polyval_key`), which folds the
+/// `hp` must be pre-scaled with `X_INV` (see `polyval_key`), which folds the
 /// per-block `* x^-128` into the key so each block costs one multiply.
-fn polyval(hp: &Polyval, blocks: &[u8]) -> u128 {
-    let mut s: u128 = 0;
-    for chunk in blocks.as_chunks::<16>().0 {
-        let mut x = [0u8; 16];
-        x.copy_from_slice(chunk);
-        let x = u128::from_le_bytes(x);
+fn polyval_update_padded(hp: &Polyval, s: &mut u128, data: &[u8]) {
+    let (chunks, rem) = data.as_chunks::<16>();
+    for chunk in chunks {
+        let x = u128::from_le_bytes(*chunk);
         // S = dot(S + X, H) = (S ⊕ X) * H * x^-128
-        s = hp.mul(s ^ x);
+        *s = hp.mul(*s ^ x);
     }
-    s
+    if !rem.is_empty() {
+        let mut block = [0u8; 16];
+        block[..rem.len()].copy_from_slice(rem);
+        let x = u128::from_le_bytes(block);
+        block.zeroize();
+        *s = hp.mul(*s ^ x);
+    }
 }
 
 /// Fold `x^-128` into the POLYVAL key once per message.
@@ -183,10 +187,10 @@ impl AesGcmSiv {
     fn derive_keys(&self, nonce: &[u8]) -> CryptoResult<(u128, Aes)> {
         // The message-authentication key is always 16 bytes (counters 0-1);
         // the message-encryption key is key_len bytes (counters 2..).
-        let mut mak = [0u8; 16];
-        let mut mek = alloc::vec![0u8; self.key_len];
+        let mut mak = Zeroizing::new([0u8; 16]);
+        let mut mek = Zeroizing::new([0u8; 32]);
         let mut counter = 0u32;
-        for out in [&mut mak[..], &mut mek[..]] {
+        for out in [&mut mak[..], &mut mek[..self.key_len]] {
             for chunk in out.chunks_mut(8) {
                 let mut block = [0u8; 16];
                 block[..4].copy_from_slice(&counter.to_le_bytes());
@@ -194,12 +198,11 @@ impl AesGcmSiv {
                 counter += 1;
                 self.key.encrypt_block(&mut block)?;
                 chunk.copy_from_slice(&block[..8]);
+                block.zeroize();
             }
         }
-        let h = u128::from_le_bytes(mak);
-        mak.zeroize();
-        let mek_aes = Aes::new(&mek)?;
-        mek.zeroize();
+        let h = u128::from_le_bytes(*mak);
+        let mek_aes = Aes::new(&mek[..self.key_len])?;
         Ok((h, mek_aes))
     }
 
@@ -217,22 +220,12 @@ impl AesGcmSiv {
         len_block[..8].copy_from_slice(&((aad.len() as u64) * 8).to_le_bytes());
         len_block[8..].copy_from_slice(&((pt.len() as u64) * 8).to_le_bytes());
 
-        // padded aad || padded pt || length_block
-        let mut buf =
-            Vec::with_capacity(aad.len().div_ceil(16) * 16 + pt.len().div_ceil(16) * 16 + 16);
-        buf.extend_from_slice(aad);
-        while buf.len() % 16 != 0 {
-            buf.push(0);
-        }
-        buf.extend_from_slice(pt);
-        while buf.len() % 16 != 0 {
-            buf.push(0);
-        }
-        buf.extend_from_slice(&len_block);
-
+        // Stream padded aad || padded pt || length_block with zero allocation.
         let hp = polyval_key(h);
-        let s = polyval(&hp, &buf);
-        buf.zeroize();
+        let mut s: u128 = 0;
+        polyval_update_padded(&hp, &mut s, aad);
+        polyval_update_padded(&hp, &mut s, pt);
+        polyval_update_padded(&hp, &mut s, &len_block);
         let mut sb = s.to_le_bytes();
         for i in 0..12 {
             sb[i] ^= nonce[i];
@@ -328,6 +321,7 @@ impl Aead<16> for AesGcmSiv {
         let expected = self.compute_tag(h, &mek, nonce, additional_data, inout)?;
         h.zeroize();
         if !constant_time_eq(&expected, tag) {
+            inout.zeroize();
             return Err(CryptoError::AuthenticationFailed);
         }
         Ok(())
@@ -367,11 +361,12 @@ mod tests {
         }
     }
 
-    fn hex(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
+    fn hex(s: &str) -> crate::utils::StackBuf<64> {
+        let mut out = crate::utils::StackBuf::<64>::zeroed(s.len() / 2);
+        for (i, dst) in out.iter_mut().enumerate() {
+            *dst = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        out
     }
 
     /// RFC 8452 Appendix C.1 — empty plaintext and AAD.
@@ -380,7 +375,7 @@ mod tests {
         let key = hex("01000000000000000000000000000000");
         let nonce = hex("030000000000000000000000");
         let c = AesGcmSiv::new(&key).unwrap();
-        let mut pt: Vec<u8> = Vec::new();
+        let mut pt = [];
         let tag = c.seal_in_place_separate_tag(&mut pt, &nonce, &[]).unwrap();
         let expected_tag = hex("dc20e2d83f25705bb49e439eca56de25");
         assert_eq!(&tag[..], &expected_tag[..]);
@@ -428,27 +423,93 @@ mod tests {
     fn tampered_tag_rejected() {
         let key = hex("01000000000000000000000000000000");
         let nonce = hex("030000000000000000000000");
+        let aad = b"gcm-siv-aad";
         let c = AesGcmSiv::new(&key).unwrap();
-        let mut pt = hex("0100000000000000");
-        let mut tag = c.seal_in_place_separate_tag(&mut pt, &nonce, &[]).unwrap();
-        tag[0] ^= 1;
-        assert!(c
-            .open_in_place_separate_tag(&mut pt, &tag, &nonce, &[])
-            .is_err());
+        let pt = hex("0102030405060708");
+        let mut ct = pt.clone();
+        let tag = c.seal_in_place_separate_tag(&mut ct, &nonce, aad).unwrap();
+        assert_ne!(&ct[..], &pt[..]);
+        assert!(ct.iter().any(|&b| b != 0));
+
+        // Tampered tag fails authentication and zero-wipes inout.
+        let mut bad_tag = tag;
+        bad_tag[0] ^= 1;
+        let mut buf = ct.clone();
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut buf, &bad_tag, &nonce, aad),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert!(buf.iter().all(|&b| b == 0));
+
+        // Tampered AAD with a valid tag fails authentication and zero-wipes inout.
+        let mut buf = ct.clone();
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut buf, &tag, &nonce, b"wrong-aad"),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert!(buf.iter().all(|&b| b == 0));
+
+        // Tampered ciphertext fails authentication and zero-wipes inout.
+        let mut buf = ct.clone();
+        buf[0] ^= 1;
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut buf, &tag, &nonce, aad),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert!(buf.iter().all(|&b| b == 0));
+
+        // Invalid nonce size fails with InvalidNonceSize without modifying inout.
+        let mut buf = ct.clone();
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut buf, &tag, &nonce[..11], aad),
+            Err(CryptoError::InvalidNonceSize {
+                expected: "12",
+                actual: 11,
+            })
+        );
+        assert_eq!(&buf[..], &ct[..]);
+
+        let mut seal_buf = pt.clone();
+        assert_eq!(
+            c.seal_in_place_separate_tag(&mut seal_buf, &nonce[..11], aad),
+            Err(CryptoError::InvalidNonceSize {
+                expected: "12",
+                actual: 11,
+            })
+        );
+        assert_eq!(&seal_buf[..], &pt[..]);
+
+        // Invalid tag size fails with InvalidTagSize without modifying inout.
+        let mut buf = ct.clone();
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut buf, &tag[..15], &nonce, aad),
+            Err(CryptoError::InvalidTagSize {
+                expected: "16",
+                actual: 15,
+            })
+        );
+        assert_eq!(&buf[..], &ct[..]);
     }
 
     #[test]
     fn bad_key_size() {
-        assert!(AesGcmSiv::new(&[0u8; 15]).is_err());
-        assert!(AesGcmSiv::new(&[0u8; 17]).is_err());
-        assert!(AesGcmSiv::new(&[0u8; 33]).is_err());
+        let key = [0u8; 33];
+        for bad_len in [0, 15, 17, 23, 25, 31, 33] {
+            assert_eq!(
+                AesGcmSiv::new(&key[..bad_len]).err(),
+                Some(CryptoError::InvalidKeySize {
+                    expected: "16, 24 or 32",
+                    actual: bad_len,
+                })
+            );
+        }
     }
 
     #[test]
     fn accepts_extended_key_lengths() {
         for len in [16usize, 24, 32] {
-            let key = alloc::vec![1u8; len];
-            let c = AesGcmSiv::new(&key).unwrap();
+            let key = [1u8; 32];
+            let c = AesGcmSiv::new(&key[..len]).unwrap();
             let nonce = hex("030000000000000000000000");
             let mut pt = hex("0100000000000000");
             let tag = c.seal_in_place_separate_tag(&mut pt, &nonce, &[]).unwrap();
@@ -469,6 +530,7 @@ mod tests {
     fn keylen_golden_vectors() {
         for (name, case) in keylen_vectors::CASES {
             let key = hex(case.key);
+            assert_eq!(key.len(), case.keylen, "{name} keylen");
             let nonce = hex(case.nonce);
             let aad = hex(case.aad);
             let c = AesGcmSiv::new(&key).unwrap();
@@ -479,15 +541,38 @@ mod tests {
             assert_eq!(&buf[..], &hex(case.ciphertext)[..], "{name} ct");
             assert_eq!(&tag[..], &hex(case.tag)[..], "{name} tag");
 
-            // Open path recovers the plaintext and rejects tampering.
+            let ct_snapshot = buf.clone();
+
+            // Open path recovers the plaintext.
             c.open_in_place_separate_tag(&mut buf, &tag, &nonce, &aad)
                 .unwrap();
             assert_eq!(&buf[..], &hex(case.plaintext)[..], "{name} open");
+
+            // Tampered tag against the ciphertext snapshot is rejected and zero-wiped.
             let mut bad_tag = tag;
             bad_tag[0] ^= 0x80;
-            assert!(c
-                .open_in_place_separate_tag(&mut buf, &bad_tag, &nonce, &aad)
-                .is_err());
+            let mut tampered_tag_buf = ct_snapshot.clone();
+            assert_eq!(
+                c.open_in_place_separate_tag(&mut tampered_tag_buf, &bad_tag, &nonce, &aad),
+                Err(CryptoError::AuthenticationFailed),
+                "{name} tampered tag"
+            );
+            assert!(
+                tampered_tag_buf.iter().all(|&b| b == 0),
+                "{name} tampered tag zero-wipe"
+            );
+
+            // Tampered AAD against the ciphertext snapshot is rejected and zero-wiped.
+            let mut tampered_aad_buf = ct_snapshot;
+            assert_eq!(
+                c.open_in_place_separate_tag(&mut tampered_aad_buf, &tag, &nonce, b"tampered-aad"),
+                Err(CryptoError::AuthenticationFailed),
+                "{name} tampered aad"
+            );
+            assert!(
+                tampered_aad_buf.iter().all(|&b| b == 0),
+                "{name} tampered aad zero-wipe"
+            );
         }
     }
 

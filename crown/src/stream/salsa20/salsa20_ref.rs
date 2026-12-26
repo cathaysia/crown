@@ -1,5 +1,3 @@
-use bytes::{Buf, BufMut};
-
 use crate::utils::copy;
 
 const ROUNDS: usize = 20;
@@ -7,26 +5,22 @@ const ROUNDS: usize = 20;
 pub const SIGMA: [u8; 16] = *b"expand 32-byte k";
 
 pub fn core(inout: &mut [u8; 64], key: &[u8; 32], constant: &[u8; 16]) {
-    let mut key = key.as_slice();
-    let mut input1 = inout.as_slice();
-    let mut constant = constant.as_slice();
-
-    let j0 = constant.get_u32_le();
-    let j1 = key.get_u32_le();
-    let j2 = key.get_u32_le();
-    let j3 = key.get_u32_le();
-    let j4 = key.get_u32_le();
-    let j5 = constant.get_u32_le();
-    let j6 = input1.get_u32_le();
-    let j7 = input1.get_u32_le();
-    let j8 = input1.get_u32_le();
-    let j9 = input1.get_u32_le();
-    let j10 = constant.get_u32_le();
-    let j11 = key.get_u32_le();
-    let j12 = key.get_u32_le();
-    let j13 = key.get_u32_le();
-    let j14 = key.get_u32_le();
-    let j15 = constant.get_u32_le();
+    let j0 = u32::from_le_bytes(constant[0..4].try_into().unwrap());
+    let j1 = u32::from_le_bytes(key[0..4].try_into().unwrap());
+    let j2 = u32::from_le_bytes(key[4..8].try_into().unwrap());
+    let j3 = u32::from_le_bytes(key[8..12].try_into().unwrap());
+    let j4 = u32::from_le_bytes(key[12..16].try_into().unwrap());
+    let j5 = u32::from_le_bytes(constant[4..8].try_into().unwrap());
+    let j6 = u32::from_le_bytes(inout[0..4].try_into().unwrap());
+    let j7 = u32::from_le_bytes(inout[4..8].try_into().unwrap());
+    let j8 = u32::from_le_bytes(inout[8..12].try_into().unwrap());
+    let j9 = u32::from_le_bytes(inout[12..16].try_into().unwrap());
+    let j10 = u32::from_le_bytes(constant[8..12].try_into().unwrap());
+    let j11 = u32::from_le_bytes(key[16..20].try_into().unwrap());
+    let j12 = u32::from_le_bytes(key[20..24].try_into().unwrap());
+    let j13 = u32::from_le_bytes(key[24..28].try_into().unwrap());
+    let j14 = u32::from_le_bytes(key[28..32].try_into().unwrap());
+    let j15 = u32::from_le_bytes(constant[12..16].try_into().unwrap());
 
     let mut x0 = j0;
     let mut x1 = j1;
@@ -136,23 +130,22 @@ pub fn core(inout: &mut [u8; 64], key: &[u8; 32], constant: &[u8; 16]) {
     x14 = x14.wrapping_add(j14);
     x15 = x15.wrapping_add(j15);
 
-    let mut out = inout.as_mut_slice();
-    out.put_u32_le(x0);
-    out.put_u32_le(x1);
-    out.put_u32_le(x2);
-    out.put_u32_le(x3);
-    out.put_u32_le(x4);
-    out.put_u32_le(x5);
-    out.put_u32_le(x6);
-    out.put_u32_le(x7);
-    out.put_u32_le(x8);
-    out.put_u32_le(x9);
-    out.put_u32_le(x10);
-    out.put_u32_le(x11);
-    out.put_u32_le(x12);
-    out.put_u32_le(x13);
-    out.put_u32_le(x14);
-    out.put_u32_le(x15);
+    inout[0..4].copy_from_slice(&x0.to_le_bytes());
+    inout[4..8].copy_from_slice(&x1.to_le_bytes());
+    inout[8..12].copy_from_slice(&x2.to_le_bytes());
+    inout[12..16].copy_from_slice(&x3.to_le_bytes());
+    inout[16..20].copy_from_slice(&x4.to_le_bytes());
+    inout[20..24].copy_from_slice(&x5.to_le_bytes());
+    inout[24..28].copy_from_slice(&x6.to_le_bytes());
+    inout[28..32].copy_from_slice(&x7.to_le_bytes());
+    inout[32..36].copy_from_slice(&x8.to_le_bytes());
+    inout[36..40].copy_from_slice(&x9.to_le_bytes());
+    inout[40..44].copy_from_slice(&x10.to_le_bytes());
+    inout[44..48].copy_from_slice(&x11.to_le_bytes());
+    inout[48..52].copy_from_slice(&x12.to_le_bytes());
+    inout[52..56].copy_from_slice(&x13.to_le_bytes());
+    inout[56..60].copy_from_slice(&x14.to_le_bytes());
+    inout[60..64].copy_from_slice(&x15.to_le_bytes());
 }
 
 pub fn generic_xor_key_stream(inout: &mut [u8], counter: &mut [u8; 16], key: &[u8; 32]) {

@@ -229,18 +229,18 @@ pub fn key(
     key_len: usize,
 ) -> CryptoResult<Vec<u8>> {
     if n <= 1 || (n & (n - 1)) != 0 {
-        return Err(CryptoError::StrError({
-            "scrypt: N must be > 1 and a power of 2"
-        }));
+        return Err(CryptoError::InvalidParameter(
+            "scrypt: N must be > 1 and a power of 2",
+        ));
     }
     if (r as u64) * (p as u64) >= 1 << 30
         || r > (MAX_INT as usize) / 128 / p
         || r > (MAX_INT as usize) / 256
         || n > (MAX_INT as usize) / 128 / r
     {
-        return Err(CryptoError::StrError({
-            "scrypt: parameters are too large"
-        }));
+        return Err(CryptoError::InvalidParameter(
+            "scrypt: parameters are too large",
+        ));
     }
 
     let mut scratch = ScryptScratch {

@@ -86,7 +86,7 @@ impl OcspResponseStatus {
             5 => OcspResponseStatus::SigRequired,
             6 => OcspResponseStatus::Unauthorized,
             _ => {
-                return Err(CryptoError::StrError("ocsp: unknown response status value"));
+                return Err(CryptoError::PkiError("ocsp: unknown response status value"));
             }
         })
     }
@@ -183,9 +183,9 @@ impl CertId {
 
     /// The digest algorithm named by `hashAlgorithm`, when supported.
     pub fn hash(&self) -> CryptoResult<Hash> {
-        Hash::from_oid(&self.hash_algorithm.oid).ok_or_else(|| {
-            CryptoError::UnsupportedOperation("ocsp: unsupported CertID hash algorithm".into())
-        })
+        Hash::from_oid(&self.hash_algorithm.oid).ok_or(CryptoError::UnsupportedOperation(
+            "ocsp: unsupported CertID hash algorithm",
+        ))
     }
 
     /// Whether this identifier names `cert` issued by `issuer`.
@@ -361,7 +361,7 @@ impl OcspRequest {
             let value = inner.read_integer_i64()?;
             Some(
                 u8::try_from(value)
-                    .map_err(|_| CryptoError::StrError("ocsp: invalid request version"))?,
+                    .map_err(|_| CryptoError::PkiError("ocsp: invalid request version"))?,
             )
         } else {
             None
@@ -444,7 +444,7 @@ impl OcspRequest {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "OCSP REQUEST" {
-            return Err(CryptoError::StrError("ocsp: not an OCSP request PEM block"));
+            return Err(CryptoError::PkiError("ocsp: not an OCSP request PEM block"));
         }
         Self::parse(&block.data)
     }
@@ -470,7 +470,7 @@ impl OcspRequest {
         self.requests
             .first()
             .map(|request| &request.cert_id)
-            .ok_or(CryptoError::StrError("ocsp: request has no cert id"))
+            .ok_or(CryptoError::PkiError("ocsp: request has no cert id"))
     }
 
     /// The `id-pkix-ocsp-nonce` request extension, when present.
@@ -500,7 +500,7 @@ impl OcspRequest {
         certs: Vec<Certificate>,
         rng: &mut impl CryptoRng,
     ) -> CryptoResult<()> {
-        let signer = certs.first().ok_or(CryptoError::StrError(
+        let signer = certs.first().ok_or(CryptoError::PkiError(
             "ocsp: signing requires the signer certificate",
         ))?;
         self.requestor_name = Some(der::explicit(
@@ -568,7 +568,7 @@ impl OcspRequest {
         let response =
             crate::x509::http::post(url, "application/ocsp-request", &self.encode(), timeout)?;
         if response.status != 200 {
-            return Err(CryptoError::StrError("ocsp: HTTP error from responder"));
+            return Err(CryptoError::HttpError("ocsp: HTTP error from responder"));
         }
         OcspResponse::parse(&response.body)
     }
@@ -597,7 +597,7 @@ impl ResponderId {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let tag = reader.peek_tag()?;
         if tag.class != der::Class::ContextSpecific {
-            return Err(CryptoError::StrError("ocsp: invalid responder id"));
+            return Err(CryptoError::PkiError("ocsp: invalid responder id"));
         }
         match tag.number {
             // Name is itself a CHOICE, so the tag is EXPLICIT.
@@ -611,7 +611,7 @@ impl ResponderId {
                 let mut inner = reader.read_explicit(2)?;
                 Ok(ResponderId::ByKey(inner.read_octet_string_owned()?))
             }
-            _ => Err(CryptoError::StrError("ocsp: invalid responder id")),
+            _ => Err(CryptoError::PkiError("ocsp: invalid responder id")),
         }
     }
 
@@ -657,13 +657,13 @@ impl CertStatus {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let tag = reader.peek_tag()?;
         if tag.class != der::Class::ContextSpecific {
-            return Err(CryptoError::StrError("ocsp: invalid cert status"));
+            return Err(CryptoError::PkiError("ocsp: invalid cert status"));
         }
         match tag.number {
             0 => {
                 let content = reader.read_implicit(0, false)?;
                 if !content.is_empty() {
-                    return Err(CryptoError::StrError("ocsp: invalid good status"));
+                    return Err(CryptoError::PkiError("ocsp: invalid good status"));
                 }
                 Ok(CertStatus::Good)
             }
@@ -675,7 +675,7 @@ impl CertStatus {
                         let mut reason = inner.read_explicit(0)?;
                         let value = read_enumerated(&mut reason)?;
                         let value = u8::try_from(value)
-                            .map_err(|_| CryptoError::StrError("ocsp: invalid CRL reason"))?;
+                            .map_err(|_| CryptoError::PkiError("ocsp: invalid CRL reason"))?;
                         Some(CrlReason::from_u8(value)?)
                     } else {
                         None
@@ -689,11 +689,11 @@ impl CertStatus {
             2 => {
                 let content = reader.read_implicit(2, false)?;
                 if !content.is_empty() {
-                    return Err(CryptoError::StrError("ocsp: invalid unknown status"));
+                    return Err(CryptoError::PkiError("ocsp: invalid unknown status"));
                 }
                 Ok(CertStatus::Unknown)
             }
-            _ => Err(CryptoError::StrError("ocsp: invalid cert status")),
+            _ => Err(CryptoError::PkiError("ocsp: invalid cert status")),
         }
     }
 
@@ -821,7 +821,7 @@ impl ResponseData {
             let value = inner.read_integer_i64()?;
             Some(
                 u8::try_from(value)
-                    .map_err(|_| CryptoError::StrError("ocsp: invalid response version"))?,
+                    .map_err(|_| CryptoError::PkiError("ocsp: invalid response version"))?,
             )
         } else {
             None
@@ -968,7 +968,7 @@ impl BasicOcspResponse {
             .responder_id
             .matches_certificate(responder)?
         {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "ocsp: responder certificate does not match the responder id",
             ));
         }
@@ -985,11 +985,11 @@ impl BasicOcspResponse {
             let eku = responder
                 .tbs()
                 .extended_key_usage()
-                .ok_or(CryptoError::StrError(
+                .ok_or(CryptoError::PkiError(
                     "ocsp: delegated responder has no extended key usage",
                 ))?;
             if !eku.contains(oid::OID_KP_OCSP_SIGNING) {
-                return Err(CryptoError::StrError(
+                return Err(CryptoError::PkiError(
                     "ocsp: responder certificate is not authorized for OCSP signing",
                 ));
             }
@@ -1016,7 +1016,7 @@ impl BasicOcspResponse {
                 return Ok(certificate);
             }
         }
-        Err(CryptoError::StrError(
+        Err(CryptoError::PkiError(
             "ocsp: responder certificate not found",
         ))
     }
@@ -1055,7 +1055,7 @@ impl OcspResponse {
         let mut seq = reader.read_sequence()?;
         let value = read_enumerated(&mut seq)?;
         let value = u8::try_from(value)
-            .map_err(|_| CryptoError::StrError("ocsp: invalid response status"))?;
+            .map_err(|_| CryptoError::PkiError("ocsp: invalid response status"))?;
         let status = OcspResponseStatus::from_u8(value)?;
         let response_bytes =
             if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(0) {
@@ -1093,7 +1093,7 @@ impl OcspResponse {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "OCSP RESPONSE" {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "ocsp: not an OCSP response PEM block",
             ));
         }
@@ -1119,15 +1119,15 @@ impl OcspResponse {
     /// The decoded `BasicOCSPResponse` for a successful response.
     pub fn basic(&self) -> CryptoResult<BasicOcspResponse> {
         if self.status != OcspResponseStatus::Successful {
-            return Err(CryptoError::StrError("ocsp: response is not successful"));
+            return Err(CryptoError::PkiError("ocsp: response is not successful"));
         }
         let bytes = self
             .response_bytes
             .as_ref()
-            .ok_or(CryptoError::StrError("ocsp: response bytes missing"))?;
+            .ok_or(CryptoError::PkiError("ocsp: response bytes missing"))?;
         if !bytes.response_type.matches(OID_ID_PKIX_OCSP_BASIC) {
             return Err(CryptoError::UnsupportedOperation(
-                "ocsp: unsupported response type".into(),
+                "ocsp: unsupported response type",
             ));
         }
         BasicOcspResponse::parse(&bytes.response)
@@ -1164,8 +1164,8 @@ impl OcspResponse {
             {
                 Ok(())
             }
-            (None, Some(_)) => Err(CryptoError::StrError("ocsp: response has no nonce")),
-            (Some(_), None) => Err(CryptoError::StrError("ocsp: unexpected response nonce")),
+            (None, Some(_)) => Err(CryptoError::PkiError("ocsp: response has no nonce")),
+            (Some(_), None) => Err(CryptoError::PkiError("ocsp: unexpected response nonce")),
             _ => Err(CryptoError::AuthenticationFailed),
         }
     }
@@ -1336,7 +1336,7 @@ fn set_nonce_extension(extensions: &mut Vec<Extension>, nonce: &[u8]) {
 fn read_enumerated(reader: &mut Reader<'_>) -> CryptoResult<i64> {
     let content = reader.read_expected(der::Tag::universal(0x0a))?;
     if content.is_empty() || content.len() > 8 {
-        return Err(CryptoError::StrError("ocsp: enumerated out of range"));
+        return Err(CryptoError::PkiError("ocsp: enumerated out of range"));
     }
     let mut value: i64 = if content[0] & 0x80 != 0 { -1 } else { 0 };
     for &byte in content {

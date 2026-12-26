@@ -1,5 +1,3 @@
-use bytes::{Buf, BufMut};
-
 use crate::error::{CryptoError, CryptoResult};
 
 pub struct Rc6Key {
@@ -99,16 +97,11 @@ pub fn rc6_setup(key: &[u8], keylen: usize, skey: &mut Rc6Key) -> CryptoResult<(
     Ok(())
 }
 
-pub fn rc6_ecb_encrypt(mut inout: &mut [u8], skey: &Rc6Key) -> CryptoResult<()> {
-    let (mut a, mut b, mut c, mut d) = {
-        let mut inout = &*inout;
-        (
-            inout.get_u32_le(),
-            inout.get_u32_le(),
-            inout.get_u32_le(),
-            inout.get_u32_le(),
-        )
-    };
+pub fn rc6_ecb_encrypt(inout: &mut [u8], skey: &Rc6Key) -> CryptoResult<()> {
+    let mut a = u32::from_le_bytes(inout[0..4].try_into().unwrap());
+    let mut b = u32::from_le_bytes(inout[4..8].try_into().unwrap());
+    let mut c = u32::from_le_bytes(inout[8..12].try_into().unwrap());
+    let mut d = u32::from_le_bytes(inout[12..16].try_into().unwrap());
 
     b = b.wrapping_add(skey.key[0]);
     d = d.wrapping_add(skey.key[1]);
@@ -138,27 +131,22 @@ pub fn rc6_ecb_encrypt(mut inout: &mut [u8], skey: &Rc6Key) -> CryptoResult<()> 
     a = a.wrapping_add(skey.key[42]);
     c = c.wrapping_add(skey.key[43]);
 
-    inout.put_u32_le(a);
-    inout.put_u32_le(b);
-    inout.put_u32_le(c);
-    inout.put_u32_le(d);
+    inout[0..4].copy_from_slice(&a.to_le_bytes());
+    inout[4..8].copy_from_slice(&b.to_le_bytes());
+    inout[8..12].copy_from_slice(&c.to_le_bytes());
+    inout[12..16].copy_from_slice(&d.to_le_bytes());
 
     Ok(())
 }
 
-pub fn rc6_ecb_decrypt(mut inout: &mut [u8], skey: &Rc6Key) -> Result<(), CryptoError> {
+pub fn rc6_ecb_decrypt(inout: &mut [u8], skey: &Rc6Key) -> Result<(), CryptoError> {
     let mut t: u32;
     let mut u: u32;
 
-    let (mut a, mut b, mut c, mut d) = {
-        let mut inout = &*inout;
-        (
-            inout.get_u32_le(),
-            inout.get_u32_le(),
-            inout.get_u32_le(),
-            inout.get_u32_le(),
-        )
-    };
+    let mut a = u32::from_le_bytes(inout[0..4].try_into().unwrap());
+    let mut b = u32::from_le_bytes(inout[4..8].try_into().unwrap());
+    let mut c = u32::from_le_bytes(inout[8..12].try_into().unwrap());
+    let mut d = u32::from_le_bytes(inout[12..16].try_into().unwrap());
 
     a = a.wrapping_sub(skey.key[42]);
     c = c.wrapping_sub(skey.key[43]);
@@ -185,9 +173,9 @@ pub fn rc6_ecb_decrypt(mut inout: &mut [u8], skey: &Rc6Key) -> Result<(), Crypto
     b = b.wrapping_sub(skey.key[0]);
     d = d.wrapping_sub(skey.key[1]);
 
-    inout.put_u32_le(a);
-    inout.put_u32_le(b);
-    inout.put_u32_le(c);
-    inout.put_u32_le(d);
+    inout[0..4].copy_from_slice(&a.to_le_bytes());
+    inout[4..8].copy_from_slice(&b.to_le_bytes());
+    inout[8..12].copy_from_slice(&c.to_le_bytes());
+    inout[12..16].copy_from_slice(&d.to_le_bytes());
     Ok(())
 }

@@ -173,7 +173,7 @@ impl SignerInfo {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("pkcs7: invalid signer version"))?;
+            .map_err(|_| CryptoError::PkiError("pkcs7: invalid signer version"))?;
         let sid = if seq.peek_tag()? == der::SEQUENCE {
             let mut inner = seq.read_sequence()?;
             let issuer = Name::parse(&mut inner)?;
@@ -299,7 +299,7 @@ impl SignedData {
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("pkcs7: invalid version"))?;
+            .map_err(|_| CryptoError::PkiError("pkcs7: invalid version"))?;
         let mut digest_reader = seq.read_set()?;
         let mut digest_algorithms = Vec::new();
         while !digest_reader.is_empty() {
@@ -404,7 +404,7 @@ impl SignedData {
         match (&self.encap_content_info.content, detached) {
             (Some(content), _) => Ok(content),
             (None, Some(content)) => Ok(content),
-            (None, None) => Err(CryptoError::StrError("pkcs7: detached content missing")),
+            (None, None) => Err(CryptoError::PkiError("pkcs7: detached content missing")),
         }
     }
 
@@ -438,9 +438,10 @@ impl SignedData {
     ) -> CryptoResult<()> {
         let certificate = self
             .certificate_for(&signer.sid)
-            .ok_or(CryptoError::StrError("pkcs7: signer certificate not found"))?;
-        let hash = Hash::from_oid(&signer.digest_algorithm.oid)
-            .ok_or_else(|| CryptoError::UnsupportedOperation("pkcs7: unsupported digest".into()))?;
+            .ok_or(CryptoError::PkiError("pkcs7: signer certificate not found"))?;
+        let hash = Hash::from_oid(&signer.digest_algorithm.oid).ok_or(
+            CryptoError::UnsupportedOperation("pkcs7: unsupported digest"),
+        )?;
         let algorithm = SignatureAlgorithm::from_identifier_with_digest(
             &signer.signature_algorithm,
             Some(&signer.digest_algorithm),
@@ -451,7 +452,7 @@ impl SignedData {
                 let digest_attr = attributes
                     .iter()
                     .find(|attr| attr.oid.matches(oid::OID_PKCS9_MESSAGE_DIGEST))
-                    .ok_or(CryptoError::StrError(
+                    .ok_or(CryptoError::PkiError(
                         "pkcs7: messageDigest attribute missing",
                     ))?;
                 let expected = hash.digest(content)?;
@@ -468,7 +469,7 @@ impl SignedData {
                     let value = attr
                         .values
                         .first()
-                        .ok_or(CryptoError::StrError("pkcs7: empty contentType attribute"))?;
+                        .ok_or(CryptoError::PkiError("pkcs7: empty contentType attribute"))?;
                     let mut reader = Reader::new(value);
                     let content_type = reader.read_oid()?;
                     if content_type != self.encap_content_info.content_type {
@@ -491,7 +492,7 @@ impl SignedData {
                 )?;
             }
             _ => {
-                return Err(CryptoError::StrError(
+                return Err(CryptoError::PkiError(
                     "pkcs7: inconsistent signed attributes",
                 ));
             }

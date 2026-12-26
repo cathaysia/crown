@@ -178,9 +178,9 @@ fn open_stitch_armv8<const N: usize, const T: usize>(
 
     let tail = &mut inout[n..];
     if !tail.is_empty() {
-        // The GHASH is over ciphertext, so hash the ciphertext side while
-        // decrypting the tail in software.
-        let ct_tail = tail.to_vec();
+        // GHASH is over ciphertext, so absorb the ciphertext tail before
+        // decrypting it in place.
+        ghash_absorb(&mut ctx.xi, &h, &[tail]);
         let mut mask = [0u8; 16];
         let mut t = tail;
         while !t.is_empty() {
@@ -191,7 +191,6 @@ fn open_stitch_armv8<const N: usize, const T: usize>(
             xor_bytes(&mut t[..k], &mask[..k]);
             t = &mut t[k..];
         }
-        ghash_absorb(&mut ctx.xi, &h, &[&ct_tail]);
     }
 
     let lb = length_block(additional_data, inout.len());
@@ -316,9 +315,9 @@ fn open_stitch_riscv64<const N: usize, const T: usize>(
 
     let tail = &mut inout[n..];
     if !tail.is_empty() {
-        // The GHASH is over ciphertext, so hash the ciphertext side while
-        // decrypting the tail in software.
-        let ct_tail = tail.to_vec();
+        // GHASH is over ciphertext, so absorb the ciphertext tail before
+        // decrypting it in place.
+        ghash_absorb(&mut ctx.xi, &h, &[tail]);
         let mut mask = [0u8; 16];
         let mut t = tail;
         while !t.is_empty() {
@@ -329,7 +328,6 @@ fn open_stitch_riscv64<const N: usize, const T: usize>(
             xor_bytes(&mut t[..k], &mask[..k]);
             t = &mut t[k..];
         }
-        ghash_absorb(&mut ctx.xi, &h, &[&ct_tail]);
     }
 
     let lb = length_block(additional_data, inout.len());
@@ -459,12 +457,11 @@ fn open_stitch<const N: usize, const T: usize>(
 
     let tail = &mut inout[n..];
     if !tail.is_empty() {
-        // Decrypt tail in software (GHASH is over ciphertext, so hash the
-        // ciphertext side while decrypting).
-        let ct_tail = tail.to_vec();
+        // GHASH is over ciphertext, so absorb the ciphertext tail before
+        // decrypting it in place.
+        ghash_absorb(&mut ctx.xi, &h, &[tail]);
         let mut mask = [0u8; 16];
         let mut t = tail;
-        let mut off = 0;
         while !t.is_empty() {
             mask.copy_from_slice(&counter);
             g.cipher.encrypt_block_internal(&mut mask);
@@ -472,10 +469,7 @@ fn open_stitch<const N: usize, const T: usize>(
             let k = t.len().min(16);
             xor_bytes(&mut t[..k], &mask[..k]);
             t = &mut t[k..];
-            off += k;
         }
-        let _ = off;
-        ghash_absorb(&mut ctx.xi, &h, &[&ct_tail]);
     }
 
     let lb = length_block(additional_data, inout.len());

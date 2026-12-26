@@ -1,7 +1,6 @@
 //! `RecipientInfo` variants: key transport (RSA), key agreement (ECDH),
 //! KEK and password recipients.
 
-use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -138,10 +137,9 @@ impl RsaKeyEncryption {
                 hash: parse_oaep_parameters(alg.parameters.as_deref())?,
             })
         } else {
-            Err(CryptoError::UnsupportedOperation(alloc::format!(
-                "cms: unsupported key encryption algorithm {}",
-                alg.oid
-            )))
+            Err(CryptoError::UnsupportedOperation(
+                "cms: unsupported key encryption algorithm",
+            ))
         }
     }
 
@@ -203,13 +201,13 @@ fn parse_oaep_parameters(params: Option<&[u8]>) -> CryptoResult<Hash> {
                     let alg = AlgorithmIdentifier::parse(&mut inner)?;
                     if !alg.oid.matches(oid::OID_MGF1) {
                         return Err(CryptoError::UnsupportedOperation(
-                            "cms: unsupported OAEP mask generation function".to_string(),
+                            "cms: unsupported OAEP mask generation function",
                         ));
                     }
                     let mgf_params = alg
                         .parameters
                         .as_deref()
-                        .ok_or(CryptoError::StrError("cms: missing OAEP MGF1 parameters"))?;
+                        .ok_or(CryptoError::PkiError("cms: missing OAEP MGF1 parameters"))?;
                     let mut mgf_reader = Reader::new(mgf_params);
                     mgf_hash = oaep_hash(&AlgorithmIdentifier::parse(&mut mgf_reader)?)?;
                 }
@@ -220,40 +218,40 @@ fn parse_oaep_parameters(params: Option<&[u8]>) -> CryptoResult<Hash> {
                     let alg = AlgorithmIdentifier::parse(&mut inner)?;
                     if !alg.oid.matches(super::OID_PSPECIFIED) {
                         return Err(CryptoError::UnsupportedOperation(
-                            "cms: unsupported OAEP pSource algorithm".to_string(),
+                            "cms: unsupported OAEP pSource algorithm",
                         ));
                     }
-                    let params = alg.parameters.as_deref().ok_or(CryptoError::StrError(
+                    let params = alg.parameters.as_deref().ok_or(CryptoError::PkiError(
                         "cms: missing OAEP pSpecified parameters",
                     ))?;
                     let mut label_reader = Reader::new(params);
                     if !label_reader.read_octet_string()?.is_empty() {
                         return Err(CryptoError::UnsupportedOperation(
-                            "cms: OAEP non-empty label is not supported".to_string(),
+                            "cms: OAEP non-empty label is not supported",
                         ));
                     }
                 }
-                _ => return Err(CryptoError::StrError("cms: invalid OAEP parameters")),
+                _ => return Err(CryptoError::PkiError("cms: invalid OAEP parameters")),
             }
         }
         reader.expect_end()?;
     }
     if hash != mgf_hash {
         return Err(CryptoError::UnsupportedOperation(
-            "cms: OAEP MGF1 hash differs from the hash".to_string(),
+            "cms: OAEP MGF1 hash differs from the hash",
         ));
     }
     Ok(hash)
 }
 
 fn oaep_hash(alg: &AlgorithmIdentifier) -> CryptoResult<Hash> {
-    let hash = Hash::from_oid(&alg.oid).ok_or_else(|| {
-        CryptoError::UnsupportedOperation("cms: unsupported OAEP hash".to_string())
-    })?;
+    let hash = Hash::from_oid(&alg.oid).ok_or(CryptoError::UnsupportedOperation(
+        "cms: unsupported OAEP hash",
+    ))?;
     match hash {
         Hash::Sha1 | Hash::Sha224 | Hash::Sha256 | Hash::Sha384 | Hash::Sha512 => Ok(hash),
         _ => Err(CryptoError::UnsupportedOperation(
-            "cms: unsupported OAEP hash".to_string(),
+            "cms: unsupported OAEP hash",
         )),
     }
 }
@@ -316,7 +314,7 @@ impl KeyTransRecipientInfo {
     ) -> CryptoResult<Self> {
         let PublicKey::Rsa(public) = certificate.public_key() else {
             return Err(CryptoError::UnsupportedOperation(
-                "cms: certificate does not carry an RSA key".to_string(),
+                "cms: certificate does not carry an RSA key",
             ));
         };
         let encrypted_key = encryption.encrypt(public, rng, cek)?;
@@ -338,7 +336,7 @@ impl KeyTransRecipientInfo {
     pub fn decrypt(&self, key: &PrivateKey) -> CryptoResult<Vec<u8>> {
         let PrivateKey::Rsa(rsa) = key else {
             return Err(CryptoError::UnsupportedOperation(
-                "cms: key transport recipient requires an RSA key".to_string(),
+                "cms: key transport recipient requires an RSA key",
             ));
         };
         let encryption = RsaKeyEncryption::parse(&self.key_encryption_algorithm)?;
@@ -415,7 +413,7 @@ impl PasswordRecipientInfo {
         rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         if iterations == 0 {
-            return Err(CryptoError::StrError("cms: zero PBKDF2 iterations"));
+            return Err(CryptoError::PkiError("cms: zero PBKDF2 iterations"));
         }
         let kek_cipher = KekCipher::for_content(cipher);
         let mut salt = vec![0u8; 16];
@@ -454,39 +452,37 @@ impl PasswordRecipientInfo {
             .oid
             .matches(super::OID_PWRI_KEK)
         {
-            return Err(CryptoError::UnsupportedOperation(alloc::format!(
-                "cms: unsupported PWRI key encryption algorithm {}",
-                self.key_encryption_algorithm.oid
-            )));
+            return Err(CryptoError::UnsupportedOperation(
+                "cms: unsupported PWRI key encryption algorithm",
+            ));
         }
         let kdf = self
             .key_derivation_algorithm
             .as_ref()
-            .ok_or(CryptoError::StrError(
+            .ok_or(CryptoError::PkiError(
                 "cms: PWRI key derivation algorithm missing",
             ))?;
         if !kdf.oid.matches(oid::OID_PBKDF2) {
-            return Err(CryptoError::UnsupportedOperation(alloc::format!(
-                "cms: unsupported PWRI key derivation function {}",
-                kdf.oid
-            )));
+            return Err(CryptoError::UnsupportedOperation(
+                "cms: unsupported PWRI key derivation function",
+            ));
         }
         let params = kdf
             .parameters
             .as_deref()
-            .ok_or(CryptoError::StrError("cms: PBKDF2 parameters missing"))?;
+            .ok_or(CryptoError::PkiError("cms: PBKDF2 parameters missing"))?;
         let mut reader = Reader::new(params);
         let mut seq = reader.read_sequence()?;
         let salt = seq.read_octet_string()?.to_vec();
         let iterations = u32::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("cms: invalid PBKDF2 iterations"))?;
+            .map_err(|_| CryptoError::PkiError("cms: invalid PBKDF2 iterations"))?;
         if iterations == 0 || iterations > crate::x509::pbe::MAX_PBE_ITERATIONS {
-            return Err(CryptoError::StrError("cms: invalid PBKDF2 iterations"));
+            return Err(CryptoError::PkiError("cms: invalid PBKDF2 iterations"));
         }
         let key_length = if !seq.is_empty() && seq.peek_tag()? == der::INTEGER {
             Some(
                 usize::try_from(seq.read_integer_i64()?)
-                    .map_err(|_| CryptoError::StrError("cms: invalid PBKDF2 key length"))?,
+                    .map_err(|_| CryptoError::PkiError("cms: invalid PBKDF2 key length"))?,
             )
         } else {
             None
@@ -505,7 +501,7 @@ impl PasswordRecipientInfo {
             self.key_encryption_algorithm
                 .parameters
                 .as_deref()
-                .ok_or(CryptoError::StrError(
+                .ok_or(CryptoError::PkiError(
                     "cms: PWRI key encryption parameters missing",
                 ))?;
         let mut inner_reader = Reader::new(inner);
@@ -514,7 +510,7 @@ impl PasswordRecipientInfo {
         let (kek_cipher, iv) = KekCipher::parse(&inner_alg)?;
         if let Some(key_length) = key_length {
             if key_length != kek_cipher.key_len() {
-                return Err(CryptoError::StrError("cms: invalid PWRI KEK size"));
+                return Err(CryptoError::PkiError("cms: invalid PWRI KEK size"));
             }
         }
         let mut kek = vec![0u8; kek_cipher.key_len()];
@@ -536,7 +532,7 @@ fn prf_hash(alg: &AlgorithmIdentifier) -> CryptoResult<Hash> {
         Ok(Hash::Sha512)
     } else {
         Err(CryptoError::UnsupportedOperation(
-            "cms: unsupported PBKDF2 PRF".to_string(),
+            "cms: unsupported PBKDF2 PRF",
         ))
     }
 }
@@ -723,7 +719,7 @@ impl OriginatorIdentifierOrKey {
                 OriginatorPublicKey::parse_body(&mut inner)?,
             ))
         } else {
-            Err(CryptoError::StrError("cms: invalid originator identifier"))
+            Err(CryptoError::PkiError("cms: invalid originator identifier"))
         }
     }
 
@@ -945,7 +941,7 @@ impl KeyAgreeRecipientInfo {
             PublicKey::Ec(ec_pk) => ec_pk,
             _ => {
                 return Err(CryptoError::UnsupportedOperation(
-                    "cms: key agreement recipient requires an EC key".to_string(),
+                    "cms: key agreement recipient requires an EC key",
                 ))
             }
         };
@@ -1002,18 +998,18 @@ impl KeyAgreeRecipientInfo {
             PublicKey::Ec(ec_pk) => ec_pk.curve(),
             _ => {
                 return Err(CryptoError::UnsupportedOperation(
-                    "cms: key agreement recipient requires an EC certificate".to_string(),
+                    "cms: key agreement recipient requires an EC certificate",
                 ))
             }
         };
         let PrivateKey::Ec(ec_sk) = key else {
             return Err(CryptoError::UnsupportedOperation(
-                "cms: key agreement recipient requires an EC private key".to_string(),
+                "cms: key agreement recipient requires an EC private key",
             ));
         };
         let curve = ec_sk.curve();
         if curve != certificate_curve {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::PkiError(
                 "cms: EC key does not match the certificate curve",
             ));
         }
@@ -1022,7 +1018,7 @@ impl KeyAgreeRecipientInfo {
             OriginatorIdentifierOrKey::OriginatorKey(key) => key,
             _ => {
                 return Err(CryptoError::UnsupportedOperation(
-                    "cms: unsupported originator identifier".to_string(),
+                    "cms: unsupported originator identifier",
                 ))
             }
         };
@@ -1050,15 +1046,14 @@ fn parse_scheme(
     } else if algorithm.oid.matches(OID_DH_STD_SHA512) {
         (OID_DH_STD_SHA512, Hash::Sha512)
     } else {
-        return Err(CryptoError::UnsupportedOperation(alloc::format!(
-            "cms: unsupported key agreement scheme {}",
-            algorithm.oid
-        )));
+        return Err(CryptoError::UnsupportedOperation(
+            "cms: unsupported key agreement scheme",
+        ));
     };
     let params = algorithm
         .parameters
         .as_deref()
-        .ok_or(CryptoError::StrError("cms: key wrap parameters missing"))?;
+        .ok_or(CryptoError::PkiError("cms: key wrap parameters missing"))?;
     let mut reader = Reader::new(params);
     let wrap = AlgorithmIdentifier::parse(&mut reader)?;
     reader.expect_end()?;
@@ -1115,20 +1110,19 @@ fn parse_originator_public_key(
                 } else if curve_oid.matches(oid::OID_SECP521R1) {
                     CurveId::P521
                 } else {
-                    return Err(CryptoError::UnsupportedOperation(alloc::format!(
-                        "cms: unsupported ephemeral curve {curve_oid}"
-                    )));
+                    return Err(CryptoError::UnsupportedOperation(
+                        "cms: unsupported ephemeral curve",
+                    ));
                 }
             }
         }
     } else {
-        return Err(CryptoError::UnsupportedOperation(alloc::format!(
-            "cms: unsupported ephemeral key algorithm {}",
-            originator.algorithm.oid
-        )));
+        return Err(CryptoError::UnsupportedOperation(
+            "cms: unsupported ephemeral key algorithm",
+        ));
     };
     if curve != default_curve {
-        return Err(CryptoError::StrError(
+        return Err(CryptoError::PkiError(
             "cms: ephemeral key curve differs from the recipient curve",
         ));
     }
@@ -1149,7 +1143,7 @@ fn parse_algorithm_identifier_body(reader: &mut Reader<'_>) -> CryptoResult<Algo
 
 /// Read a CMS version INTEGER.
 fn read_version(reader: &mut Reader<'_>, error: &'static str) -> CryptoResult<u8> {
-    u8::try_from(reader.read_integer_i64()?).map_err(|_| CryptoError::StrError(error))
+    u8::try_from(reader.read_integer_i64()?).map_err(|_| CryptoError::PkiError(error))
 }
 
 /// The full `RecipientInfo` CHOICE.
@@ -1196,7 +1190,7 @@ impl RecipientInfo {
                 Ok(RecipientInfo::Password(info))
             }
             _ => Err(CryptoError::UnsupportedOperation(
-                "cms: unsupported recipient info type".to_string(),
+                "cms: unsupported recipient info type",
             )),
         }
     }

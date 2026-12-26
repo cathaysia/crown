@@ -12,15 +12,12 @@ pub mod ccm;
 pub mod cbc_hmac;
 pub mod chacha20poly1305;
 pub mod eax;
-#[cfg(feature = "alloc")]
 pub mod gcm;
 
-#[cfg(feature = "alloc")]
 pub mod gcm_siv;
 
 pub mod ascon;
 pub mod ocb3;
-#[cfg(feature = "alloc")]
 pub mod siv;
 
 use crate::error::{CryptoError, CryptoResult};
@@ -139,9 +136,9 @@ mod tests {
         let aead = DummyAead;
         let nonce = [0u8; 12];
         for len in 0..16 {
-            let mut buf = alloc::vec![0xAAu8; len];
+            let mut buf = [0xAAu8; 16];
             assert_eq!(
-                aead.open_in_place(&mut buf, &nonce, &[]),
+                aead.open_in_place(&mut buf[..len], &nonce, &[]),
                 Err(CryptoError::AuthenticationFailed)
             );
         }
@@ -152,15 +149,15 @@ mod tests {
         assert!(pt.is_empty());
 
         // Non-empty payload + valid trailing tag returns only the plaintext prefix.
-        let mut with_pt = alloc::vec![0x11, 0x22, 0x33, 0x44];
-        with_pt.extend_from_slice(&[0xAAu8; 16]);
+        let mut with_pt = [0xAAu8; 20];
+        with_pt[..4].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
         let pt = aead.open_in_place(&mut with_pt, &nonce, &[]).unwrap();
         assert_eq!(pt, &[0x11, 0x22, 0x33, 0x44]);
 
         // Non-empty payload + tampered trailing tag propagates AuthenticationFailed.
-        let mut bad_tag = alloc::vec![0x11, 0x22, 0x33, 0x44];
-        bad_tag.extend_from_slice(&[0xAAu8; 15]);
-        bad_tag.push(0xAB);
+        let mut bad_tag = [0xAAu8; 20];
+        bad_tag[..4].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        bad_tag[19] = 0xAB;
         assert_eq!(
             aead.open_in_place(&mut bad_tag, &nonce, &[]),
             Err(CryptoError::AuthenticationFailed)

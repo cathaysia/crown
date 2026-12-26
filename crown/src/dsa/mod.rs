@@ -63,15 +63,15 @@ impl DsaParams {
 
     pub(crate) fn from_bn(p: Bn, q: Bn, g: Bn) -> CryptoResult<Self> {
         if !p.is_odd() || p.bit_len() < 2 {
-            return Err(CryptoError::InvalidParameterStr("dsa: invalid modulus p"));
+            return Err(CryptoError::InvalidParameter("dsa: invalid modulus p"));
         }
         if !q.is_odd() || q.bit_len() < 2 || !q.lt(&p) {
-            return Err(CryptoError::InvalidParameterStr(
+            return Err(CryptoError::InvalidParameter(
                 "dsa: invalid subgroup order q",
             ));
         }
         if g.is_zero() || g.is_one() || !g.lt(&p) {
-            return Err(CryptoError::InvalidParameterStr("dsa: invalid generator g"));
+            return Err(CryptoError::InvalidParameter("dsa: invalid generator g"));
         }
         Ok(Self { p, q, g })
     }
@@ -113,7 +113,7 @@ impl DsaSignature {
     /// Construct a signature from big-endian `(r, s)` component bytes.
     pub fn from_components(r: &[u8], s: &[u8]) -> CryptoResult<Self> {
         if r.is_empty() || s.is_empty() {
-            return Err(CryptoError::InvalidParameterStr(
+            return Err(CryptoError::InvalidSignature(
                 "dsa: empty signature component",
             ));
         }
@@ -122,7 +122,7 @@ impl DsaSignature {
 
     pub(crate) fn from_bn(r: Bn, s: Bn) -> CryptoResult<Self> {
         if r.is_zero() || s.is_zero() {
-            return Err(CryptoError::InvalidParameterStr(
+            return Err(CryptoError::InvalidSignature(
                 "dsa: signature component is zero",
             ));
         }
@@ -166,9 +166,7 @@ impl DsaPublicKey {
 
     pub(crate) fn from_bn(params: DsaParams, y: Bn) -> CryptoResult<Self> {
         if y.is_zero() || y.is_one() || !y.lt(&params.p) {
-            return Err(CryptoError::InvalidParameterStr(
-                "dsa: public key out of range",
-            ));
+            return Err(CryptoError::InvalidKey("dsa: public key out of range"));
         }
         Ok(Self { params, y })
     }
@@ -209,11 +207,11 @@ impl DsaPublicKey {
             .params
             .g
             .mod_pow_odd_consttime(&u1, p)
-            .map_err(|_| CryptoError::StrError("dsa: verify exponentiation failed"))?;
+            .map_err(|_| CryptoError::InvalidParameter("dsa: verify exponentiation failed"))?;
         let yu2 = self
             .y
             .mod_pow_odd_consttime(&u2, p)
-            .map_err(|_| CryptoError::StrError("dsa: verify exponentiation failed"))?;
+            .map_err(|_| CryptoError::InvalidParameter("dsa: verify exponentiation failed"))?;
         let v = gu1.modmul(&yu2, p).modulus(q);
         if v == sig.r {
             Ok(())
@@ -269,8 +267,8 @@ impl DsaPrivateKey {
     /// Generate a DSA private key from `params`.
     pub fn generate(params: DsaParams, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         let mut x = sample_k(&params.q, rng).map_err(|err| match err {
-            CryptoError::StrError("dsa: failed to sample nonce") => {
-                CryptoError::StrError("dsa: failed to sample private key")
+            CryptoError::SigningFailed("dsa: failed to sample nonce") => {
+                CryptoError::InvalidKey("dsa: failed to sample private key")
             }
             other => other,
         })?;
@@ -278,7 +276,7 @@ impl DsaPrivateKey {
             Ok(y) => y,
             Err(_) => {
                 x.zeroize();
-                return Err(CryptoError::StrError(
+                return Err(CryptoError::InvalidKey(
                     "dsa: public key exponentiation failed",
                 ));
             }
@@ -292,13 +290,13 @@ impl DsaPrivateKey {
         let mut x = Bn::from_be_bytes(x);
         if !x.ct_in_range_1_to(&params.q) {
             x.zeroize();
-            return Err(CryptoError::StrError("dsa: private key out of range"));
+            return Err(CryptoError::InvalidKey("dsa: private key out of range"));
         }
         let y = match params.g.mod_pow_odd_consttime(&x, &params.p) {
             Ok(y) => y,
             Err(_) => {
                 x.zeroize();
-                return Err(CryptoError::StrError(
+                return Err(CryptoError::InvalidKey(
                     "dsa: public key exponentiation failed",
                 ));
             }
@@ -310,13 +308,11 @@ impl DsaPrivateKey {
     pub(crate) fn from_bn(params: DsaParams, mut x: Bn, y: Bn) -> CryptoResult<Self> {
         if !x.ct_in_range_1_to(&params.q) {
             x.zeroize();
-            return Err(CryptoError::StrError("dsa: private key out of range"));
+            return Err(CryptoError::InvalidKey("dsa: private key out of range"));
         }
         if y.is_zero() || y.is_one() || !y.lt(&params.p) {
             x.zeroize();
-            return Err(CryptoError::InvalidParameterStr(
-                "dsa: public key out of range",
-            ));
+            return Err(CryptoError::InvalidKey("dsa: public key out of range"));
         }
         Ok(Self { params, x, y })
     }
@@ -359,7 +355,7 @@ impl DsaPrivateKey {
         let p = &params.p;
         let q = &params.q;
         if !self.x.ct_in_range_1_to(q) {
-            return Err(CryptoError::StrError("dsa: private key out of range"));
+            return Err(CryptoError::InvalidKey("dsa: private key out of range"));
         }
         let h = hash_to_int(&digest(hash, msg), q);
 
@@ -369,7 +365,7 @@ impl DsaPrivateKey {
                 params
                     .g
                     .mod_pow_odd_consttime(&k, p)
-                    .map_err(|_| CryptoError::StrError("dsa: r exponentiation failed"))?,
+                    .map_err(|_| CryptoError::SigningFailed("dsa: r exponentiation failed"))?,
             );
             let r = gk.mod_mul_odd_consttime(&Bn::one(), q)?;
             if r.is_zero() {
@@ -385,7 +381,9 @@ impl DsaPrivateKey {
             }
             return Ok(DsaSignature { r, s });
         }
-        Err(CryptoError::StrError("dsa: failed to produce signature"))
+        Err(CryptoError::SigningFailed(
+            "dsa: failed to produce signature",
+        ))
     }
 }
 
@@ -434,7 +432,7 @@ fn sample_k(q: &Bn, rng: &mut impl CryptoRng) -> CryptoResult<Bn> {
         }
         k.zeroize();
     }
-    Err(CryptoError::StrError("dsa: failed to sample nonce"))
+    Err(CryptoError::SigningFailed("dsa: failed to sample nonce"))
 }
 
 /// Miller-Rabin rounds for `l`-bit candidates (mirrors rsa::prime policy).
@@ -472,7 +470,7 @@ fn generate_params_inner(l: usize, n: usize, rng: &mut impl CryptoRng) -> Crypto
             seedlen = 32;
         }
         _ => {
-            return Err(CryptoError::StrError(
+            return Err(CryptoError::InvalidParameter(
                 "dsa: unsupported (L, N) parameter pair",
             ))
         }
@@ -538,7 +536,9 @@ fn generate_params_inner(l: usize, n: usize, rng: &mut impl CryptoRng) -> Crypto
             let pm1 = p.sub(&one)?;
             let (e, rem) = pm1.divrem(&q)?;
             if !rem.is_zero() {
-                return Err(CryptoError::StrError("dsa: q does not divide p - 1"));
+                return Err(CryptoError::InvalidParameter(
+                    "dsa: q does not divide p - 1",
+                ));
             }
             let mut h = Bn::from_u64(2);
             for _ in 0..256 {
@@ -548,7 +548,9 @@ fn generate_params_inner(l: usize, n: usize, rng: &mut impl CryptoRng) -> Crypto
                 }
                 h = h.add(&one);
             }
-            return Err(CryptoError::StrError("dsa: failed to find a generator"));
+            return Err(CryptoError::InvalidParameter(
+                "dsa: failed to find a generator",
+            ));
         }
         // Counter exhausted for this seed; draw a fresh one.
     }
@@ -593,19 +595,19 @@ mod tests {
 
         assert_eq!(
             DsaParams::from_components(&[2], &[3], &[2]).unwrap_err(),
-            CryptoError::InvalidParameterStr("dsa: invalid modulus p")
+            CryptoError::InvalidParameter("dsa: invalid modulus p")
         );
         assert_eq!(
             DsaParams::from_components(&[23], &[2], &[2]).unwrap_err(),
-            CryptoError::InvalidParameterStr("dsa: invalid subgroup order q")
+            CryptoError::InvalidParameter("dsa: invalid subgroup order q")
         );
         assert_eq!(
             DsaParams::from_components(&[23], &[11], &[1]).unwrap_err(),
-            CryptoError::InvalidParameterStr("dsa: invalid generator g")
+            CryptoError::InvalidParameter("dsa: invalid generator g")
         );
         assert_eq!(
             DsaParams::from_components(&[23], &[11], &[23]).unwrap_err(),
-            CryptoError::InvalidParameterStr("dsa: invalid generator g")
+            CryptoError::InvalidParameter("dsa: invalid generator g")
         );
     }
 
@@ -781,47 +783,47 @@ mod tests {
 
         assert_eq!(
             DsaSignature::from_components(&[], &[1]).unwrap_err(),
-            CryptoError::InvalidParameterStr("dsa: empty signature component")
+            CryptoError::InvalidSignature("dsa: empty signature component")
         );
         assert_eq!(
             DsaSignature::from_components(&[1], &[]).unwrap_err(),
-            CryptoError::InvalidParameterStr("dsa: empty signature component")
+            CryptoError::InvalidSignature("dsa: empty signature component")
         );
         assert_eq!(
             DsaSignature::from_components(&[0], &[1]).unwrap_err(),
-            CryptoError::InvalidParameterStr("dsa: signature component is zero")
+            CryptoError::InvalidSignature("dsa: signature component is zero")
         );
         assert_eq!(
             DsaSignature::from_components(&[1], &[0]).unwrap_err(),
-            CryptoError::InvalidParameterStr("dsa: signature component is zero")
+            CryptoError::InvalidSignature("dsa: signature component is zero")
         );
 
         // Negative DER parsing: empty, zero r, zero s, negative int, non-minimal leading zero, trailing byte.
         assert_eq!(
             DsaSignature::from_der(&[]).unwrap_err(),
-            CryptoError::InvalidParameterStr("der: invalid tag")
+            CryptoError::Asn1Error("der: invalid tag")
         );
         assert_eq!(
             DsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01]).unwrap_err(),
-            CryptoError::InvalidParameterStr("dsa: signature component is zero")
+            CryptoError::InvalidSignature("dsa: signature component is zero")
         );
         assert_eq!(
             DsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00]).unwrap_err(),
-            CryptoError::InvalidParameterStr("dsa: signature component is zero")
+            CryptoError::InvalidSignature("dsa: signature component is zero")
         );
         assert_eq!(
             DsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01]).unwrap_err(),
-            CryptoError::InvalidParameterStr("der: invalid unsigned integer")
+            CryptoError::Asn1Error("der: invalid unsigned integer")
         );
         assert_eq!(
             DsaSignature::from_der(&[0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01])
                 .unwrap_err(),
-            CryptoError::InvalidParameterStr("der: non-canonical integer")
+            CryptoError::Asn1Error("der: non-canonical integer")
         );
         assert_eq!(
             DsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00])
                 .unwrap_err(),
-            CryptoError::InvalidParameterStr("der: trailing bytes")
+            CryptoError::Asn1Error("der: trailing bytes")
         );
 
         let sig_r_eq_q = DsaSignature::from_bn(params.q.clone(), Bn::one()).unwrap();
@@ -838,7 +840,7 @@ mod tests {
         for bad_y in [&[][..], &[0][..], &[1][..], &params.p_bytes()[..]] {
             assert_eq!(
                 DsaPublicKey::from_bytes(params.clone(), bad_y).unwrap_err(),
-                CryptoError::InvalidParameterStr("dsa: public key out of range")
+                CryptoError::InvalidKey("dsa: public key out of range")
             );
         }
     }
@@ -930,8 +932,8 @@ mod tests {
     #[test]
     fn broken_rng_returns_error_on_keygen_and_sign() {
         let params = DsaParams::dsa_2048_256();
-        let keygen_err = CryptoError::StrError("dsa: failed to sample private key");
-        let sign_err = CryptoError::StrError("dsa: failed to sample nonce");
+        let keygen_err = CryptoError::InvalidKey("dsa: failed to sample private key");
+        let sign_err = CryptoError::SigningFailed("dsa: failed to sample nonce");
 
         for bad_byte in [0x00u8, 0xffu8] {
             let mut rng = StagedRng {
@@ -1013,7 +1015,7 @@ mod tests {
     fn sign_rejects_invalid_private_key_range() {
         let params = DsaParams::dsa_2048_256();
         let q = &params.q;
-        let expected_err = CryptoError::StrError("dsa: private key out of range");
+        let expected_err = CryptoError::InvalidKey("dsa: private key out of range");
 
         // Same-limb-count x > q where low limbs are smaller than q's low limbs
         // (tests multi-limb borrow cancellation in ct_in_range_1_to).
@@ -1203,7 +1205,7 @@ mod tests {
             key_zero_s
                 .sign(DigestId::Sha256, msg, &mut repeat_zero_s)
                 .unwrap_err(),
-            CryptoError::StrError("dsa: failed to produce signature")
+            CryptoError::SigningFailed("dsa: failed to produce signature")
         );
         assert_eq!(repeat_zero_s.calls, 128);
     }

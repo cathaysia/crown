@@ -274,7 +274,6 @@ pub(super) unsafe fn cbc_crypt(
     vst1q_u8(iv.as_mut_ptr(), prev);
 }
 
-#[cfg(any(feature = "alloc", test))]
 #[target_feature(enable = "aes")]
 pub(super) unsafe fn ctr_xor_blocks(
     key: &AesIntrinsicsKey,

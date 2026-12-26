@@ -232,7 +232,7 @@ pub(crate) fn sign_internal(
     // μ = SHAKE256(tr || M', 64) — unless M' already is μ.
     let mu = if msg_is_mu {
         if m_prime.len() != MU_BYTES {
-            return Err(CryptoError::StrError("ml-dsa mu must be 64 bytes"));
+            return Err(CryptoError::InvalidParameter("ml-dsa mu must be 64 bytes"));
         }
         let mut mu = [0u8; MU_BYTES];
         mu.copy_from_slice(m_prime);
@@ -287,7 +287,7 @@ pub(crate) fn sign_internal(
     let mut kappa: u32 = 0;
     loop {
         if kappa as usize + l > 65536 {
-            return Err(CryptoError::StrError("ml-dsa signing failed"));
+            return Err(CryptoError::SigningFailed("ml-dsa signing failed"));
         }
         let mut y = expand_mask_vector(&secrets.rho_prime, kappa, gamma1, l);
         let mut y_ntt = y.clone();
@@ -457,7 +457,9 @@ pub(crate) fn verify_internal(
 /// `M' = 0x00 || len(ctx) || ctx || M`.
 pub(crate) fn encode_pure(message: &[u8], ctx: &[u8]) -> CryptoResult<Vec<u8>> {
     if ctx.len() > super::params::MAX_CONTEXT_STRING_LEN {
-        return Err(CryptoError::StrError("ml-dsa context string too long"));
+        return Err(CryptoError::InvalidParameter(
+            "ml-dsa context string too long",
+        ));
     }
     let mut out = Vec::with_capacity(2 + ctx.len() + message.len());
     out.push(0u8);
@@ -471,7 +473,7 @@ pub(crate) fn encode_pure(message: &[u8], ctx: &[u8]) -> CryptoResult<Vec<u8>> {
 /// recomputing the public key — see FIPS 204 Algorithm 25).
 pub(crate) fn expand_priv(p: &Params, sk: &[u8]) -> CryptoResult<ExpandedPriv> {
     let (rho, k_seed, tr, s1, s2, t0) = sk_decode(sk, p.eta, p.l, p.k)
-        .ok_or(CryptoError::StrError("ml-dsa invalid private key"))?;
+        .ok_or(CryptoError::InvalidKey("ml-dsa invalid private key"))?;
     Ok(ExpandedPriv {
         rho,
         k_seed,
@@ -485,7 +487,7 @@ pub(crate) fn expand_priv(p: &Params, sk: &[u8]) -> CryptoResult<ExpandedPriv> {
 /// Parse an encoded public key into expanded form; `tr = SHAKE256(pk, 64)`.
 pub(crate) fn expand_pub(p: &Params, pk: &[u8]) -> CryptoResult<ExpandedPub> {
     let (rho, t1) = super::encode::pk_decode(pk, p.k)
-        .ok_or(CryptoError::StrError("ml-dsa invalid public key"))?;
+        .ok_or(CryptoError::InvalidKey("ml-dsa invalid public key"))?;
     let mut tr = [0u8; TR_BYTES];
     shake256_xof(&[pk], &mut tr);
     Ok(ExpandedPub { rho, tr, t1 })

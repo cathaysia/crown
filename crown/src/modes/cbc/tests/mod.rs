@@ -44,53 +44,55 @@ fn cbc_rejects_invalid_iv_and_non_multiple_block_lengths() {
     let iv = [0x22u8; 16];
 
     // AES-CBC and generic CBC direct/trait constructors reject empty, short, and overlong IVs.
+    let bad_iv_buf = [0x22u8; 32];
     for bad_iv_len in [0usize, 12, 17, 32] {
-        let bad_iv = alloc::vec![0x22u8; bad_iv_len];
+        let bad_iv = &bad_iv_buf[..bad_iv_len];
 
         assert_eq!(
-            AesCbcEncryptor::new(&key, &bad_iv).err(),
+            AesCbcEncryptor::new(&key, bad_iv).err(),
             Some(CryptoError::InvalidIvSize(bad_iv_len))
         );
         assert_eq!(
-            AesCbcDecryptor::new(&key, &bad_iv).err(),
+            AesCbcDecryptor::new(&key, bad_iv).err(),
             Some(CryptoError::InvalidIvSize(bad_iv_len))
         );
         assert_eq!(
-            Aes::new(&key).unwrap().to_cbc_enc(&bad_iv).err(),
+            Aes::new(&key).unwrap().to_cbc_enc(bad_iv).err(),
             Some(CryptoError::InvalidIvSize(bad_iv_len))
         );
         assert_eq!(
-            Aes::new(&key).unwrap().to_cbc_dec(&bad_iv).err(),
+            Aes::new(&key).unwrap().to_cbc_dec(bad_iv).err(),
             Some(CryptoError::InvalidIvSize(bad_iv_len))
         );
 
         assert_eq!(
-            CbcEncryptor::new(Sm4::new(&key).unwrap(), &bad_iv).err(),
+            CbcEncryptor::new(Sm4::new(&key).unwrap(), bad_iv).err(),
             Some(CryptoError::InvalidIvSize(bad_iv_len))
         );
         assert_eq!(
-            CbcDecryptor::new(Sm4::new(&key).unwrap(), &bad_iv).err(),
+            CbcDecryptor::new(Sm4::new(&key).unwrap(), bad_iv).err(),
             Some(CryptoError::InvalidIvSize(bad_iv_len))
         );
         assert_eq!(
-            Sm4::new(&key).unwrap().to_cbc_enc(&bad_iv).err(),
+            Sm4::new(&key).unwrap().to_cbc_enc(bad_iv).err(),
             Some(CryptoError::InvalidIvSize(bad_iv_len))
         );
         assert_eq!(
-            Sm4::new(&key).unwrap().to_cbc_dec(&bad_iv).err(),
+            Sm4::new(&key).unwrap().to_cbc_dec(bad_iv).err(),
             Some(CryptoError::InvalidIvSize(bad_iv_len))
         );
     }
 
     // AES-CBC rejects invalid AES key sizes.
+    let bad_key_buf = [0x11u8; 33];
     for bad_key_len in [0usize, 15, 17, 23, 25, 31, 33] {
-        let bad_key = alloc::vec![0x11u8; bad_key_len];
+        let bad_key = &bad_key_buf[..bad_key_len];
         assert!(matches!(
-            AesCbcEncryptor::new(&bad_key, &iv).err(),
+            AesCbcEncryptor::new(bad_key, &iv).err(),
             Some(CryptoError::InvalidKeySize { actual, .. }) if actual == bad_key_len
         ));
         assert!(matches!(
-            AesCbcDecryptor::new(&bad_key, &iv).err(),
+            AesCbcDecryptor::new(bad_key, &iv).err(),
             Some(CryptoError::InvalidKeySize { actual, .. }) if actual == bad_key_len
         ));
     }
@@ -108,29 +110,31 @@ fn cbc_rejects_invalid_iv_and_non_multiple_block_lengths() {
     assert_eq!(sm4_dec.decrypt(&mut []), Ok(()));
 
     for len in [1usize, 7, 15, 17, 31] {
-        let mut buf = alloc::vec![0x5au8; len];
-        let original = buf.clone();
+        let mut buf_arr = [0x5au8; 31];
+        let buf = &mut buf_arr[..len];
+        let original = [0x5au8; 31];
+        let orig = &original[..len];
 
         assert_eq!(
-            aes_enc.encrypt(&mut buf),
+            aes_enc.encrypt(buf),
             Err(CryptoError::InvalidBlockSize(len))
         );
-        assert_eq!(buf, original);
+        assert_eq!(buf, orig);
         assert_eq!(
-            aes_dec.decrypt(&mut buf),
+            aes_dec.decrypt(buf),
             Err(CryptoError::InvalidBlockSize(len))
         );
-        assert_eq!(buf, original);
+        assert_eq!(buf, orig);
         assert_eq!(
-            sm4_enc.encrypt(&mut buf),
+            sm4_enc.encrypt(buf),
             Err(CryptoError::InvalidBlockSize(len))
         );
-        assert_eq!(buf, original);
+        assert_eq!(buf, orig);
         assert_eq!(
-            sm4_dec.decrypt(&mut buf),
+            sm4_dec.decrypt(buf),
             Err(CryptoError::InvalidBlockSize(len))
         );
-        assert_eq!(buf, original);
+        assert_eq!(buf, orig);
     }
 
     // Chaining IV must match a fresh encryptor/decryptor after empty and rejected calls.
@@ -169,12 +173,12 @@ fn cbc_rejects_invalid_iv_and_non_multiple_block_lengths() {
 fn cbc_decryptor_multi_block_and_streaming_roundtrip() {
     let key = [0x33u8; 16];
     let iv = [0x44u8; 16];
-    let plaintext: alloc::vec::Vec<u8> = (0..64u8).collect();
+    let plaintext: [u8; 64] = core::array::from_fn(|i| i as u8);
 
     // AES-CBC round-trip via concrete types.
     let mut aes_enc = AesCbcEncryptor::new(&key, &iv).unwrap();
     let mut aes_dec = AesCbcDecryptor::new(&key, &iv).unwrap();
-    let mut buf = plaintext.clone();
+    let mut buf = plaintext;
     aes_enc.encrypt(&mut buf[..16]).unwrap();
     aes_enc.encrypt(&mut buf[16..]).unwrap();
     assert_ne!(buf, plaintext);
@@ -185,7 +189,7 @@ fn cbc_decryptor_multi_block_and_streaming_roundtrip() {
     // Generic CBC (SM4) round-trip via concrete types.
     let mut sm4_enc = CbcEncryptor::new(Sm4::new(&key).unwrap(), &iv).unwrap();
     let mut sm4_dec = CbcDecryptor::new(Sm4::new(&key).unwrap(), &iv).unwrap();
-    let mut buf2 = plaintext.clone();
+    let mut buf2 = plaintext;
     sm4_enc.encrypt(&mut []).unwrap();
     sm4_enc.encrypt(&mut buf2[..32]).unwrap();
     sm4_enc.encrypt(&mut buf2[32..]).unwrap();

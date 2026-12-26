@@ -1,28 +1,22 @@
-use bytes::{Buf, BufMut};
-
 pub const SIGMA: [u8; 16] = *b"expand 32-byte k";
 
 pub fn hsalsa20(inout: &mut [u8; 32], key: &[u8; 32], constant: &[u8; 16]) {
-    let mut key = key.as_slice();
-    let mut input2 = inout.as_slice();
-    let mut constant = constant.as_slice();
-
-    let mut x0 = constant.get_u32_le();
-    let mut x1 = key.get_u32_le();
-    let mut x2 = key.get_u32_le();
-    let mut x3 = key.get_u32_le();
-    let mut x4 = key.get_u32_le();
-    let mut x5 = constant.get_u32_le();
-    let mut x6 = input2.get_u32_le();
-    let mut x7 = input2.get_u32_le();
-    let mut x8 = input2.get_u32_le();
-    let mut x9 = input2.get_u32_le();
-    let mut x10 = constant.get_u32_le();
-    let mut x11 = key.get_u32_le();
-    let mut x12 = key.get_u32_le();
-    let mut x13 = key.get_u32_le();
-    let mut x14 = key.get_u32_le();
-    let mut x15 = constant.get_u32_le();
+    let mut x0 = u32::from_le_bytes(constant[0..4].try_into().unwrap());
+    let mut x1 = u32::from_le_bytes(key[0..4].try_into().unwrap());
+    let mut x2 = u32::from_le_bytes(key[4..8].try_into().unwrap());
+    let mut x3 = u32::from_le_bytes(key[8..12].try_into().unwrap());
+    let mut x4 = u32::from_le_bytes(key[12..16].try_into().unwrap());
+    let mut x5 = u32::from_le_bytes(constant[4..8].try_into().unwrap());
+    let mut x6 = u32::from_le_bytes(inout[0..4].try_into().unwrap());
+    let mut x7 = u32::from_le_bytes(inout[4..8].try_into().unwrap());
+    let mut x8 = u32::from_le_bytes(inout[8..12].try_into().unwrap());
+    let mut x9 = u32::from_le_bytes(inout[12..16].try_into().unwrap());
+    let mut x10 = u32::from_le_bytes(constant[8..12].try_into().unwrap());
+    let mut x11 = u32::from_le_bytes(key[16..20].try_into().unwrap());
+    let mut x12 = u32::from_le_bytes(key[20..24].try_into().unwrap());
+    let mut x13 = u32::from_le_bytes(key[24..28].try_into().unwrap());
+    let mut x14 = u32::from_le_bytes(key[28..32].try_into().unwrap());
+    let mut x15 = u32::from_le_bytes(constant[12..16].try_into().unwrap());
 
     for _ in 0..10 {
         let mut u = x0.wrapping_add(x12);
@@ -98,14 +92,12 @@ pub fn hsalsa20(inout: &mut [u8; 32], key: &[u8; 32], constant: &[u8; 16]) {
         x15 ^= u.rotate_left(18);
     }
 
-    let mut out = inout.as_mut_slice();
-
-    out.put_u32_le(x0);
-    out.put_u32_le(x5);
-    out.put_u32_le(x10);
-    out.put_u32_le(x15);
-    out.put_u32_le(x6);
-    out.put_u32_le(x7);
-    out.put_u32_le(x8);
-    out.put_u32_le(x9);
+    inout[0..4].copy_from_slice(&x0.to_le_bytes());
+    inout[4..8].copy_from_slice(&x5.to_le_bytes());
+    inout[8..12].copy_from_slice(&x10.to_le_bytes());
+    inout[12..16].copy_from_slice(&x15.to_le_bytes());
+    inout[16..20].copy_from_slice(&x6.to_le_bytes());
+    inout[20..24].copy_from_slice(&x7.to_le_bytes());
+    inout[24..28].copy_from_slice(&x8.to_le_bytes());
+    inout[28..32].copy_from_slice(&x9.to_le_bytes());
 }

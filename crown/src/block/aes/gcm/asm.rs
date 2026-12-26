@@ -5,9 +5,6 @@
 use super::GCM_BLOCK_SIZE;
 
 #[cfg(crown_x86_64_asm)]
-use alloc::vec::Vec;
-
-#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -431,16 +428,20 @@ mod tests {
         ghash_absorb(&mut got, &h, &[]);
         assert_eq!(got, expect, "empty");
 
+        let mut data_buf = [0u8; 1024];
+        for (i, b) in data_buf.iter_mut().enumerate() {
+            *b = (i * 17 + 3) as u8;
+        }
         for &len in &[
             1usize, 15, 16, 17, 31, 32, 48, 64, 80, 96, 112, 127, 128, 129, 144, 160, 192, 200,
             255, 256, 257, 300, 384, 512, 1024,
         ] {
-            let data: Vec<u8> = (0..len).map(|i| (i * 17 + 3) as u8).collect();
+            let data = &data_buf[..len];
             let mut expect = [0u8; 16];
-            generic_ghash(&mut expect, &h, &[&data]);
+            generic_ghash(&mut expect, &h, &[data]);
 
             let mut got = [0u8; 16];
-            ghash_absorb(&mut got, &h, &[&data]);
+            ghash_absorb(&mut got, &h, &[data]);
             assert_eq!(got, expect, "single slice len={len}");
 
             // multi-slice absorb must match generic with the same slices
@@ -458,7 +459,7 @@ mod tests {
 
         // chained absorb (AAD -> data) equals one-shot over the concatenation
         let aad = b"header-aad";
-        let msg: Vec<u8> = (0..200u32).map(|i| i as u8).collect();
+        let msg: [u8; 200] = core::array::from_fn(|i| i as u8);
         let mut chained = [0u8; 16];
         ghash_absorb(&mut chained, &h, &[aad]);
         ghash_absorb(&mut chained, &h, &[&msg]);

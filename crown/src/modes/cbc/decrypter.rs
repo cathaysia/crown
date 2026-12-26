@@ -2,7 +2,7 @@ use crate::{
     block::BlockCipher,
     error::{CryptoError, CryptoResult},
     modes::{BlockDecryptor, BlockModeUser},
-    utils::{copy, subtle::xor::xor_bytes},
+    utils::subtle::xor::xor_bytes,
 };
 use zeroize::Zeroize;
 
@@ -50,7 +50,7 @@ impl<B: BlockCipher> BlockDecryptor for CbcDecryptor<B> {
         let mut start = end - block_size;
 
         // Copy the last block of ciphertext in preparation as the new iv
-        copy(&mut self.0.tmp, &inout[start..end]);
+        self.0.tmp[..block_size].copy_from_slice(&inout[start..end]);
 
         // Loop over all but the first block
         while start > 0 {
@@ -59,7 +59,7 @@ impl<B: BlockCipher> BlockDecryptor for CbcDecryptor<B> {
             let cur = &mut tail[..block_size];
 
             if let Err(err) = self.0.b.decrypt_block(cur) {
-                self.0.tmp.as_mut_slice().zeroize();
+                self.0.tmp.zeroize();
                 return Err(err);
             }
             xor_bytes(cur, &head[prev..start]);
@@ -70,15 +70,15 @@ impl<B: BlockCipher> BlockDecryptor for CbcDecryptor<B> {
 
         // The first block is special because it uses the saved iv
         if let Err(err) = self.0.b.decrypt_block(&mut inout[start..end]) {
-            self.0.tmp.as_mut_slice().zeroize();
+            self.0.tmp.zeroize();
             return Err(err);
         }
-        xor_bytes(&mut inout[start..end], &self.0.iv);
+        xor_bytes(&mut inout[start..end], &self.0.iv[..block_size]);
 
         // Set the new iv to the last ciphertext block we copied earlier, and
         // scrub the old iv sitting in tmp.
         core::mem::swap(&mut self.0.iv, &mut self.0.tmp);
-        self.0.tmp.as_mut_slice().zeroize();
+        self.0.tmp.zeroize();
         Ok(())
     }
 }

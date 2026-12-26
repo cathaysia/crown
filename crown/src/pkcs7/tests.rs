@@ -107,7 +107,7 @@ fn detached_signed_data_verifies() {
     assert!(signed_data.encap_content_info.content.is_none());
     assert_eq!(
         signed_data.verify(None),
-        Err(CryptoError::StrError("pkcs7: detached content missing"))
+        Err(CryptoError::PkiError("pkcs7: detached content missing"))
     );
     signed_data.verify(Some(PAYLOAD)).unwrap();
     assert_eq!(
@@ -205,7 +205,7 @@ fn built_signed_data_roundtrips_and_verifies() {
     detached.verify(Some(PAYLOAD)).unwrap();
     assert_eq!(
         detached.verify(None),
-        Err(CryptoError::StrError("pkcs7: detached content missing"))
+        Err(CryptoError::PkiError("pkcs7: detached content missing"))
     );
     assert_eq!(
         detached.verify(Some(b"other")),

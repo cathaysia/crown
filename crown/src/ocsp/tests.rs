@@ -231,7 +231,7 @@ fn openssl_delegated_response_verifies_with_eku() {
     let mismatched = response.verify_with_responder(&ca, Some(&bad_responder));
     assert_eq!(
         mismatched,
-        Err(CryptoError::StrError(
+        Err(CryptoError::PkiError(
             "ocsp: responder certificate does not match the responder id"
         ))
     );
@@ -241,7 +241,7 @@ fn openssl_delegated_response_verifies_with_eku() {
     let bad = OcspResponse::parse(RESPONSE_BAD_EKU).unwrap();
     assert_eq!(
         bad.verify(&ca),
-        Err(CryptoError::StrError(
+        Err(CryptoError::PkiError(
             "ocsp: responder certificate is not authorized for OCSP signing"
         ))
     );
@@ -355,13 +355,13 @@ fn negative_verification_cases() {
     bad_der.signature[0] ^= 0x80;
     assert_eq!(
         OcspResponse::successful(&bad_der).verify(&ca),
-        Err(CryptoError::InvalidParameterStr("der: invalid tag"))
+        Err(CryptoError::Asn1Error("der: invalid tag"))
     );
 
     // A wrong issuer must not verify.
     assert_eq!(
         response.verify(&leaf),
-        Err(CryptoError::StrError("x509: issuer name mismatch"))
+        Err(CryptoError::PkiError("x509: issuer name mismatch"))
     );
 
     // The wrong nonce and an unexpected nonce must not verify.
@@ -371,7 +371,7 @@ fn negative_verification_cases() {
     );
     assert_eq!(
         response.check_nonce(None),
-        Err(CryptoError::StrError("ocsp: unexpected response nonce"))
+        Err(CryptoError::PkiError("ocsp: unexpected response nonce"))
     );
 
     // A response without a nonce does not satisfy a request that has one.
@@ -400,7 +400,7 @@ fn negative_verification_cases() {
     assert_eq!(no_nonce.check_nonce(None), Ok(()));
     assert_eq!(
         no_nonce.check_nonce(Some(b"expected")),
-        Err(CryptoError::StrError("ocsp: response has no nonce"))
+        Err(CryptoError::PkiError("ocsp: response has no nonce"))
     );
 }
 
@@ -422,7 +422,7 @@ fn response_status_values() {
     }
     assert_eq!(
         OcspResponseStatus::from_u8(4),
-        Err(CryptoError::StrError("ocsp: unknown response status value"))
+        Err(CryptoError::PkiError("ocsp: unknown response status value"))
     );
 }
 
@@ -446,7 +446,7 @@ fn crl_reason_values() {
     }
     assert_eq!(
         CrlReason::from_u8(7),
-        Err(CryptoError::StrError("x509: unknown CRL reason value"))
+        Err(CryptoError::PkiError("x509: unknown CRL reason value"))
     );
 
     // Every reason round-trips through a CertStatus encoding.

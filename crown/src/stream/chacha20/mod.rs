@@ -9,7 +9,6 @@ mod xor_key_stream;
 use crate::error::{CryptoError, CryptoResult};
 use crate::stream::StreamCipher;
 use crate::utils::subtle::xor::xor_bytes;
-use bytes::{Buf, BufMut};
 use zeroize::Zeroize;
 
 const BUF_SIZE: usize = 64;
@@ -224,22 +223,23 @@ impl Chacha20 {
             return Err(CryptoError::InvalidIvSize(nonce.len()));
         };
 
-        let mut key = key_bytes.as_slice();
         c.key = [
-            key.get_u32_le(),
-            key.get_u32_le(),
-            key.get_u32_le(),
-            key.get_u32_le(),
-            key.get_u32_le(),
-            key.get_u32_le(),
-            key.get_u32_le(),
-            key.get_u32_le(),
+            u32::from_le_bytes(key_bytes[0..4].try_into().unwrap()),
+            u32::from_le_bytes(key_bytes[4..8].try_into().unwrap()),
+            u32::from_le_bytes(key_bytes[8..12].try_into().unwrap()),
+            u32::from_le_bytes(key_bytes[12..16].try_into().unwrap()),
+            u32::from_le_bytes(key_bytes[16..20].try_into().unwrap()),
+            u32::from_le_bytes(key_bytes[20..24].try_into().unwrap()),
+            u32::from_le_bytes(key_bytes[24..28].try_into().unwrap()),
+            u32::from_le_bytes(key_bytes[28..32].try_into().unwrap()),
         ];
         key_bytes.zeroize();
 
-        let mut nonce = nonce.as_slice();
-
-        c.nonce = [nonce.get_u32_le(), nonce.get_u32_le(), nonce.get_u32_le()];
+        c.nonce = [
+            u32::from_le_bytes(nonce[0..4].try_into().unwrap()),
+            u32::from_le_bytes(nonce[4..8].try_into().unwrap()),
+            u32::from_le_bytes(nonce[8..12].try_into().unwrap()),
+        ];
 
         Ok(c)
     }
@@ -428,7 +428,7 @@ fn add_xor(inout: &mut [u8], a: u32, b: u32) {
 /// h_chacha20 uses the ChaCha20 core to generate a derived key from a 32 bytes
 /// key and a 16 bytes nonce. It returns an error if key or nonce have any other
 /// length. It is used as part of the XChaCha20 construction.
-pub(crate) fn h_chacha20(mut key: &[u8], mut nonce: &[u8]) -> CryptoResult<[u8; 32]> {
+pub(crate) fn h_chacha20(key: &[u8], nonce: &[u8]) -> CryptoResult<[u8; 32]> {
     if key.len() != Chacha20::key_size() {
         return Err(CryptoError::InvalidKeySize {
             expected: "32",
@@ -443,18 +443,18 @@ pub(crate) fn h_chacha20(mut key: &[u8], mut nonce: &[u8]) -> CryptoResult<[u8; 
     let mut x1 = J1;
     let mut x2 = J2;
     let mut x3 = J3;
-    let mut x4 = key.get_u32_le();
-    let mut x5 = key.get_u32_le();
-    let mut x6 = key.get_u32_le();
-    let mut x7 = key.get_u32_le();
-    let mut x8 = key.get_u32_le();
-    let mut x9 = key.get_u32_le();
-    let mut x10 = key.get_u32_le();
-    let mut x11 = key.get_u32_le();
-    let mut x12 = nonce.get_u32_le();
-    let mut x13 = nonce.get_u32_le();
-    let mut x14 = nonce.get_u32_le();
-    let mut x15 = nonce.get_u32_le();
+    let mut x4 = u32::from_le_bytes(key[0..4].try_into().unwrap());
+    let mut x5 = u32::from_le_bytes(key[4..8].try_into().unwrap());
+    let mut x6 = u32::from_le_bytes(key[8..12].try_into().unwrap());
+    let mut x7 = u32::from_le_bytes(key[12..16].try_into().unwrap());
+    let mut x8 = u32::from_le_bytes(key[16..20].try_into().unwrap());
+    let mut x9 = u32::from_le_bytes(key[20..24].try_into().unwrap());
+    let mut x10 = u32::from_le_bytes(key[24..28].try_into().unwrap());
+    let mut x11 = u32::from_le_bytes(key[28..32].try_into().unwrap());
+    let mut x12 = u32::from_le_bytes(nonce[0..4].try_into().unwrap());
+    let mut x13 = u32::from_le_bytes(nonce[4..8].try_into().unwrap());
+    let mut x14 = u32::from_le_bytes(nonce[8..12].try_into().unwrap());
+    let mut x15 = u32::from_le_bytes(nonce[12..16].try_into().unwrap());
 
     for _ in 0..10 {
         // Diagonal round.
@@ -470,17 +470,14 @@ pub(crate) fn h_chacha20(mut key: &[u8], mut nonce: &[u8]) -> CryptoResult<[u8; 
     }
 
     let mut out = [0; 32];
-    {
-        let mut outx = out.as_mut_slice();
-        outx.put_u32_le(x0);
-        outx.put_u32_le(x1);
-        outx.put_u32_le(x2);
-        outx.put_u32_le(x3);
-        outx.put_u32_le(x12);
-        outx.put_u32_le(x13);
-        outx.put_u32_le(x14);
-        outx.put_u32_le(x15);
-    }
+    out[0..4].copy_from_slice(&x0.to_le_bytes());
+    out[4..8].copy_from_slice(&x1.to_le_bytes());
+    out[8..12].copy_from_slice(&x2.to_le_bytes());
+    out[12..16].copy_from_slice(&x3.to_le_bytes());
+    out[16..20].copy_from_slice(&x12.to_le_bytes());
+    out[20..24].copy_from_slice(&x13.to_le_bytes());
+    out[24..28].copy_from_slice(&x14.to_le_bytes());
+    out[28..32].copy_from_slice(&x15.to_le_bytes());
 
     Ok(out)
 }

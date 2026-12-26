@@ -4,9 +4,6 @@
 //! Exposes OpenSSL-compatible `AES_set_*_key` / `AES_encrypt` / `AES_decrypt`
 //! over the FIPS-197 round-key schedule in `AesKey`.
 
-#[cfg(test)]
-use alloc::vec;
-
 #[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
@@ -65,13 +62,14 @@ mod tests {
     #[test]
     fn ttable_matches_generic() {
         for key_len in [16usize, 24, 32] {
-            let mut key = vec![0u8; key_len];
-            rand::fill(&mut key[..]);
-            let enc_key = set_encrypt_key(&key);
-            let dec_key = set_decrypt_key(&key);
+            let mut key_buf = [0u8; 32];
+            let key = &mut key_buf[..key_len];
+            rand::fill(key);
+            let enc_key = set_encrypt_key(key);
+            let dec_key = set_decrypt_key(key);
 
             let mut block = BlockExpanded::default();
-            block.expand(&key);
+            block.expand(key);
 
             for _ in 0..32 {
                 let mut buf = [0u8; 16];

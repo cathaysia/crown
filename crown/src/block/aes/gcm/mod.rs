@@ -209,33 +209,43 @@ mod tests {
         let gcm = Gcm::<12, 16>::new(Aes::new(&[0u8; 16]).unwrap()).unwrap();
         let nonce = [0u8; 12];
         for len in 0..16 {
-            let mut buf = alloc::vec![0u8; len];
+            let mut buf = [0u8; 16];
             assert_eq!(
-                gcm.open_in_place(&mut buf, &nonce, &[]),
+                gcm.open_in_place(&mut buf[..len], &nonce, &[]),
                 Err(CryptoError::AuthenticationFailed)
             );
         }
 
         // Verify both short and stitched-threshold (600B) tampered tags fail and wipe `inout`.
         for len in [23usize, 600usize] {
-            let plaintext: alloc::vec::Vec<u8> = (0..len).map(|i| (i * 17 + 3) as u8).collect();
-            let mut sealed = plaintext.clone();
-            gcm.seal_in_place_append_tag(&mut sealed, &nonce, b"aad")
-                .unwrap();
+            let mut plaintext_buf = [0u8; 600];
+            for (i, b) in plaintext_buf[..len].iter_mut().enumerate() {
+                *b = (i * 17 + 3) as u8;
+            }
+            let plaintext = &plaintext_buf[..len];
 
-            let mut tampered = sealed.clone();
-            tampered[len] ^= 0x01;
+            let mut sealed_buf = [0u8; 616];
+            sealed_buf[..len].copy_from_slice(plaintext);
+            let tag = gcm
+                .seal_in_place_separate_tag(&mut sealed_buf[..len], &nonce, b"aad")
+                .unwrap();
+            sealed_buf[len..len + 16].copy_from_slice(&tag);
+            let sealed = &mut sealed_buf[..len + 16];
+
+            let mut tampered_buf = [0u8; 616];
+            tampered_buf[..len + 16].copy_from_slice(sealed);
+            tampered_buf[len] ^= 0x01;
             assert_eq!(
-                gcm.open_in_place(&mut tampered, &nonce, b"aad"),
+                gcm.open_in_place(&mut tampered_buf[..len + 16], &nonce, b"aad"),
                 Err(CryptoError::AuthenticationFailed)
             );
             assert!(
-                tampered[..len].iter().all(|&b| b == 0),
+                tampered_buf[..len].iter().all(|&b| b == 0),
                 "tampered decrypt must zero-wipe payload (len={len})"
             );
 
-            let recovered = gcm.open_in_place(&mut sealed, &nonce, b"aad").unwrap();
-            assert_eq!(recovered, plaintext.as_slice());
+            let recovered = gcm.open_in_place(sealed, &nonce, b"aad").unwrap();
+            assert_eq!(recovered, plaintext);
         }
     }
 }

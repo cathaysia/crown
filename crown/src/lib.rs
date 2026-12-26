@@ -14,10 +14,11 @@
 //! use crown::aead::gcm::AesGcm;
 //! use crown::aead::Aead;
 //! use crown::core::Update;
-//! use crown::hash::{sha256, Hash};
+//! use crown::hash::sha256::Sha256;
+//! use crown::hash::Hash;
 //!
 //! // Streaming SHA-256
-//! let mut hasher = sha256::new256();
+//! let mut hasher = Sha256::new();
 //! hasher.update(b"hello world");
 //! let digest: [u8; 32] = hasher.finalize();
 //!
@@ -55,9 +56,9 @@
 //! - **`envelope`** *(feature `alloc`)* - Type-erased runtime algorithm dispatch
 //! - **`drbg`** *(feature `alloc`)* - Deterministic random bit generators
 //! - **`password_hash`** *(feature `password`)* - Specialized password hashing functions
-//! - **Asymmetric cryptography** *(feature `asymmetric`)* - `dh`, `ecdh`,
-//!   `ecdsa`, `ed25519`, `sm2`, `x25519`, `x448`, plus `ed448`, `hpke`, and `rsa`
-//!   (with `alloc`) and `dsa` (with `legacy`)
+//! - **Asymmetric cryptography** *(feature `asymmetric`)* - `ecdh`, `ecdsa`,
+//!   `ed25519`, `sm2`, `x25519`, `x448` (all zero-`alloc`), plus `dh`, `ed448`,
+//!   `hpke`, and `rsa` (with `alloc`) and `dsa` (with `alloc` + `legacy`)
 //! - **Post-quantum cryptography** *(feature `pqc`)* - `ml_kem`, `ml_dsa`, `slh_dsa`
 //! - **PKI & ASN.1** *(feature `pki`)* - `asn1`, `cmp`, `cms`, `crmf`, `ocsp`, `pkcs12`, `pkcs7`,
 //!   `ts`, `x509`
@@ -82,9 +83,13 @@
 //! - **Compatibility**: Support for `no_std` environments and various platforms
 //!
 //! ## Feature flags
-#![doc = document_features::document_features!()]
+#![cfg_attr(
+    feature = "document-features",
+    doc = document_features::document_features!()
+)]
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(any(feature = "alloc", test))]
 extern crate alloc;
 
 pub mod aead;
@@ -95,9 +100,9 @@ pub mod block;
 pub mod cmp;
 #[cfg(feature = "pki")]
 pub mod cms;
-#[cfg(feature = "asymmetric")]
+#[cfg(all(feature = "asymmetric", feature = "alloc"))]
 pub mod dh;
-#[cfg(all(feature = "asymmetric", feature = "legacy"))]
+#[cfg(all(feature = "asymmetric", feature = "alloc", feature = "legacy"))]
 pub mod dsa;
 #[cfg(feature = "asymmetric")]
 pub mod ecdh;

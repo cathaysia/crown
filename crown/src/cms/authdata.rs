@@ -100,7 +100,7 @@ impl AuthenticatedData {
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("cms: invalid authenticated data version"))?;
+            .map_err(|_| CryptoError::PkiError("cms: invalid authenticated data version"))?;
         let originator_info =
             if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(0) {
                 let mut inner = seq.read_implicit_constructed(0)?;
@@ -189,7 +189,11 @@ impl AuthenticatedData {
 
     /// Parse the content of an `id-ct-authData` `ContentInfo`.
     pub fn from_content_info(info: &ContentInfo) -> CryptoResult<Self> {
-        super::check_content_type(info, OID_AUTH_DATA, "authenticated data")?;
+        super::check_content_type(
+            info,
+            OID_AUTH_DATA,
+            "cms: content type is not AuthenticatedData",
+        )?;
         Self::parse(&info.content)
     }
 
@@ -202,7 +206,7 @@ impl AuthenticatedData {
     pub fn from_pem(text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(text)?;
         if block.label != "CMS" {
-            return Err(CryptoError::StrError("cms: unexpected PEM label"));
+            return Err(CryptoError::PkiError("cms: unexpected PEM label"));
         }
         Self::from_content_info(&ContentInfo::parse(&block.data)?)
     }
@@ -212,7 +216,7 @@ impl AuthenticatedData {
         self.encap_content_info
             .content
             .as_deref()
-            .ok_or(CryptoError::StrError("cms: content is detached"))
+            .ok_or(CryptoError::PkiError("cms: content is detached"))
     }
 
     /// Verify the MAC under an explicit key and return the content.
@@ -248,7 +252,7 @@ impl AuthenticatedData {
                 _ => {}
             }
         }
-        Err(CryptoError::StrError("cms: no matching recipient"))
+        Err(CryptoError::PkiError("cms: no matching recipient"))
     }
 
     /// Verify the MAC with a password recipient.
@@ -258,7 +262,7 @@ impl AuthenticatedData {
                 return self.verify_mac(&info.decrypt(password)?);
             }
         }
-        Err(CryptoError::StrError("cms: no password recipient"))
+        Err(CryptoError::PkiError("cms: no password recipient"))
     }
 
     /// Verify the MAC with a `kekri` recipient.
@@ -270,7 +274,7 @@ impl AuthenticatedData {
                 }
             }
         }
-        Err(CryptoError::StrError("cms: no matching KEK recipient"))
+        Err(CryptoError::PkiError("cms: no matching KEK recipient"))
     }
 
     /// The MAC input: the content followed by the DER `SET OF` authAttrs.
@@ -283,9 +287,9 @@ impl AuthenticatedData {
     }
 
     fn compute_mac(&self, mac_key: &[u8], content: &[u8]) -> CryptoResult<Vec<u8>> {
-        let hash = hash_for_mac(&self.mac_algorithm).ok_or_else(|| {
-            CryptoError::UnsupportedOperation("cms: unsupported MAC algorithm".into())
-        })?;
+        let hash = hash_for_mac(&self.mac_algorithm).ok_or(CryptoError::UnsupportedOperation(
+            "cms: unsupported MAC algorithm",
+        ))?;
         let mut message = content.to_vec();
         if !self.auth_attrs.is_empty() {
             message.extend_from_slice(&der::set(&encode_attributes(&self.auth_attrs)));
@@ -358,9 +362,9 @@ impl AuthenticatedDataBuilder {
 
     /// Build the structure.
     pub fn build(self, rng: &mut impl crate::rng::CryptoRng) -> CryptoResult<AuthenticatedData> {
-        let hash = hash_for_mac(&self.mac_algorithm).ok_or_else(|| {
-            CryptoError::UnsupportedOperation("cms: unsupported MAC algorithm".into())
-        })?;
+        let hash = hash_for_mac(&self.mac_algorithm).ok_or(CryptoError::UnsupportedOperation(
+            "cms: unsupported MAC algorithm",
+        ))?;
         let mut mac_key = alloc::vec![0u8; hash.output_len()];
         rng.try_fill_bytes(&mut mac_key)?;
 
@@ -372,7 +376,7 @@ impl AuthenticatedDataBuilder {
                         crate::x509::keys::PublicKey::Rsa(key) => key,
                         _ => {
                             return Err(CryptoError::UnsupportedOperation(
-                                "cms: RSA recipient required".into(),
+                                "cms: RSA recipient required",
                             ));
                         }
                     };
@@ -412,7 +416,7 @@ impl AuthenticatedDataBuilder {
             }
         }
         if recipient_infos.is_empty() {
-            return Err(CryptoError::StrError("cms: no recipients"));
+            return Err(CryptoError::PkiError("cms: no recipients"));
         }
 
         let digest_value = hash.digest(&self.content)?;

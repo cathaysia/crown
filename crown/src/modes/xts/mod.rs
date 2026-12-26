@@ -178,7 +178,7 @@ impl<C: XtsCipher> Xts<C> {
             });
         }
         if constant_time_eq(&key[..half], &key[half..]) {
-            return Err(CryptoError::StrError("xts: duplicated keys"));
+            return Err(CryptoError::InvalidKey("xts: duplicated keys"));
         }
 
         Ok(Xts {
@@ -271,7 +271,7 @@ fn xts_crypt<C: XtsCipher>(
         return Err(CryptoError::InvalidLength);
     }
     if total > MAX_DATA_UNIT_SIZE {
-        return Err(CryptoError::StrError("xts: data unit is too large"));
+        return Err(CryptoError::MessageTooLarge);
     }
 
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]

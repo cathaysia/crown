@@ -2,8 +2,6 @@
 
 use core::num::Wrapping;
 
-use bytes::Buf;
-
 use super::Md5;
 
 const SHIFT1: [u32; 4] = [7, 12, 17, 22];
@@ -131,7 +129,7 @@ macro_rules! md5_round4 {
     };
 }
 
-pub fn block_generic(dig: &mut Md5, mut blocks: &[u8]) {
+pub fn block_generic(dig: &mut Md5, blocks: &[u8]) {
     let mut a = Wrapping(dig.s[0]);
     let mut b = Wrapping(dig.s[1]);
     let mut c = Wrapping(dig.s[2]);
@@ -145,10 +143,17 @@ pub fn block_generic(dig: &mut Md5, mut blocks: &[u8]) {
         let cc = c;
         let dd = d;
 
+        let chunk = &blocks[i..i + 64];
         let mut x = [Wrapping(0u32); 16];
-        (0..16).for_each(|i| {
-            x[i] = Wrapping(blocks.get_u32_le());
-        });
+        for k in 0..16 {
+            let j = k * 4;
+            x[k] = Wrapping(u32::from_le_bytes([
+                chunk[j],
+                chunk[j + 1],
+                chunk[j + 2],
+                chunk[j + 3],
+            ]));
+        }
 
         // Round 1
         for i in 0..4 {

@@ -32,7 +32,7 @@ impl CertificationRequestInfo {
         let mut reader = Reader::new(der);
         let mut seq = reader.read_sequence()?;
         let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::StrError("x509: invalid CSR version"))?;
+            .map_err(|_| CryptoError::PkiError("x509: invalid CSR version"))?;
         let subject = Name::parse(&mut seq)?;
         let spki_raw = seq.read_raw_tlv()?;
         let subject_public_key_info = SubjectPublicKeyInfo::parse(spki_raw)?;
@@ -40,7 +40,7 @@ impl CertificationRequestInfo {
         if !seq.is_empty() {
             let tag = seq.peek_tag()?;
             if tag.class != der::Class::ContextSpecific || tag.number != 0 {
-                return Err(CryptoError::StrError("x509: invalid CSR attributes"));
+                return Err(CryptoError::PkiError("x509: invalid CSR attributes"));
             }
             let mut attrs = seq.read_implicit_constructed(0)?;
             while !attrs.is_empty() {
@@ -118,7 +118,7 @@ impl CertificationRequest {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "CERTIFICATE REQUEST" && block.label != "NEW CERTIFICATE REQUEST" {
-            return Err(CryptoError::StrError("x509: not a request PEM block"));
+            return Err(CryptoError::PkiError("x509: not a request PEM block"));
         }
         Self::parse(&block.data)
     }

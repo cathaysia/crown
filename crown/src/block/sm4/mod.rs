@@ -4,8 +4,6 @@ mod tests;
 #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
 mod asm;
 
-use bytes::BufMut;
-
 use crate::aead::ocb3::Ocb3Marker;
 use crate::error::CryptoError;
 use crate::error::CryptoResult;
@@ -13,7 +11,6 @@ use crate::error::CryptoResult;
 use super::BlockCipher;
 use super::BlockCipherMarker;
 
-use bytes::Buf;
 use zeroize::Zeroize;
 
 pub struct Sm4 {
@@ -269,13 +266,10 @@ fn s_sm4_mk2rk(rk: &mut [u32], mk: &[u8]) {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0,
     ];
-    {
-        let mut mk = mk;
-        mkb[0] = mk.get_u32();
-        mkb[1] = mk.get_u32();
-        mkb[2] = mk.get_u32();
-        mkb[3] = mk.get_u32();
-    }
+    mkb[0] = u32::from_be_bytes(mk[0..4].try_into().unwrap());
+    mkb[1] = u32::from_be_bytes(mk[4..8].try_into().unwrap());
+    mkb[2] = u32::from_be_bytes(mk[8..12].try_into().unwrap());
+    mkb[3] = u32::from_be_bytes(mk[12..16].try_into().unwrap());
     for i in 0..4 {
         k[i] = mkb[i] ^ SM4_FK[i];
     }
@@ -313,22 +307,16 @@ fn s_sm4_crypt(y: &mut [u32], x: &mut [u32], rk: &[u32]) {
 fn s_sm4_do(inout: &mut [u8], rk: &[u32]) {
     let mut y: [u32; 4] = [0; 4];
     let mut x: [u32; 36] = [0; 36];
-    {
-        let mut input = &*inout;
-        x[0] = input.get_u32();
-        x[1] = input.get_u32();
-        x[2] = input.get_u32();
-        x[3] = input.get_u32();
-    }
+    x[0] = u32::from_be_bytes(inout[0..4].try_into().unwrap());
+    x[1] = u32::from_be_bytes(inout[4..8].try_into().unwrap());
+    x[2] = u32::from_be_bytes(inout[8..12].try_into().unwrap());
+    x[3] = u32::from_be_bytes(inout[12..16].try_into().unwrap());
     s_sm4_crypt(&mut y, &mut x, rk);
 
-    {
-        let mut output = inout;
-        output.put_u32(y[0]);
-        output.put_u32(y[1]);
-        output.put_u32(y[2]);
-        output.put_u32(y[3]);
-    }
+    inout[0..4].copy_from_slice(&y[0].to_be_bytes());
+    inout[4..8].copy_from_slice(&y[1].to_be_bytes());
+    inout[8..12].copy_from_slice(&y[2].to_be_bytes());
+    inout[12..16].copy_from_slice(&y[3].to_be_bytes());
 }
 
 #[cfg(test)]

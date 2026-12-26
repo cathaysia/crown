@@ -75,7 +75,7 @@ impl TbsCertList {
             let value = seq.read_integer_i64()?;
             Some(
                 u8::try_from(value)
-                    .map_err(|_| CryptoError::StrError("x509: invalid CRL version"))?,
+                    .map_err(|_| CryptoError::PkiError("x509: invalid CRL version"))?,
             )
         } else {
             None
@@ -118,7 +118,7 @@ impl TbsCertList {
                     extensions.push(Extension::parse(&mut ext_reader)?);
                 }
             } else {
-                return Err(CryptoError::StrError("x509: invalid CRL"));
+                return Err(CryptoError::PkiError("x509: invalid CRL"));
             }
         }
         Ok(TbsCertList {
@@ -204,7 +204,7 @@ impl CertificateList {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "X509 CRL" && block.label != "CRL" {
-            return Err(CryptoError::StrError("x509: not a CRL PEM block"));
+            return Err(CryptoError::PkiError("x509: not a CRL PEM block"));
         }
         Self::parse(&block.data)
     }

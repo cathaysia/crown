@@ -7,8 +7,8 @@ use crown::mac::hmac::{MaybeMarshalable, HMAC};
 use rustls::crypto::hmac;
 use zeroize::{Zeroize, Zeroizing};
 
-pub(crate) static HMAC_SHA256: Hmac<32, sha256::Sha256<32, false>> = Hmac(sha256::new256);
-pub(crate) static HMAC_SHA384: Hmac<48, sha512::Sha512<48>> = Hmac(sha512::new384);
+pub(crate) static HMAC_SHA256: Hmac<32, sha256::Sha256> = Hmac(sha256::Sha256::new);
+pub(crate) static HMAC_SHA384: Hmac<48, sha512::Sha384> = Hmac(sha512::Sha384::new);
 
 pub(crate) struct Hmac<const N: usize, H>(fn() -> H);
 

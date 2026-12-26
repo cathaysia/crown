@@ -16,8 +16,6 @@
 #[cfg(test)]
 mod tests;
 
-use bytes::{Buf, BufMut};
-
 use crate::aead::ocb3::Ocb3Marker;
 use crate::block::BlockCipher;
 use crate::block::BlockCipherMarker;
@@ -87,14 +85,12 @@ impl BlockCipher for Tea {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
-        let (mut v0, mut v1) = {
-            let mut inout = &*inout;
-            (inout.get_u32(), inout.get_u32())
-        };
-        let (k0, k1, k2, k3) = {
-            let mut key = self.key.as_slice();
-            (key.get_u32(), key.get_u32(), key.get_u32(), key.get_u32())
-        };
+        let mut v0 = u32::from_be_bytes(inout[0..4].try_into().unwrap());
+        let mut v1 = u32::from_be_bytes(inout[4..8].try_into().unwrap());
+        let k0 = u32::from_be_bytes(self.key[0..4].try_into().unwrap());
+        let k1 = u32::from_be_bytes(self.key[4..8].try_into().unwrap());
+        let k2 = u32::from_be_bytes(self.key[8..12].try_into().unwrap());
+        let k3 = u32::from_be_bytes(self.key[12..16].try_into().unwrap());
 
         let mut sum = 0u32;
 
@@ -112,9 +108,8 @@ impl BlockCipher for Tea {
             );
         }
 
-        let mut inout = inout;
-        inout.put_u32(v0);
-        inout.put_u32(v1);
+        inout[0..4].copy_from_slice(&v0.to_be_bytes());
+        inout[4..8].copy_from_slice(&v1.to_be_bytes());
         Ok(())
     }
 
@@ -124,14 +119,12 @@ impl BlockCipher for Tea {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
-        let (mut v0, mut v1) = {
-            let mut inout = &*inout;
-            (inout.get_u32(), inout.get_u32())
-        };
-        let (k0, k1, k2, k3) = {
-            let mut key = self.key.as_slice();
-            (key.get_u32(), key.get_u32(), key.get_u32(), key.get_u32())
-        };
+        let mut v0 = u32::from_be_bytes(inout[0..4].try_into().unwrap());
+        let mut v1 = u32::from_be_bytes(inout[4..8].try_into().unwrap());
+        let k0 = u32::from_be_bytes(self.key[0..4].try_into().unwrap());
+        let k1 = u32::from_be_bytes(self.key[4..8].try_into().unwrap());
+        let k2 = u32::from_be_bytes(self.key[8..12].try_into().unwrap());
+        let k3 = u32::from_be_bytes(self.key[12..16].try_into().unwrap());
 
         let mut sum = DELTA.wrapping_mul(self.rounds as u32 / 2);
 
@@ -149,9 +142,8 @@ impl BlockCipher for Tea {
             sum = sum.wrapping_sub(DELTA);
         }
 
-        let mut inout = inout;
-        inout.put_u32(v0);
-        inout.put_u32(v1);
+        inout[0..4].copy_from_slice(&v0.to_be_bytes());
+        inout[4..8].copy_from_slice(&v1.to_be_bytes());
         Ok(())
     }
 }

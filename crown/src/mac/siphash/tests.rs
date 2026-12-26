@@ -45,19 +45,23 @@ const VEC16: [&str; 15] = [
     "31fcefac66d7de9c7ec7485fe4494902",
 ];
 
-fn hex_to_bytes(s: &str) -> alloc::vec::Vec<u8> {
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-        .collect()
+fn hex_to_bytes<const N: usize>(s: &str) -> [u8; N] {
+    assert_eq!(s.len(), N * 2);
+    let mut out = [0u8; N];
+    for (i, dst) in out.iter_mut().enumerate() {
+        *dst = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    out
 }
 
 #[test]
 fn reference_vectors_64bit() {
+    let msg_buf: [u8; 15] = core::array::from_fn(|i| i as u8);
     for (i, expected) in VEC8.iter().enumerate() {
-        let msg: alloc::vec::Vec<u8> = (0..i as u8).collect();
-        let tag = sum(&msg, &KEY);
-        assert_eq!(tag, hex_to_bytes(expected)[..], "SipHash len={i}");
+        let msg = &msg_buf[..i];
+        let expected_bytes: [u8; 8] = hex_to_bytes(expected);
+        let tag = sum(msg, &KEY);
+        assert_eq!(tag, expected_bytes, "SipHash len={i}");
 
         // Streaming must match the one-shot result.
         let mut h = SipHash::new(&KEY, TAG_SIZE).unwrap();
@@ -65,31 +69,25 @@ fn reference_vectors_64bit() {
         for chunk in msg.chunks(3) {
             h.update(chunk);
         }
-        assert_eq!(
-            h.verify(&hex_to_bytes(expected)),
-            Ok(()),
-            "streaming len={i}"
-        );
+        assert_eq!(h.verify(&expected_bytes), Ok(()), "streaming len={i}");
     }
 }
 
 #[test]
 fn reference_vectors_128bit() {
+    let msg_buf: [u8; 15] = core::array::from_fn(|i| i as u8);
     for (i, expected) in VEC16.iter().enumerate() {
-        let msg: alloc::vec::Vec<u8> = (0..i as u8).collect();
-        let tag = sum128(&msg, &KEY);
-        assert_eq!(tag, hex_to_bytes(expected)[..], "SipHash-128 len={i}");
+        let msg = &msg_buf[..i];
+        let expected_bytes: [u8; 16] = hex_to_bytes(expected);
+        let tag = sum128(msg, &KEY);
+        assert_eq!(tag, expected_bytes, "SipHash-128 len={i}");
 
         let mut h = SipHash::new(&KEY, TAG_SIZE_128).unwrap();
         assert_eq!(h.tag_size(), TAG_SIZE_128);
         for chunk in msg.chunks(5) {
             h.update(chunk);
         }
-        assert_eq!(
-            h.verify(&hex_to_bytes(expected)),
-            Ok(()),
-            "streaming 128 len={i}"
-        );
+        assert_eq!(h.verify(&expected_bytes), Ok(()), "streaming 128 len={i}");
     }
 }
 

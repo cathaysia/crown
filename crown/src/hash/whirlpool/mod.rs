@@ -21,14 +21,13 @@ mod consts;
 mod tests;
 
 use consts::{TABLE, TABLE_ROT};
-#[cfg(feature = "marshal")]
-use crown_derive::Marshal;
-
-#[allow(unused_imports)]
-use bytes::BufMut;
 
 #[cfg(feature = "marshal")]
-use crate::error::CryptoResult;
+use crate::error::{CryptoError, CryptoResult};
+#[cfg(feature = "marshal")]
+use crate::hash::marshal_wire;
+#[cfg(feature = "marshal")]
+use crate::mac::hmac::Marshalable;
 use crate::{
     core::Update,
     hash::{Hash, HashUser},
@@ -40,8 +39,6 @@ const ROUNDS: usize = 10;
 const COUNTER: usize = 32;
 
 #[derive(Clone)]
-#[cfg_attr(feature = "marshal", derive(Marshal))]
-#[cfg_attr(feature = "marshal", marshal(magic = b"whpl"))]
 pub struct Whirlpool {
     h: [u64; 8],
     data: [u8; CHUNK],
@@ -55,6 +52,64 @@ impl Whirlpool {
     const BLOCK_SIZE: usize = CHUNK;
     /// The size of a Whirlpool checksum in bytes.
     const SIZE: usize = 64;
+
+    /// Create a new Whirlpool hasher initialized to its all-zero IV.
+    pub fn new() -> Self {
+        let mut d = Self {
+            h: [0; 8],
+            data: [0; CHUNK],
+            num: 0,
+            len: 0,
+        };
+        d.reset();
+        d
+    }
+}
+
+impl Default for Whirlpool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "marshal")]
+const MAGIC: &[u8] = b"whpl";
+#[cfg(feature = "marshal")]
+const MARSHALED_SIZE: usize = 4 + 8 * 8 + CHUNK + 8 + 8;
+
+#[cfg(feature = "marshal")]
+impl Marshalable for Whirlpool {
+    fn marshal_size(&self) -> usize {
+        MARSHALED_SIZE
+    }
+
+    fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let mut w = marshal_wire::Writer::new(out, MARSHALED_SIZE)?;
+        w.put_slice(MAGIC);
+        w.put_u64_slice_be(&self.h);
+        w.put_slice(&self.data);
+        w.put_u64_be(self.num as u64);
+        w.put_u64_be(self.len);
+        Ok(w.finish())
+    }
+
+    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+        let mut r = marshal_wire::Reader::new(b, MAGIC, MARSHALED_SIZE)?;
+        let mut h = [0u64; 8];
+        let mut data = [0u8; CHUNK];
+        r.get_u64_slice_be(&mut h);
+        r.copy_into(&mut data);
+        let num = r.get_u64_be() as usize;
+        let len = r.get_u64_be();
+        if num >= CHUNK {
+            return Err(CryptoError::InvalidHashState);
+        }
+        self.h = h;
+        self.data = data;
+        self.num = num;
+        self.len = len;
+        Ok(())
+    }
 }
 
 /// One Whirlpool compression: Miyaguchi–Preneel over the ten-round
@@ -200,14 +255,7 @@ impl Hash<64> for Whirlpool {
 
 /// Create a new [Hash] computing the Whirlpool checksum.
 pub fn new_whirlpool() -> Whirlpool {
-    let mut d = Whirlpool {
-        h: [0; 8],
-        data: [0; CHUNK],
-        num: 0,
-        len: 0,
-    };
-    d.reset();
-    d
+    Whirlpool::new()
 }
 
 /// Compute the Whirlpool checksum of the input.

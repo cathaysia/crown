@@ -31,7 +31,7 @@
 //! - [`verify_batch`] performs zero-allocation randomized batch verification
 //!   using the same strict per-item rules as [`Ed25519PublicKey::verify_strict`].
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod tests;
 
 #[cfg(crown_x86_64_asm)]
@@ -417,10 +417,10 @@ impl Ed25519PrivateKey {
 
     /// Sign `msg` with Ed25519ctx under `context` (RFC 8032 §5.1, `dom2(0, context)`).
     ///
-    /// Returns [`CryptoError::InvalidParameterStr`] if `context.len() > MAX_CONTEXT_SIZE`.
+    /// Returns [`CryptoError::InvalidParameter`] if `context.len() > MAX_CONTEXT_SIZE`.
     pub fn sign_ctx(&self, msg: &[u8], context: &[u8]) -> CryptoResult<Ed25519Signature> {
         if context.len() > MAX_CONTEXT_SIZE {
-            return Err(CryptoError::InvalidParameterStr(
+            return Err(CryptoError::InvalidParameter(
                 "ed25519: context exceeds 255 bytes",
             ));
         }
@@ -430,14 +430,14 @@ impl Ed25519PrivateKey {
     /// Sign a prehashed message (`SHA-512(msg)` -> 64 bytes) with Ed25519ph
     /// under `context` (RFC 8032 §5.1, `dom2(1, context)`).
     ///
-    /// Returns [`CryptoError::InvalidParameterStr`] if `context.len() > MAX_CONTEXT_SIZE`.
+    /// Returns [`CryptoError::InvalidParameter`] if `context.len() > MAX_CONTEXT_SIZE`.
     pub fn sign_ph(
         &self,
         prehashed: &[u8; PREHASH_SIZE],
         context: &[u8],
     ) -> CryptoResult<Ed25519Signature> {
         if context.len() > MAX_CONTEXT_SIZE {
-            return Err(CryptoError::InvalidParameterStr(
+            return Err(CryptoError::InvalidParameter(
                 "ed25519: context exceeds 255 bytes",
             ));
         }

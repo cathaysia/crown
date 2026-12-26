@@ -56,7 +56,7 @@ fn test_hkdf() {
                         if t.flags.iter().any(|f| f == "SizeTooLarge") {
                             assert_eq!(
                                 res,
-                                Err(CryptoError::StrError("hkdf: entropy limit reached")),
+                                Err(CryptoError::InvalidParameter("hkdf: entropy limit reached")),
                                 "{file} tc {tc_id}: oversized OKM (size={size}) must fail with entropy limit error"
                             );
                             assert!(

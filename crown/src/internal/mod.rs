@@ -8,6 +8,7 @@
 // (`alloc`, `legacy`, `pki`, `unstable`, and tests/benches/fuzzers).
 #![cfg_attr(not(feature = "unstable"), allow(dead_code))]
 
+#[cfg(feature = "alloc")]
 pub mod bn;
 pub mod curve448;
 pub mod ec;

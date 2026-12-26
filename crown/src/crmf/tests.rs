@@ -98,7 +98,7 @@ fn cert_request_messages_with_signature_popo() {
     missing_key.cert_req.cert_template.public_key = None;
     assert_eq!(
         missing_key.verify_popo(),
-        Err(CryptoError::StrError("crmf: template has no public key"))
+        Err(CryptoError::PkiError("crmf: template has no public key"))
     );
 
     // Tampering with the template invalidates the POP.

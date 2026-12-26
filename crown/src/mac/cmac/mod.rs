@@ -43,7 +43,6 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         self.pos.zeroize();
     }
 
-    #[cfg(feature = "alloc")]
     pub(crate) fn cipher_mut(&mut self) -> &mut T {
         &mut self.cipher
     }
@@ -193,7 +192,6 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
 
     /// Compute CMAC over the concatenation of `parts` without mutating
     /// streaming state.
-    #[cfg(any(feature = "alloc", test))]
     pub(crate) fn compute_parts(&self, parts: &[&[u8]]) -> [u8; BLOCK_SIZE] {
         let mut mac = [0u8; BLOCK_SIZE];
         let mut buf = [0u8; BLOCK_SIZE];

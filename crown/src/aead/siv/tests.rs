@@ -1,10 +1,12 @@
 use super::*;
+use crate::utils::StackBuf;
 
-fn hex_to_bytes(s: &str) -> alloc::vec::Vec<u8> {
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-        .collect()
+fn hex_to_bytes(s: &str) -> StackBuf<64> {
+    let mut out = StackBuf::<64>::zeroed(s.len() / 2);
+    for (i, dst) in out.iter_mut().enumerate() {
+        *dst = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
+    }
+    out
 }
 
 /// Round-trip test cases from OpenSSL evpciph_aes_siv.txt: key, AADs, tag,
@@ -88,19 +90,25 @@ fn rfc5297_vectors() {
         let tag = hex_to_bytes(tag);
         let pt = hex_to_bytes(pt);
         let ct = hex_to_bytes(ct);
-        let aads: alloc::vec::Vec<alloc::vec::Vec<u8>> =
-            aads.iter().map(|a| hex_to_bytes(a)).collect();
-        let aads: alloc::vec::Vec<&[u8]> = aads.iter().map(|a| a.as_slice()).collect();
+        let mut aad_bufs = [StackBuf::<64>::new(), StackBuf::new(), StackBuf::new()];
+        for (i, a) in aads.iter().enumerate() {
+            aad_bufs[i] = hex_to_bytes(a);
+        }
+        let mut aad_slices: [&[u8]; 3] = [&[]; 3];
+        for i in 0..aads.len() {
+            aad_slices[i] = aad_bufs[i].as_slice();
+        }
+        let aads_slice = &aad_slices[..aads.len()];
 
         let siv = AesSiv::new(&key).unwrap();
 
         let mut buf = pt.clone();
-        let out_tag = siv.seal_in_place(&mut buf, &aads).unwrap();
-        assert_eq!(buf, ct, "seal mismatch");
-        assert_eq!(out_tag.to_vec(), tag, "tag mismatch");
+        let out_tag = siv.seal_in_place(&mut buf, aads_slice).unwrap();
+        assert_eq!(buf.as_slice(), ct.as_slice(), "seal mismatch");
+        assert_eq!(out_tag.as_slice(), tag.as_slice(), "tag mismatch");
 
-        siv.open_in_place(&mut buf, &out_tag, &aads).unwrap();
-        assert_eq!(buf, pt, "open mismatch");
+        siv.open_in_place(&mut buf, &out_tag, aads_slice).unwrap();
+        assert_eq!(buf.as_slice(), pt.as_slice(), "open mismatch");
     }
 }
 
@@ -129,35 +137,58 @@ fn rejects_bad_tag() {
     let aad = [0x10u8, 0x11, 0x12];
     let siv = AesSiv::new(&key).unwrap();
 
-    let mut buf = b"hello world".to_vec();
+    let mut buf = *b"hello world";
     let tag = siv.seal_in_place(&mut buf, &[&aad]).unwrap();
 
-    // Wrong tag length is rejected outright.
-    assert!(siv.open_in_place(&mut buf, &tag[..15], &[&aad]).is_err());
+    // Wrong tag length is rejected outright without modifying the buffer.
+    let mut short_tag_buf = buf;
+    assert_eq!(
+        siv.open_in_place(&mut short_tag_buf, &tag[..15], &[&aad]),
+        Err(CryptoError::InvalidTagSize {
+            expected: "16",
+            actual: 15,
+        })
+    );
+    assert_eq!(short_tag_buf, buf);
 
     // A tampered tag fails authentication and cleanses the output.
     let mut bad_tag = tag;
     bad_tag[0] ^= 1;
-    let mut buf2 = buf.clone();
+    let mut buf2 = buf;
     assert_eq!(
         siv.open_in_place(&mut buf2, &bad_tag, &[&aad]),
         Err(CryptoError::AuthenticationFailed)
     );
-    assert!(buf2.iter().all(|b| *b == 0));
+    assert!(buf2.iter().all(|&b| b == 0));
 
-    // A tampered ciphertext fails authentication as well.
-    let mut buf3 = buf.clone();
+    // A tampered ciphertext fails authentication and cleanses the output.
+    let mut buf3 = buf;
     buf3[0] ^= 1;
-    assert!(siv.open_in_place(&mut buf3, &tag, &[&aad]).is_err());
+    assert_eq!(
+        siv.open_in_place(&mut buf3, &tag, &[&aad]),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert!(buf3.iter().all(|&b| b == 0));
 
-    // Missing AAD changes S2V, so the tag check fails.
+    // Missing AAD changes S2V, so the tag check fails and cleanses the output.
     let mut buf4 = buf;
-    assert!(siv.open_in_place(&mut buf4, &tag, &[]).is_err());
+    assert_eq!(
+        siv.open_in_place(&mut buf4, &tag, &[]),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert!(buf4.iter().all(|&b| b == 0));
 }
 
 #[test]
 fn rejects_invalid_key_size() {
-    assert!(AesSiv::new(&[0u8; 16]).is_err());
-    assert!(AesSiv::new(&[0u8; 40]).is_err());
-    assert!(AesSiv::new(&[0u8; 65]).is_err());
+    let key = [0u8; 65];
+    for bad_len in [0, 16, 31, 33, 40, 47, 49, 63, 65] {
+        assert_eq!(
+            AesSiv::new(&key[..bad_len]).err(),
+            Some(CryptoError::InvalidKeySize {
+                expected: "32 | 48 | 64",
+                actual: bad_len,
+            })
+        );
+    }
 }

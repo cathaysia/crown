@@ -32,10 +32,12 @@ pub fn derive(
     key_len: usize,
 ) -> CryptoResult<Vec<u8>> {
     if !(1..=3).contains(&id) {
-        return Err(CryptoError::StrError("pkcs12kdf: id must be 1, 2 or 3"));
+        return Err(CryptoError::InvalidParameter(
+            "pkcs12kdf: id must be 1, 2 or 3",
+        ));
     }
     if iter == 0 {
-        return Err(CryptoError::StrError(
+        return Err(CryptoError::InvalidParameter(
             "pkcs12kdf: iteration count must be at least 1",
         ));
     }

@@ -113,71 +113,83 @@ fn test_ofb() {
 
 #[test]
 fn test_ofb_stream_aes128() {
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+    let mut rng = StdRng::seed_from_u64(0x0fb0_ae12_8000_0001);
+
     for _ in 0..10 {
         let mut key = [0u8; 16];
-        rand::fill(&mut key);
+        rng.fill_bytes(&mut key);
 
         let mut iv = [0u8; 16];
-        rand::fill(&mut iv);
+        rng.fill_bytes(&mut iv);
 
         let cipher = Aes::new(&key).unwrap();
-        test_stream_cipher(cipher, &iv);
+        test_stream_cipher(cipher, &iv, &mut rng);
     }
 }
 
 #[test]
 fn test_ofb_stream_aes192() {
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+    let mut rng = StdRng::seed_from_u64(0x0fb0_ae19_2000_0002);
+
     for _ in 0..10 {
         let mut key = [0u8; 24];
-        rand::fill(&mut key);
+        rng.fill_bytes(&mut key);
 
         let mut iv = [0u8; 16];
-        rand::fill(&mut iv);
+        rng.fill_bytes(&mut iv);
 
         let cipher = Aes::new(&key).unwrap();
-        test_stream_cipher(cipher, &iv);
+        test_stream_cipher(cipher, &iv, &mut rng);
     }
 }
 
 #[test]
 fn test_ofb_stream_aes256() {
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+    let mut rng = StdRng::seed_from_u64(0x0fb0_ae25_6000_0003);
+
     for _ in 0..10 {
         let mut key = [0u8; 32];
-        rand::fill(&mut key);
+        rng.fill_bytes(&mut key);
 
         let mut iv = [0u8; 16];
-        rand::fill(&mut iv);
+        rng.fill_bytes(&mut iv);
 
         let cipher = Aes::new(&key).unwrap();
-        test_stream_cipher(cipher, &iv);
+        test_stream_cipher(cipher, &iv, &mut rng);
     }
 }
 
 #[test]
 fn test_ofb_stream_des() {
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+    let mut rng = StdRng::seed_from_u64(0x0fb0_de50_0000_0004);
+
     for _ in 0..10 {
         let mut key = [0u8; 8];
-        rand::fill(&mut key);
+        rng.fill_bytes(&mut key);
 
         let mut iv = [0u8; 8];
-        rand::fill(&mut iv);
+        rng.fill_bytes(&mut iv);
 
         let cipher = Des::new(&key).unwrap();
-        test_stream_cipher(cipher, &iv);
+        test_stream_cipher(cipher, &iv, &mut rng);
     }
 }
 
 fn test_stream_cipher<B: BlockCipher + OfbMarker + Clone + Send + Sync + 'static>(
     cipher: B,
     iv: &[u8],
+    rng: &mut rand::rngs::StdRng,
 ) {
-    use rand::Rng;
-    let mut rng = rand::rng();
+    use rand::{Rng, RngCore};
 
-    // Test with random data
+    // Test with deterministic pseudo-random data
     let data_len = rng.random_range(1..1000);
     let mut plaintext = vec![0u8; data_len];
-    rng.fill(&mut plaintext[..]);
+    rng.fill_bytes(&mut plaintext[..]);
 
     // Encrypt
     let mut ofb1 = cipher.clone().to_ofb(iv).unwrap();
@@ -204,4 +216,97 @@ fn test_stream_cipher<B: BlockCipher + OfbMarker + Clone + Send + Sync + 'static
     }
 
     assert_eq!(ciphertext, ciphertext2);
+}
+
+#[test]
+fn ofb_cipher_rejects_invalid_iv_size() {
+    let iv_buf = [0xAAu8; 32];
+
+    let aes = Aes::new(&COMMON_KEY128).unwrap();
+    for bad_len in [0usize, 1, 8, 15, 17, 32] {
+        assert_eq!(
+            OfbCipher::new(aes.clone(), &iv_buf[..bad_len]).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+        assert_eq!(
+            aes.clone().to_ofb(&iv_buf[..bad_len]).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+    }
+
+    let des = Des::new(&[0x33u8; 8]).unwrap();
+    for bad_len in [0usize, 1, 7, 9, 16] {
+        assert_eq!(
+            OfbCipher::new(des.clone(), &iv_buf[..bad_len]).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+        assert_eq!(
+            des.clone().to_ofb(&iv_buf[..bad_len]).err(),
+            Some(CryptoError::InvalidIvSize(bad_len))
+        );
+    }
+}
+
+#[test]
+fn ofb_cipher_chunked_streaming_across_refill_boundary() {
+    assert_eq!(STREAM_BUFFER_SIZE, 512);
+
+    const LEN: usize = STREAM_BUFFER_SIZE * 2 + 73;
+    let pt: [u8; LEN] = core::array::from_fn(|i| (i.wrapping_mul(37).wrapping_add(13)) as u8);
+
+    // Verify both 16-byte (AES) and 8-byte (DES) block sizes across multiple 512-byte refills.
+    let aes = Aes::new(&COMMON_KEY128).unwrap();
+    let mut aes_one_shot = pt;
+    OfbCipher::new(aes.clone(), &COMMON_IV)
+        .unwrap()
+        .apply_keystream(&mut aes_one_shot)
+        .unwrap();
+    assert_ne!(aes_one_shot, pt);
+
+    for chunk_size in [1usize, 7, 15, 16, 17, 31, 479, 480, 495, 496, 511, 512, 513] {
+        let mut buf = pt;
+        let mut ofb = OfbCipher::new(aes.clone(), &COMMON_IV).unwrap();
+        for chunk in buf.chunks_mut(chunk_size) {
+            ofb.apply_keystream(chunk).unwrap();
+        }
+        assert_eq!(buf, aes_one_shot, "aes chunk_size={chunk_size}");
+    }
+
+    // Irregular schedule landing around 480, 496, and 512 refill boundaries.
+    let schedule = [1usize, 478, 1, 15, 1, 16, 1, 495, 2, 87];
+    assert_eq!(schedule.iter().sum::<usize>(), LEN);
+    let mut buf = pt;
+    let mut ofb = OfbCipher::new(aes.clone(), &COMMON_IV).unwrap();
+    let mut pos = 0;
+    for &step in &schedule {
+        ofb.apply_keystream(&mut buf[pos..pos + step]).unwrap();
+        pos += step;
+    }
+    assert_eq!(buf, aes_one_shot);
+
+    // Decrypt back in a different chunking pattern.
+    let mut dec = OfbCipher::new(aes, &COMMON_IV).unwrap();
+    for chunk in buf.chunks_mut(23) {
+        dec.apply_keystream(chunk).unwrap();
+    }
+    assert_eq!(buf, pt);
+
+    // 8-byte block cipher (DES) across the 512-byte refill boundary.
+    let des = Des::new(&[0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0]).unwrap();
+    let des_iv = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF];
+    let mut des_one_shot = pt;
+    OfbCipher::new(des.clone(), &des_iv)
+        .unwrap()
+        .apply_keystream(&mut des_one_shot)
+        .unwrap();
+    assert_ne!(des_one_shot, pt);
+
+    for chunk_size in [1usize, 7, 13, 503, 511, 512, 513] {
+        let mut buf = pt;
+        let mut ofb = OfbCipher::new(des.clone(), &des_iv).unwrap();
+        for chunk in buf.chunks_mut(chunk_size) {
+            ofb.apply_keystream(chunk).unwrap();
+        }
+        assert_eq!(buf, des_one_shot, "des chunk_size={chunk_size}");
+    }
 }

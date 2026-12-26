@@ -287,7 +287,6 @@ pub(super) unsafe fn cbc_crypt(
     _mm_storeu_si128(iv.as_mut_ptr().cast::<__m128i>(), prev);
 }
 
-#[cfg(any(feature = "alloc", test))]
 #[target_feature(enable = "aes,sse2")]
 pub(super) unsafe fn ctr_xor_blocks(
     key: &AesIntrinsicsKey,

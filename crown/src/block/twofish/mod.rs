@@ -19,8 +19,6 @@
 #[cfg(test)]
 mod tests;
 
-use bytes::{Buf, BufMut};
-
 use crate::{
     aead::ocb3::Ocb3Marker,
     block::{BlockCipher, BlockCipherMarker},
@@ -214,15 +212,10 @@ impl BlockCipher for Twofish {
         let s3 = &self.sbox[2];
         let s4 = &self.sbox[3];
 
-        let (mut ia, mut ib, mut ic, mut id) = {
-            let mut inout = &*inout;
-            (
-                inout.get_u32_le(),
-                inout.get_u32_le(),
-                inout.get_u32_le(),
-                inout.get_u32_le(),
-            )
-        };
+        let mut ia = u32::from_le_bytes(inout[0..4].try_into().unwrap());
+        let mut ib = u32::from_le_bytes(inout[4..8].try_into().unwrap());
+        let mut ic = u32::from_le_bytes(inout[8..12].try_into().unwrap());
+        let mut id = u32::from_le_bytes(inout[12..16].try_into().unwrap());
 
         // Pre-whitening
         ia ^= self.k[0];
@@ -263,11 +256,10 @@ impl BlockCipher for Twofish {
         let tc = ia ^ self.k[6];
         let td = ib ^ self.k[7];
 
-        let mut inout = inout;
-        inout.put_u32_le(ta);
-        inout.put_u32_le(tb);
-        inout.put_u32_le(tc);
-        inout.put_u32_le(td);
+        inout[0..4].copy_from_slice(&ta.to_le_bytes());
+        inout[4..8].copy_from_slice(&tb.to_le_bytes());
+        inout[8..12].copy_from_slice(&tc.to_le_bytes());
+        inout[12..16].copy_from_slice(&td.to_le_bytes());
         Ok(())
     }
 
@@ -281,15 +273,10 @@ impl BlockCipher for Twofish {
         let s3 = &self.sbox[2];
         let s4 = &self.sbox[3];
 
-        let (ta, tb, tc, td) = {
-            let mut inout = &*inout;
-            (
-                inout.get_u32_le(),
-                inout.get_u32_le(),
-                inout.get_u32_le(),
-                inout.get_u32_le(),
-            )
-        };
+        let ta = u32::from_le_bytes(inout[0..4].try_into().unwrap());
+        let tb = u32::from_le_bytes(inout[4..8].try_into().unwrap());
+        let tc = u32::from_le_bytes(inout[8..12].try_into().unwrap());
+        let td = u32::from_le_bytes(inout[12..16].try_into().unwrap());
 
         // Undo undo final swap
         let mut ia = tc ^ self.k[6];
@@ -330,11 +317,10 @@ impl BlockCipher for Twofish {
         ic ^= self.k[2];
         id ^= self.k[3];
 
-        let mut inout = inout;
-        inout.put_u32_le(ia);
-        inout.put_u32_le(ib);
-        inout.put_u32_le(ic);
-        inout.put_u32_le(id);
+        inout[0..4].copy_from_slice(&ia.to_le_bytes());
+        inout[4..8].copy_from_slice(&ib.to_le_bytes());
+        inout[8..12].copy_from_slice(&ic.to_le_bytes());
+        inout[12..16].copy_from_slice(&id.to_le_bytes());
         Ok(())
     }
 }

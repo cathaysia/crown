@@ -8,8 +8,6 @@ use crate::aead::{Aead, AeadUser};
 use crate::error::{CryptoError, CryptoResult};
 use crate::utils::subtle::constant_time_eq;
 
-use alloc::vec;
-use alloc::vec::Vec;
 use zeroize::Zeroize;
 /// Tag length in bytes.
 pub const TAG_SIZE: usize = 16;
@@ -100,15 +98,6 @@ fn be64(b: &[u8]) -> u64 {
     u64::from_be_bytes(b[..8].try_into().unwrap())
 }
 
-fn pad(data: &[u8]) -> Vec<u8> {
-    let mut out = data.to_vec();
-    out.push(0x80);
-    while !out.len().is_multiple_of(RATE) {
-        out.push(0);
-    }
-    out
-}
-
 /// Ascon-AEAD128 (NIST SP 800-232).
 pub struct AsconAead128 {
     key: [u8; 16],
@@ -150,11 +139,16 @@ impl AsconAead128 {
 
     fn process_aad(&self, s: &mut [u64; 5], aad: &[u8]) {
         if !aad.is_empty() {
-            let ap = pad(aad);
-            for chunk in ap.as_chunks::<RATE>().0 {
-                s[0] ^= be64(chunk);
+            let (chunks, rem) = aad.as_chunks::<RATE>();
+            for chunk in chunks {
+                s[0] ^= u64::from_be_bytes(*chunk);
                 ascon_permutation(s, 6);
             }
+            let mut last = [0u8; RATE];
+            last[..rem.len()].copy_from_slice(rem);
+            last[rem.len()] = 0x80;
+            s[0] ^= u64::from_be_bytes(last);
+            ascon_permutation(s, 6);
         }
         s[4] ^= 1;
     }
@@ -176,33 +170,24 @@ impl AsconAead128 {
         let mut s = self.initialize(nonce);
         self.process_aad(&mut s, aad);
 
-        // Absorb plaintext in place → ciphertext.
-        if pt.is_empty() {
-            // Still absorb one padding block.
-            s[0] ^= 0x8000_0000_0000_0000;
-        } else {
-            let mut pp = pad(pt);
-            let nblocks = pp.len() / RATE;
-            for (bi, chunk) in pp.as_chunks::<RATE>().0.iter().enumerate() {
-                let pblk = be64(chunk);
-                let cblk = s[0] ^ pblk;
-                if bi + 1 < nblocks {
-                    // full block, full output, then permute
-                    let off = bi * RATE;
-                    pt[off..off + RATE].copy_from_slice(&cblk.to_be_bytes());
-                    s[0] ^= pblk;
-                    ascon_permutation(&mut s, 6);
-                } else {
-                    // last block: output only the original remainder
-                    let off = bi * RATE;
-                    let take = pt.len() - off;
-                    pt[off..off + take].copy_from_slice(&cblk.to_be_bytes()[..take]);
-                    s[0] ^= pblk;
-                    // no permutation after the last block
-                }
-            }
-            pp.zeroize();
+        // Absorb plaintext in place → ciphertext with zero heap allocation.
+        let (chunks, rem) = pt.as_chunks_mut::<RATE>();
+        for chunk in chunks {
+            let pblk = u64::from_be_bytes(*chunk);
+            let cblk = s[0] ^ pblk;
+            chunk.copy_from_slice(&cblk.to_be_bytes());
+            s[0] = cblk;
+            ascon_permutation(&mut s, 6);
         }
+        let mut last = [0u8; RATE];
+        last[..rem.len()].copy_from_slice(rem);
+        last[rem.len()] = 0x80;
+        let pblk = u64::from_be_bytes(last);
+        last.zeroize();
+        let cblk = s[0] ^ pblk;
+        rem.copy_from_slice(&cblk.to_be_bytes()[..rem.len()]);
+        s[0] = cblk;
+
         let tag = self.finalize(&mut s);
         s.zeroize();
         tag
@@ -212,42 +197,27 @@ impl AsconAead128 {
         let mut s = self.initialize(nonce);
         self.process_aad(&mut s, aad);
 
-        // Mirror the reference: zero-pad the ciphertext to a whole number
-        // of blocks. When the ciphertext length is a multiple of the rate
-        // this appends one extra all-zero block, which the last-block step
-        // turns back into the 10* padding absorb.
-        let c_lastlen = ct.len() % RATE;
-        let mut c_padded = ct.to_vec();
-        c_padded.resize((ct.len() / RATE + 1) * RATE, 0);
-        let nblocks = c_padded.len() / RATE;
-        let mut pt = vec![0u8; ct.len()];
-
-        // First t-1 blocks: full absorb/permutation cycle.
-        for bi in 0..nblocks.saturating_sub(1) {
-            let off = bi * RATE;
-            let ci = be64(&c_padded[off..off + RATE]);
+        let (chunks, rem) = ct.as_chunks_mut::<RATE>();
+        for chunk in chunks {
+            let ci = u64::from_be_bytes(*chunk);
             let pi = s[0] ^ ci;
-            pt[off..off + RATE].copy_from_slice(&pi.to_be_bytes());
+            chunk.copy_from_slice(&pi.to_be_bytes());
             s[0] = ci;
             ascon_permutation(&mut s, 6);
         }
 
         // Last block: reconstruct the post-absorb state without a permutation.
-        let off = (nblocks - 1) * RATE;
-        let ci = be64(&c_padded[off..off + RATE]);
+        let c_lastlen = rem.len();
+        let mut last = [0u8; RATE];
+        last[..c_lastlen].copy_from_slice(rem);
+        let ci = u64::from_be_bytes(last);
+        last.zeroize();
         let pblk = s[0] ^ ci;
-        if !ct.is_empty() {
-            let take = ct.len() - off;
-            pt[off..off + take].copy_from_slice(&pblk.to_be_bytes()[..take]);
-        }
+        rem.copy_from_slice(&pblk.to_be_bytes()[..c_lastlen]);
         let c_padding1: u64 = 0x80u64 << ((RATE - c_lastlen - 1) * 8);
         let c_mask: u64 = u64::MAX >> (c_lastlen * 8);
         s[0] = ci ^ (s[0] & c_mask) ^ c_padding1;
 
-        if !ct.is_empty() {
-            ct.copy_from_slice(&pt);
-        }
-        pt.zeroize();
         let tag = self.finalize(&mut s);
         s.zeroize();
         tag
@@ -306,6 +276,7 @@ impl Aead<16> for AsconAead128 {
         }
         let expected = self.decrypt_impl(nonce, additional_data, inout);
         if !constant_time_eq(&expected, tag) {
+            inout.zeroize();
             return Err(CryptoError::AuthenticationFailed);
         }
         Ok(())
@@ -316,11 +287,12 @@ impl Aead<16> for AsconAead128 {
 mod tests {
     use super::*;
 
-    fn hex(s: &str) -> Vec<u8> {
-        (0..s.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
-            .collect()
+    fn hex(s: &str) -> crate::utils::StackBuf<32> {
+        let mut out = crate::utils::StackBuf::<32>::zeroed(s.len() / 2);
+        for (i, dst) in out.iter_mut().enumerate() {
+            *dst = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        out
     }
 
     // KATs generated against the Ascon v1.2 reference implementation
@@ -332,7 +304,7 @@ mod tests {
         let key = [0u8; 16];
         let nonce = [0u8; 16];
         let c = AsconAead128::new(&key);
-        let mut pt: Vec<u8> = Vec::new();
+        let mut pt = [];
         let tag = c.seal_in_place_separate_tag(&mut pt, &nonce, &[]).unwrap();
         assert!(pt.is_empty());
         assert_eq!(&tag[..], &hex("42213f50a811d2d1d7e4092aa2a42ba4")[..]);
@@ -372,16 +344,95 @@ mod tests {
     }
 
     #[test]
-    fn tampered_tag_rejected() {
-        let key = [0u8; 16];
-        let nonce = [0u8; 16];
+    fn tampering_zero_wipes_and_invalid_sizes_rejected() {
+        let key = [0x11u8; 16];
+        let nonce = [0x22u8; 16];
+        let aad = b"ascon-aad";
         let c = AsconAead128::new(&key);
-        let mut pt = hex("0011223344556677");
-        let mut tag = c.seal_in_place_separate_tag(&mut pt, &nonce, &[]).unwrap();
-        tag[0] ^= 1;
-        assert!(c
-            .open_in_place_separate_tag(&mut pt, &tag, &nonce, &[])
-            .is_err());
+        let pt = hex("00112233445566778899aabbccddeeff");
+        let mut ct = pt.clone();
+        let tag = c.seal_in_place_separate_tag(&mut ct, &nonce, aad).unwrap();
+        assert_ne!(&ct[..], &pt[..]);
+        assert!(ct.iter().any(|&b| b != 0));
+
+        // Tampered tag returns AuthenticationFailed and zero-wipes inout.
+        let mut bad_tag = tag;
+        bad_tag[0] ^= 1;
+        let mut buf = ct.clone();
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut buf, &bad_tag, &nonce, aad),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert!(buf.iter().all(|&b| b == 0));
+
+        // Tampered AAD (with valid tag) returns AuthenticationFailed and zero-wipes inout.
+        let mut buf = ct.clone();
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut buf, &tag, &nonce, b"wrong-aad"),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert!(buf.iter().all(|&b| b == 0));
+
+        // Tampered ciphertext returns AuthenticationFailed and zero-wipes inout.
+        let mut buf = ct.clone();
+        buf[0] ^= 1;
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut buf, &tag, &nonce, aad),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert!(buf.iter().all(|&b| b == 0));
+
+        // Invalid nonce size (15) returns InvalidNonceSize without modifying inout.
+        let mut buf = ct.clone();
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut buf, &tag, &nonce[..15], aad),
+            Err(CryptoError::InvalidNonceSize {
+                expected: "16",
+                actual: 15,
+            })
+        );
+        assert_eq!(&buf[..], &ct[..]);
+
+        let mut seal_buf = pt.clone();
+        assert_eq!(
+            c.seal_in_place_separate_tag(&mut seal_buf, &nonce[..15], aad),
+            Err(CryptoError::InvalidNonceSize {
+                expected: "16",
+                actual: 15,
+            })
+        );
+        assert_eq!(&seal_buf[..], &pt[..]);
+
+        // Invalid tag size (15) returns InvalidTagSize without modifying inout.
+        let mut buf = ct.clone();
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut buf, &tag[..15], &nonce, aad),
+            Err(CryptoError::InvalidTagSize {
+                expected: "16",
+                actual: 15,
+            })
+        );
+        assert_eq!(&buf[..], &ct[..]);
+    }
+
+    #[test]
+    fn roundtrip_varied_lengths() {
+        let key = [0x11u8; 16];
+        let nonce = [0x22u8; 16];
+        let c = AsconAead128::new(&key);
+        let aad_buf: [u8; 25] = core::array::from_fn(|i| (i as u8).wrapping_mul(13));
+        let pt_buf: [u8; 25] = core::array::from_fn(|i| (i as u8).wrapping_mul(37).wrapping_add(5));
+        for aad_len in [0usize, 1, 7, 8, 9, 16, 25] {
+            for pt_len in [0usize, 1, 3, 7, 8, 9, 15, 16, 17, 25] {
+                let mut buf = pt_buf;
+                let tag = c
+                    .seal_in_place_separate_tag(&mut buf[..pt_len], &nonce, &aad_buf[..aad_len])
+                    .unwrap();
+                c.open_in_place_separate_tag(&mut buf[..pt_len], &tag, &nonce, &aad_buf[..aad_len])
+                    .unwrap();
+                assert_eq!(&buf[..pt_len], &pt_buf[..pt_len]);
+            }
+        }
     }
 
     #[test]

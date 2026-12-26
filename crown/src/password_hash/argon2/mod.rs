@@ -204,7 +204,7 @@ fn derive_key(
         return Err(CryptoError::InvalidRound(time as usize));
     }
     if threads < 1 {
-        return Err(CryptoError::InvalidParameterStr(
+        return Err(CryptoError::InvalidParameter(
             "argon2: parallelism degree too low",
         ));
     }

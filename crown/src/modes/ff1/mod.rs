@@ -44,9 +44,7 @@ fn parse_decimal(s: &str) -> CryptoResult<Vec<u32>> {
             if b.is_ascii_digit() {
                 Ok((b - b'0') as u32)
             } else {
-                Err(CryptoError::InvalidParameterStr(
-                    "ff1: non-decimal character",
-                ))
+                Err(CryptoError::InvalidParameter("ff1: non-decimal character"))
             }
         })
         .collect()
@@ -63,7 +61,7 @@ fn check_params(key: &[u8], radix: u32, digits: &[u32]) -> CryptoResult<()> {
         }
     }
     if !(2..=65536).contains(&radix) {
-        return Err(CryptoError::InvalidParameterStr(
+        return Err(CryptoError::InvalidParameter(
             "ff1: radix must be in 2..=65536",
         ));
     }
@@ -72,30 +70,48 @@ fn check_params(key: &[u8], radix: u32, digits: &[u32]) -> CryptoResult<()> {
         return Err(CryptoError::InvalidLength);
     }
     if digits.iter().any(|&d| d >= radix) {
-        return Err(CryptoError::InvalidParameterStr(
+        return Err(CryptoError::InvalidParameter(
             "ff1: digit out of range for radix",
         ));
     }
     // SP 800-38G requires radix^n >= 100.
-    let log = (n as f64) * (radix as f64).log2();
-    if log < (100f64).log2() - 1e-9 {
-        return Err(CryptoError::InvalidParameterStr(
-            "ff1: radix^n must be >= 100",
-        ));
+    let mut domain: u128 = 1;
+    for _ in 0..n {
+        domain = domain.saturating_mul(radix as u128);
+        if domain >= 100 {
+            break;
+        }
+    }
+    if domain < 100 {
+        return Err(CryptoError::InvalidParameter("ff1: radix^n must be >= 100"));
     }
     Ok(())
 }
 
-/// `b = ceil(ceil(v * log2(radix)) / 8)`.
+/// `b = ceil(ceil(v * log2(radix)) / 8)`, computed in exact integer arithmetic
+/// so `ff1` compiles under `no_std + alloc` without floating-point `log2`.
+///
+/// Equivalently, `b` is the minimal byte width holding `radix^v - 1`, because
+/// `256^(b-1) <= radix^v - 1 < 256^b <=> 256^(b-1) < radix^v <= 256^b`.
 fn num_bytes(radix: u32, num_digits: usize) -> usize {
     if num_digits == 0 {
         return 0;
     }
-    let bits = (num_digits as f64) * (radix as f64).log2();
-    // Subtract a hair so an exactly-integral product is not rounded up
-    // by floating-point noise.
-    let bits_ceil = (bits - 1e-9).ceil().max(0.0) as usize;
-    bits_ceil.div_ceil(8)
+    let mut le: Vec<u32> = Vec::new();
+    let max_digit = radix - 1;
+    for _ in 0..num_digits {
+        let mut carry = max_digit;
+        for x in le.iter_mut() {
+            let v = *x * radix + carry;
+            *x = v & 0xff;
+            carry = v >> 8;
+        }
+        while carry > 0 {
+            le.push(carry & 0xff);
+            carry >>= 8;
+        }
+    }
+    le.len()
 }
 
 /// AES-CBC-MAC over `data` (a multiple of 16 bytes), IV = 0.

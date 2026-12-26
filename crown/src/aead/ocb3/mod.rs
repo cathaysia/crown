@@ -15,7 +15,7 @@ use zeroize::Zeroize;
 
 /// One OCB block; `MAX_BLOCK_SIZE` covers every supported cipher, the active
 /// prefix is `block_size()` bytes.
-type Block = tinyvec::ArrayVec<[u8; MAX_BLOCK_SIZE]>;
+type Block = crate::utils::StackBuf<MAX_BLOCK_SIZE>;
 
 /// Trait for block ciphers that can be converted into OCB3 mode.
 pub trait Ocb3: Sized {
@@ -157,7 +157,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
         }
     }
 
-    fn process_nonce(&self, nonce: &[u8]) -> CryptoResult<tinyvec::ArrayVec<[u8; MAX_BLOCK_SIZE]>> {
+    fn process_nonce(&self, nonce: &[u8]) -> CryptoResult<Block> {
         let block_size = self.cipher.block_size();
         let mut nonce_formatted = new_array(block_size);
         let mut stretch = [0u8; 24];
@@ -168,7 +168,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
         nonce_formatted[block_size - nonce_len..block_size].copy_from_slice(nonce);
         nonce_formatted[block_size - nonce_len - 1] |= 1;
 
-        let mut ktop = nonce_formatted;
+        let mut ktop = nonce_formatted.clone();
         ktop[block_size - 1] &= 0xc0;
         self.cipher.encrypt_block(&mut ktop)?;
 
@@ -305,7 +305,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
         }
 
         Self::xor_blocks(offset, &self.l_star[..block_size]);
-        let mut pad = *offset;
+        let mut pad = offset.clone();
         self.cipher.encrypt_block(&mut pad)?;
 
         let start = full_blocks * block_size;
@@ -423,11 +423,8 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Aead<TAG_SI
     }
 }
 
-fn new_array(block_size: usize) -> tinyvec::ArrayVec<[u8; MAX_BLOCK_SIZE]> {
-    let mut arr = tinyvec::array_vec!([u8; MAX_BLOCK_SIZE]);
-    arr.set_len(block_size);
-
-    arr
+fn new_array(block_size: usize) -> Block {
+    Block::zeroed(block_size)
 }
 
 // ---- AES-OCB3 (with optional AES-NI fused body on x86_64) --------------
@@ -617,7 +614,6 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
 #[cfg(all(test, crown_x86_64_asm))]
 mod asm_tests {
     use super::*;
-    use alloc::vec::Vec;
 
     /// The fused AES-NI body must agree with the portable loop on every
     /// message length, including the empty message and the partial-block tail.
@@ -632,22 +628,23 @@ mod asm_tests {
         let fused = AesOcb3::<16, 12>::from_cipher(Aes::new(&key).unwrap()).unwrap();
         let portable = Ocb3Cipher::<16, 12, Aes>::new(Aes::new(&key).unwrap()).unwrap();
 
+        let msg_buf: [u8; 100] = core::array::from_fn(|i| i as u8);
         for len in [0usize, 1, 15, 16, 17, 31, 32, 33, 64, 100] {
-            let msg: Vec<u8> = (0..len).map(|i| i as u8).collect();
+            let msg = &msg_buf[..len];
 
-            let mut x = msg.clone();
-            let mut y = msg.clone();
-            let tag_fused = fused
-                .seal_in_place_separate_tag(&mut x, &nonce, &aad)
-                .unwrap();
+            let mut x_buf = msg_buf;
+            let mut y_buf = msg_buf;
+            let x = &mut x_buf[..len];
+            let y = &mut y_buf[..len];
+            let tag_fused = fused.seal_in_place_separate_tag(x, &nonce, &aad).unwrap();
             let tag_portable = portable
-                .seal_in_place_separate_tag(&mut y, &nonce, &aad)
+                .seal_in_place_separate_tag(y, &nonce, &aad)
                 .unwrap();
             assert_eq!(x, y, "ciphertext differs at len={len}");
             assert_eq!(tag_fused, tag_portable, "tag differs at len={len}");
 
             fused
-                .open_in_place_separate_tag(&mut x, &tag_fused, &nonce, &aad)
+                .open_in_place_separate_tag(x, &tag_fused, &nonce, &aad)
                 .unwrap();
             assert_eq!(x, msg, "roundtrip differs at len={len}");
         }

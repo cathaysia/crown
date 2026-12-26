@@ -1,6 +1,5 @@
 mod data;
 
-use bytes::Buf;
 use data::TEST_DATA;
 
 use super::verify;
@@ -36,9 +35,11 @@ impl Test {
         if buf.len() != 3 * 8 {
             panic!("Invalid state length")
         }
-        let mut buf = buf.as_slice();
-
-        [buf.get_u64(), buf.get_u64(), buf.get_u64()]
+        [
+            u64::from_be_bytes(buf[0..8].try_into().unwrap()),
+            u64::from_be_bytes(buf[8..16].try_into().unwrap()),
+            u64::from_be_bytes(buf[16..24].try_into().unwrap()),
+        ]
     }
 }
 

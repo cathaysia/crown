@@ -1,6 +1,5 @@
 //! Public/private key structures, SubjectPublicKeyInfo and PKCS#8.
 
-use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 use zeroize::Zeroize;
@@ -160,7 +159,7 @@ impl PublicKey {
                     let params_oid = reader.read_oid()?;
                     if !params_oid.matches(oid::OID_SM2) {
                         return Err(CryptoError::UnsupportedOperation(
-                            "unsupported SM2 parameters".to_string(),
+                            "x509: unsupported SM2 parameters",
                         ));
                     }
                 }
@@ -171,7 +170,7 @@ impl PublicKey {
             let params = algorithm
                 .parameters
                 .as_deref()
-                .ok_or(CryptoError::StrError("x509: missing EC curve parameters"))?;
+                .ok_or(CryptoError::PkiError("x509: missing EC curve parameters"))?;
             let mut reader = Reader::new(params);
             let curve_oid = reader.read_oid()?;
             if curve_oid.matches(oid::OID_SM2) {
@@ -179,34 +178,34 @@ impl PublicKey {
             }
             if curve_oid.matches(oid::OID_SECP256K1) {
                 return Err(CryptoError::UnsupportedOperation(
-                    "secp256k1 is not implemented".to_string(),
+                    "x509: secp256k1 is not implemented",
                 ));
             }
-            let curve_id = curve_id_from_oid(&curve_oid).ok_or_else(|| {
-                CryptoError::UnsupportedOperation("unsupported named curve".to_string())
-            })?;
+            let curve_id = curve_id_from_oid(&curve_oid).ok_or(
+                CryptoError::UnsupportedOperation("x509: unsupported named curve"),
+            )?;
             return Ok(PublicKey::Ec(EcdsaPublicKey::from_sec1_bytes(
                 curve_id, key,
             )?));
         }
         if algorithm.oid.matches(oid::OID_ED25519) {
             let key = Ed25519PublicKey::from_slice(key)
-                .map_err(|_| CryptoError::StrError("x509: invalid Ed25519 key size"))?;
+                .map_err(|_| CryptoError::PkiError("x509: invalid Ed25519 key size"))?;
             return Ok(PublicKey::Ed25519(key));
         }
         if algorithm.oid.matches(oid::OID_ED448) {
             let key = Ed448PublicKey::from_slice(key)
-                .map_err(|_| CryptoError::StrError("x509: invalid Ed448 key size"))?;
+                .map_err(|_| CryptoError::PkiError("x509: invalid Ed448 key size"))?;
             return Ok(PublicKey::Ed448(key));
         }
         if algorithm.oid.matches(oid::OID_X25519) {
             let key = X25519PublicKey::from_slice(key)
-                .map_err(|_| CryptoError::StrError("x509: invalid X25519 key size"))?;
+                .map_err(|_| CryptoError::PkiError("x509: invalid X25519 key size"))?;
             return Ok(PublicKey::X25519(key));
         }
         if algorithm.oid.matches(oid::OID_X448) {
             let key = X448PublicKey::from_slice(key)
-                .map_err(|_| CryptoError::StrError("x509: invalid X448 key size"))?;
+                .map_err(|_| CryptoError::PkiError("x509: invalid X448 key size"))?;
             return Ok(PublicKey::X448(key));
         }
         #[cfg(feature = "legacy")]
@@ -214,7 +213,7 @@ impl PublicKey {
             let params_der = algorithm
                 .parameters
                 .as_deref()
-                .ok_or(CryptoError::StrError(
+                .ok_or(CryptoError::PkiError(
                     "x509: DSA parameters missing from SPKI",
                 ))?;
             let params = parse_dsa_params(params_der)?;
@@ -231,10 +230,9 @@ impl PublicKey {
             let key = SlhDsaPublicKey::from_bytes(variant, key)?;
             return Ok(PublicKey::SlhDsa(key));
         }
-        Err(CryptoError::UnsupportedOperation(alloc::format!(
-            "unsupported public key algorithm {}",
-            algorithm.oid
-        )))
+        Err(CryptoError::UnsupportedOperation(
+            "x509: unsupported public key algorithm",
+        ))
     }
 
     /// Encode as `(AlgorithmIdentifier, BIT STRING payload)`.
@@ -422,9 +420,9 @@ impl PrivateKey {
                 key.sign_pss(hash.factory(), msg, salt_len, rng)
             }
             (Alg::Ecdsa(hash), PrivateKey::Ec(key)) => {
-                let digest = hash.digest_id().ok_or_else(|| {
-                    CryptoError::UnsupportedOperation("digest not usable with ECDSA".to_string())
-                })?;
+                let digest = hash.digest_id().ok_or(CryptoError::UnsupportedOperation(
+                    "x509: digest not usable with ECDSA",
+                ))?;
                 Ok(key.sign(digest, msg, rng)?.to_der())
             }
             (Alg::Ed25519, PrivateKey::Ed25519(key)) => Ok(key.sign(msg).to_bytes().to_vec()),
@@ -432,9 +430,9 @@ impl PrivateKey {
             (Alg::Sm2, PrivateKey::Sm2(key)) => Ok(key.sign(msg, sm2_id, rng)?.to_der()),
             #[cfg(feature = "legacy")]
             (Alg::Dsa(hash), PrivateKey::Dsa(key)) => {
-                let digest = hash.digest_id().ok_or_else(|| {
-                    CryptoError::UnsupportedOperation("digest not usable with DSA".to_string())
-                })?;
+                let digest = hash.digest_id().ok_or(CryptoError::UnsupportedOperation(
+                    "x509: digest not usable with DSA",
+                ))?;
                 Ok(key.sign(digest, msg, rng)?.to_der())
             }
             (Alg::MlDsa(variant), PrivateKey::MlDsa(key)) if key.variant() == variant => {
@@ -444,7 +442,7 @@ impl PrivateKey {
                 key.sign(msg, b"", false)
             }
             _ => Err(CryptoError::UnsupportedOperation(
-                "signature algorithm does not match private key".to_string(),
+                "x509: signature algorithm does not match private key",
             )),
         }
     }
@@ -501,13 +499,13 @@ impl PrivateKeyInfo {
                     let content = seq.read_implicit(1, false)?;
                     let (unused, data) = content
                         .split_first()
-                        .ok_or(CryptoError::StrError("x509: empty public key"))?;
+                        .ok_or(CryptoError::PkiError("x509: empty public key"))?;
                     if *unused != 0 {
-                        return Err(CryptoError::StrError("x509: invalid public key padding"));
+                        return Err(CryptoError::PkiError("x509: invalid public key padding"));
                     }
                     public_key = Some(data.to_vec());
                 }
-                _ => return Err(CryptoError::StrError("x509: invalid PKCS#8 attribute")),
+                _ => return Err(CryptoError::PkiError("x509: invalid PKCS#8 attribute")),
             }
         }
         reader.expect_end()?;
@@ -566,7 +564,7 @@ impl PrivateKeyInfo {
             let Some(curve_id) = curve_id_from_oid(&curve_oid) else {
                 scalar.zeroize();
                 return Err(CryptoError::UnsupportedOperation(
-                    "unsupported named curve".to_string(),
+                    "x509: unsupported named curve",
                 ));
             };
             return Ok(PrivateKey::Ec(EcdsaPrivateKey::from_bn(curve_id, scalar)?));
@@ -593,12 +591,12 @@ impl PrivateKeyInfo {
                 .algorithm
                 .parameters
                 .as_deref()
-                .ok_or(CryptoError::StrError("x509: DSA parameters missing"))?;
+                .ok_or(CryptoError::PkiError("x509: DSA parameters missing"))?;
             let params = parse_dsa_params(params_der)?;
             let mut reader = Reader::new(&self.private_key);
             let x_bytes = reader.read_integer()?;
             if !reader.is_empty() {
-                return Err(CryptoError::StrError("x509: trailing DSA key data"));
+                return Err(CryptoError::PkiError("x509: trailing DSA key data"));
             }
             return Ok(PrivateKey::Dsa(DsaPrivateKey::from_bytes(params, x_bytes)?));
         }
@@ -616,10 +614,9 @@ impl PrivateKeyInfo {
             };
             return Ok(PrivateKey::SlhDsa(key));
         }
-        Err(CryptoError::UnsupportedOperation(alloc::format!(
-            "unsupported private key algorithm {}",
-            oid
-        )))
+        Err(CryptoError::UnsupportedOperation(
+            "x509: unsupported private key algorithm",
+        ))
     }
 }
 
@@ -699,7 +696,7 @@ pub(crate) fn parse_ec_private_key(
     let mut seq = reader.read_sequence()?;
     let version = seq.read_integer_i64()?;
     if version != 1 {
-        return Err(CryptoError::StrError("x509: invalid EC key version"));
+        return Err(CryptoError::PkiError("x509: invalid EC key version"));
     }
     let scalar = Bn::from_be_bytes(seq.read_octet_string()?);
     let mut curve_oid = None;
@@ -715,7 +712,7 @@ pub(crate) fn parse_ec_private_key(
                 let mut inner = seq.read_explicit(1)?;
                 inner.read_bit_string()?;
             }
-            _ => return Err(CryptoError::StrError("x509: invalid EC private key")),
+            _ => return Err(CryptoError::PkiError("x509: invalid EC private key")),
         }
     }
     let curve_oid = match curve_oid {
@@ -724,7 +721,7 @@ pub(crate) fn parse_ec_private_key(
             let params = algorithm
                 .parameters
                 .as_deref()
-                .ok_or(CryptoError::StrError(
+                .ok_or(CryptoError::PkiError(
                     "x509: EC curve missing from private key",
                 ))?;
             let mut reader = Reader::new(params);
@@ -744,7 +741,7 @@ fn unwrap_curve_key(bytes: &[u8], expected_len: usize) -> CryptoResult<&[u8]> {
         reader.read_octet_string()?
     };
     if inner.len() != expected_len {
-        return Err(CryptoError::StrError(
+        return Err(CryptoError::PkiError(
             "x509: invalid curve private key size",
         ));
     }
@@ -790,8 +787,9 @@ pub(crate) fn ec_curve_from_oid(oid: &[u64]) -> CryptoResult<crate::internal::ec
     if oid == oid::OID_SM2 {
         return Ok(crate::sm2::sm2_curve());
     }
-    let curve_id = curve_id_from_oid_slice(oid)
-        .ok_or_else(|| CryptoError::UnsupportedOperation("unsupported named curve".to_string()))?;
+    let curve_id = curve_id_from_oid_slice(oid).ok_or(CryptoError::UnsupportedOperation(
+        "x509: unsupported named curve",
+    ))?;
     Ok(ec::curve(curve_id))
 }
 

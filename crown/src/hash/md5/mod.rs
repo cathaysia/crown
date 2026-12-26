@@ -15,12 +15,12 @@
 mod block;
 use block::block;
 
-use bytes::BufMut;
 #[cfg(feature = "marshal")]
-use crown_derive::Marshal;
-
+use crate::error::{CryptoError, CryptoResult};
 #[cfg(feature = "marshal")]
-use crate::error::CryptoResult;
+use crate::hash::marshal_wire;
+#[cfg(feature = "marshal")]
+use crate::mac::hmac::Marshalable;
 use crate::{
     core::Update,
     hash::{Hash, HashUser},
@@ -35,8 +35,6 @@ const INIT2: u32 = 0x98BADCFE;
 const INIT3: u32 = 0x10325476;
 
 #[derive(Clone)]
-#[cfg_attr(feature = "marshal", derive(Marshal))]
-#[cfg_attr(feature = "marshal", marshal(magic = b"md5"))]
 pub struct Md5 {
     s: [u32; 4],
     x: [u8; 64],
@@ -47,6 +45,18 @@ pub struct Md5 {
 impl Md5 {
     pub(crate) const SIZE: usize = 16;
     pub(crate) const BLOCK_SIZE: usize = 64;
+
+    /// Create a new MD5 hasher initialized to its standard IV.
+    pub fn new() -> Self {
+        let mut d = Self {
+            s: [0; 4],
+            x: [0; Self::BLOCK_SIZE],
+            nx: 0,
+            len: 0,
+        };
+        d.reset();
+        d
+    }
 
     fn check_sum(&mut self) -> [u8; Md5::SIZE] {
         let mut tmp = [0u8; 1 + 63 + 8];
@@ -61,14 +71,56 @@ impl Md5 {
         }
 
         let mut digest = [0u8; Md5::SIZE];
-        {
-            let mut digest = digest.as_mut_slice();
-            digest.put_u32_le(self.s[0]);
-            digest.put_u32_le(self.s[1]);
-            digest.put_u32_le(self.s[2]);
-            digest.put_u32_le(self.s[3]);
+        for (i, &w) in self.s.iter().enumerate() {
+            digest[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
         }
         digest
+    }
+}
+
+impl Default for Md5 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "marshal")]
+const MAGIC: &[u8] = b"md5";
+#[cfg(feature = "marshal")]
+const MARSHALED_SIZE: usize = 3 + 4 * 4 + Md5::BLOCK_SIZE + 8 + 8;
+
+#[cfg(feature = "marshal")]
+impl Marshalable for Md5 {
+    fn marshal_size(&self) -> usize {
+        MARSHALED_SIZE
+    }
+
+    fn marshal_into(&self, out: &mut [u8]) -> CryptoResult<usize> {
+        let mut w = marshal_wire::Writer::new(out, MARSHALED_SIZE)?;
+        w.put_slice(MAGIC);
+        w.put_u32_slice_be(&self.s);
+        w.put_slice(&self.x);
+        w.put_u64_be(self.nx as u64);
+        w.put_u64_be(self.len);
+        Ok(w.finish())
+    }
+
+    fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
+        let mut r = marshal_wire::Reader::new(b, MAGIC, MARSHALED_SIZE)?;
+        let mut s = [0u32; 4];
+        let mut x = [0u8; Self::BLOCK_SIZE];
+        r.get_u32_slice_be(&mut s);
+        r.copy_into(&mut x);
+        let nx = r.get_u64_be() as usize;
+        let len = r.get_u64_be();
+        if nx >= Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidHashState);
+        }
+        self.s = s;
+        self.x = x;
+        self.nx = nx;
+        self.len = len;
+        Ok(())
     }
 }
 
@@ -141,14 +193,7 @@ fn le_put_u64(b: &mut [u8], v: u64) {
 /// The Hash also implements [crate::mac::hmac::Marshalable] to marshal
 /// and unmarshal the internal state of the hash.
 pub fn new_md5() -> Md5 {
-    let mut d = Md5 {
-        s: [0; 4],
-        x: [0; Md5::BLOCK_SIZE],
-        nx: 0,
-        len: 0,
-    };
-    d.reset();
-    d
+    Md5::new()
 }
 
 /// Compute the Md5 checksum of the input.

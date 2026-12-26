@@ -163,10 +163,10 @@ impl DhParams {
         let p = Bn::from_be_bytes(p);
         let g = Bn::from_be_bytes(g);
         if !p.is_odd() || p.bit_len() < 2 {
-            return Err(CryptoError::StrError("dh: invalid modulus"));
+            return Err(CryptoError::InvalidParameter("dh: invalid modulus"));
         }
         if g.is_zero() || g.is_one() || !g.lt(&p) {
-            return Err(CryptoError::StrError("dh: invalid generator"));
+            return Err(CryptoError::InvalidParameter("dh: invalid generator"));
         }
         Ok(Self { p, g })
     }
@@ -324,7 +324,7 @@ impl DhPrivateKey {
             }
             x.zeroize();
         }
-        Err(CryptoError::StrError("dh: failed to sample private key"))
+        Err(CryptoError::InvalidKey("dh: failed to sample private key"))
     }
 
     /// Parse a big-endian private key `x` under `params`, validating `1 < x < p - 1`.
@@ -333,7 +333,7 @@ impl DhPrivateKey {
         let pm1 = params.p.sub(&Bn::one())?;
         if !x.ct_in_range_1_to(&pm1) || x.is_one() {
             x.zeroize();
-            return Err(CryptoError::StrError("dh: private key out of range"));
+            return Err(CryptoError::InvalidKey("dh: private key out of range"));
         }
         Ok(Self { params, x })
     }
@@ -370,7 +370,7 @@ impl DhPrivateKey {
     /// Compute the shared secret `peer^x mod p`.
     pub fn diffie_hellman(&self, peer: &DhPublicKey) -> CryptoResult<DhSharedSecret> {
         if self.params != peer.params {
-            return Err(CryptoError::InvalidParameterStr("dh: parameter mismatch"));
+            return Err(CryptoError::InvalidKey("dh: parameter mismatch"));
         }
         check_public(&peer.y, &self.params.p)?;
         let s = Zeroizing::new(peer.y.mod_pow_odd_consttime(&self.x, &self.params.p)?);
@@ -393,12 +393,12 @@ fn bn_hex(s: &str) -> Bn {
 /// Reject `y <= 1` or `y >= p - 1` (small-subgroup / trivial values).
 fn check_public(y: &Bn, p: &Bn) -> CryptoResult<()> {
     if y.is_zero() || y.is_one() {
-        return Err(CryptoError::StrError("dh: public value too small"));
+        return Err(CryptoError::InvalidKey("dh: public value too small"));
     }
     let one = Bn::one();
     let pm1 = p.sub(&one)?;
     if !y.lt(&pm1) {
-        return Err(CryptoError::StrError("dh: public value too large"));
+        return Err(CryptoError::InvalidKey("dh: public value too large"));
     }
     Ok(())
 }
@@ -519,54 +519,54 @@ mod tests {
         for small in [&[][..], &[0u8][..], &[1u8][..]] {
             assert_eq!(
                 DhPublicKey::from_bytes(params.clone(), small).unwrap_err(),
-                CryptoError::StrError("dh: public value too small")
+                CryptoError::InvalidKey("dh: public value too small")
             );
             assert_eq!(
                 DhPrivateKey::from_bytes(params.clone(), small).unwrap_err(),
-                CryptoError::StrError("dh: private key out of range")
+                CryptoError::InvalidKey("dh: private key out of range")
             );
         }
         for large in [&pm1[..], &p_bytes[..]] {
             assert_eq!(
                 DhPublicKey::from_bytes(params.clone(), large).unwrap_err(),
-                CryptoError::StrError("dh: public value too large")
+                CryptoError::InvalidKey("dh: public value too large")
             );
             assert_eq!(
                 DhPrivateKey::from_bytes(params.clone(), large).unwrap_err(),
-                CryptoError::StrError("dh: private key out of range")
+                CryptoError::InvalidKey("dh: private key out of range")
             );
         }
 
         // Broken RNG must fail key generation rather than producing a degenerate key.
         assert_eq!(
             DhPrivateKey::generate(params.clone(), &mut ConstRng(0x00)).unwrap_err(),
-            CryptoError::StrError("dh: failed to sample private key")
+            CryptoError::InvalidKey("dh: failed to sample private key")
         );
         assert_eq!(
             DhPrivateKey::generate(params, &mut ConstRng(0xff)).unwrap_err(),
-            CryptoError::StrError("dh: failed to sample private key")
+            CryptoError::InvalidKey("dh: failed to sample private key")
         );
 
         // Valid custom params check.
         assert_eq!(
             DhParams::from_components(&[2], &[2]).unwrap_err(),
-            CryptoError::StrError("dh: invalid modulus")
+            CryptoError::InvalidParameter("dh: invalid modulus")
         );
         assert_eq!(
             DhParams::from_components(&[4], &[2]).unwrap_err(),
-            CryptoError::StrError("dh: invalid modulus")
+            CryptoError::InvalidParameter("dh: invalid modulus")
         );
         assert_eq!(
             DhParams::from_components(&[23], &[0]).unwrap_err(),
-            CryptoError::StrError("dh: invalid generator")
+            CryptoError::InvalidParameter("dh: invalid generator")
         );
         assert_eq!(
             DhParams::from_components(&[23], &[1]).unwrap_err(),
-            CryptoError::StrError("dh: invalid generator")
+            CryptoError::InvalidParameter("dh: invalid generator")
         );
         assert_eq!(
             DhParams::from_components(&[23], &[23]).unwrap_err(),
-            CryptoError::StrError("dh: invalid generator")
+            CryptoError::InvalidParameter("dh: invalid generator")
         );
         assert!(DhParams::from_components(&[23], &[5]).is_ok());
     }
@@ -581,7 +581,7 @@ mod tests {
 
         assert_eq!(
             sk_modp.diffie_hellman(&sk_ffdhe.public_key()).unwrap_err(),
-            CryptoError::InvalidParameterStr("dh: parameter mismatch")
+            CryptoError::InvalidKey("dh: parameter mismatch")
         );
     }
 
