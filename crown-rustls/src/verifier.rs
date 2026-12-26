@@ -8,6 +8,9 @@ use crown::ec::CurveId;
 use crown::ecdsa::DigestId;
 use crown::error::CryptoError;
 use crown::ml_dsa::MlDsaVariant;
+use crown::ocsp::{
+    BasicOcspResponse, CertStatus, OcspResponse, OcspResponseStatus, OID_ID_PKIX_OCSP_BASIC,
+};
 use crown::x509::extensions::GeneralName;
 use crown::x509::keys::PublicKey;
 use crown::x509::verify::{
@@ -18,7 +21,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{
     CertRevocationListError, CertificateError, DigitallySignedStruct, DistinguishedName, Error,
-    PeerMisbehaved, SignatureScheme,
+    OtherError, PeerMisbehaved, SignatureScheme,
 };
 use rustls_pki_types::{CertificateDer, IpAddr, ServerName, UnixTime};
 
@@ -95,7 +98,7 @@ impl ServerCertVerifier for CrownServerCertVerifier {
         end_entity: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
         server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
+        ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
         let leaf = parse_cert(end_entity)?;
@@ -114,6 +117,11 @@ impl ServerCertVerifier for CrownServerCertVerifier {
             verify_certificate(&self.store, &leaf, &options).map_err(map_verify_error)?;
         check_chain_key_policy(&verified.chain)?;
         verify_server_identity(&leaf, server_name)?;
+
+        if !ocsp_response.is_empty() {
+            let issuer = verified.chain.get(1).unwrap_or_else(|| verified.leaf());
+            verify_stapled_ocsp(&leaf, issuer, ocsp_response, now_secs)?;
+        }
 
         Ok(ServerCertVerified::assertion())
     }
@@ -304,6 +312,149 @@ fn check_chain_key_policy(chain: &[Certificate]) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[cfg(feature = "std")]
+#[derive(Debug)]
+struct OcspVerificationError(&'static str);
+
+#[cfg(feature = "std")]
+impl fmt::Display for OcspVerificationError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for OcspVerificationError {}
+
+fn ocsp_other_error(msg: &'static str) -> OtherError {
+    #[cfg(feature = "std")]
+    {
+        OtherError(Arc::new(OcspVerificationError(msg)))
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = msg;
+        OtherError()
+    }
+}
+
+fn same_certificate(a: &Certificate, b: &Certificate) -> bool {
+    (a.subject() == b.subject()
+        && a.subject_public_key_info().key == b.subject_public_key_info().key)
+        || a.encode() == b.encode()
+}
+
+/// Verify a stapled DER `OCSPResponse` (RFC 6960) against `leaf` and its
+/// verified `issuer` at validation time `now_secs`.
+fn verify_stapled_ocsp(
+    leaf: &Certificate,
+    issuer: &Certificate,
+    ocsp_response: &[u8],
+    now_secs: i64,
+) -> Result<(), Error> {
+    let response = OcspResponse::parse(ocsp_response)
+        .map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))?;
+    if response.status != OcspResponseStatus::Successful {
+        return Err(Error::InvalidCertificate(
+            CertificateError::InvalidOcspResponse,
+        ));
+    }
+
+    let response_bytes = response
+        .response_bytes
+        .as_ref()
+        .ok_or(Error::InvalidCertificate(CertificateError::BadEncoding))?;
+    if !response_bytes.response_type.matches(OID_ID_PKIX_OCSP_BASIC) {
+        return Err(Error::InvalidCertificate(
+            CertificateError::InvalidOcspResponse,
+        ));
+    }
+    let basic = BasicOcspResponse::parse(&response_bytes.response)
+        .map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))?;
+
+    let responder = basic
+        .find_responder(issuer)
+        .map_err(|_| Error::InvalidCertificate(CertificateError::BadSignature))?;
+
+    if !same_certificate(responder, issuer) {
+        check_chain_key_policy(core::slice::from_ref(responder))?;
+        let validity = responder.validity();
+        if now_secs < validity.not_before.to_unix() {
+            return Err(Error::InvalidCertificate(CertificateError::NotValidYet));
+        }
+        if now_secs > validity.not_after.to_unix() {
+            return Err(Error::InvalidCertificate(CertificateError::Expired));
+        }
+    }
+
+    basic
+        .verify_with_responder(issuer, Some(responder))
+        .map_err(|err| map_ocsp_verify_error(err, responder, &basic))?;
+
+    let mut matched = false;
+    for single in &basic.tbs_response_data.responses {
+        if !single.matches(leaf, issuer).unwrap_or(false) {
+            continue;
+        }
+        matched = true;
+
+        if single.this_update.to_unix() > now_secs {
+            return Err(Error::InvalidCertificate(CertificateError::NotValidYet));
+        }
+        if let Some(next_update) = single.next_update {
+            if now_secs > next_update.to_unix() {
+                return Err(Error::InvalidCertificate(CertificateError::Expired));
+            }
+        }
+
+        match single.cert_status {
+            CertStatus::Good => {}
+            CertStatus::Revoked { .. } => {
+                return Err(Error::InvalidCertificate(CertificateError::Revoked));
+            }
+            CertStatus::Unknown => {
+                return Err(Error::InvalidCertificate(
+                    CertificateError::UnknownRevocationStatus,
+                ));
+            }
+        }
+    }
+
+    if !matched {
+        return Err(Error::InvalidCertificate(CertificateError::Other(
+            ocsp_other_error("ocsp response does not match server certificate"),
+        )));
+    }
+
+    Ok(())
+}
+
+fn map_ocsp_verify_error(
+    err: CryptoError,
+    responder: &Certificate,
+    basic: &BasicOcspResponse,
+) -> Error {
+    match err {
+        CryptoError::AuthenticationFailed => {
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        }
+        CryptoError::StrError(msg)
+            if msg.contains("OCSP signing") || msg.contains("extended key usage") =>
+        {
+            Error::InvalidCertificate(CertificateError::InvalidPurpose)
+        }
+        CryptoError::StrError(msg) if msg.contains("expired or not yet valid") => {
+            let produced = basic.tbs_response_data.produced_at.to_unix();
+            if produced < responder.validity().not_before.to_unix() {
+                Error::InvalidCertificate(CertificateError::NotValidYet)
+            } else {
+                Error::InvalidCertificate(CertificateError::Expired)
+            }
+        }
+        _ => Error::InvalidCertificate(CertificateError::BadSignature),
+    }
 }
 
 fn map_verify_error(err: VerifyError) -> Error {
