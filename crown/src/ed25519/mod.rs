@@ -2,25 +2,28 @@
 //! ed25519 operations in `crypto/ec/curve25519.c`
 //! (`ossl_ed25519_sign`/`ossl_ed25519_verify`).
 //!
-//! Pure Ed25519 only: the DOM2/PH/context variants (ed25519ph, context
-//! strings) are not exposed, matching the `dom2flag = 0` default.
+//! Supports Pure Ed25519 (`sign`/`verify`/`verify_strict`/`verify_batch`),
+//! contextualized Ed25519ctx (`sign_ctx`/`verify_ctx`/`verify_ctx_strict`),
+//! and prehashed Ed25519ph (`prehash`/`sign_ph`/`verify_ph`/`verify_ph_strict`)
+//! using the RFC 8032 §5.1 `dom2(phflag, context)` domain separator.
 //!
 //! Keys are 32-byte little-endian scalars/encodings and signatures are the
 //! concatenated encoding of `R` and `S` (64 bytes).
 //!
 //! ## Verification Modes
 //!
-//! - [`verify`] matches OpenSSL's RFC 8032 verification: it rejects
-//!   non-canonical `S >= L` and undecodable public keys, and checks the
-//!   cofactorless equation `[S]B - [k]A == R`, while allowing non-canonical
-//!   public-key field encodings (`y >= p` or `-0`) and small-order torsion
-//!   points.
-//! - [`verify_strict`] enforces strict consensus-safe verification matching
+//! - [`verify`], [`verify_ctx`], and [`verify_ph`] match OpenSSL's RFC 8032
+//!   verification: they reject non-canonical `S >= L` and undecodable public
+//!   keys, and check the cofactorless equation `[S]B - [k]A == R`, while
+//!   allowing non-canonical public-key field encodings (`y >= p` or `-0`) and
+//!   small-order torsion points.
+//! - [`verify_strict`], [`verify_ctx_strict`], and [`verify_ph_strict`]
+//!   enforce strict consensus-safe verification matching
 //!   `ed25519-dalek::VerifyingKey::verify_strict` and RFC 8032 §8.4: in
-//!   addition to rejecting `S >= L`, it rejects non-canonical point encodings
+//!   addition to rejecting `S >= L`, they reject non-canonical point encodings
 //!   (`y >= 2^255 - 19` or `-0` where `x == 0` with sign bit 1) and all 8
 //!   small-order torsion points (`[8]P == O`) for **both** the public key `A`
-//!   and the signature component `R`, then checks the cofactorless equation
+//!   and the signature component `R`, then check the cofactorless equation
 //!   `[S]B == R + [k]A`.
 //! - [`verify_batch`] performs zero-allocation randomized batch verification
 //!   using the same strict per-item rules as [`verify_strict`].
@@ -45,8 +48,29 @@ pub const SIGNATURE_SIZE: usize = 64;
 pub const PUBLIC_KEY_SIZE: usize = 32;
 pub const SECRET_KEY_SIZE: usize = 32;
 
+/// SHA-512 prehash size used by Ed25519ph (RFC 8032 §5.1, PH(x) = SHA-512(x)).
+pub const PREHASH_SIZE: usize = 64;
+
+/// Maximum context length accepted by RFC 8032 §5.1 (Ed25519ctx / Ed25519ph).
+pub const MAX_CONTEXT_SIZE: usize = 255;
+
+/// RFC 8032 §5.1 `dom2` domain separator prefix.
+const DOM2_PREFIX: &[u8] = b"SigEd25519 no Ed25519 collisions";
+
 fn sha512(parts: &[&[u8]]) -> [u8; 64] {
+    sha512_dom2(None, parts)
+}
+
+/// SHA-512 over optional `dom2(phflag, context)` followed by `parts`.
+fn sha512_dom2(dom2: Option<(u8, &[u8])>, parts: &[&[u8]]) -> [u8; 64] {
     let mut h = new512();
+    if let Some((phflag, context)) = dom2 {
+        debug_assert!(context.len() <= MAX_CONTEXT_SIZE);
+        let dom_len = [phflag, context.len() as u8];
+        h.write_all(DOM2_PREFIX).expect("hash write cannot fail");
+        h.write_all(&dom_len).expect("hash write cannot fail");
+        h.write_all(context).expect("hash write cannot fail");
+    }
     for part in parts {
         h.write_all(part).expect("hash write cannot fail");
     }
@@ -73,30 +97,39 @@ pub fn public_from_secret(secret: &[u8; SECRET_KEY_SIZE]) -> [u8; PUBLIC_KEY_SIZ
     public
 }
 
-/// Sign `msg` with the 32-byte secret seed. Returns the 64-byte
-/// `R || S` signature.
-pub fn sign(secret: &[u8; SECRET_KEY_SIZE], msg: &[u8]) -> [u8; SIGNATURE_SIZE] {
-    let mut hash = sha512(&[secret]);
-    let mut az = [0u8; 32];
+/// SHA-512(msg) — the Ed25519ph prehash PH(M) (RFC 8032 §5.1).
+pub fn prehash(msg: &[u8]) -> [u8; PREHASH_SIZE] {
+    sha512(&[msg])
+}
+
+fn sign_with_dom2(
+    secret: &[u8; SECRET_KEY_SIZE],
+    msg: &[u8],
+    dom2: Option<(u8, &[u8])>,
+) -> [u8; SIGNATURE_SIZE] {
+    if let Some((_, context)) = dom2 {
+        assert!(
+            context.len() <= MAX_CONTEXT_SIZE,
+            "Ed25519 context must be at most 255 octets"
+        );
+    }
+
+    let hash = Zeroizing::new(sha512(&[secret]));
+    let mut az = Zeroizing::new([0u8; 32]);
     az.copy_from_slice(&hash[..32]);
     clamp_az(&mut az);
 
     let public = ge::to_bytes(&ge::scalarmult_base(&az));
 
-    // r = H(az[32..] || msg) mod L
-    let mut nonce = sha512(&[&hash[32..64], msg]);
-    let mut r = sc::reduce_wide(&nonce);
+    // r = H(dom2 || az[32..] || msg) mod L
+    let nonce = Zeroizing::new(sha512_dom2(dom2, &[&hash[32..64], msg]));
+    let r = Zeroizing::new(sc::reduce_wide(&nonce));
     let r_bytes = ge::to_bytes(&ge::scalarmult_base(&r));
 
-    // S = (r + H(R || A || msg) * a) mod L
-    let hram = sha512(&[&r_bytes, &public, msg]);
+    // S = (r + H(dom2 || R || A || msg) * a) mod L
+    let hram = sha512_dom2(dom2, &[&r_bytes, &public, msg]);
     let k = sc::reduce_wide(&hram);
     let s = sc::muladd(&k, &az, &r);
-
-    hash.zeroize();
-    az.zeroize();
-    nonce.zeroize();
-    r.zeroize();
 
     let mut sig = [0u8; SIGNATURE_SIZE];
     sig[..32].copy_from_slice(&r_bytes);
@@ -104,16 +137,17 @@ pub fn sign(secret: &[u8; SECRET_KEY_SIZE], msg: &[u8]) -> [u8; SIGNATURE_SIZE] 
     sig
 }
 
-/// Verify `sig` over `msg` with the 32-byte compressed public key using
-/// OpenSSL-compatible RFC 8032 semantics.
-///
-/// This rejects `S >= L` and undecodable public keys, then checks
-/// `[S]B - [k]A == R`. Unlike [`verify_strict`], it does not reject
-/// non-canonical encodings of `public` (`y >= p` or `-0`) or small-order
-/// torsion points for `public` or `R`. For consensus-critical or
-/// malleability-sensitive protocols, prefer [`verify_strict`] or
-/// [`verify_batch`].
-pub fn verify(public: &[u8; PUBLIC_KEY_SIZE], sig: &[u8; SIGNATURE_SIZE], msg: &[u8]) -> bool {
+fn verify_with_dom2(
+    public: &[u8; PUBLIC_KEY_SIZE],
+    sig: &[u8; SIGNATURE_SIZE],
+    msg: &[u8],
+    dom2: Option<(u8, &[u8])>,
+) -> bool {
+    if let Some((_, context)) = dom2 {
+        if context.len() > MAX_CONTEXT_SIZE {
+            return false;
+        }
+    }
     if !sc::is_canonical(sig[32..].try_into().unwrap()) {
         return false;
     }
@@ -129,8 +163,8 @@ pub fn verify(public: &[u8; PUBLIC_KEY_SIZE], sig: &[u8; SIGNATURE_SIZE], msg: &
         t: fe::neg(&a_point.t),
     };
 
-    // k = H(R || A || msg) mod L
-    let h = sha512(&[&sig[..32], public, msg]);
+    // k = H(dom2 || R || A || msg) mod L
+    let h = sha512_dom2(dom2, &[&sig[..32], public, msg]);
     let k = sc::reduce_wide(&h);
 
     let s = sig[32..].try_into().unwrap();
@@ -140,25 +174,17 @@ pub fn verify(public: &[u8; PUBLIC_KEY_SIZE], sig: &[u8; SIGNATURE_SIZE], msg: &
     constant_time_eq(&r_bytes, &sig[..32])
 }
 
-/// Strictly verify `sig` over `msg` with the 32-byte compressed public key.
-///
-/// Unlike [`verify`], which mirrors OpenSSL's RFC 8032 verifier,
-/// `verify_strict` enforces strict verification rules (matching
-/// `ed25519-dalek::VerifyingKey::verify_strict` and RFC 8032 §8.4) to defend
-/// against signature malleability and small-order key-substitution attacks:
-///
-/// 1. Reject non-canonical scalars `S >= L`.
-/// 2. Reject non-canonical point encodings for both `public` (`A`) and
-///    `sig[..32]` (`R`): `y` must be strictly less than `p = 2^255 - 19`, and
-///    `-0` (`x == 0` with sign bit 1) is rejected.
-/// 3. Reject all 8 small-order torsion points (orders 1, 2, 4, and 8) for
-///    both `A` and `R` by checking `[8]A != O` and `[8]R != O`.
-/// 4. Verify the cofactorless equation `[S]B == R + [k]A`.
-pub fn verify_strict(
+fn verify_strict_with_dom2(
     public: &[u8; PUBLIC_KEY_SIZE],
     sig: &[u8; SIGNATURE_SIZE],
     msg: &[u8],
+    dom2: Option<(u8, &[u8])>,
 ) -> bool {
+    if let Some((_, context)) = dom2 {
+        if context.len() > MAX_CONTEXT_SIZE {
+            return false;
+        }
+    }
     let r_enc: &[u8; 32] = sig[..32].try_into().unwrap();
     let s: &[u8; 32] = sig[32..].try_into().unwrap();
     if !sc::is_canonical(s) {
@@ -180,14 +206,124 @@ pub fn verify_strict(
         t: fe::neg(&a_point.t),
     };
 
-    // k = H(R || A || msg) mod L
-    let h = sha512(&[r_enc, public, msg]);
+    // k = H(dom2 || R || A || msg) mod L
+    let h = sha512_dom2(dom2, &[r_enc, public, msg]);
     let k = sc::reduce_wide(&h);
 
     let r_check = ge::add(&ge::scalarmult_base(s), &ge::scalarmult(&neg_a, &k));
     let r_bytes = ge::to_bytes(&r_check);
 
     constant_time_eq(&r_bytes, r_enc)
+}
+
+/// Sign `msg` with the 32-byte secret seed (pure Ed25519). Returns the 64-byte
+/// `R || S` signature.
+pub fn sign(secret: &[u8; SECRET_KEY_SIZE], msg: &[u8]) -> [u8; SIGNATURE_SIZE] {
+    sign_with_dom2(secret, msg, None)
+}
+
+/// Verify `sig` over `msg` with the 32-byte compressed public key using
+/// OpenSSL-compatible RFC 8032 semantics.
+///
+/// This rejects `S >= L` and undecodable public keys, then checks
+/// `[S]B - [k]A == R`. Unlike [`verify_strict`], it does not reject
+/// non-canonical encodings of `public` (`y >= p` or `-0`) or small-order
+/// torsion points for `public` or `R`. For consensus-critical or
+/// malleability-sensitive protocols, prefer [`verify_strict`] or
+/// [`verify_batch`].
+pub fn verify(public: &[u8; PUBLIC_KEY_SIZE], sig: &[u8; SIGNATURE_SIZE], msg: &[u8]) -> bool {
+    verify_with_dom2(public, sig, msg, None)
+}
+
+/// Strictly verify `sig` over `msg` with the 32-byte compressed public key.
+///
+/// Unlike [`verify`], which mirrors OpenSSL's RFC 8032 verifier,
+/// `verify_strict` enforces strict verification rules (matching
+/// `ed25519-dalek::VerifyingKey::verify_strict` and RFC 8032 §8.4) to defend
+/// against signature malleability and small-order key-substitution attacks:
+///
+/// 1. Reject non-canonical scalars `S >= L`.
+/// 2. Reject non-canonical point encodings for both `public` (`A`) and
+///    `sig[..32]` (`R`): `y` must be strictly less than `p = 2^255 - 19`, and
+///    `-0` (`x == 0` with sign bit 1) is rejected.
+/// 3. Reject all 8 small-order torsion points (orders 1, 2, 4, and 8) for
+///    both `A` and `R` by checking `[8]A != O` and `[8]R != O`.
+/// 4. Verify the cofactorless equation `[S]B == R + [k]A`.
+pub fn verify_strict(
+    public: &[u8; PUBLIC_KEY_SIZE],
+    sig: &[u8; SIGNATURE_SIZE],
+    msg: &[u8],
+) -> bool {
+    verify_strict_with_dom2(public, sig, msg, None)
+}
+
+/// Sign `msg` with Ed25519ctx under `context` (RFC 8032 §5.1, `dom2(0, context)`).
+///
+/// Panics if `context.len() > MAX_CONTEXT_SIZE` (255 octets).
+pub fn sign_ctx(
+    secret: &[u8; SECRET_KEY_SIZE],
+    msg: &[u8],
+    context: &[u8],
+) -> [u8; SIGNATURE_SIZE] {
+    sign_with_dom2(secret, msg, Some((0, context)))
+}
+
+/// Verify an Ed25519ctx signature over `msg` under `context`
+/// (`dom2(0, context)`). Returns `false` if `context.len() > MAX_CONTEXT_SIZE`.
+pub fn verify_ctx(
+    public: &[u8; PUBLIC_KEY_SIZE],
+    sig: &[u8; SIGNATURE_SIZE],
+    msg: &[u8],
+    context: &[u8],
+) -> bool {
+    verify_with_dom2(public, sig, msg, Some((0, context)))
+}
+
+/// Strictly verify an Ed25519ctx signature over `msg` under `context`
+/// (`dom2(0, context)`), enforcing the same strict rules as [`verify_strict`].
+/// Returns `false` if `context.len() > MAX_CONTEXT_SIZE`.
+pub fn verify_ctx_strict(
+    public: &[u8; PUBLIC_KEY_SIZE],
+    sig: &[u8; SIGNATURE_SIZE],
+    msg: &[u8],
+    context: &[u8],
+) -> bool {
+    verify_strict_with_dom2(public, sig, msg, Some((0, context)))
+}
+
+/// Sign a prehashed message (`SHA-512(msg)` -> 64 bytes) with Ed25519ph under
+/// `context` (RFC 8032 §5.1, `dom2(1, context)`).
+///
+/// Panics if `context.len() > MAX_CONTEXT_SIZE` (255 octets).
+pub fn sign_ph(
+    secret: &[u8; SECRET_KEY_SIZE],
+    prehashed_msg: &[u8; PREHASH_SIZE],
+    context: &[u8],
+) -> [u8; SIGNATURE_SIZE] {
+    sign_with_dom2(secret, prehashed_msg, Some((1, context)))
+}
+
+/// Verify an Ed25519ph signature over `prehashed_msg` under `context`
+/// (`dom2(1, context)`). Returns `false` if `context.len() > MAX_CONTEXT_SIZE`.
+pub fn verify_ph(
+    public: &[u8; PUBLIC_KEY_SIZE],
+    sig: &[u8; SIGNATURE_SIZE],
+    prehashed_msg: &[u8; PREHASH_SIZE],
+    context: &[u8],
+) -> bool {
+    verify_with_dom2(public, sig, prehashed_msg, Some((1, context)))
+}
+
+/// Strictly verify an Ed25519ph signature over `prehashed_msg` under `context`
+/// (`dom2(1, context)`), enforcing the same strict rules as [`verify_strict`].
+/// Returns `false` if `context.len() > MAX_CONTEXT_SIZE`.
+pub fn verify_ph_strict(
+    public: &[u8; PUBLIC_KEY_SIZE],
+    sig: &[u8; SIGNATURE_SIZE],
+    prehashed_msg: &[u8; PREHASH_SIZE],
+    context: &[u8],
+) -> bool {
+    verify_strict_with_dom2(public, sig, prehashed_msg, Some((1, context)))
 }
 
 /// Batch-verify a slice of `(public_key, signature, message)` tuples using

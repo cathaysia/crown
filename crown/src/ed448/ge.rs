@@ -8,6 +8,17 @@
 
 use crate::curve448::fe;
 use crate::curve448::fe::Fe;
+use crate::utils::subtle::constant_time_eq;
+use subtle::{ConditionallySelectable, ConstantTimeEq};
+
+/// Field prime `p = 2^448 - 2^224 - 1` as 56 little-endian bytes:
+/// bytes `0..28` are `0xff`, byte `28` is `0xfe`, bytes `29..56` are `0xff`.
+const P_BYTES: [u8; 56] = [
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+];
 
 /// `d = -39081` as 56-bit limbs (`p - 39081`).
 pub const D: Fe = [
@@ -48,10 +59,26 @@ impl P3 {
         }
     }
 
-    /// Projective identity check (X == 0 and Y == Z).
-    #[cfg(test)]
+    /// Constant-time projective identity check (`X == 0`, `Z != 0`, and `Y == Z`).
     pub fn is_identity(&self) -> bool {
-        fe::is_nonzero(&self.x) == 0 && fe::to_bytes(&self.y) == fe::to_bytes(&self.z)
+        let x_zero = fe::is_nonzero(&self.x) ^ 1;
+        let z_nonzero = fe::is_nonzero(&self.z);
+        let y_eq_z = u8::from(constant_time_eq(
+            &fe::to_bytes(&self.y),
+            &fe::to_bytes(&self.z),
+        ));
+        (x_zero & z_nonzero & y_eq_z) == 1
+    }
+
+    /// Multiply this point by the curve cofactor (`4`) via two doublings.
+    pub fn mul_by_cofactor(&self) -> Self {
+        dbl(&dbl(self))
+    }
+
+    /// Return `true` iff this point lies in the 4-element torsion subgroup
+    /// (`[4]P == O`, covering all points of order 1, 2, and 4).
+    pub fn is_small_order(&self) -> bool {
+        self.mul_by_cofactor().is_identity()
     }
 }
 
@@ -113,21 +140,40 @@ pub fn to_bytes(p: &P3) -> [u8; 57] {
     s
 }
 
-/// Decode a 57-byte compressed point (variable time; public input only),
-/// mirroring RFC 8032 §5.2.3. Returns `None` for non-decodable inputs.
-pub fn from_bytes(s: &[u8; 57]) -> Option<P3> {
-    let sign = s[56] >> 7;
+/// Return `true` iff the 448-bit little-endian y-coordinate in `bytes[..56]`
+/// is strictly less than `p = 2^448 - 2^224 - 1`.
+fn is_canonical_y(bytes: &[u8; 57]) -> bool {
+    for i in (0..56).rev() {
+        if bytes[i] < P_BYTES[i] {
+            return true;
+        }
+        if bytes[i] > P_BYTES[i] {
+            return false;
+        }
+    }
+    false // y == p is not canonical
+}
+
+/// Decode a 57-byte compressed point strictly (variable time; public input
+/// only), enforcing canonical RFC 8032 §5.2.3 encoding:
+///
+/// 1. Bits 448..454 (the low 7 bits of `bytes[56]`) must be zero.
+/// 2. `y` (`bytes[..56]`) must be strictly less than `p = 2^448 - 2^224 - 1`.
+/// 3. `x` must exist on the curve.
+/// 4. Non-canonical `-0` (`x == 0` with sign bit 1) is rejected.
+pub fn from_bytes_canonical(bytes: &[u8; 57]) -> Option<P3> {
+    let sign = bytes[56] >> 7;
     // Bits 448..454 must be zero: y < p < 2^448.
-    if s[56] & 0x7f != 0 {
+    if (bytes[56] & 0x7f) != 0 {
         return None;
     }
+    if !is_canonical_y(bytes) {
+        return None;
+    }
+
     let mut y_bytes = [0u8; 56];
-    y_bytes.copy_from_slice(&s[..56]);
+    y_bytes.copy_from_slice(&bytes[..56]);
     let y = fe::from_bytes(&y_bytes);
-    // Reject non-canonical y (>= p).
-    if fe::to_bytes(&y) != y_bytes {
-        return None;
-    }
 
     // x^2 = (y^2 - 1) / (d y^2 - 1)
     let y2 = fe::sq(&y);
@@ -158,28 +204,26 @@ pub fn from_bytes(s: &[u8; 57]) -> Option<P3> {
     })
 }
 
-/// Branch-free selection from a 16-entry table.
+/// Decode a 57-byte compressed point (variable time; public input only),
+/// mirroring RFC 8032 §5.2.3. Returns `None` for non-decodable inputs.
+pub fn from_bytes(s: &[u8; 57]) -> Option<P3> {
+    from_bytes_canonical(s)
+}
+
+/// Branch-free selection from a 16-entry table using `subtle` so the compiler
+/// cannot convert the scan into a secret-dependent branch.
 fn ct_select_table(table: &[P3; 16], index: u8) -> P3 {
-    let mut out = [fe::ZERO; 4];
+    let mut out = P3::identity();
     for (i, entry) in table.iter().enumerate() {
-        // mask = all ones iff i == index.
-        let neq = ((index as i64) - (i as i64)) | ((i as i64) - (index as i64));
-        let mask = ((((neq >> 63) & 1) as u64) ^ 1).wrapping_neg();
-        for (k, f) in [&entry.x, &entry.y, &entry.z, &entry.t]
-            .into_iter()
-            .enumerate()
-        {
-            for j in 0..8 {
-                out[k][j] |= f[j] & mask;
-            }
+        let choice = index.ct_eq(&(i as u8));
+        for j in 0..8 {
+            out.x[j] = u64::conditional_select(&out.x[j], &entry.x[j], choice);
+            out.y[j] = u64::conditional_select(&out.y[j], &entry.y[j], choice);
+            out.z[j] = u64::conditional_select(&out.z[j], &entry.z[j], choice);
+            out.t[j] = u64::conditional_select(&out.t[j], &entry.t[j], choice);
         }
     }
-    P3 {
-        x: out[0],
-        y: out[1],
-        z: out[2],
-        t: out[3],
-    }
+    out
 }
 
 /// Constant-time fixed-base scalar multiplication with 4-bit windows.
@@ -188,9 +232,9 @@ pub fn scalarmult_base(scalar: &[u8; 57]) -> P3 {
     scalarmult(&base, scalar)
 }
 
-/// Constant-time scalar multiplication with 4-bit windows over the
-/// 57-byte little-endian scalar (114 nibbles).
-pub fn scalarmult(p: &P3, scalar: &[u8; 57]) -> P3 {
+/// Constant-time scalar multiplication over an arbitrary-length little-endian
+/// scalar using 4-bit windows.
+fn scalarmult_bytes(p: &P3, scalar: &[u8]) -> P3 {
     let mut table = [P3::identity(); 16];
     table[1] = *p;
     for i in 2..16 {
@@ -198,7 +242,7 @@ pub fn scalarmult(p: &P3, scalar: &[u8; 57]) -> P3 {
     }
 
     let mut r = P3::identity();
-    for j in (0..114).rev() {
+    for j in (0..(scalar.len() * 2)).rev() {
         let nibble = (scalar[j / 2] >> ((j % 2) * 4)) & 0x0f;
         for _ in 0..4 {
             r = dbl(&r);
@@ -207,6 +251,18 @@ pub fn scalarmult(p: &P3, scalar: &[u8; 57]) -> P3 {
         r = add(&r, &t);
     }
     r
+}
+
+/// Constant-time scalar multiplication with 4-bit windows over the
+/// 57-byte little-endian scalar (114 nibbles).
+pub fn scalarmult(p: &P3, scalar: &[u8; 57]) -> P3 {
+    scalarmult_bytes(p, scalar)
+}
+
+/// Constant-time 128-bit scalar multiplication with 4-bit windows (used for
+/// randomized batch verification weights).
+pub fn scalarmult_128(p: &P3, scalar_le: &[u8; 16]) -> P3 {
+    scalarmult_bytes(p, scalar_le)
 }
 
 #[cfg(test)]
@@ -250,5 +306,114 @@ mod ge_tests {
     fn base_point_roundtrip() {
         let b = from_bytes(&BASE_COMPRESSED).unwrap();
         assert_eq!(to_bytes(&b), BASE_COMPRESSED);
+    }
+
+    #[test]
+    fn scalarmult_128_matches_independent_references() {
+        let b = from_bytes_canonical(&BASE_COMPRESSED).unwrap();
+        let p = add(&dbl(&b), &b);
+
+        // Identity and 1-scalar edge cases.
+        assert!(scalarmult_128(&p, &[0u8; 16]).is_identity());
+        let mut one = [0u8; 16];
+        one[0] = 1;
+        assert_eq!(to_bytes(&scalarmult_128(&p, &one)), to_bytes(&p));
+
+        // Independent algebraic check: [2^128 - 1]P + P == [2^128]P (128 doublings).
+        let max_128 = [0xffu8; 16];
+        let mut p_2_128 = p;
+        for _ in 0..128 {
+            p_2_128 = dbl(&p_2_128);
+        }
+        assert_eq!(
+            to_bytes(&add(&scalarmult_128(&p, &max_128), &p)),
+            to_bytes(&p_2_128)
+        );
+
+        // Additivity [a + b]P == [a]P + [b]P and cross-check against full scalarmult.
+        let a: [u8; 16] = [
+            0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
+            0x32, 0x10,
+        ];
+        let b_sc: [u8; 16] = [
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+            0x77, 0x08,
+        ];
+        let mut sum_sc = [0u8; 16];
+        let mut carry = 0u16;
+        for i in 0..16 {
+            let s = a[i] as u16 + b_sc[i] as u16 + carry;
+            sum_sc[i] = s as u8;
+            carry = s >> 8;
+        }
+        assert_eq!(carry, 0);
+        assert_eq!(
+            to_bytes(&scalarmult_128(&p, &sum_sc)),
+            to_bytes(&add(&scalarmult_128(&p, &a), &scalarmult_128(&p, &b_sc)))
+        );
+
+        let mut a57 = [0u8; 57];
+        a57[..16].copy_from_slice(&a);
+        assert_eq!(
+            to_bytes(&scalarmult_128(&b, &a)),
+            to_bytes(&scalarmult_base(&a57))
+        );
+    }
+
+    #[test]
+    fn canonical_decode_and_small_order_basics() {
+        let base = from_bytes_canonical(&BASE_COMPRESSED).unwrap();
+        assert_eq!(to_bytes(&base), BASE_COMPRESSED);
+        assert!(!base.is_small_order());
+
+        assert!(P3::identity().is_identity());
+        assert!(P3::identity().is_small_order());
+
+        // Degenerate zero-Z point is never treated as identity.
+        let degenerate = P3 {
+            x: fe::ZERO,
+            y: fe::ZERO,
+            z: fe::ZERO,
+            t: fe::ZERO,
+        };
+        assert!(!degenerate.is_identity());
+
+        // Canonical boundary: y = p - 1 (order-2 point (0, -1)).
+        let mut p_minus_1 = [0u8; 57];
+        p_minus_1[..56].copy_from_slice(&P_BYTES);
+        p_minus_1[0] = 0xfe;
+        let ord2 = from_bytes_canonical(&p_minus_1).expect("p - 1 is canonical");
+        assert_eq!(to_bytes(&ord2), p_minus_1);
+        assert!(ord2.is_small_order());
+
+        // Non-canonical y = p, p + 1, and 2^448 - 1 are rejected.
+        let mut p_enc = [0u8; 57];
+        p_enc[..56].copy_from_slice(&P_BYTES);
+        assert!(from_bytes_canonical(&p_enc).is_none());
+
+        let mut p_plus_1 = [0u8; 57];
+        p_plus_1[28..56].fill(0xff);
+        assert!(from_bytes_canonical(&p_plus_1).is_none());
+
+        let mut all_ff = [0xffu8; 57];
+        all_ff[56] = 0x00;
+        assert!(from_bytes_canonical(&all_ff).is_none());
+
+        // Non-zero unused bits in top octet are rejected.
+        for bad_top in [0x01u8, 0x40, 0x7f, 0x81, 0xff] {
+            let mut bad = BASE_COMPRESSED;
+            bad[56] = bad_top;
+            assert!(from_bytes_canonical(&bad).is_none());
+        }
+
+        // Non-canonical -0 encodings (y = 1 and y = p - 1 with sign bit 1).
+        let mut neg_zero_1 = [0u8; 57];
+        neg_zero_1[0] = 1;
+        neg_zero_1[56] = 0x80;
+        assert!(from_bytes_canonical(&neg_zero_1).is_none());
+
+        let mut neg_zero_pm1 = p_minus_1;
+        neg_zero_pm1[56] = 0x80;
+        assert!(from_bytes_canonical(&neg_zero_pm1).is_none());
     }
 }

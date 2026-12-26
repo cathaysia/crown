@@ -5,32 +5,33 @@
 //! which is simple, branch-free and sufficient for a software reference.
 //! Scalars are little-endian 32-byte strings, as in the ed25519 wire format.
 
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+
 /// The group order, little-endian.
 pub const L: [u8; 32] = [
     0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
 ];
 
-/// 1 if `x >= L` (branch-free borrow chain).
-fn ct_ge_l(x: &[u8; 32]) -> u8 {
+/// Constant-time predicate `x >= L` via branch-free borrow chain + `subtle` barrier.
+fn ct_ge_l(x: &[u8; 32]) -> Choice {
     let mut borrow = 0u8;
     for i in 0..32 {
         let (d1, b1) = x[i].overflowing_sub(L[i]);
         let (_, b2) = d1.overflowing_sub(borrow);
         borrow = (b1 as u8) | (b2 as u8);
     }
-    1 - borrow
+    borrow.ct_eq(&0u8)
 }
 
-/// `x -= L` when `set` is 1 (branch-free).
-fn ct_sub_l(x: &mut [u8; 32], set: u8) {
-    let mask = set.wrapping_neg();
+/// Constant-time conditional subtraction `x -= L` when `set` is true.
+fn ct_sub_l(x: &mut [u8; 32], set: Choice) {
     let mut borrow = 0u8;
     for i in 0..32 {
         let (d1, b1) = x[i].overflowing_sub(L[i]);
         let (d2, b2) = d1.overflowing_sub(borrow);
         borrow = (b1 as u8) | (b2 as u8);
-        x[i] = (x[i] & !mask) | (d2 & mask);
+        x[i] = u8::conditional_select(&x[i], &d2, set);
     }
 }
 
@@ -51,7 +52,8 @@ pub fn reduce_wide(wide: &[u8; 64]) -> [u8; 32] {
     acc
 }
 
-/// Multiply two 512-bit little-endian integers into 64 little-endian bytes.
+/// Multiply two 256-bit little-endian integers into 64 little-endian bytes
+/// with fixed-iteration constant-time carry propagation.
 fn mul_wide(a: &[u8; 32], b: &[u8; 32]) -> [u8; 64] {
     let a_limbs: [u64; 4] =
         core::array::from_fn(|i| u64::from_le_bytes(a[i * 8..i * 8 + 8].try_into().unwrap()));
@@ -66,14 +68,8 @@ fn mul_wide(a: &[u8; 32], b: &[u8; 32]) -> [u8; 64] {
             r[i + j] = t as u64;
             carry = t >> 64;
         }
-        // carry cannot overflow the remaining limbs for 4x4 limbs.
-        let mut k = i + 4;
-        while carry != 0 && k < 8 {
-            let t = (r[k] as u128) + carry;
-            r[k] = t as u64;
-            carry = t >> 64;
-            k += 1;
-        }
+        // r[i + 4] is always zero before row `i` finishes, and carry < 2^64.
+        r[i + 4] = carry as u64;
     }
 
     let mut out = [0u8; 64];
@@ -90,12 +86,10 @@ fn add_wide(wide: &mut [u8; 64], addend: &[u8; 32]) {
         wide[i] = s as u8;
         carry = s >> 8;
     }
-    let mut i = 32;
-    while carry != 0 && i < 64 {
-        let s = wide[i] as u16 + carry;
-        wide[i] = s as u8;
+    for b in &mut wide[32..64] {
+        let s = *b as u16 + carry;
+        *b = s as u8;
         carry = s >> 8;
-        i += 1;
     }
 }
 
