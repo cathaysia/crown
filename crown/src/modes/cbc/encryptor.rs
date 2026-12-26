@@ -74,6 +74,8 @@ impl<B: BlockCipher> BlockMode for CbcEncryptorImpl<B> {
         self.0.iv.copy_from_slice(&iv);
     }
     fn decrypt(&mut self, _inout: &mut [u8]) {
-        todo!()
+        unimplemented!(
+            "CbcEncryptorImpl only supports encryption; use CbcDecryptorImpl for decryption"
+        )
     }
 }

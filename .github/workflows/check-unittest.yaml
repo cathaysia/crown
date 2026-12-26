@@ -28,6 +28,7 @@ jobs:
         env:
           SCCACHE_GHA_ENABLED: "true"
           RUSTC_WRAPPER: "sccache"
+          CARGO_PROFILE_TEST_OPT_LEVEL: "2"
         run: |
           cargo test --all
           cargo test -p crown --features legacy

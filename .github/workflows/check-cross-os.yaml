@@ -1,0 +1,43 @@
+name: check-cross-os
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+  pull_request:
+jobs:
+  check-cross-os:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: run clippy
+        shell: bash
+        run: |
+          cargo clippy -p crown --features asm -- -Dwarnings
+          cargo clippy -p crown --no-default-features -F asm -- -Dwarnings
+          cargo clippy -p crown-rustls -- -Dwarnings
+      - name: run unit tests
+        shell: bash
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: "2"
+        run: |
+          cargo test -p crown --features asm --lib block::aes
+          cargo test -p crown --features asm --lib hash::sha256
+          cargo test -p crown --features asm --lib hash::sha512
+          cargo test -p crown --features asm --lib stream::chacha20
+          cargo test -p crown --features asm --lib mac::poly1305
+          cargo test -p crown --features asm --lib aead::
+          cargo test -p crown --features asm --lib ml_kem::
+          cargo test -p crown-rustls
