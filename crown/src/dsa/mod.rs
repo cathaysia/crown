@@ -120,10 +120,11 @@ fn sample_k(q: &Bn, rng: &mut impl Rng) -> CryptoResult<Bn> {
         if excess_bits > 0 {
             buf[0] &= 0xffu8 >> excess_bits;
         }
-        let k = Bn::from_be_bytes(&buf);
-        if !k.is_zero() && k.lt(q) {
+        let mut k = Bn::from_be_bytes(&buf);
+        if k.ct_in_range_1_to(q) {
             return Ok(k);
         }
+        k.zeroize();
     }
     Err(CryptoError::StrError("dsa: failed to sample nonce"))
 }
@@ -293,26 +294,28 @@ pub fn sign(
     let params = &key.params;
     let p = &params.p;
     let q = &params.q;
-    if key.x.is_zero() || !key.x.lt(q) {
+    if !key.x.ct_in_range_1_to(q) {
         return Err(CryptoError::StrError("dsa: private key out of range"));
     }
     let h = hash_to_int(&digest(hash, msg), q);
 
     for _ in 0..128 {
         let k = Zeroizing::new(sample_k(q, rng)?);
-        let r = params
-            .g
-            .mod_pow_odd_consttime(&k, p)
-            .map_err(|_| CryptoError::StrError("dsa: r exponentiation failed"))?
-            .modulus(q);
+        let gk = Zeroizing::new(
+            params
+                .g
+                .mod_pow_odd_consttime(&k, p)
+                .map_err(|_| CryptoError::StrError("dsa: r exponentiation failed"))?,
+        );
+        let r = gk.mod_mul_odd_consttime(&Bn::one(), q)?;
         if r.is_zero() {
             continue;
         }
         // s = k^{-1} (H + x r) mod q
-        let kinv = Zeroizing::new(k.mod_inverse(q)?);
-        let xr = Zeroizing::new(key.x.modmul(&r, q));
-        let e_plus = h.add(&xr).modulus(q);
-        let s = kinv.modmul(&e_plus, q);
+        let kinv = Zeroizing::new(k.mod_inv_prime_consttime(q)?);
+        let xr = Zeroizing::new(key.x.mod_mul_odd_consttime(&r, q)?);
+        let e_plus = Zeroizing::new(h.add_mod_consttime(&xr, q));
+        let s = kinv.mod_mul_odd_consttime(&e_plus, q)?;
         if s.is_zero() {
             continue;
         }
@@ -696,5 +699,190 @@ mod tests {
         assert!(!key.x.is_zero());
         key.zeroize_secrets();
         assert!(key.x.is_zero());
+    }
+
+    #[test]
+    fn sign_rejects_invalid_private_key_range() {
+        let params = dsa_2048_256();
+        let q = &params.q;
+        let expected_err = CryptoError::StrError("dsa: private key out of range");
+
+        // Same-limb-count x > q where low limbs are smaller than q's low limbs
+        // (tests multi-limb borrow cancellation in ct_in_range_1_to).
+        let x_same_width_gt_q =
+            test_bn_hex("FF00000000000000000000000000000000000000000000000000000000000000");
+        assert_eq!(x_same_width_gt_q.limbs.len(), q.limbs.len());
+        assert!(x_same_width_gt_q.limbs[0] < q.limbs[0]);
+        assert!(q.lt(&x_same_width_gt_q));
+
+        let invalid_keys = [
+            Bn::zero(),
+            q.clone(),
+            q.add(&Bn::one()),
+            x_same_width_gt_q,
+            q.add(q),
+            q.mul(&Bn::from_u64(3)),
+        ];
+        for bad_x in invalid_keys {
+            let key = DsaKeyPair {
+                params: params.clone(),
+                x: bad_x,
+                y: params.g.clone(),
+            };
+            let mut rng = FixedK {
+                k: Bn::from_u64(7).to_be_bytes_padded(32).unwrap(),
+                used: false,
+            };
+            assert_eq!(
+                sign_sha256(&key, b"msg", &mut rng).unwrap_err(),
+                expected_err
+            );
+            assert!(!rng.used, "invalid key must fail before polling RNG");
+        }
+    }
+
+    #[test]
+    fn sign_wraparound_boundary_and_zero_s_retry() {
+        struct SequenceRng {
+            draws: Vec<Vec<u8>>,
+            idx: usize,
+        }
+        impl Rng for SequenceRng {
+            fn fill_bytes(&mut self, out: &mut [u8]) {
+                let src = &self.draws[self.idx];
+                self.idx += 1;
+                out.fill(0);
+                let pad = out.len() - src.len();
+                out[pad..].copy_from_slice(src);
+            }
+        }
+
+        let params = dsa_2048_256();
+        let p = &params.p;
+        let q = &params.q;
+        let q_minus_1 = q.sub(&Bn::one()).unwrap();
+        let msg = b"dsa constant-time scalar regression";
+        let h = hash_to_int(&digest(DigestId::Sha256, msg), q);
+        assert!(!h.is_zero() && h.lt(q));
+
+        // Pick k = 2 and compute r so we can construct exact boundary private keys:
+        //  1) h + x*r == q - 1         (no wrap in add_mod_consttime)
+        //  2) h + x*r == q + 1 < 2^256 (wrap with carry == 0, borrow == 0)
+        //  3) h + x*r == h + q - 1 >= 2^256 (wrap with carry == 1)
+        //  4) boundary keys x = 1, x = q - 1 with boundary nonces k = 1, k = q - 1
+        let k_ref = Bn::from_u64(2);
+        let r_ref = params.g.mod_pow(&k_ref, p).unwrap().modulus(q);
+        let r_ref_inv = r_ref.mod_inverse(q).unwrap();
+
+        let x_nowrap = q_minus_1.sub(&h).unwrap().modmul(&r_ref_inv, q);
+        let x_wrap_nocarry = q
+            .sub(&h)
+            .unwrap()
+            .add(&Bn::one())
+            .modulus(q)
+            .modmul(&r_ref_inv, q);
+        let x_wrap_carry = q_minus_1.modmul(&r_ref_inv, q);
+        assert!(
+            h.add(&q_minus_1).limbs.len() > q.limbs.len(),
+            "test message hash must satisfy h + (q - 1) >= 2^256"
+        );
+
+        let mut saw_nowrap = false;
+        let mut saw_wrap_nocarry = false;
+        let mut saw_wrap_carry = false;
+
+        for (x, k) in [
+            (x_nowrap, k_ref.clone()),
+            (x_wrap_nocarry, k_ref.clone()),
+            (x_wrap_carry, k_ref.clone()),
+            (Bn::one(), Bn::one()),
+            (q_minus_1.clone(), q_minus_1.clone()),
+        ] {
+            let y = params.g.mod_pow(&x, p).unwrap();
+            let key = DsaKeyPair {
+                params: params.clone(),
+                x: x.clone(),
+                y: y.clone(),
+            };
+            let mut rng = FixedK {
+                k: k.to_be_bytes_padded(32).unwrap(),
+                used: false,
+            };
+            let (r, s) = sign_sha256(&key, msg, &mut rng).unwrap();
+
+            let expect_r = params.g.mod_pow(&k, p).unwrap().modulus(q);
+            let xr = x.modmul(&expect_r, q);
+            let sum = h.add(&xr);
+            if sum.lt(q) {
+                saw_nowrap = true;
+            } else if sum.limbs.len() == q.limbs.len() {
+                saw_wrap_nocarry = true;
+            } else {
+                saw_wrap_carry = true;
+            }
+            let expect_s = k.mod_inverse(q).unwrap().modmul(&sum.modulus(q), q);
+            assert_eq!(r, expect_r);
+            assert_eq!(s, expect_s);
+            assert!(verify_sha256(&params, &y, msg, &r, &s).unwrap());
+            assert!(!verify_sha256(&params, &y, b"tampered", &r, &s).unwrap());
+        }
+        assert!(saw_nowrap, "expected h + xr < q no-wrap case");
+        assert!(saw_wrap_nocarry, "expected q <= h + xr < 2^256 wrap case");
+        assert!(saw_wrap_carry, "expected h + xr >= 2^256 carry wrap case");
+
+        // Exact upper-boundary nonce k == q must be rejected by sample_k, followed
+        // by exact h + x*r == q => s == 0 retry, finally succeeding on k_second.
+        let x_zero_s = q.sub(&h).unwrap().modmul(&r_ref_inv, q);
+        let y_zero_s = params.g.mod_pow(&x_zero_s, p).unwrap();
+        let key_zero_s = DsaKeyPair {
+            params: params.clone(),
+            x: x_zero_s,
+            y: y_zero_s,
+        };
+        let k_second = Bn::from_u64(3);
+        let mut seq_rng = SequenceRng {
+            draws: alloc::vec![
+                q.to_be_bytes_padded(32).unwrap(),
+                k_ref.to_be_bytes_padded(32).unwrap(),
+                k_second.to_be_bytes_padded(32).unwrap(),
+            ],
+            idx: 0,
+        };
+        let (r2, s2) = sign_sha256(&key_zero_s, msg, &mut seq_rng).unwrap();
+        assert_eq!(
+            seq_rng.idx, 3,
+            "must reject k == q in sample_k and skip s == 0 nonce before succeeding"
+        );
+        let expect_r2 = params.g.mod_pow(&k_second, p).unwrap().modulus(q);
+        let expect_s2 = k_second
+            .mod_inverse(q)
+            .unwrap()
+            .modmul(&h.add(&key_zero_s.x.modmul(&expect_r2, q)).modulus(q), q);
+        assert_eq!(r2, expect_r2);
+        assert_eq!(s2, expect_s2);
+        assert!(verify_sha256(&params, &key_zero_s.y, msg, &r2, &s2).unwrap());
+
+        // Retry exhaustion: 128 consecutive s == 0 nonces must return the outer sign error.
+        struct RepeatingRng {
+            draw: Vec<u8>,
+            calls: usize,
+        }
+        impl Rng for RepeatingRng {
+            fn fill_bytes(&mut self, out: &mut [u8]) {
+                self.calls += 1;
+                out.fill(0);
+                let pad = out.len() - self.draw.len();
+                out[pad..].copy_from_slice(&self.draw);
+            }
+        }
+        let mut repeat_zero_s = RepeatingRng {
+            draw: k_ref.to_be_bytes_padded(32).unwrap(),
+            calls: 0,
+        };
+        assert_eq!(
+            sign_sha256(&key_zero_s, msg, &mut repeat_zero_s).unwrap_err(),
+            CryptoError::StrError("dsa: failed to produce signature")
+        );
+        assert_eq!(repeat_zero_s.calls, 128);
     }
 }
