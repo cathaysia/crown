@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SM2 key exchange (GB/T 32918.3-2016 / GM/T 0003.3).
 //!
 //! Both parties run the same computation over their own inputs
@@ -27,6 +28,7 @@ use crate::sm2::compute_za_on;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 fn sm3_factory() -> HashFactory {
     crate::envelope::EvpHash::new_sm3
@@ -69,9 +71,9 @@ pub struct KapOutput {
 /// 127 bits of the field element with bit 127 set.
 fn reduce(x: &Bn, w: usize) -> Bn {
     debug_assert_eq!(w, 127);
-    let bytes = x.to_be_bytes();
+    let bytes = coord32(x);
     let mut out = [0u8; 16];
-    out.copy_from_slice(&bytes[bytes.len() - 16..]);
+    out.copy_from_slice(&bytes[16..]);
     out[0] = (out[0] & 0x7f) | 0x80;
     Bn::from_be_bytes(&out)
 }
@@ -103,21 +105,35 @@ pub fn key_agree(
     // t = (d + x̄·r) mod n; U = [t]P_peer + [t·x̄']R_peer.
     let x_bar_self = reduce(&input.ephemeral_pub.x, w);
     let x_bar_peer = reduce(&input.peer_ephemeral_pub.x, w);
-    let d = input.d.modulus(n);
-    let r = input.r.modulus(n);
-    if d.is_zero() || r.is_zero() {
+    let d = Zeroizing::new(input.d.mod_mul_odd_consttime(&Bn::one(), n)?);
+    let r = Zeroizing::new(input.r.mod_mul_odd_consttime(&Bn::one(), n)?);
+    let d_ok = d.ct_in_range_1_to(n);
+    let r_ok = r.ct_in_range_1_to(n);
+    if !d_ok || !r_ok {
         return Err(CryptoError::StrError("sm2: private key out of range"));
     }
-    let t = d.add(&x_bar_self.modmul(&r, n)).modulus(n);
-    let p1 = input.peer_static_pub.mul_with(c, &t);
-    let k2 = t.modmul(&x_bar_peer, n);
-    let p2 = input.peer_ephemeral_pub.mul_with(c, &k2);
-    let u = p1.add_with(c, &p2);
-    if u.is_infinity() {
+    let x_bar_r = Zeroizing::new(x_bar_self.mod_mul_odd_consttime(&r, n)?);
+    let t = Zeroizing::new(d.add_mod_consttime(&x_bar_r, n));
+    if !t.ct_in_range_1_to(n) {
         return Err(CryptoError::StrError("sm2: shared point is infinity"));
     }
-    let xu = coord32(&u.x);
-    let yu = coord32(&u.y);
+    let mut p1 = input.peer_static_pub.mul_with(c, &t);
+    let k2 = Zeroizing::new(t.mod_mul_odd_consttime(&x_bar_peer, n)?);
+    let mut p2 = input.peer_ephemeral_pub.mul_with(c, &k2);
+    let mut u = p1.add_with(c, &p2);
+    p1.x.zeroize();
+    p1.y.zeroize();
+    p2.x.zeroize();
+    p2.y.zeroize();
+    if u.is_infinity() {
+        u.x.zeroize();
+        u.y.zeroize();
+        return Err(CryptoError::StrError("sm2: shared point is infinity"));
+    }
+    let xu = Zeroizing::new(coord32(&u.x));
+    let yu = Zeroizing::new(coord32(&u.y));
+    u.x.zeroize();
+    u.y.zeroize();
 
     let za = compute_za_on(c, input.id, input.static_pub);
     let zb = compute_za_on(c, input.peer_id, input.peer_static_pub);
@@ -128,12 +144,12 @@ pub fn key_agree(
     };
 
     // key = KDF(xU || yU || Z_initiator || Z_responder, klen).
-    let mut z = Vec::with_capacity(64 + za.len() + zb.len());
-    z.extend_from_slice(&xu);
-    z.extend_from_slice(&yu);
+    let mut z = Zeroizing::new(Vec::with_capacity(64 + za.len() + zb.len()));
+    z.extend_from_slice(xu.as_slice());
+    z.extend_from_slice(yu.as_slice());
     z.extend_from_slice(z_first);
     z.extend_from_slice(z_second);
-    let key = x963_derive_hash(sm3_factory(), &z, &[], klen)?;
+    let mut key = Zeroizing::new(x963_derive_hash(sm3_factory(), &z, &[], klen)?);
 
     // Confirmation tags (fixed A/B roles for the ephemeral coordinates):
     // inner = SM3(xU || Z_A || Z_B || x1 || y1 || x2 || y2) where 1 = A's
@@ -144,8 +160,8 @@ pub fn key_agree(
     } else {
         (input.peer_ephemeral_pub, input.ephemeral_pub)
     };
-    let mut inner_in = Vec::with_capacity(32 + 2 * 64);
-    inner_in.extend_from_slice(&xu);
+    let mut inner_in = Zeroizing::new(Vec::with_capacity(32 + za.len() + zb.len() + 4 * 32));
+    inner_in.extend_from_slice(xu.as_slice());
     // Always Z_A first, then Z_B, regardless of the computing side.
     inner_in.extend_from_slice(z_first);
     inner_in.extend_from_slice(z_second);
@@ -153,17 +169,17 @@ pub fn key_agree(
     inner_in.extend_from_slice(&coord32(&ra.y));
     inner_in.extend_from_slice(&coord32(&rb.x));
     inner_in.extend_from_slice(&coord32(&rb.y));
-    let inner = sum_sm3(&inner_in);
+    let inner = Zeroizing::new(sum_sm3(&inner_in));
 
-    let mut s1_in = vec![0x02u8];
-    s1_in.extend_from_slice(&yu);
-    s1_in.extend_from_slice(&inner);
-    let s1 = sum_sm3(&s1_in);
+    let mut s1_in = Zeroizing::new(vec![0x02u8]);
+    s1_in.extend_from_slice(yu.as_slice());
+    s1_in.extend_from_slice(inner.as_slice());
+    let s1 = Zeroizing::new(sum_sm3(&s1_in));
 
-    let mut s2_in = vec![0x03u8];
-    s2_in.extend_from_slice(&yu);
-    s2_in.extend_from_slice(&inner);
-    let s2 = sum_sm3(&s2_in);
+    let mut s2_in = Zeroizing::new(vec![0x03u8]);
+    s2_in.extend_from_slice(yu.as_slice());
+    s2_in.extend_from_slice(inner.as_slice());
+    let s2 = Zeroizing::new(sum_sm3(&s2_in));
 
     let (tag, expected) = if input.is_initiator {
         (&s2[..], &s1[..])
@@ -176,7 +192,7 @@ pub fn key_agree(
         }
     }
     Ok(KapOutput {
-        key,
+        key: core::mem::take(&mut *key),
         tag: tag.to_vec(),
     })
 }
@@ -303,5 +319,300 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn key_agree_rejects_zero_t_and_out_of_range_scalars() {
+        let c = crate::sm2::sm2_curve();
+        let n = &c.n;
+
+        let r_a = bn("83A2C9C8B96E5AF70BD480B472409A9A327257F1EBB73F5B073354B248668563");
+        let r_a_pub = mul_base(&c, &r_a);
+        let x_bar_a = reduce(&r_a_pub.x, 127);
+        let x_bar_r_a = x_bar_a.modmul(&r_a, n);
+        assert!(!x_bar_r_a.is_zero());
+
+        // Construct d_a = n - (x_bar_a * r_a mod n) so t = (d_a + x_bar_a * r_a) mod n == 0.
+        let d_a = n.sub(&x_bar_r_a).unwrap();
+        assert!(!d_a.is_zero() && d_a.lt(n));
+        let p_a = mul_base(&c, &d_a);
+
+        let d_b = bn("5E35D7D3F3C54DBAC72E61819E730B019A84208CA3A35E4C2E353DFCCB2A3B53");
+        let r_b = bn("33FE21940342161C55619C4A0C060293D543C80AF19748CE176D83477DE71C80");
+        let p_b = mul_base(&c, &d_b);
+        let r_b_pub = mul_base(&c, &r_b);
+
+        // 1) Self t == 0 rejected before scalar multiplication.
+        let res_self_zero_t = key_agree(
+            &KapInput {
+                curve: &c,
+                is_initiator: true,
+                d: &d_a,
+                static_pub: &p_a,
+                r: &r_a,
+                ephemeral_pub: &r_a_pub,
+                peer_static_pub: &p_b,
+                peer_ephemeral_pub: &r_b_pub,
+                id: b"alice",
+                peer_id: b"bob",
+            },
+            32,
+            None,
+        );
+        assert!(matches!(
+            res_self_zero_t,
+            Err(CryptoError::StrError("sm2: shared point is infinity"))
+        ));
+
+        // 2) Self t != 0, but peer's P_peer + [x_bar_peer]R_peer == O hits u.is_infinity().
+        let x_bar_b = reduce(&r_b_pub.x, 127);
+        assert!(!d_b.add(&x_bar_b.modmul(&r_b, n)).modulus(n).is_zero());
+        let res_peer_inf = key_agree(
+            &KapInput {
+                curve: &c,
+                is_initiator: false,
+                d: &d_b,
+                static_pub: &p_b,
+                r: &r_b,
+                ephemeral_pub: &r_b_pub,
+                peer_static_pub: &p_a,
+                peer_ephemeral_pub: &r_a_pub,
+                id: b"bob",
+                peer_id: b"alice",
+            },
+            32,
+            None,
+        );
+        assert!(matches!(
+            res_peer_inf,
+            Err(CryptoError::StrError("sm2: shared point is infinity"))
+        ));
+
+        // 3) Point at infinity and off-curve point rejected with "sm2: point not on curve".
+        let inf = Point::infinity();
+        let off_curve = Point {
+            x: p_b.x.clone(),
+            y: p_b.y.add(&Bn::one()).modulus(&c.p),
+            infinity: false,
+        };
+        for bad_pt in [&inf, &off_curve] {
+            let err_pt = key_agree(
+                &KapInput {
+                    curve: &c,
+                    is_initiator: true,
+                    d: &d_b,
+                    static_pub: &p_b,
+                    r: &r_b,
+                    ephemeral_pub: &r_b_pub,
+                    peer_static_pub: bad_pt,
+                    peer_ephemeral_pub: &r_b_pub,
+                    id: b"bob",
+                    peer_id: b"alice",
+                },
+                32,
+                None,
+            );
+            assert!(matches!(
+                err_pt,
+                Err(CryptoError::StrError("sm2: point not on curve"))
+            ));
+        }
+
+        // d or r congruent to 0 mod n (0, n, 2n) must be rejected.
+        for bad in [Bn::zero(), n.clone(), n.add(n)] {
+            let err_d = key_agree(
+                &KapInput {
+                    curve: &c,
+                    is_initiator: true,
+                    d: &bad,
+                    static_pub: &p_a,
+                    r: &r_a,
+                    ephemeral_pub: &r_a_pub,
+                    peer_static_pub: &p_b,
+                    peer_ephemeral_pub: &r_b_pub,
+                    id: b"alice",
+                    peer_id: b"bob",
+                },
+                32,
+                None,
+            );
+            assert!(matches!(
+                err_d,
+                Err(CryptoError::StrError("sm2: private key out of range"))
+            ));
+
+            let err_r = key_agree(
+                &KapInput {
+                    curve: &c,
+                    is_initiator: true,
+                    d: &d_a,
+                    static_pub: &p_a,
+                    r: &bad,
+                    ephemeral_pub: &r_a_pub,
+                    peer_static_pub: &p_b,
+                    peer_ephemeral_pub: &r_b_pub,
+                    id: b"alice",
+                    peer_id: b"bob",
+                },
+                32,
+                None,
+            );
+            assert!(matches!(
+                err_r,
+                Err(CryptoError::StrError("sm2: private key out of range"))
+            ));
+        }
+    }
+
+    #[test]
+    fn key_agree_wraparound_and_unreduced_scalars() {
+        let c = crate::sm2::sm2_curve();
+        let n = &c.n;
+
+        // Exercise all three regimes of add_mod_consttime for d + (x_bar * r mod n):
+        //  - NoWrap:      sum < n               (carry = 0, borrow = 1)
+        //  - WrapNoCarry: n <= sum < 2^256      (carry = 0, borrow = 0)
+        //  - WrapCarry:   sum >= 2^256          (carry = 1, borrow = 1)
+        let n_minus_1 = n.sub(&Bn::one()).unwrap();
+        let n_minus_2 = n.sub(&Bn::from_u64(2)).unwrap();
+        let x_bar_g = reduce(&c.gx, 127);
+        let d_nowrap_max = n_minus_1.sub(&x_bar_g).unwrap();
+        let d_wrap_nocarry = n.sub(&x_bar_g).unwrap().add(&Bn::one());
+
+        #[derive(Clone, Copy)]
+        enum AddRegime {
+            NoWrap,
+            WrapNoCarry,
+            WrapCarry,
+        }
+
+        let cases = [
+            (Bn::one(), Bn::one(), AddRegime::NoWrap),
+            (d_nowrap_max, Bn::one(), AddRegime::NoWrap),
+            (d_wrap_nocarry, Bn::one(), AddRegime::WrapNoCarry),
+            (n_minus_1.clone(), n_minus_2.clone(), AddRegime::WrapCarry),
+        ];
+
+        for (d_a, r_a, regime) in cases {
+            let d_b = n.sub(&Bn::from_u64(3)).unwrap();
+            let r_b = n.sub(&Bn::from_u64(5)).unwrap();
+
+            let p_a = mul_base(&c, &d_a);
+            let r_a_pub = mul_base(&c, &r_a);
+            let p_b = mul_base(&c, &d_b);
+            let r_b_pub = mul_base(&c, &r_b);
+
+            let x_bar_a = reduce(&r_a_pub.x, 127);
+            let x_bar_r_a = x_bar_a.modmul(&r_a, n);
+            let sum = d_a.add(&x_bar_r_a);
+            match regime {
+                AddRegime::NoWrap => assert!(sum.lt(n)),
+                AddRegime::WrapNoCarry => {
+                    assert!(!sum.lt(n) && sum.limbs.len() == n.limbs.len());
+                }
+                AddRegime::WrapCarry => {
+                    assert!(sum.limbs.len() > n.limbs.len());
+                }
+            }
+
+            // Independent GB/T 32918.3 spec oracle: U = [(t_a * t_b) mod n]G,
+            // key = X9.63-KDF-SM3(xU || yU || Z_A || Z_B, 32).
+            let t_a_ref = sum.modulus(n);
+            let x_bar_b = reduce(&r_b_pub.x, 127);
+            let t_b_ref = d_b.add(&x_bar_b.modmul(&r_b, n)).modulus(n);
+            let u_ref = mul_base(&c, &t_a_ref.modmul(&t_b_ref, n));
+            let za = compute_za_on(&c, b"alice", &p_a);
+            let zb = compute_za_on(&c, b"bob", &p_b);
+            let mut z_ref = Vec::with_capacity(64 + za.len() + zb.len());
+            z_ref.extend_from_slice(&coord32(&u_ref.x));
+            z_ref.extend_from_slice(&coord32(&u_ref.y));
+            z_ref.extend_from_slice(&za);
+            z_ref.extend_from_slice(&zb);
+            let expected_key = x963_derive_hash(sm3_factory(), &z_ref, &[], 32).unwrap();
+
+            // Responder computes key + S1.
+            let b = key_agree(
+                &KapInput {
+                    curve: &c,
+                    is_initiator: false,
+                    d: &d_b,
+                    static_pub: &p_b,
+                    r: &r_b,
+                    ephemeral_pub: &r_b_pub,
+                    peer_static_pub: &p_a,
+                    peer_ephemeral_pub: &r_a_pub,
+                    id: b"bob",
+                    peer_id: b"alice",
+                },
+                32,
+                None,
+            )
+            .unwrap();
+            assert_eq!(b.key, expected_key);
+
+            // Initiator verifies S1 and outputs key + S2.
+            let a = key_agree(
+                &KapInput {
+                    curve: &c,
+                    is_initiator: true,
+                    d: &d_a,
+                    static_pub: &p_a,
+                    r: &r_a,
+                    ephemeral_pub: &r_a_pub,
+                    peer_static_pub: &p_b,
+                    peer_ephemeral_pub: &r_b_pub,
+                    id: b"alice",
+                    peer_id: b"bob",
+                },
+                32,
+                Some(&b.tag),
+            )
+            .unwrap();
+            assert_eq!(a.key, expected_key);
+
+            // Responder verifies initiator's S2 tag.
+            let b_verified = key_agree(
+                &KapInput {
+                    curve: &c,
+                    is_initiator: false,
+                    d: &d_b,
+                    static_pub: &p_b,
+                    r: &r_b,
+                    ephemeral_pub: &r_b_pub,
+                    peer_static_pub: &p_a,
+                    peer_ephemeral_pub: &r_a_pub,
+                    id: b"bob",
+                    peer_id: b"alice",
+                },
+                32,
+                Some(&a.tag),
+            )
+            .unwrap();
+            assert_eq!(b_verified.key, expected_key);
+            assert_eq!(b_verified.tag, b.tag);
+
+            // Unreduced scalars d_a + n and r_a + 2n must produce identical outputs.
+            let d_a_unreduced = d_a.add(n);
+            let r_a_unreduced = r_a.add(n).add(n);
+            let a_unreduced = key_agree(
+                &KapInput {
+                    curve: &c,
+                    is_initiator: true,
+                    d: &d_a_unreduced,
+                    static_pub: &p_a,
+                    r: &r_a_unreduced,
+                    ephemeral_pub: &r_a_pub,
+                    peer_static_pub: &p_b,
+                    peer_ephemeral_pub: &r_b_pub,
+                    id: b"alice",
+                    peer_id: b"bob",
+                },
+                32,
+                Some(&b.tag),
+            )
+            .unwrap();
+            assert_eq!(a_unreduced.key, expected_key);
+            assert_eq!(a_unreduced.tag, a.tag);
+        }
     }
 }

@@ -699,3 +699,292 @@ fn decrypt_raw_tiny_modulus_and_blinding_rng_fallback() {
     );
     assert_eq!(staged_rng.calls, 64);
 }
+
+#[test]
+fn crt_consttime_p_lt_q_and_p_gt_q_boundaries_and_blinded_ops() {
+    let build_key = |p: &Bn, q: &Bn, e_val: u64| -> (RsaPrivateKey, RsaPrivateKey) {
+        let e = Bn::from_u64(e_val);
+        let n = p.mul(q);
+        let p1 = p.sub(&Bn::one()).unwrap();
+        let q1 = q.sub(&Bn::one()).unwrap();
+        let phi = p1.mul(&q1);
+        let d = e.mod_inverse(&phi).unwrap();
+        let dp = d.modulus(&p1);
+        let dq = d.modulus(&q1);
+        let qinv = q.mod_inverse(p).unwrap();
+
+        let crt = RsaPrivateKey::from_components(
+            &n.to_be_bytes(),
+            &e.to_be_bytes(),
+            &d.to_be_bytes(),
+            Some(&p.to_be_bytes()),
+            Some(&q.to_be_bytes()),
+            Some(&dp.to_be_bytes()),
+            Some(&dq.to_be_bytes()),
+            Some(&qinv.to_be_bytes()),
+        )
+        .unwrap();
+        let direct = RsaPrivateKey::from_components(
+            &n.to_be_bytes(),
+            &e.to_be_bytes(),
+            &d.to_be_bytes(),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        (crt, direct)
+    };
+
+    // Unbalanced primes: 1-limb prime (2^64 - 59) and 2-limb prime (2^128 - 159).
+    // When p < q, m2 can have strictly more limbs than p, exercising multi-limb
+    // Horner reduction in `m2.mod_mul_odd_consttime(&Bn::one(), p)` as well as
+    // `c_work.mod_pow_odd_consttime(dp, p)` with 3-limb ciphertexts.
+    let small_prime = Bn::from_be_bytes(&hex_bytes("ffffffffffffffc5"));
+    let large_prime = Bn::from_be_bytes(&hex_bytes("ffffffffffffffffffffffffffffff61"));
+    assert_eq!(small_prime.limbs.len(), 1);
+    assert_eq!(large_prime.limbs.len(), 2);
+
+    let mut rng = TestRng(0xc477_1234_5678_9abc);
+
+    for (p, q, label) in [
+        (&small_prime, &large_prime, "unbalanced p < q"),
+        (&large_prime, &small_prime, "unbalanced p > q"),
+    ] {
+        let (crt, direct) = build_key(p, q, 65537);
+        let k = crt.public().size();
+        let n = &crt.public.n;
+        let dp = crt.dp.as_ref().unwrap();
+        let dq = crt.dq.as_ref().unwrap();
+        let qinv = crt.qinv.as_ref().unwrap();
+
+        // Corrupt `d` on a clone so Bellcore fallback would fail if CRT erred.
+        let mut crt_no_fb = crt.clone();
+        crt_no_fb.d.limbs[0] ^= 1;
+
+        // Helper: assemble unique m in [0, n) with m ≡ m1 (mod p) and m ≡ m2 (mod q).
+        let from_crt = |m1: &Bn, m2: &Bn| -> Bn {
+            let m2_p = m2.modulus(p);
+            let diff = if m1.lt(&m2_p) {
+                p.sub(&m2_p.sub(m1).unwrap()).unwrap()
+            } else {
+                m1.sub(&m2_p).unwrap()
+            };
+            let h = qinv.modmul(&diff, p);
+            m2.add(&h.mul(q))
+        };
+
+        let mut targets = alloc::vec![
+            Bn::zero(),
+            Bn::one(),
+            p.sub(&Bn::one()).unwrap(),
+            p.clone(),
+            p.add(&Bn::one()),
+            q.sub(&Bn::one()).unwrap(),
+            q.clone(),
+            n.sub(&Bn::one()).unwrap(),
+            // Guarantee m1 < m2_mod_p (underflow in sub_mod_consttime) for both p < q and p > q.
+            from_crt(&Bn::zero(), &Bn::from_u64(5)),
+            // Guarantee m1 > m2_mod_p (no underflow in sub_mod_consttime).
+            from_crt(&Bn::from_u64(11), &Bn::from_u64(5)),
+        ];
+        if p.lt(q) {
+            // Exercise m2 >= p with m1 < m2_mod_p, m1 == m2_mod_p, and m1 > m2_mod_p.
+            let m2_gt_p = p.add(&Bn::from_u64(5));
+            assert!(m2_gt_p.lt(q));
+            targets.push(from_crt(&Bn::zero(), &m2_gt_p));
+            targets.push(from_crt(&Bn::from_u64(5), &m2_gt_p));
+            targets.push(from_crt(&Bn::from_u64(11), &m2_gt_p));
+            // 2-limb m2 = q - 1 > p, exercising multi-chunk m2 reduction mod 1-limb p.
+            let m2_max = q.sub(&Bn::one()).unwrap();
+            assert_eq!(m2_max.limbs.len(), 2);
+            targets.push(from_crt(&Bn::zero(), &m2_max));
+            targets.push(m2_max);
+        }
+
+        let mut saw_m2_ge_p = false;
+        let mut saw_underflow = false;
+        let mut saw_eq = false;
+        let mut saw_gt = false;
+        for m_target in targets {
+            assert!(m_target.lt(n), "{label}: constructed target must be < n");
+            let m1_exp = m_target.modulus(p);
+            let m2_exp = m_target.modulus(q);
+            if !m2_exp.lt(p) {
+                saw_m2_ge_p = true;
+            }
+            let m2_mod_p_exp = m2_exp.modulus(p);
+            if m1_exp.lt(&m2_mod_p_exp) {
+                saw_underflow = true;
+            } else if m1_exp == m2_mod_p_exp {
+                saw_eq = true;
+            } else {
+                saw_gt = true;
+            }
+
+            let c_bn = m_target.mod_pow(&crt.public.e, n).unwrap();
+            let got_crt_pow = RsaPrivateKey::crt_mod_pow(&c_bn, p, q, dp, dq, qinv).unwrap();
+            assert_eq!(*got_crt_pow, m_target, "{label}: crt_mod_pow mismatch");
+
+            let c_bytes = c_bn.to_be_bytes_padded(k).unwrap();
+            let expected_m = m_target.to_be_bytes_padded(k).unwrap();
+            assert_eq!(direct.decrypt_raw(&c_bytes).unwrap(), expected_m, "{label}");
+            assert_eq!(
+                direct.decrypt_raw_blinded(&c_bytes, &mut rng).unwrap(),
+                expected_m,
+                "{label}"
+            );
+            assert_eq!(
+                crt_no_fb.decrypt_raw(&c_bytes).unwrap(),
+                expected_m,
+                "{label}"
+            );
+            assert_eq!(
+                crt_no_fb.decrypt_raw_blinded(&c_bytes, &mut rng).unwrap(),
+                expected_m,
+                "{label}"
+            );
+        }
+        if p.lt(q) {
+            assert!(saw_m2_ge_p, "{label}: must exercise m2 >= p");
+        }
+        assert!(saw_underflow, "{label}: must exercise m1 < m2_mod_p");
+        assert!(saw_eq, "{label}: must exercise m1 == m2_mod_p");
+        assert!(saw_gt, "{label}: must exercise m1 > m2_mod_p");
+    }
+
+    // 1024-bit OpenSSL key: test both p > q and swapped p < q on PSS signing,
+    // PKCS#1v1.5 blinded signing, and OAEP/PKCS#1v1.5 blinded decryption.
+    let (n, e, d, p, q, dp, dq, qinv) =
+        der::parse_pkcs8_rsa_private_key(&hex_bytes(PRIV_DER)).unwrap();
+    let p_bn = Bn::from_be_bytes(&p);
+    let q_bn = Bn::from_be_bytes(&q);
+    assert!(q_bn.lt(&p_bn), "PRIV_DER has p > q");
+    let swapped_qinv = p_bn.mod_inverse(&q_bn).unwrap().to_be_bytes();
+
+    let key_p_gt_q = RsaPrivateKey::from_components(
+        &n,
+        &e,
+        &d,
+        Some(&p),
+        Some(&q),
+        Some(&dp),
+        Some(&dq),
+        Some(&qinv),
+    )
+    .unwrap();
+    let key_p_lt_q = RsaPrivateKey::from_components(
+        &n,
+        &e,
+        &d,
+        Some(&q),
+        Some(&p),
+        Some(&dq),
+        Some(&dp),
+        Some(&swapped_qinv),
+    )
+    .unwrap();
+    let key_direct =
+        RsaPrivateKey::from_components(&n, &e, &d, None, None, None, None, None).unwrap();
+
+    let msg = b"rsa consttime crt p<q and p>q regression";
+    let expected_sig = key_direct.sign_pkcs1v15(sha256(), msg).unwrap();
+    assert!(key_direct
+        .public()
+        .verify_pkcs1v15(sha256(), msg, &expected_sig)
+        .unwrap());
+
+    for key in [&key_p_gt_q, &key_p_lt_q] {
+        // Corrupt `d` so Bellcore fallback would fail if CRT didn't succeed directly.
+        let mut crt_only = key.clone();
+        crt_only.d.limbs[0] ^= 1;
+
+        assert_eq!(
+            crt_only
+                .sign_pkcs1v15_blinded(sha256(), msg, &mut rng)
+                .unwrap(),
+            expected_sig
+        );
+        let pss_sig = crt_only.sign_pss(sha256(), msg, 32, &mut rng).unwrap();
+        assert!(crt_only
+            .public()
+            .verify_pss(sha256(), msg, &pss_sig, 32)
+            .unwrap());
+
+        let ct_pkcs1 = crt_only.public().encrypt_pkcs1v15(&mut rng, msg).unwrap();
+        assert_eq!(
+            crt_only
+                .decrypt_pkcs1v15_blinded(&ct_pkcs1, &mut rng)
+                .unwrap(),
+            msg
+        );
+        let ct_oaep = crt_only
+            .public()
+            .encrypt_oaep(sha256(), &mut rng, msg)
+            .unwrap();
+        assert_eq!(
+            crt_only
+                .decrypt_oaep_blinded(sha256(), &ct_oaep, &mut rng)
+                .unwrap(),
+            msg
+        );
+    }
+
+    // Explicit m2 >= p boundaries on the 1024-bit p < q key using CRT-assembled
+    // targets so diff != 0 and h != 0 (ensuring m2_mod_p reduction and qinv*diff
+    // are both exercised rather than collapsing to h == 0).
+    let p_swap = key_p_lt_q.p.as_ref().unwrap();
+    let q_swap = key_p_lt_q.q.as_ref().unwrap();
+    let dp_swap = key_p_lt_q.dp.as_ref().unwrap();
+    let dq_swap = key_p_lt_q.dq.as_ref().unwrap();
+    let qinv_swap = key_p_lt_q.qinv.as_ref().unwrap();
+    let from_crt_swap = |m1: &Bn, m2: &Bn| -> Bn {
+        let m2_p = m2.modulus(p_swap);
+        let diff = if m1.lt(&m2_p) {
+            p_swap.sub(&m2_p.sub(m1).unwrap()).unwrap()
+        } else {
+            m1.sub(&m2_p).unwrap()
+        };
+        let h = qinv_swap.modmul(&diff, p_swap);
+        m2.add(&h.mul(q_swap))
+    };
+
+    let m2_gt_p = p_swap.add(&Bn::from_u64(5));
+    assert!(m2_gt_p.lt(q_swap));
+    let q_minus_1 = q_swap.sub(&Bn::one()).unwrap();
+
+    let mut saw_m2_eq_p_nonzero_diff = false;
+    let mut saw_underflow_1024 = false;
+    let mut saw_gt_1024 = false;
+    for m_target in [
+        p_swap.clone(),
+        from_crt_swap(&Bn::one(), p_swap),
+        from_crt_swap(&Bn::zero(), &m2_gt_p),
+        from_crt_swap(&Bn::from_u64(11), &m2_gt_p),
+        from_crt_swap(&Bn::zero(), &q_minus_1),
+    ] {
+        assert!(m_target.lt(&key_p_lt_q.public.n));
+        let m1_exp = m_target.modulus(p_swap);
+        let m2_exp = m_target.modulus(q_swap);
+        let m2_p_exp = m2_exp.modulus(p_swap);
+        if m2_exp == *p_swap && m1_exp != m2_p_exp {
+            saw_m2_eq_p_nonzero_diff = true;
+        }
+        if m1_exp.lt(&m2_p_exp) {
+            saw_underflow_1024 = true;
+        } else if m1_exp != m2_p_exp {
+            saw_gt_1024 = true;
+        }
+        let c_work = m_target
+            .mod_pow(&key_p_lt_q.public.e, &key_p_lt_q.public.n)
+            .unwrap();
+        let got = RsaPrivateKey::crt_mod_pow(&c_work, p_swap, q_swap, dp_swap, dq_swap, qinv_swap)
+            .unwrap();
+        assert_eq!(*got, m_target);
+    }
+    assert!(saw_m2_eq_p_nonzero_diff);
+    assert!(saw_underflow_1024);
+    assert!(saw_gt_1024);
+}

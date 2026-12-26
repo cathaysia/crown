@@ -333,8 +333,8 @@ impl RsaPrivateKey {
         ))
     }
 
-    /// CRT modular exponentiation using constant-time exponentiation and
-    /// constant-time modular subtraction (`m1 - m2 mod p`).
+    /// CRT modular exponentiation using constant-time Montgomery arithmetic
+    /// and constant-time modular subtraction (`m1 - m2 mod p`).
     fn crt_mod_pow(
         c_work: &Bn,
         p: &Bn,
@@ -343,15 +343,14 @@ impl RsaPrivateKey {
         dq: &Bn,
         qinv: &Bn,
     ) -> CryptoResult<Zeroizing<Bn>> {
-        let c_p = Zeroizing::new(c_work.modulus(p));
-        let c_q = Zeroizing::new(c_work.modulus(q));
-        let m1 = Zeroizing::new(c_p.mod_pow_odd_consttime(dp, p)?);
-        let m2 = Zeroizing::new(c_q.mod_pow_odd_consttime(dq, q)?);
+        let m1 = Zeroizing::new(c_work.mod_pow_odd_consttime(dp, p)?);
+        let m2 = Zeroizing::new(c_work.mod_pow_odd_consttime(dq, q)?);
 
-        // Reduce m2 mod p first so both operands are in [0, p) even when p < q.
-        let m2_mod_p = Zeroizing::new(m2.modulus(p));
+        // Reduce m2 mod p in constant time so both operands are in [0, p) even
+        // when p < q.
+        let m2_mod_p = Zeroizing::new(m2.mod_mul_odd_consttime(&Bn::one(), p)?);
         let diff = Zeroizing::new(m1.sub_mod_consttime(&m2_mod_p, p));
-        let h = Zeroizing::new(qinv.modmul(&diff, p));
+        let h = Zeroizing::new(qinv.mod_mul_odd_consttime(&diff, p)?);
         let hq = Zeroizing::new(h.mul(q));
         Ok(Zeroizing::new(m2.add(&hq)))
     }
@@ -375,7 +374,7 @@ impl RsaPrivateKey {
         let (c_work, r_inv) = match self.derive_blinding_factor(c, rng)? {
             Some((r, r_inv)) => {
                 let r_e = Zeroizing::new(r.mod_pow(&self.public.e, &self.public.n)?);
-                let c_blind = Zeroizing::new(c_bn.modmul(&r_e, &self.public.n));
+                let c_blind = Zeroizing::new(c_bn.mod_mul_odd_consttime(&r_e, &self.public.n)?);
                 (c_blind, Some(r_inv))
             }
             None => (Zeroizing::new(c_bn.clone()), None),
@@ -392,7 +391,7 @@ impl RsaPrivateKey {
         };
 
         let mut m = match &r_inv {
-            Some(inv) => Zeroizing::new(m_blind.modmul(inv, &self.public.n)),
+            Some(inv) => Zeroizing::new(m_blind.mod_mul_odd_consttime(inv, &self.public.n)?),
             None => m_blind,
         };
 
@@ -406,7 +405,9 @@ impl RsaPrivateKey {
                 let fb_blind =
                     Zeroizing::new(c_work.mod_pow_odd_consttime(&self.d, &self.public.n)?);
                 let fb = match &r_inv {
-                    Some(inv) => Zeroizing::new(fb_blind.modmul(inv, &self.public.n)),
+                    Some(inv) => {
+                        Zeroizing::new(fb_blind.mod_mul_odd_consttime(inv, &self.public.n)?)
+                    }
                     None => fb_blind,
                 };
                 let fb_check = fb.mod_pow(&self.public.e, &self.public.n)?;

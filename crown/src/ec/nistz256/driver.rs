@@ -9,9 +9,9 @@
 //!   (`ecp_nistz256_precomputed`, 37 rows of 64 affine points) that the
 //!   perlasm module carries in `.rodata`.
 //!
-//! Both are constant-time with respect to the scalar apart from the final
-//! affine conversion, which inverts Z with the software modular inverse,
-//! matching OpenSSL's own use of the public-output path.
+//! Both are constant-time with respect to the scalar, including the final
+//! affine conversion which inverts Z via constant-time Fermat inversion and
+//! constant-time Montgomery multiplication.
 //!
 //! Field elements are 4 little-endian `u64` limbs in Montgomery form, the
 //! same layout as [`crate::bn::Bn`] and the assembly; Jacobian points are
@@ -19,6 +19,7 @@
 
 use crate::bn::Bn;
 use crate::ec::{Curve, Point};
+use zeroize::{Zeroize, Zeroizing};
 
 use super::asm;
 
@@ -47,10 +48,22 @@ pub(crate) fn is_p256(c: &Curve) -> bool {
 #[repr(align(64))]
 struct W5Table([u64; 16 * 12]);
 
+impl Drop for W5Table {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 /// `ecp_nistz256_scatter_w5` loads its input with `movdqa`, so the point
 /// has to be 16-byte aligned.
 #[repr(align(16))]
 struct AlignedPoint([u64; 12]);
+
+impl Drop for AlignedPoint {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 fn scatter_w5(table: &mut [u64], point: &[u64; 12], index: i32) {
     let aligned = AlignedPoint(*point);
@@ -98,18 +111,18 @@ fn from_jac(j: &Jac) -> Option<Point> {
         return Some(Point::infinity());
     }
     let p = p_bn();
-    let x = bn_of(asm::from_mont(j[0..4].try_into().ok()?));
-    let y = bn_of(asm::from_mont(j[4..8].try_into().ok()?));
-    let z = bn_of(asm::from_mont(j[8..12].try_into().ok()?));
+    let x = Zeroizing::new(bn_of(asm::from_mont(j[0..4].try_into().ok()?)));
+    let y = Zeroizing::new(bn_of(asm::from_mont(j[4..8].try_into().ok()?)));
+    let z = Zeroizing::new(bn_of(asm::from_mont(j[8..12].try_into().ok()?)));
     if z.is_zero() {
         return Some(Point::infinity());
     }
-    let z_inv = z.mod_inverse(&p).ok()?;
-    let z_inv2 = z_inv.modmul(&z_inv, &p);
-    let z_inv3 = z_inv2.modmul(&z_inv, &p);
+    let z_inv = Zeroizing::new(z.mod_inv_prime_consttime(&p).ok()?);
+    let z_inv2 = Zeroizing::new(z_inv.mod_mul_odd_consttime(&z_inv, &p).ok()?);
+    let z_inv3 = Zeroizing::new(z_inv2.mod_mul_odd_consttime(&z_inv, &p).ok()?);
     Some(Point {
-        x: x.modmul(&z_inv2, &p),
-        y: y.modmul(&z_inv3, &p),
+        x: x.mod_mul_odd_consttime(&z_inv2, &p).ok()?,
+        y: y.mod_mul_odd_consttime(&z_inv3, &p).ok()?,
         infinity: false,
     })
 }
@@ -144,7 +157,7 @@ fn booth_recode_w7(input: u32) -> u32 {
 /// The scalar as 33 little-endian bytes (scalars are reduced below `n`
 /// first, so 32 bytes plus a zero guard suffice).
 fn scalar_bytes(k: &Bn) -> Option<[u8; 33]> {
-    let be = k.to_be_bytes_padded(32).ok()?;
+    let be = Zeroizing::new(k.to_be_bytes_padded(32).ok()?);
     let mut out = [0u8; 33];
     for (i, &_byte) in be.iter().enumerate() {
         out[i] = be[31 - i];
@@ -154,11 +167,11 @@ fn scalar_bytes(k: &Bn) -> Option<[u8; 33]> {
 
 /// `k * p` on P-256 (windowed, w5).
 pub(crate) fn mul(p: &Point, k: &Bn, n: &Bn) -> Option<Point> {
-    let k = k.modulus(n);
+    let k = Zeroizing::new(k.mod_mul_odd_consttime(&Bn::one(), n).ok()?);
     if k.is_zero() || p.infinity {
         return Some(Point::infinity());
     }
-    let scalar = scalar_bytes(&k)?;
+    let scalar = Zeroizing::new(scalar_bytes(&k)?);
     let base = to_jac(p);
 
     // table[i - 1] = i * P for i in 1..=16, built with the assembly point
@@ -200,10 +213,10 @@ pub(crate) fn mul(p: &Point, k: &Bn, n: &Bn) -> Option<Point> {
     let mut index = 255u32;
     let mut wvalue = (scalar[((index - 1) / 8) as usize] as u32 >> ((index - 1) % 8)) & 0x3f;
     wvalue = booth_recode_w5(wvalue);
-    let mut r = [0u64; 12];
+    let mut r = Zeroizing::new([0u64; 12]);
     asm::gather_w5(&mut r, &table.0, (wvalue >> 1) as i32);
-    let neg_y = asm::neg(&r[4..8].try_into().ok()?);
-    copy_conditional(&mut r[4..8], &neg_y, (wvalue & 1) as u64);
+    let neg_y = Zeroizing::new(asm::neg(r[4..8].try_into().ok()?));
+    copy_conditional(&mut r[4..8], neg_y.as_slice(), (wvalue & 1) as u64);
 
     while index >= 5 {
         // The first window was already folded in above (idx == 255).
@@ -213,27 +226,27 @@ pub(crate) fn mul(p: &Point, k: &Bn, n: &Bn) -> Option<Point> {
                 (scalar[offset] as u32 | (scalar[offset + 1] as u32) << 8) >> ((index - 1) % 8);
             wvalue &= 0x3f;
             wvalue = booth_recode_w5(wvalue);
-            let mut t = [0u64; 12];
+            let mut t = Zeroizing::new([0u64; 12]);
             asm::gather_w5(&mut t, &table.0, (wvalue >> 1) as i32);
-            let neg_y = asm::neg(&t[4..8].try_into().ok()?);
-            copy_conditional(&mut t[4..8], &neg_y, (wvalue & 1) as u64);
-            r = asm::point_add(&r, &t);
+            let neg_y = Zeroizing::new(asm::neg(t[4..8].try_into().ok()?));
+            copy_conditional(&mut t[4..8], neg_y.as_slice(), (wvalue & 1) as u64);
+            *r = asm::point_add(&r, &t);
         }
 
         index -= 5;
         for _ in 0..5 {
-            r = asm::point_double(&r);
+            *r = asm::point_double(&r);
         }
     }
 
     // Final window.
     let mut wvalue = ((scalar[0] as u32) << 1) & 0x3f;
     wvalue = booth_recode_w5(wvalue);
-    let mut t = [0u64; 12];
+    let mut t = Zeroizing::new([0u64; 12]);
     asm::gather_w5(&mut t, &table.0, (wvalue >> 1) as i32);
-    let neg_y = asm::neg(&t[4..8].try_into().ok()?);
-    copy_conditional(&mut t[4..8], &neg_y, (wvalue & 1) as u64);
-    r = asm::point_add(&r, &t);
+    let neg_y = Zeroizing::new(asm::neg(t[4..8].try_into().ok()?));
+    copy_conditional(&mut t[4..8], neg_y.as_slice(), (wvalue & 1) as u64);
+    *r = asm::point_add(&r, &t);
 
     from_jac(&r)
 }
@@ -259,11 +272,11 @@ pub(crate) fn to_jac_for_test(p: &Point) -> Jac {
 
 /// `k * G` on P-256 using the precomputed generator table (w7).
 pub(crate) fn mul_base(k: &Bn, n: &Bn) -> Option<Point> {
-    let k = k.modulus(n);
+    let k = Zeroizing::new(k.mod_mul_odd_consttime(&Bn::one(), n).ok()?);
     if k.is_zero() {
         return Some(Point::infinity());
     }
-    let scalar = scalar_bytes(&k)?;
+    let scalar = Zeroizing::new(scalar_bytes(&k)?);
     let table = core::ptr::addr_of!(ecp_nistz256_precomputed);
     let row = |i: usize| -> &'static [u64] {
         // SAFETY: the symbol is a static blob of 37 * 512 u64 emitted by
@@ -274,12 +287,12 @@ pub(crate) fn mul_base(k: &Bn, n: &Bn) -> Option<Point> {
     // First window (bits 255..249).
     let mut wvalue = ((scalar[0] as u32) << 1) & 0xff;
     wvalue = booth_recode_w7(wvalue);
-    let mut p = [0u64; 12];
-    let mut first = [0u64; 8];
+    let mut p = Zeroizing::new([0u64; 12]);
+    let mut first = Zeroizing::new([0u64; 8]);
     asm::gather_w7(&mut first, row(0), (wvalue >> 1) as i32);
-    p[0..8].copy_from_slice(&first);
-    let neg_y = asm::neg(&p[4..8].try_into().ok()?);
-    copy_conditional(&mut p[4..8], &neg_y, (wvalue & 1) as u64);
+    p[0..8].copy_from_slice(first.as_slice());
+    let neg_y = Zeroizing::new(asm::neg(p[4..8].try_into().ok()?));
+    copy_conditional(&mut p[4..8], neg_y.as_slice(), (wvalue & 1) as u64);
     // Affine infinity is (0, 0); Jacobian infinity is Z = 0. Use one as Z
     // for the live point, zero for infinity.
     let mut one = [0u64; LIMBS];
@@ -301,11 +314,11 @@ pub(crate) fn mul_base(k: &Bn, n: &Bn) -> Option<Point> {
         wvalue &= 0xff;
         index += 7;
         wvalue = booth_recode_w7(wvalue);
-        let mut t = [0u64; 8];
+        let mut t = Zeroizing::new([0u64; 8]);
         asm::gather_w7(&mut t, row(i), (wvalue >> 1) as i32);
-        let neg_y = asm::neg(&t[4..8].try_into().ok()?);
-        copy_conditional(&mut t[4..8], &neg_y, (wvalue & 1) as u64);
-        p = asm::point_add_affine(&p, &t);
+        let neg_y = Zeroizing::new(asm::neg(t[4..8].try_into().ok()?));
+        copy_conditional(&mut t[4..8], neg_y.as_slice(), (wvalue & 1) as u64);
+        *p = asm::point_add_affine(&p, &t);
     }
     from_jac(&p)
 }
