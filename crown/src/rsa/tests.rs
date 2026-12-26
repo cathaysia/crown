@@ -20,12 +20,48 @@ impl TestRng {
     }
 }
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         for chunk in out.chunks_mut(8) {
             let v = self.next_u64().to_le_bytes();
             chunk.copy_from_slice(&v[..chunk.len()]);
         }
+        Ok(())
+    }
+}
+
+struct FailingRng;
+
+impl CryptoRng for FailingRng {
+    fn try_fill_bytes(&mut self, _out: &mut [u8]) -> CryptoResult<()> {
+        Err(CryptoError::RngError)
+    }
+}
+
+struct FailAfterRng {
+    inner: TestRng,
+    remaining_ok_calls: usize,
+    calls: usize,
+}
+
+impl FailAfterRng {
+    fn new(seed: u64, remaining_ok_calls: usize) -> Self {
+        Self {
+            inner: TestRng(seed),
+            remaining_ok_calls,
+            calls: 0,
+        }
+    }
+}
+
+impl CryptoRng for FailAfterRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+        self.calls += 1;
+        if self.remaining_ok_calls == 0 {
+            return Err(CryptoError::RngError);
+        }
+        self.remaining_ok_calls -= 1;
+        self.inner.try_fill_bytes(out)
     }
 }
 
@@ -132,16 +168,35 @@ fn pkcs1v15_signature_interop() {
     assert_eq!(mine, sig);
 
     // Verify the OpenSSL signature.
-    assert!(key.public().verify_pkcs1v15(sha256(), &msg, &sig).unwrap());
+    assert_eq!(key.public().verify_pkcs1v15(sha256(), &msg, &sig), Ok(()));
+    assert_eq!(key.public().bit_len(), 1024);
 
-    // Tampering fails.
+    // Tampering, wrong hash, wrong length, and out-of-range sig fail closed.
     let mut bad = sig.clone();
     bad[10] ^= 1;
-    assert!(!key.public().verify_pkcs1v15(sha256(), &msg, &bad).unwrap());
-    assert!(!key
-        .public()
-        .verify_pkcs1v15(crate::envelope::EvpHash::new_sha512, &msg, &sig)
-        .unwrap());
+    assert_eq!(
+        key.public().verify_pkcs1v15(sha256(), &msg, &bad),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        key.public()
+            .verify_pkcs1v15(crate::envelope::EvpHash::new_sha512, &msg, &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        key.public().verify_pkcs1v15(sha256(), &msg, &[]),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        key.public()
+            .verify_pkcs1v15(sha256(), &msg, &sig[..sig.len() - 1]),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    let ge_n = key.public().n();
+    assert_eq!(
+        key.public().verify_pkcs1v15(sha256(), &msg, &ge_n),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -151,9 +206,25 @@ fn pss_verify_interop() {
     let sig = hex_bytes(SIGPSS);
 
     // OpenSSL signed with salt length 32.
-    assert!(key.public().verify_pss(sha256(), &msg, &sig, 32).unwrap());
-    // Wrong salt length fails.
-    assert!(!key.public().verify_pss(sha256(), &msg, &sig, 20).unwrap());
+    assert_eq!(key.public().verify_pss(sha256(), &msg, &sig, 32), Ok(()));
+    // Wrong salt length, overflow salt length, wrong sig length, and >= n fail closed.
+    assert_eq!(
+        key.public().verify_pss(sha256(), &msg, &sig, 20),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        key.public().verify_pss(sha256(), &msg, &sig, usize::MAX),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        key.public().verify_pss(sha256(), &msg, &[], 32),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        key.public()
+            .verify_pss(sha256(), &msg, &key.public().n(), 32),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -163,8 +234,11 @@ fn pss_sign_roundtrip() {
     let msg = hex_bytes(MSG);
 
     let sig = key.sign_pss(sha256(), &msg, 32, &mut rng).unwrap();
-    assert!(key.public().verify_pss(sha256(), &msg, &sig, 32).unwrap());
-    assert!(!key.public().verify_pss(sha256(), &msg, &sig, 31).unwrap());
+    assert_eq!(key.public().verify_pss(sha256(), &msg, &sig, 32), Ok(()));
+    assert_eq!(
+        key.public().verify_pss(sha256(), &msg, &sig, 31),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Signatures from the same salt length but different randomness differ.
     let sig2 = key.sign_pss(sha256(), &msg, 32, &mut rng).unwrap();
@@ -238,9 +312,10 @@ fn keygen_roundtrip() {
     assert!(prime::is_probable_prime(q, 8, &mut rng).unwrap());
 
     // Sign/verify and encrypt/decrypt round-trips.
+    assert_eq!(key.public().bit_len(), 512);
     let msg = b"keygen roundtrip";
     let sig = key.sign_pkcs1v15(sha256(), msg).unwrap();
-    assert!(key.public().verify_pkcs1v15(sha256(), msg, &sig).unwrap());
+    assert_eq!(key.public().verify_pkcs1v15(sha256(), msg, &sig), Ok(()));
 
     let mut rng2 = TestRng(3);
     let ct = key
@@ -632,8 +707,8 @@ fn decrypt_raw_tiny_modulus_and_blinding_rng_fallback() {
         valid_byte: u8,
         calls: usize,
     }
-    impl Rng for CountingStagedRng {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for CountingStagedRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             let b = if self.calls < self.zero_draws {
                 0x00
             } else {
@@ -641,6 +716,7 @@ fn decrypt_raw_tiny_modulus_and_blinding_rng_fallback() {
             };
             self.calls += 1;
             out.fill(b);
+            Ok(())
         }
     }
 
@@ -891,10 +967,12 @@ fn crt_consttime_p_lt_q_and_p_gt_q_boundaries_and_blinded_ops() {
 
     let msg = b"rsa consttime crt p<q and p>q regression";
     let expected_sig = key_direct.sign_pkcs1v15(sha256(), msg).unwrap();
-    assert!(key_direct
-        .public()
-        .verify_pkcs1v15(sha256(), msg, &expected_sig)
-        .unwrap());
+    assert_eq!(
+        key_direct
+            .public()
+            .verify_pkcs1v15(sha256(), msg, &expected_sig),
+        Ok(())
+    );
 
     for key in [&key_p_gt_q, &key_p_lt_q] {
         // Corrupt `d` so Bellcore fallback would fail if CRT didn't succeed directly.
@@ -908,10 +986,10 @@ fn crt_consttime_p_lt_q_and_p_gt_q_boundaries_and_blinded_ops() {
             expected_sig
         );
         let pss_sig = crt_only.sign_pss(sha256(), msg, 32, &mut rng).unwrap();
-        assert!(crt_only
-            .public()
-            .verify_pss(sha256(), msg, &pss_sig, 32)
-            .unwrap());
+        assert_eq!(
+            crt_only.public().verify_pss(sha256(), msg, &pss_sig, 32),
+            Ok(())
+        );
 
         let ct_pkcs1 = crt_only.public().encrypt_pkcs1v15(&mut rng, msg).unwrap();
         assert_eq!(
@@ -987,4 +1065,94 @@ fn crt_consttime_p_lt_q_and_p_gt_q_boundaries_and_blinded_ops() {
     assert!(saw_m2_eq_p_nonzero_diff);
     assert!(saw_underflow_1024);
     assert!(saw_gt_1024);
+}
+
+#[test]
+fn verify_propagates_hash_factory_errors() {
+    fn failing_hash() -> CryptoResult<EvpHash> {
+        Err(CryptoError::InvalidHasher)
+    }
+
+    let key = private_key();
+    let msg = hex_bytes(MSG);
+    let sig = hex_bytes(SIG256);
+    let sig_pss = hex_bytes(SIGPSS);
+
+    assert_eq!(
+        key.public().verify_pkcs1v15(failing_hash, &msg, &sig),
+        Err(CryptoError::InvalidHasher)
+    );
+    assert_eq!(
+        key.public().verify_pss(failing_hash, &msg, &sig_pss, 32),
+        Err(CryptoError::InvalidHasher)
+    );
+    assert_eq!(
+        key.public()
+            .verify_pkcs1v15(EvpHash::new_keccak256, &msg, &sig),
+        Err(CryptoError::StrError("rsa: unsupported digest"))
+    );
+}
+
+#[test]
+fn failing_crypto_rng_propagates_without_panicking() {
+    let key = private_key();
+    let msg = hex_bytes(MSG);
+    let ct_pkcs1 = hex_bytes(CT_PKCS1);
+    let ct_oaep = hex_bytes(CT_OAEP);
+    let mut rng = FailingRng;
+
+    assert_eq!(
+        RsaPrivateKey::generate(512, 65537, &mut rng).unwrap_err(),
+        CryptoError::RngError
+    );
+    assert_eq!(
+        key.public().encrypt_pkcs1v15(&mut rng, &msg).unwrap_err(),
+        CryptoError::RngError
+    );
+    assert_eq!(
+        key.public()
+            .encrypt_oaep(sha256(), &mut rng, &msg)
+            .unwrap_err(),
+        CryptoError::RngError
+    );
+    assert_eq!(
+        key.decrypt_raw_blinded(&ct_pkcs1, &mut rng).unwrap_err(),
+        CryptoError::RngError
+    );
+    assert_eq!(
+        key.decrypt_pkcs1v15_blinded(&ct_pkcs1, &mut rng)
+            .unwrap_err(),
+        CryptoError::RngError
+    );
+    assert_eq!(
+        key.decrypt_oaep_blinded(sha256(), &ct_oaep, &mut rng)
+            .unwrap_err(),
+        CryptoError::RngError
+    );
+    assert_eq!(
+        key.sign_pkcs1v15_blinded(sha256(), &msg, &mut rng)
+            .unwrap_err(),
+        CryptoError::RngError
+    );
+    assert_eq!(
+        key.sign_pss(sha256(), &msg, 32, &mut rng).unwrap_err(),
+        CryptoError::RngError
+    );
+
+    // Mid-operation failures: PSS salt succeeds, then blinding RNG fails.
+    let mut fail_on_blinding = FailAfterRng::new(0x5eed_1234_5678_9abc, 1);
+    assert_eq!(
+        key.sign_pss(sha256(), &msg, 32, &mut fail_on_blinding)
+            .unwrap_err(),
+        CryptoError::RngError
+    );
+    assert_eq!(fail_on_blinding.calls, 2);
+
+    // Mid-generation failure: first 4 prime-generation draws succeed, 5th fails.
+    let mut fail_mid_gen = FailAfterRng::new(0xdead_beef_cafe_f00d, 4);
+    assert_eq!(
+        RsaPrivateKey::generate(512, 65537, &mut fail_mid_gen).unwrap_err(),
+        CryptoError::RngError
+    );
+    assert_eq!(fail_mid_gen.calls, 5);
 }

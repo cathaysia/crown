@@ -31,7 +31,7 @@ mod sc;
 use crate::core::{ExtendableOutput, Update, XofReader};
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha3::new_shake256;
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::utils::subtle::constant_time_eq;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -291,10 +291,10 @@ impl Ed448PrivateKey {
     }
 
     /// Generate a random Ed448 private key using `rng`.
-    pub fn generate(rng: &mut impl Rng) -> Self {
+    pub fn generate(rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         let mut key = Self([0u8; SECRET_KEY_SIZE]);
-        rng.fill_bytes(&mut key.0);
-        key
+        rng.try_fill_bytes(&mut key.0)?;
+        Ok(key)
     }
 
     /// Construct a private key from a 57-byte secret seed.
@@ -384,7 +384,7 @@ impl Drop for Ed448PrivateKey {
 #[allow(clippy::type_complexity)]
 pub fn verify_batch(
     items: &[(&Ed448PublicKey, &Ed448Signature, &[u8], &[u8])],
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> CryptoResult<()> {
     if items.is_empty() {
         return Ok(());
@@ -421,7 +421,7 @@ pub fn verify_batch(
         // Force z_i odd (coprime to cofactor 4) so z_i != 0 and [z_i]T != O
         // for every non-trivial torsion point T, preserving 127 bits of
         // entropy while preventing even weights from masking mixed-order R.
-        rng.fill_bytes(&mut *z_bytes);
+        rng.try_fill_bytes(&mut *z_bytes)?;
         z_bytes[0] |= 1;
         z_scalar[..16].copy_from_slice(&*z_bytes);
 

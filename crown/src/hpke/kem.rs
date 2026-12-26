@@ -7,11 +7,10 @@ use core::fmt::{self, Debug, Formatter};
 
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::ec::CurveId;
-use crate::ecdh::{EcdhPrivateKey, EcdhPublicKey};
+use crate::ecdh::{CurveId, EcdhPrivateKey, EcdhPublicKey};
 use crate::error::{CryptoError, CryptoResult};
 use crate::hpke::kdf::{labeled_expand, labeled_extract, KdfId};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::x25519::{X25519PrivateKey, X25519PublicKey};
 
 /// HPKE Key Encapsulation Mechanism identifiers (RFC 9180 Section 7.1).
@@ -283,10 +282,10 @@ pub fn derive_key_pair(kem: KemId, ikm: &[u8]) -> CryptoResult<(HpkePrivateKey, 
 /// Generate a fresh random KEM key pair `(sk, pk)` using `rng`.
 pub fn generate_key_pair(
     kem: KemId,
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> CryptoResult<(HpkePrivateKey, HpkePublicKey)> {
     let mut ikm = Zeroizing::new(vec![0u8; kem.n_sk()]);
-    rng.fill_bytes(&mut ikm);
+    rng.try_fill_bytes(&mut ikm)?;
     derive_key_pair(kem, &ikm)
 }
 
@@ -312,9 +311,13 @@ pub fn encap_deterministic(
 }
 
 /// Encapsulate a fresh shared secret to recipient public key `pk_r`.
-pub fn encap(kem: KemId, pk_r: &[u8], rng: &mut impl Rng) -> CryptoResult<(SharedSecret, Vec<u8>)> {
+pub fn encap(
+    kem: KemId,
+    pk_r: &[u8],
+    rng: &mut impl CryptoRng,
+) -> CryptoResult<(SharedSecret, Vec<u8>)> {
     let mut ikm_e = Zeroizing::new(vec![0u8; kem.n_sk()]);
-    rng.fill_bytes(&mut ikm_e);
+    rng.try_fill_bytes(&mut ikm_e)?;
     encap_deterministic(kem, pk_r, &ikm_e)
 }
 

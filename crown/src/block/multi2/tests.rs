@@ -15,10 +15,10 @@ fn test_multi2_vector1() {
     let cipher = Multi2::new(&key, None).unwrap();
     let mut block = pt.clone();
 
-    cipher.encrypt_block(&mut block);
+    cipher.encrypt_block(&mut block).unwrap();
     assert_eq!(hex::encode(&block).to_uppercase(), ct_expected_hex);
 
-    cipher.decrypt_block(&mut block);
+    cipher.decrypt_block(&mut block).unwrap();
     assert_eq!(block, pt);
 }
 
@@ -36,9 +36,9 @@ fn test_multi2_vector2() {
     let cipher = Multi2::new(&key, Some(216)).unwrap();
     let mut block = pt.clone();
 
-    cipher.encrypt_block(&mut block);
+    cipher.encrypt_block(&mut block).unwrap();
     assert_eq!(hex::encode(&block).to_uppercase(), ct_expected_hex);
 
-    cipher.decrypt_block(&mut block);
+    cipher.decrypt_block(&mut block).unwrap();
     assert_eq!(block, pt);
 }

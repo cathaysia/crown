@@ -2,14 +2,13 @@ use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
 use crown::block::aes::Aes;
-use crown::modes::cbc::{CbcDecryptor, CbcEncryptor};
 #[cfg(feature = "legacy")]
 use crown::modes::cfb::Cfb;
 use crown::modes::ctr::Ctr;
 #[cfg(feature = "legacy")]
 use crown::modes::ofb::Ofb;
 use crown::modes::xts::Xts;
-use crown::modes::BlockMode;
+use crown::modes::{cbc::Cbc, BlockDecryptor, BlockEncryptor};
 use crown::stream::StreamCipher;
 
 fn bench_cbc(c: &mut Criterion) {
@@ -22,10 +21,10 @@ fn bench_cbc(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(size as u64));
 
         group.bench_function(format!("crown_encrypt_{size}"), |b| {
-            let mut mode = Aes::new(&key).unwrap().to_cbc_enc(&iv);
+            let mut mode = Aes::new(&key).unwrap().to_cbc_enc(&iv).unwrap();
             let mut buf = data.clone();
             b.iter(|| {
-                mode.encrypt(&mut buf);
+                mode.encrypt(&mut buf).unwrap();
                 black_box(&buf);
             })
         });
@@ -42,15 +41,14 @@ fn bench_cbc(c: &mut Criterion) {
             })
         });
         group.bench_function(format!("crown_decrypt_{size}"), |b| {
-            let mut mode = Aes::new(&key).unwrap().to_cbc_enc(&iv);
+            let mut mode = Aes::new(&key).unwrap().to_cbc_enc(&iv).unwrap();
             let mut buf = data.clone();
-            mode.encrypt(&mut buf);
+            mode.encrypt(&mut buf).unwrap();
             let ct = buf.clone();
-            // `to_cbc_dec` performs CBC decryption through `BlockMode::encrypt`.
-            let mut dec = Aes::new(&key).unwrap().to_cbc_dec(&iv);
+            let mut dec = Aes::new(&key).unwrap().to_cbc_dec(&iv).unwrap();
             b.iter(|| {
                 let mut buf = ct.clone();
-                dec.encrypt(&mut buf);
+                dec.decrypt(&mut buf).unwrap();
                 black_box(&buf);
             })
         });

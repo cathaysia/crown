@@ -4,38 +4,19 @@
 //! modules.
 
 use super::*;
-use crown::bn::Bn;
 use crown::dh;
-use std::io::Read;
+use crown::internal::bn::Bn;
 
 /// Opaque big number handle.
 pub struct BnHandle(Bn);
 
-/// OS random source. `failed` latches a read error so callers can refuse to
-/// use material derived from a broken source instead of panicking across the
-/// C boundary.
-pub(crate) struct OsRng {
-    pub failed: bool,
-}
+/// OS random source backed by `crown::rng::fill_os_random`.
+pub(crate) struct OsRng;
 
-impl OsRng {
-    pub(crate) fn new() -> Self {
-        OsRng { failed: false }
+impl crown::rng::CryptoRng for OsRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
+        crown::rng::fill_os_random(out)
     }
-}
-
-impl crown::rng::Rng for OsRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
-        if fill_random(out).is_err() {
-            self.failed = true;
-            out.fill(0);
-        }
-    }
-}
-
-fn fill_random(out: &mut [u8]) -> std::io::Result<()> {
-    let mut f = std::fs::File::open("/dev/urandom")?;
-    f.read_exact(out)
 }
 
 /// Fill `len` bytes with cryptographically secure random data.
@@ -46,8 +27,11 @@ pub unsafe extern "C" fn crown_random(buf: *mut u8, len: usize) -> i32 {
     if buf.is_null() && len != 0 {
         return -1;
     }
+    if len == 0 {
+        return 0;
+    }
     let out = unsafe { std::slice::from_raw_parts_mut(buf, len) };
-    match fill_random(out) {
+    match crown::rng::fill_os_random(out) {
         Ok(()) => 0,
         Err(_) => -1,
     }
@@ -208,13 +192,9 @@ pub unsafe extern "C" fn crown_dh_key_pair(
     let Ok(params) = dh::DhParams::from_components(&p_bytes, &g_bytes) else {
         return -1;
     };
-    let mut rng = OsRng::new();
-    let Ok(sk) = dh::DhPrivateKey::generate(params, &mut rng) else {
+    let Ok(sk) = dh::DhPrivateKey::generate(params, &mut OsRng) else {
         return -1;
     };
-    if rng.failed {
-        return -1;
-    }
     let pk = sk.public_key();
     let x = Bn::from_be_bytes(&sk.to_bytes());
     let y = Bn::from_be_bytes(&pk.to_bytes());
@@ -275,4 +255,31 @@ pub unsafe extern "C" fn crown_dh_validate(f: *const BnHandle, p: *const BnHandl
         return 0;
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn random_and_bn_round_trip() {
+        unsafe {
+            assert_eq!(crown_random(std::ptr::null_mut(), 0), 0);
+            assert_eq!(crown_random(std::ptr::null_mut(), 16), -1);
+
+            let mut buf = [0u8; 32];
+            assert_eq!(crown_random(buf.as_mut_ptr(), buf.len()), 0);
+            assert!(buf.iter().any(|&b| b != 0));
+
+            let input = [0x01u8, 0x23, 0x45, 0x67];
+            let bn = crown_bn_from_bin(input.as_ptr(), input.len());
+            assert!(!bn.is_null());
+            assert_eq!(crown_bn_bytes(bn), input.len());
+
+            let mut out = [0u8; 4];
+            assert_eq!(crown_bn_to_bin(bn, out.as_mut_ptr(), out.len()), 4);
+            assert_eq!(out, input);
+            crown_bn_free(bn);
+        }
+    }
 }

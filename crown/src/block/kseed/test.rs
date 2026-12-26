@@ -66,10 +66,10 @@ fn kseed_test() {
         let cipher = Kseed::new(&test.key).unwrap();
 
         let mut buf = test.pt;
-        cipher.encrypt_block(&mut buf);
+        cipher.encrypt_block(&mut buf).unwrap();
         assert_eq!(buf, test.ct, "KSEED Encrypt test {} failed", i);
 
-        cipher.decrypt_block(&mut buf);
+        cipher.decrypt_block(&mut buf).unwrap();
         assert_eq!(buf, test.pt, "KSEED Decrypt test {} failed", i);
     }
 }

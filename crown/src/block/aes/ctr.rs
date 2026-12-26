@@ -40,7 +40,7 @@ impl Ctr {
             let copy_len = core::cmp::min(inout.len(), Aes::BLOCK_SIZE - block_offset);
             output[block_offset..block_offset + copy_len].copy_from_slice(&inout[..copy_len]);
 
-            ctr_blocks_1(&self.b, &mut output, ivlo, ivhi);
+            ctr_blocks_1(&self.b, &mut output, ivlo, ivhi)?;
 
             inout[..copy_len].copy_from_slice(&output[block_offset..block_offset + copy_len]);
             inout = &mut inout[copy_len..];
@@ -66,7 +66,7 @@ impl Ctr {
 
         while inout.len() >= 8 * Aes::BLOCK_SIZE {
             let dst_chunk = &mut inout[..8 * Aes::BLOCK_SIZE];
-            ctr_blocks_8(&self.b, dst_chunk, ivlo, ivhi);
+            ctr_blocks_8(&self.b, dst_chunk, ivlo, ivhi)?;
             inout = &mut inout[8 * Aes::BLOCK_SIZE..];
             let (new_ivlo, new_ivhi) = add128(ivlo, ivhi, 8);
             ivlo = new_ivlo;
@@ -75,7 +75,7 @@ impl Ctr {
 
         if inout.len() >= 4 * Aes::BLOCK_SIZE {
             let dst_chunk = &mut inout[..4 * Aes::BLOCK_SIZE];
-            ctr_blocks_4(&self.b, dst_chunk, ivlo, ivhi);
+            ctr_blocks_4(&self.b, dst_chunk, ivlo, ivhi)?;
             inout = &mut inout[4 * Aes::BLOCK_SIZE..];
             let (new_ivlo, new_ivhi) = add128(ivlo, ivhi, 4);
             ivlo = new_ivlo;
@@ -84,7 +84,7 @@ impl Ctr {
 
         if inout.len() >= 2 * Aes::BLOCK_SIZE {
             let dst_chunk = &mut inout[..2 * Aes::BLOCK_SIZE];
-            ctr_blocks_2(&self.b, dst_chunk, ivlo, ivhi);
+            ctr_blocks_2(&self.b, dst_chunk, ivlo, ivhi)?;
             inout = &mut inout[2 * Aes::BLOCK_SIZE..];
             let (new_ivlo, new_ivhi) = add128(ivlo, ivhi, 2);
             ivlo = new_ivlo;
@@ -93,7 +93,7 @@ impl Ctr {
 
         if inout.len() >= Aes::BLOCK_SIZE {
             let dst_chunk = &mut inout[..Aes::BLOCK_SIZE];
-            ctr_blocks_1(&self.b, dst_chunk, ivlo, ivhi);
+            ctr_blocks_1(&self.b, dst_chunk, ivlo, ivhi)?;
             inout = &mut inout[Aes::BLOCK_SIZE..];
             let (new_ivlo, new_ivhi) = add128(ivlo, ivhi, 1);
             ivlo = new_ivlo;
@@ -103,7 +103,7 @@ impl Ctr {
         if !inout.is_empty() {
             let mut output = [0u8; Aes::BLOCK_SIZE];
             output[..inout.len()].copy_from_slice(inout);
-            ctr_blocks_1(&self.b, &mut output, ivlo, ivhi);
+            ctr_blocks_1(&self.b, &mut output, ivlo, ivhi)?;
             inout.copy_from_slice(&output[..inout.len()]);
         }
 
@@ -124,13 +124,18 @@ impl StreamCipher for Ctr {
     }
 }
 
-pub(crate) fn ctr_blocks(b: &Aes, inout: &mut [u8], mut ivlo: u64, mut ivhi: u64) {
+pub(crate) fn ctr_blocks(
+    b: &Aes,
+    inout: &mut [u8],
+    mut ivlo: u64,
+    mut ivhi: u64,
+) -> CryptoResult<()> {
     #[cfg(any(
         all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
         all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
     ))]
     if b.ctr_xor_blocks(inout, ivlo, ivhi) {
-        return;
+        return Ok(());
     }
 
     // Prefer a single CTR32 run when the low 32-bit counter covers the
@@ -172,21 +177,20 @@ pub(crate) fn ctr_blocks(b: &Aes, inout: &mut [u8], mut ivlo: u64, mut ivhi: u64
                         let ivhi2 = nhi;
                         mask[..8].copy_from_slice(&ivhi2.to_be_bytes());
                         mask[8..].copy_from_slice(&ivlo2.to_be_bytes());
-                        b.encrypt_block(&mut mask);
+                        b.encrypt_block(&mut mask)?;
                         let k = tail.len();
                         for i in 0..k {
                             tail[i] ^= mask[i];
                         }
                     }
-                    return;
+                    return Ok(());
                 }
             }
         }
     }
-    let mut buf = vec![0u8; inout.len()];
 
-    for chunk in buf.chunks_mut(Aes::BLOCK_SIZE) {
-        let counter_bytes = [
+    for chunk in inout.chunks_mut(Aes::BLOCK_SIZE) {
+        let mut block = [
             (ivhi >> 56) as u8,
             (ivhi >> 48) as u8,
             (ivhi >> 40) as u8,
@@ -204,17 +208,15 @@ pub(crate) fn ctr_blocks(b: &Aes, inout: &mut [u8], mut ivlo: u64, mut ivhi: u64
             (ivlo >> 8) as u8,
             ivlo as u8,
         ];
-
-        chunk.copy_from_slice(&counter_bytes[..chunk.len()]);
         let (new_ivlo, new_ivhi) = add128(ivlo, ivhi, 1);
         ivlo = new_ivlo;
         ivhi = new_ivhi;
 
-        b.encrypt_block(chunk);
+        b.encrypt_block(&mut block)?;
+        xor_bytes(chunk, &block[..chunk.len()]);
     }
 
-    xor_bytes(&mut buf, inout);
-    inout.copy_from_slice(&buf);
+    Ok(())
 }
 
 fn add128(lo: u64, hi: u64, x: u64) -> (u64, u64) {

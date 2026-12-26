@@ -1,7 +1,7 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
-use crown::bn::{Bn, Montgomery};
+use crown::internal::bn::{Bn, Montgomery};
 
 fn rand_bytes(n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];

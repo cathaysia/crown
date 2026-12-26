@@ -11,7 +11,7 @@ use crate::asn1::oid::ObjectIdentifier;
 use crate::asn1::time::Asn1Time;
 use crate::error::CryptoResult;
 use crate::pkcs7::{EncapsulatedContentInfo, SignedData, SignerIdentifier, SignerInfo};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::x509::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
 use crate::x509::attribute::{content_type, message_digest, signing_time, Attribute};
 use crate::x509::cert::Certificate;
@@ -113,7 +113,7 @@ impl SignedDataMultiBuilder {
     }
 
     /// Build and sign.
-    pub fn build(&self, rng: &mut impl Rng) -> CryptoResult<SignedData> {
+    pub fn build(&self, rng: &mut impl CryptoRng) -> CryptoResult<SignedData> {
         let mut certificates = self.certificates.clone();
         let mut digest_algorithms: Vec<AlgorithmIdentifier> = Vec::new();
         let mut signer_infos = Vec::new();

@@ -4,7 +4,7 @@
 //! RC5 is a symmetric-key block cipher.
 use crate::{
     block::{BlockCipher, BlockCipherMarker},
-    error::CryptoResult,
+    error::{CryptoError, CryptoResult},
 };
 
 mod generic;
@@ -37,11 +37,17 @@ impl BlockCipher for Rc5 {
         Self::BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        self.encrypt_generic(inout).unwrap();
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+        self.encrypt_generic(inout)
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        self.decrypt_generic(inout).unwrap();
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+        self.decrypt_generic(inout)
     }
 }

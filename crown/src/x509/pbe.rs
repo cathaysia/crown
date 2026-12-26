@@ -15,9 +15,9 @@ use crate::block::des::TripleDes;
 use crate::block::rc2::Rc2;
 use crate::error::{CryptoError, CryptoResult};
 use crate::kdf::pkcs12kdf;
-use crate::modes::cbc::{CbcDecryptor, CbcEncryptor};
-use crate::modes::BlockMode;
-use crate::rng::Rng;
+use crate::modes::cbc::Cbc;
+use crate::modes::{BlockDecryptor, BlockEncryptor};
+use crate::rng::CryptoRng;
 use crate::stream::rc4::Rc4;
 use crate::stream::StreamCipher;
 
@@ -140,13 +140,13 @@ impl Pbes2Cipher {
             | Pbes2Cipher::Aes192Cbc { .. }
             | Pbes2Cipher::Aes256Cbc { .. } => {
                 let cipher = Aes::new(key)?;
-                let mut mode = cipher.to_cbc_enc(iv);
-                mode.encrypt(data);
+                let mut mode = cipher.to_cbc_enc(iv)?;
+                mode.encrypt(data)?;
             }
             Pbes2Cipher::DesEde3Cbc { .. } => {
                 let cipher = TripleDes::new(key)?;
-                let mut mode = cipher.to_cbc_enc(iv);
-                mode.encrypt(data);
+                let mut mode = cipher.to_cbc_enc(iv)?;
+                mode.encrypt(data)?;
             }
         }
         Ok(())
@@ -167,13 +167,13 @@ impl Pbes2Cipher {
             | Pbes2Cipher::Aes192Cbc { .. }
             | Pbes2Cipher::Aes256Cbc { .. } => {
                 let cipher = Aes::new(key)?;
-                let mut mode = cipher.to_cbc_dec(iv);
-                mode.encrypt(data);
+                let mut mode = cipher.to_cbc_dec(iv)?;
+                mode.decrypt(data)?;
             }
             Pbes2Cipher::DesEde3Cbc { .. } => {
                 let cipher = TripleDes::new(key)?;
-                let mut mode = cipher.to_cbc_dec(iv);
-                mode.encrypt(data);
+                let mut mode = cipher.to_cbc_dec(iv)?;
+                mode.decrypt(data)?;
             }
         }
         Ok(())
@@ -494,8 +494,8 @@ impl LegacyPbe {
                     8,
                 )?;
                 let cipher = TripleDes::new(&key)?;
-                let mut mode = cipher.to_cbc_dec(&iv);
-                mode.encrypt(&mut out);
+                let mut mode = cipher.to_cbc_dec(&iv)?;
+                mode.decrypt(&mut out)?;
                 out = pkcs7_unpad(&mut out, 8)?;
             }
             LegacyPbeKind::Rc2_40 => {
@@ -519,8 +519,8 @@ impl LegacyPbe {
                     8,
                 )?;
                 let cipher = Rc2::new(&key, Some(40))?;
-                let mut mode = cipher.to_cbc_dec(&iv);
-                mode.encrypt(&mut out);
+                let mut mode = cipher.to_cbc_dec(&iv)?;
+                mode.decrypt(&mut out)?;
                 out = pkcs7_unpad(&mut out, 8)?;
             }
         }
@@ -574,8 +574,8 @@ impl LegacyPbe {
                 )?;
                 let mut out = pkcs7_pad(data, 8);
                 let cipher = TripleDes::new(&key)?;
-                let mut mode = cipher.to_cbc_enc(&iv);
-                mode.encrypt(&mut out);
+                let mut mode = cipher.to_cbc_enc(&iv)?;
+                mode.encrypt(&mut out)?;
                 Ok(out)
             }
             LegacyPbeKind::Rc2_40 => {
@@ -597,8 +597,8 @@ impl LegacyPbe {
                 )?;
                 let mut out = pkcs7_pad(data, 8);
                 let cipher = Rc2::new(&key, Some(40))?;
-                let mut mode = cipher.to_cbc_enc(&iv);
-                mode.encrypt(&mut out);
+                let mut mode = cipher.to_cbc_enc(&iv)?;
+                mode.encrypt(&mut out)?;
                 Ok(out)
             }
         }
@@ -625,12 +625,12 @@ pub fn encrypt_private_key(
     password: &[u8],
     cipher: Pbes2Cipher,
     iterations: u32,
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> CryptoResult<EncryptedPrivateKeyInfo> {
     let mut salt = vec![0u8; 16];
-    rng.fill_bytes(&mut salt);
+    rng.try_fill_bytes(&mut salt)?;
     let mut iv = vec![0u8; cipher.block_size()];
-    rng.fill_bytes(&mut iv);
+    rng.try_fill_bytes(&mut iv)?;
     let cipher = match cipher {
         Pbes2Cipher::Aes128Cbc { .. } => Pbes2Cipher::Aes128Cbc { iv },
         Pbes2Cipher::Aes192Cbc { .. } => Pbes2Cipher::Aes192Cbc { iv },

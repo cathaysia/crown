@@ -21,7 +21,8 @@ use crown::crmf::{
     CertReqMessages, CertReqMsg, CertTemplate, OptionalValidity, PbmParameter, ProofOfPossession,
     OID_ID_PASSWORD_BASED_MAC,
 };
-use crown::rng::Rng;
+use crown::error::CryptoError;
+use crown::rng::CryptoRng;
 use crown::x509::algorithm::{Hash, SignatureAlgorithm};
 use crown::x509::cert::Certificate;
 use crown::x509::extensions::GeneralName;
@@ -52,8 +53,8 @@ fn private_key(name: &str) -> PrivateKey {
 /// A small deterministic generator so built messages are reproducible.
 struct TestRng(u64);
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -61,6 +62,7 @@ impl Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
@@ -135,9 +137,10 @@ fn openssl_secret_fixtures_parse_and_verify() {
             "{name}: mac {}",
             parameters.mac.oid
         );
-        assert!(message.verify_password(b"test").unwrap(), "{name}: MAC");
-        assert!(
-            !message.verify_password(b"wrong").unwrap(),
+        assert_eq!(message.verify_password(b"test"), Ok(()), "{name}: MAC");
+        assert_eq!(
+            message.verify_password(b"wrong"),
+            Err(CryptoError::AuthenticationFailed),
             "{name}: bad MAC"
         );
 
@@ -150,13 +153,13 @@ fn openssl_secret_fixtures_parse_and_verify() {
                 );
                 assert_eq!(
                     messages.messages[0].verify_popo().unwrap(),
-                    Some(true),
+                    Some(()),
                     "{name}: POPO signature"
                 );
             }
             PkiBody::P10Cr(request) => {
                 assert!(
-                    request.verify_signature().unwrap(),
+                    request.verify_signature().is_ok(),
                     "{name}: PKCS#10 signature"
                 );
             }
@@ -204,12 +207,15 @@ fn openssl_signed_fixture_verifies() {
         protection.alg_id.oid.matches(oid::OID_SHA256_WITH_RSA),
         "expected sha256WithRSAEncryption protection"
     );
-    assert!(message.verify_signature().unwrap(), "signature protection");
-    assert!(!message.verify_password(b"test").unwrap());
+    assert_eq!(message.verify_signature(), Ok(()), "signature protection");
+    assert_eq!(
+        message.verify_password(b"test"),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // The CRMF POPO inside the body is a signature over the CertRequest.
     if let PkiBody::Ir(messages) = &message.body {
-        assert_eq!(messages.messages[0].verify_popo().unwrap(), Some(true));
+        assert_eq!(messages.messages[0].verify_popo().unwrap(), Some(()));
     } else {
         panic!("expected ir body");
     }
@@ -221,7 +227,11 @@ fn openssl_signed_fixture_verifies() {
             Some(Name::from_common_name("Mallory"));
     }
     let tampered = PkiMessage::parse(&tampered.encode()).unwrap();
-    assert!(!tampered.verify_signature().unwrap(), "tampered signature");
+    assert_eq!(
+        tampered.verify_signature(),
+        Err(CryptoError::AuthenticationFailed),
+        "tampered signature"
+    );
 }
 
 /// Modifying a password-protected fixture's body must fail the MAC.
@@ -235,7 +245,10 @@ fn tampered_password_fixture_is_rejected() {
             Some(Name::from_common_name("Mallory"));
     }
     let tampered = PkiMessage::parse(&tampered.encode()).unwrap();
-    assert!(!tampered.verify_password(b"test").unwrap());
+    assert_eq!(
+        tampered.verify_password(b"test"),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -284,8 +297,11 @@ fn crown_built_ir_round_trips() {
     let parsed = PkiMessage::parse(&der).expect("parse crown IR");
     assert_eq!(parsed, message);
     assert_eq!(parsed.encode(), der);
-    assert!(parsed.verify_password(b"test").unwrap());
-    assert!(!parsed.verify_password(b"hunter2").unwrap());
+    assert_eq!(parsed.verify_password(b"test"), Ok(()));
+    assert_eq!(
+        parsed.verify_password(b"hunter2"),
+        Err(CryptoError::AuthenticationFailed)
+    );
     assert_eq!(parsed.header.pvno, PVNO_CMP2000);
 
     // Re-protecting with a signature yields a message that verifies against
@@ -303,7 +319,7 @@ fn crown_built_ir_round_trips() {
         .unwrap();
     assert_eq!(signed.extra_certs.len(), 1);
     let signed = PkiMessage::parse(&signed.encode()).unwrap();
-    assert!(signed.verify_signature().unwrap());
+    assert!(signed.verify_signature().is_ok());
 }
 
 /// CRMF-only end-to-end: build `CertReqMessages` with a signature POPO,
@@ -336,11 +352,14 @@ fn crmf_signature_popo_round_trip() {
     let parsed = CertReqMessages::parse(&der).expect("parse CertReqMessages");
     assert_eq!(parsed.messages.len(), 1);
     assert_eq!(parsed.encode(), der);
-    assert_eq!(parsed.messages[0].verify_popo().unwrap(), Some(true));
+    assert_eq!(parsed.messages[0].verify_popo().unwrap(), Some(()));
 
     let mut tampered = parsed;
     tampered.messages[0].cert_req.cert_template.subject = Some(Name::from_common_name("Mallory"));
-    assert_eq!(tampered.messages[0].verify_popo().unwrap(), Some(false));
+    assert_eq!(
+        tampered.messages[0].verify_popo(),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]

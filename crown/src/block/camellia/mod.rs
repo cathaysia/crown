@@ -59,12 +59,12 @@ impl BlockCipher for Camellia {
         16
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        self.encrypt_block(inout).unwrap();
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        Camellia::encrypt_block(self, inout)
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        self.decrypt_block(inout).unwrap();
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        Camellia::decrypt_block(self, inout)
     }
 }
 
@@ -296,6 +296,9 @@ impl Camellia {
     }
 
     pub fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let mut L: u64;
         let mut R: u64;
         let mut a: u32;
@@ -377,6 +380,9 @@ impl Camellia {
     }
 
     pub fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let mut L: u64;
         let mut R: u64;
         let mut a: u32;

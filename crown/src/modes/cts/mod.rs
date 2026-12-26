@@ -89,7 +89,7 @@ impl<B: BlockCipher> Cts<B> {
         let mut out = pt.to_vec();
 
         // CBC-encrypt the complete blocks in place → C(1)..C(full).
-        self.cbc_encrypt_blocks(&mut out[..full_bytes]);
+        self.cbc_encrypt_blocks(&mut out[..full_bytes])?;
 
         if r == 0 {
             // CS1/CS2 are plain CBC; CS3 exchanges the last two blocks.
@@ -107,7 +107,7 @@ impl<B: BlockCipher> Cts<B> {
         for i in 0..bs {
             t[i] ^= out[full_bytes - bs + i];
         }
-        self.b.encrypt_block(&mut t);
+        self.b.encrypt_block(&mut t)?;
 
         // The surviving prefix of C(full).
         let c_full_prefix = Zeroizing::new(out[full_bytes - bs..full_bytes - bs + r].to_vec());
@@ -142,7 +142,7 @@ impl<B: BlockCipher> Cts<B> {
                     out.swap(full_bytes - 2 * bs + i, full_bytes - bs + i);
                 }
             }
-            self.cbc_decrypt_blocks(&mut out);
+            self.cbc_decrypt_blocks(&mut out)?;
             return Ok(out);
         }
 
@@ -164,7 +164,7 @@ impl<B: BlockCipher> Cts<B> {
 
         // D(T) = P_n' ⊕ C(full), so C(full)[r..] = D(T)[r..].
         let mut dt = Zeroizing::new(x.to_vec());
-        self.b.decrypt_block(&mut dt);
+        self.b.decrypt_block(&mut dt)?;
 
         // Rebuild C(full) = Y || D(T)[r..] and the partial plaintext
         // P_n = D(T)[0..r] ⊕ C(full)[0..r].
@@ -183,26 +183,27 @@ impl<B: BlockCipher> Cts<B> {
         let mut stream = Vec::with_capacity(full_bytes + r);
         stream.extend_from_slice(&ct[..full_bytes - bs]);
         stream.extend_from_slice(&c_full);
-        self.cbc_decrypt_blocks(&mut stream);
+        self.cbc_decrypt_blocks(&mut stream)?;
         stream.extend_from_slice(&p_last);
         Ok(stream)
     }
 
     /// CBC-encrypt `buf` in place (all of it must be block-aligned).
-    fn cbc_encrypt_blocks(&self, buf: &mut [u8]) {
+    fn cbc_encrypt_blocks(&self, buf: &mut [u8]) -> CryptoResult<()> {
         let bs = self.block_size();
         let mut prev = Zeroizing::new(self.iv.clone());
         for chunk in buf.chunks_exact_mut(bs) {
             for i in 0..bs {
                 chunk[i] ^= prev[i];
             }
-            self.b.encrypt_block(chunk);
+            self.b.encrypt_block(chunk)?;
             prev.copy_from_slice(chunk);
         }
+        Ok(())
     }
 
     /// CBC-decrypt `buf` in place (block-aligned).
-    fn cbc_decrypt_blocks(&self, buf: &mut [u8]) {
+    fn cbc_decrypt_blocks(&self, buf: &mut [u8]) -> CryptoResult<()> {
         let bs = self.block_size();
         let mut prev = Zeroizing::new(self.iv.clone());
         // One scratch block for the ciphertext side, instead of a fresh
@@ -210,12 +211,13 @@ impl<B: BlockCipher> Cts<B> {
         let mut cur = Zeroizing::new(vec![0u8; bs]);
         for chunk in buf.chunks_exact_mut(bs) {
             cur.copy_from_slice(chunk);
-            self.b.decrypt_block(chunk);
+            self.b.decrypt_block(chunk)?;
             for i in 0..bs {
                 chunk[i] ^= prev[i];
             }
             prev.copy_from_slice(&cur);
         }
+        Ok(())
     }
 }
 
@@ -256,9 +258,9 @@ mod tests {
         let ct = c.encrypt(&pt).unwrap();
         // Plain CBC of two zero blocks: C1 = E(IV), C2 = E(C1). CS3 swaps.
         let mut c1 = [0x22u8; 16];
-        Aes::new(&key).unwrap().encrypt_block(&mut c1);
+        Aes::new(&key).unwrap().encrypt_block(&mut c1).unwrap();
         let mut c2 = c1;
-        Aes::new(&key).unwrap().encrypt_block(&mut c2);
+        Aes::new(&key).unwrap().encrypt_block(&mut c2).unwrap();
         assert_eq!(&ct[..16], &c2[..]);
         assert_eq!(&ct[16..], &c1[..]);
         assert_eq!(c.decrypt(&ct).unwrap(), pt);
@@ -304,9 +306,9 @@ mod tests {
         let pt = [0u8; 32];
         let ct = c.encrypt(&pt).unwrap();
         let mut c1 = iv;
-        aes.encrypt_block(&mut c1);
+        aes.encrypt_block(&mut c1).unwrap();
         let mut c2 = c1;
-        aes.encrypt_block(&mut c2);
+        aes.encrypt_block(&mut c2).unwrap();
         assert_eq!(&ct[..16], &c1[..]);
         assert_eq!(&ct[16..], &c2[..]);
         assert_eq!(c.decrypt(&ct).unwrap(), pt);

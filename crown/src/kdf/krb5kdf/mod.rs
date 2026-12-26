@@ -38,7 +38,7 @@ pub fn derive<C: BlockCipher>(
 
     let mut out = Zeroizing::new(Vec::with_capacity(key_len));
     loop {
-        cipher.encrypt_block(&mut block);
+        cipher.encrypt_block(&mut block)?;
         let take = core::cmp::min(block_size, key_len - out.len());
         out.extend_from_slice(&block[..take]);
         if out.len() == key_len {

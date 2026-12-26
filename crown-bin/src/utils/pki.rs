@@ -6,24 +6,22 @@ use std::fmt::Write as _;
 use anyhow::{anyhow, bail, Context};
 use crown::asn1::pem;
 use crown::asn1::time::Asn1Time;
-use crown::rng::Rng;
+use crown::rng::CryptoRng;
 use crown::x509::{
     AlgorithmIdentifier, AuthorityKeyIdentifier, Certificate, CertificateList,
-    CertificationRequest, EncryptedPrivateKeyInfo, ExtendedKeyUsage, GeneralName, Hash, KeyUsage,
-    ParsedExtension, PolicyQualifier, PrivateKey, PrivateKeyInfo, PublicKey, SignatureAlgorithm,
+    CertificationRequest, CurveId, EncryptedPrivateKeyInfo, ExtendedKeyUsage, GeneralName, Hash,
+    KeyUsage, ParsedExtension, PolicyQualifier, PrivateKey, PrivateKeyInfo, PublicKey,
+    SignatureAlgorithm,
 };
 
 use crate::args::{HashAlgorithm, PbeCipher};
 
-/// `/dev/urandom`-backed RNG for the random parameters of PBE and CMS.
+/// OS CSPRNG-backed RNG for the random parameters of PBE and CMS.
 pub struct FileRng;
 
-impl Rng for FileRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
-        use std::io::Read;
-        std::fs::File::open("/dev/urandom")
-            .and_then(|mut file| file.read_exact(out))
-            .expect("failed to read /dev/urandom");
+impl CryptoRng for FileRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
+        crown::rng::fill_os_random(out)
     }
 }
 
@@ -483,11 +481,11 @@ fn ml_dsa_name(variant: crown::ml_dsa::MlDsaVariant) -> &'static str {
     }
 }
 
-fn curve_name(curve: crown::ec::CurveId) -> &'static str {
+fn curve_name(curve: CurveId) -> &'static str {
     match curve {
-        crown::ec::CurveId::P256 => "prime256v1",
-        crown::ec::CurveId::P384 => "secp384r1",
-        crown::ec::CurveId::P521 => "secp521r1",
+        CurveId::P256 => "prime256v1",
+        CurveId::P384 => "secp384r1",
+        CurveId::P521 => "secp521r1",
     }
 }
 
@@ -793,7 +791,7 @@ pub fn certificate_report(certificate: &Certificate) -> String {
     if self_signed {
         let valid = certificate
             .verify_signature(certificate.public_key())
-            .unwrap_or(false);
+            .is_ok();
         let _ = writeln!(
             out,
             "    Self-Signature: {}",
@@ -841,7 +839,7 @@ pub fn csr_report(csr: &CertificationRequest) -> String {
         "    Signature Algorithm: {}",
         signature_algorithm_name(csr.signature_algorithm())
     );
-    let valid = csr.verify_signature().unwrap_or(false);
+    let valid = csr.verify_signature().is_ok();
     let _ = writeln!(
         out,
         "    Self-Signature: {}",
@@ -963,14 +961,14 @@ pub fn cms_cipher_from_cli(cipher: crate::args::CmsCipher) -> crown::cms::Cipher
 }
 
 /// A random positive serial number (8 bytes, top bit clear).
-pub fn random_serial() -> Vec<u8> {
+pub fn random_serial() -> anyhow::Result<Vec<u8>> {
     let mut serial = vec![0u8; 8];
-    FileRng.fill_bytes(&mut serial);
+    FileRng.try_fill_bytes(&mut serial)?;
     serial[0] &= 0x7f;
     if serial.iter().all(|&byte| byte == 0) {
         serial[7] = 1;
     }
-    serial
+    Ok(serial)
 }
 
 /// Resolve a `--serial` option (hex) or generate one.
@@ -983,7 +981,7 @@ pub fn resolve_serial(serial: Option<&str>) -> anyhow::Result<Vec<u8>> {
             }
             Ok(decoded)
         }
-        None => Ok(random_serial()),
+        None => random_serial(),
     }
 }
 

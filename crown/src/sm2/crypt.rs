@@ -20,12 +20,12 @@
 //! and GB/T 32918.3-2016 worked examples use the example curve of
 //! GB/T 32918.1-2016 annex A (a different 256-bit curve), not SM2-P-256.
 
-use crate::bn::Bn;
-use crate::ec::{coord32, Curve, Point};
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sm3::sum_sm3;
+use crate::internal::bn::Bn;
+use crate::internal::ec::{coord32, Curve, Point};
 use crate::kdf::{sskdf::x963_derive_hash, HashFactory};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::sm2::sample_k;
 
 use alloc::vec::Vec;
@@ -73,7 +73,7 @@ pub(crate) fn encrypt_raw(
     c: &Curve,
     pub_key: &Point,
     msg: &[u8],
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> CryptoResult<Vec<u8>> {
     let n = &c.n;
     if pub_key.is_infinity() || !pub_key.is_on_curve(c) {
@@ -81,7 +81,7 @@ pub(crate) fn encrypt_raw(
     }
     for _ in 0..128 {
         let k = Zeroizing::new(sample_k(n, rng)?);
-        let c1 = crate::ec::mul_base(c, &k);
+        let c1 = crate::internal::ec::mul_base(c, &k);
         let mut kp = pub_key.mul_with(c, &k);
         if kp.is_infinity() {
             kp.x.zeroize();
@@ -117,7 +117,7 @@ pub(crate) fn decrypt_raw(c: &Curve, d: &Bn, ct: &[u8]) -> CryptoResult<Vec<u8>>
     if ct[0] != 0x04 {
         return Err(CryptoError::StrError("sm2: expected uncompressed point"));
     }
-    let c1 = crate::ec::decode_strict_uncompressed(c, &ct[..65])
+    let c1 = crate::internal::ec::decode_strict_uncompressed(c, &ct[..65])
         .map_err(|_| CryptoError::StrError("sm2: C1 not on curve"))?;
     let c3 = &ct[65..65 + C3_LEN];
     let c2 = &ct[65 + C3_LEN..];
@@ -152,7 +152,7 @@ pub(crate) fn encrypt(
     c: &Curve,
     pub_key: &Point,
     msg: &[u8],
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> CryptoResult<Vec<u8>> {
     let raw = encrypt_raw(c, pub_key, msg, rng)?;
     let mut inner = Vec::with_capacity(raw.len());

@@ -190,12 +190,13 @@ impl FixedRng {
     }
 }
 
-impl crate::rng::Rng for FixedRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crate::rng::CryptoRng for FixedRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         for b in out.iter_mut() {
             *b = self.data[self.pos % self.data.len()];
             self.pos += 1;
         }
+        Ok(())
     }
 }
 

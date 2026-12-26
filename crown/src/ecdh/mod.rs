@@ -5,11 +5,13 @@
 //! to the curve field size (RFC 5903 §7): 32 bytes for P-256, 48 for P-384,
 //! 66 for P-521, returned in a stack-allocated [`EcdhSharedSecret`].
 
-use crate::bn::Bn;
-use crate::ec::{curve, decode_strict_uncompressed, mul_base, CurveId, Point};
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::internal::bn::Bn;
+use crate::internal::ec::{curve, decode_strict_uncompressed, mul_base, Point};
+use crate::rng::CryptoRng;
 use crate::utils::subtle::constant_time_eq;
+
+pub use crate::internal::ec::CurveId;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -197,7 +199,7 @@ impl EcdhPrivateKey {
     }
 
     /// Generate a fresh private key on `curve_id` using `rng`.
-    pub fn generate(curve_id: CurveId, rng: &mut impl Rng) -> CryptoResult<Self> {
+    pub fn generate(curve_id: CurveId, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         let c = curve(curve_id);
         // Sample a private scalar in [1, n-1]. Clear the unused high bits so a
         // draw lies in [0, 2^bitlen(n)) and rejection rate stays negligible
@@ -208,7 +210,7 @@ impl EcdhPrivateKey {
         let mut buf = Zeroizing::new([0u8; MAX_FIELD_BYTES]);
         let slice = &mut buf[..buf_len];
         for _ in 0..128 {
-            rng.fill_bytes(slice);
+            rng.try_fill_bytes(slice)?;
             if excess_bits > 0 {
                 slice[0] &= 0xffu8 >> excess_bits;
             }
@@ -312,7 +314,7 @@ impl EcdhPrivateKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bn::Bn;
+    use crate::internal::bn::Bn;
     use alloc::format;
     use alloc::string::String;
 
@@ -329,19 +331,21 @@ mod tests {
     }
 
     struct CounterRng(u64);
-    impl Rng for CounterRng {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for CounterRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             for b in out.iter_mut() {
                 self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                 *b = (self.0 >> 33) as u8;
             }
+            Ok(())
         }
     }
 
     struct ConstRng(u8);
-    impl Rng for ConstRng {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for ConstRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             out.fill(self.0);
+            Ok(())
         }
     }
 
@@ -369,20 +373,20 @@ mod tests {
         let pub_i = sk_i.public_key();
         let pub_r = sk_r.public_key();
         assert_eq!(
-            crate::ec::coord32(&pub_i.point().x),
-            crate::ec::coord32(&gix)
+            crate::internal::ec::coord32(&pub_i.point().x),
+            crate::internal::ec::coord32(&gix)
         );
         assert_eq!(
-            crate::ec::coord32(&pub_i.point().y),
-            crate::ec::coord32(&giy)
+            crate::internal::ec::coord32(&pub_i.point().y),
+            crate::internal::ec::coord32(&giy)
         );
         assert_eq!(
-            crate::ec::coord32(&pub_r.point().x),
-            crate::ec::coord32(&grx)
+            crate::internal::ec::coord32(&pub_r.point().x),
+            crate::internal::ec::coord32(&grx)
         );
         assert_eq!(
-            crate::ec::coord32(&pub_r.point().y),
-            crate::ec::coord32(&gry)
+            crate::internal::ec::coord32(&pub_r.point().y),
+            crate::internal::ec::coord32(&gry)
         );
 
         // SEC1 roundtrip on both public keys.
@@ -444,20 +448,20 @@ mod tests {
         let pub_i = sk_i.public_key();
         let pub_r = sk_r.public_key();
         assert_eq!(
-            crate::ec::coord_padded(&pub_i.point().x, 48),
-            crate::ec::coord_padded(&gix, 48)
+            crate::internal::ec::coord_padded(&pub_i.point().x, 48),
+            crate::internal::ec::coord_padded(&gix, 48)
         );
         assert_eq!(
-            crate::ec::coord_padded(&pub_i.point().y, 48),
-            crate::ec::coord_padded(&giy, 48)
+            crate::internal::ec::coord_padded(&pub_i.point().y, 48),
+            crate::internal::ec::coord_padded(&giy, 48)
         );
         assert_eq!(
-            crate::ec::coord_padded(&pub_r.point().x, 48),
-            crate::ec::coord_padded(&grx, 48)
+            crate::internal::ec::coord_padded(&pub_r.point().x, 48),
+            crate::internal::ec::coord_padded(&grx, 48)
         );
         assert_eq!(
-            crate::ec::coord_padded(&pub_r.point().y, 48),
-            crate::ec::coord_padded(&gry, 48)
+            crate::internal::ec::coord_padded(&pub_r.point().y, 48),
+            crate::internal::ec::coord_padded(&gry, 48)
         );
 
         let shared_girx = hex_bytes(
@@ -645,7 +649,7 @@ mod tests {
             );
             for prefix in [0x02u8, 0x03u8] {
                 let mut compressed = vec![prefix; 1 + width];
-                compressed[1..].copy_from_slice(&crate::ec::coord_padded(&c.gx, width));
+                compressed[1..].copy_from_slice(&crate::internal::ec::coord_padded(&c.gx, width));
                 assert_eq!(
                     EcdhPublicKey::from_sec1_bytes(id, &compressed).unwrap_err(),
                     CryptoError::InvalidParameterStr("ec: bad point encoding")

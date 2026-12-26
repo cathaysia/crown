@@ -11,8 +11,8 @@ use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha1::new as new_sha1;
 use crate::hash::sha256::new256;
 use crate::hash::sha512::{new384, new512};
-use crate::modes::cbc::{CbcDecryptor, CbcEncryptor};
-use crate::modes::BlockMode;
+use crate::modes::cbc::Cbc;
+use crate::modes::{BlockDecryptor, BlockEncryptor};
 use crate::padding::Padding;
 use crate::padding::Pkcs7;
 use crate::password_hash::pbkdf2;
@@ -125,34 +125,28 @@ fn pkcs7_unpad_len(buf: &[u8]) -> CryptoResult<usize> {
     Ok(s)
 }
 
-fn cbc_encrypt(key: &[u8], iv: &[u8], cipher: Pbes2Cipher, buf: &mut [u8]) {
+fn cbc_encrypt(key: &[u8], iv: &[u8], cipher: Pbes2Cipher, buf: &mut [u8]) -> CryptoResult<()> {
     match cipher {
         Pbes2Cipher::Aes128Cbc | Pbes2Cipher::Aes256Cbc => {
-            let aes = Aes::new(key).expect("AES key size checked");
-            let mut enc = aes.to_cbc_enc(iv);
-            enc.encrypt(buf);
+            let mut enc = Aes::new(key)?.to_cbc_enc(iv)?;
+            enc.encrypt(buf)
         }
         Pbes2Cipher::DesEde3Cbc => {
-            let tdes = TripleDes::new(key).expect("3DES key size checked");
-            let mut enc = tdes.to_cbc_enc(iv);
-            enc.encrypt(buf);
+            let mut enc = TripleDes::new(key)?.to_cbc_enc(iv)?;
+            enc.encrypt(buf)
         }
     }
 }
 
-fn cbc_decrypt(key: &[u8], iv: &[u8], cipher: Pbes2Cipher, buf: &mut [u8]) {
-    // Note: CBC decrypters implement the Go BlockMode convention where the
-    // processing entry point is `encrypt()`; `decrypt()` is unreachable.
+fn cbc_decrypt(key: &[u8], iv: &[u8], cipher: Pbes2Cipher, buf: &mut [u8]) -> CryptoResult<()> {
     match cipher {
         Pbes2Cipher::Aes128Cbc | Pbes2Cipher::Aes256Cbc => {
-            let aes = Aes::new(key).expect("AES key size checked");
-            let mut dec = aes.to_cbc_dec(iv);
-            dec.encrypt(buf);
+            let mut dec = Aes::new(key)?.to_cbc_dec(iv)?;
+            dec.decrypt(buf)
         }
         Pbes2Cipher::DesEde3Cbc => {
-            let tdes = TripleDes::new(key).expect("3DES key size checked");
-            let mut dec = tdes.to_cbc_dec(iv);
-            dec.encrypt(buf);
+            let mut dec = TripleDes::new(key)?.to_cbc_dec(iv)?;
+            dec.decrypt(buf)
         }
     }
 }
@@ -181,7 +175,7 @@ pub fn pbes2_encrypt(
     out.resize(out.len() + pad_len, 0);
     let (iv_prefix, ct) = out.split_at_mut(iv_len);
     Pkcs7.pad(ct, pt.len());
-    cbc_encrypt(&key, iv_prefix, cipher, ct);
+    cbc_encrypt(&key, iv_prefix, cipher, ct)?;
     Ok(out)
 }
 
@@ -205,7 +199,7 @@ pub fn pbes2_decrypt(
     let (key, _iv) = derive_key_iv(pass, salt, kdf, cipher)?;
     let iv = &ct[..iv_len];
     let mut buf = Zeroizing::new(ct[iv_len..].to_vec());
-    cbc_decrypt(&key, iv, cipher, &mut buf);
+    cbc_decrypt(&key, iv, cipher, &mut buf)?;
     let unpadded = pkcs7_unpad_len(&buf)?;
     buf[unpadded..].zeroize();
     buf.truncate(unpadded);

@@ -9,7 +9,7 @@ use crate::asn1::oid;
 use crate::asn1::pem;
 use crate::asn1::time::Asn1Time;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 
 use super::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
 use super::extensions::{
@@ -394,7 +394,7 @@ impl Certificate {
     /// SM2 signatures use the GM/T default identity; see
     /// [`Self::verify_signature_with_sm2_id`] to override it (OpenSSL's
     /// provider CLI signs with an empty ID unless `distid` is set).
-    pub fn verify_signature(&self, issuer: &PublicKey) -> CryptoResult<bool> {
+    pub fn verify_signature(&self, issuer: &PublicKey) -> CryptoResult<()> {
         self.verify_signature_with_sm2_id(issuer, crate::sm2::DEFAULT_ID)
     }
 
@@ -403,9 +403,9 @@ impl Certificate {
         &self,
         issuer: &PublicKey,
         sm2_id: &[u8],
-    ) -> CryptoResult<bool> {
+    ) -> CryptoResult<()> {
         if self.tbs.signature != self.signature_algorithm {
-            return Ok(false);
+            return Err(CryptoError::AuthenticationFailed);
         }
         let algorithm = SignatureAlgorithm::from_identifier(&self.tbs.signature)?;
         algorithm.verify_with_sm2_id(issuer, &self.tbs_raw, &self.signature, sm2_id)
@@ -450,10 +450,7 @@ impl Certificate {
                 "x509: issuer key usage forbids signing",
             ));
         }
-        if !self.verify_signature_with_sm2_id(issuer.public_key(), sm2_id)? {
-            return Err(CryptoError::AuthenticationFailed);
-        }
-        Ok(())
+        self.verify_signature_with_sm2_id(issuer.public_key(), sm2_id)
     }
 
     /// Build a self-signed certificate.
@@ -464,7 +461,7 @@ impl Certificate {
         not_before: Asn1Time,
         not_after: Asn1Time,
         extensions: Vec<Extension>,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         let spki = SubjectPublicKeyInfo::from_public_key(&key.public_key()?)?;
         let mut builder = CertificateBuilder::new(subject.clone(), spki, signature_algorithm);
@@ -570,7 +567,7 @@ impl CertificateBuilder {
     }
 
     /// Build the TBS structure and sign it.
-    pub fn sign(self, key: &PrivateKey, rng: &mut impl Rng) -> CryptoResult<Certificate> {
+    pub fn sign(self, key: &PrivateKey, rng: &mut impl CryptoRng) -> CryptoResult<Certificate> {
         let signature = self.signature_algorithm.to_identifier();
         let tbs = TbsCertificate {
             version: self.version,

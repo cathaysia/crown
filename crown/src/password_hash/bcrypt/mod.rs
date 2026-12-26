@@ -259,7 +259,7 @@ fn bcrypt(password: &[u8], cost: u32, salt: &[u8]) -> Result<Vec<u8>, CryptoErro
 
     for i in (0..24).step_by(8) {
         for _ in 0..64 {
-            c.0.encrypt_block(&mut cipher_data[i..i + 8]);
+            c.0.encrypt_block(&mut cipher_data[i..i + 8])?;
         }
     }
 
@@ -338,14 +338,14 @@ mod zeroize_tests {
 
         let probe = *b"OrpheanB";
         let mut before = probe;
-        c.0.encrypt_block(&mut before);
+        c.0.encrypt_block(&mut before).unwrap();
         let mut clean_ct = probe;
-        baseline.encrypt_block(&mut clean_ct);
+        baseline.encrypt_block(&mut clean_ct).unwrap();
         assert_ne!(before, clean_ct);
 
         c.zeroize();
         let mut after = probe;
-        c.0.encrypt_block(&mut after);
+        c.0.encrypt_block(&mut after).unwrap();
         assert_eq!(after, clean_ct);
     }
 }

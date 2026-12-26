@@ -30,16 +30,15 @@ use crown::aead::gcm::Gcm;
 use crown::aead::Aead;
 use crown::block::aes::Aes;
 use crown::block::BlockCipher;
-use crown::bn::Bn;
 use crown::core::Update;
-use crown::ec::CurveId;
-use crown::ecdsa::{EcdsaPrivateKey, EcdsaSignature};
+use crown::ecdsa::{CurveId, EcdsaPrivateKey, EcdsaSignature};
 use crown::ed25519::{self, Ed25519PrivateKey, Ed25519Signature};
-use crown::error::CryptoError;
+use crown::error::{CryptoError, CryptoResult};
+use crown::internal::bn::Bn;
 use crown::mac::gmac::Gmac;
 use crown::mac::Mac;
 use crown::ml_kem::{MlKemPrivateKey, MlKemVariant, SharedSecret};
-use crown::rng::Rng;
+use crown::rng::CryptoRng;
 use crown::rsa::{der, RsaPrivateKey};
 use crown::sm2::{Sm2PrivateKey, Sm2Signature};
 
@@ -70,14 +69,18 @@ impl SplitMix64 {
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         z ^ (z >> 31)
     }
-}
-
-impl Rng for SplitMix64 {
     fn fill_bytes(&mut self, out: &mut [u8]) {
         for chunk in out.chunks_mut(8) {
             let v = self.next_u64().to_le_bytes();
             chunk.copy_from_slice(&v[..chunk.len()]);
         }
+    }
+}
+
+impl CryptoRng for SplitMix64 {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+        self.fill_bytes(out);
+        Ok(())
     }
 }
 
@@ -94,12 +97,13 @@ impl FixedBytesRng {
     }
 }
 
-impl Rng for FixedBytesRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for FixedBytesRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         for b in out.iter_mut() {
             *b = self.bytes[self.offset % self.bytes.len()];
             self.offset += 1;
         }
+        Ok(())
     }
 }
 
@@ -295,12 +299,20 @@ impl BlockCipher for FixedHBlockCipher {
         16
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != 16 {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         inout[..16].copy_from_slice(&self.0);
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != 16 {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         inout[..16].copy_from_slice(&self.0);
+        Ok(())
     }
 }
 
@@ -547,7 +559,7 @@ impl Rsa2048Pkcs1OracleFixture {
         }
     }
 
-    fn exec_once(&self, class: usize, idx: usize, rng: &mut impl Rng) -> bool {
+    fn exec_once(&self, class: usize, idx: usize, rng: &mut impl CryptoRng) -> bool {
         let pool = &self.classes[class];
         let ct = pool[idx % pool.len()].as_slice();
         black_box(

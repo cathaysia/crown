@@ -359,20 +359,22 @@ impl TestRng {
     }
 }
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         for chunk in out.chunks_mut(8) {
             let bytes = self.next_u64().to_le_bytes();
             chunk.copy_from_slice(&bytes[..chunk.len()]);
         }
+        Ok(())
     }
 }
 
 struct ZeroRng;
 
-impl Rng for ZeroRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for ZeroRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         out.fill(0);
+        Ok(())
     }
 }
 
@@ -815,8 +817,8 @@ fn verify_batch_sixteen_valid_and_single_bit_flips() {
     let mut msgs = [[0u8; 24]; N];
 
     for i in 0..N {
-        let secret = Ed25519PrivateKey::generate(&mut keygen_rng);
-        keygen_rng.fill_bytes(&mut msgs[i]);
+        let secret = Ed25519PrivateKey::generate(&mut keygen_rng).unwrap();
+        keygen_rng.try_fill_bytes(&mut msgs[i]).unwrap();
         pks[i] = secret.public_key();
         sigs[i] = secret.sign(&msgs[i]);
         assert_eq!(pks[i].verify_strict(&msgs[i], &sigs[i]), Ok(()));
@@ -1586,7 +1588,7 @@ fn verify_ctx_and_ph_strict_reject_small_order_and_non_canonical() {
 #[test]
 fn key_and_signature_conversions_and_generate() {
     let mut rng = TestRng::new(0x0ed2_5519);
-    let sk = Ed25519PrivateKey::generate(&mut rng);
+    let sk = Ed25519PrivateKey::generate(&mut rng).unwrap();
     let pk = sk.public_key();
     let msg = b"ed25519 key type roundtrip";
     let sig = sk.sign(msg);
@@ -1740,7 +1742,7 @@ mod asm_tests {
             m[31] = 0xed;
             m
         };
-        let p = crate::bn::Bn::from_be_bytes(&modulus);
+        let p = crate::internal::bn::Bn::from_be_bytes(&modulus);
         let fe64_bytes = |x: u64| {
             let mut v = [0u8; 32];
             v[..8].copy_from_slice(&x.to_le_bytes());
@@ -1772,11 +1774,11 @@ mod asm_tests {
                 v.reverse();
                 v
             };
-            let a = crate::bn::Bn::from_be_bytes(&fe64_be(&a_raw));
-            let b = crate::bn::Bn::from_be_bytes(&fe64_be(&b_raw));
+            let a = crate::internal::bn::Bn::from_be_bytes(&fe64_be(&a_raw));
+            let b = crate::internal::bn::Bn::from_be_bytes(&fe64_be(&b_raw));
 
             // fe64_tobytes emits little-endian bytes; Bn serializes big-endian.
-            let be_bytes = |v: &crate::bn::Bn| {
+            let be_bytes = |v: &crate::internal::bn::Bn| {
                 let mut b = v.to_be_bytes_padded(32).unwrap();
                 b.reverse();
                 b

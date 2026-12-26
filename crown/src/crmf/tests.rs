@@ -72,6 +72,9 @@ fn cert_request_messages_with_signature_popo() {
     .unwrap();
     msg.reg_info
         .push(AttributeTypeAndValue::cert_request(&msg.cert_req));
+    // Before signing, an absent POPO verifies as `Ok(None)`.
+    assert_eq!(msg.verify_popo(), Ok(None));
+
     msg.sign_popo(
         &key,
         SignatureAlgorithm::RsaPkcs1v15(Hash::Sha256),
@@ -88,12 +91,23 @@ fn cert_request_messages_with_signature_popo() {
     assert_eq!(parsed.encode(), der);
 
     // The POP signature covers the DER of the CertRequest.
-    assert_eq!(msg.verify_popo().unwrap(), Some(true));
+    assert_eq!(msg.verify_popo(), Ok(Some(())));
+
+    // Signature POPO without a public key in certTemplate fails explicitly.
+    let mut missing_key = msg.clone();
+    missing_key.cert_req.cert_template.public_key = None;
+    assert_eq!(
+        missing_key.verify_popo(),
+        Err(CryptoError::StrError("crmf: template has no public key"))
+    );
 
     // Tampering with the template invalidates the POP.
     let mut tampered = parsed;
     tampered.messages[0].cert_req.cert_template.subject = Some(Name::from_common_name("Mallory"));
-    assert_eq!(tampered.messages[0].verify_popo().unwrap(), Some(false));
+    assert_eq!(
+        tampered.messages[0].verify_popo(),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // The embedded regInfo certReq value parses back.
     let embedded = tampered.messages[0].reg_info[0]
@@ -112,7 +126,14 @@ fn ra_verified_and_key_encipherment_popo_round_trip() {
     let public = key.public_key().unwrap();
     let mut msg =
         CertReqMsg::for_key_identifier(&public, None, Name::from_common_name("K")).unwrap();
+    assert_eq!(msg.verify_popo(), Ok(None));
+
     msg.popo = Some(ProofOfPossession::RaVerified);
+    assert_eq!(msg.verify_popo(), Ok(None));
+    assert_eq!(
+        ProofOfPossession::RaVerified.verify_signature(&msg.cert_req.encode(), &public),
+        Err(CryptoError::AuthenticationFailed)
+    );
     let der = msg.encode();
     assert_eq!(CertReqMsg::parse(&der).unwrap(), msg);
 
@@ -136,6 +157,7 @@ fn ra_verified_and_key_encipherment_popo_round_trip() {
             parsed.popo,
             Some(ProofOfPossession::KeyEncipherment(priv_key))
         );
+        assert_eq!(parsed.verify_popo(), Ok(None));
         assert_eq!(parsed.encode(), der);
     }
 }
@@ -188,8 +210,8 @@ fn encrypted_value_round_trip() {
 /// A tiny deterministic generator for POPO signing.
 struct TestRng(u64);
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -197,5 +219,6 @@ impl Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }

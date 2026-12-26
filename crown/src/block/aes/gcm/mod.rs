@@ -28,7 +28,17 @@ impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> Gcm<NONCE_SIZE, TAG_SIZE> {
     const _NONCE_ASSERT: () = assert!(NONCE_SIZE != 0);
     const _TAG_ASSERT: () = assert!(TAG_SIZE >= GCM_MINIMUM_TAG_SIZE);
 
+    pub fn from_key(key: &[u8]) -> CryptoResult<Self> {
+        Self::new(Aes::new(key)?)
+    }
+
     pub fn new(cipher: Aes) -> CryptoResult<Self> {
+        if NONCE_SIZE == 0 {
+            return Err(CryptoError::InvalidNonceSize {
+                expected: ">= 1",
+                actual: 0,
+            });
+        }
         if !(GCM_MINIMUM_TAG_SIZE..=GCM_BLOCK_SIZE).contains(&TAG_SIZE) {
             return Err(CryptoError::InvalidTagSize {
                 expected: "12..=16",

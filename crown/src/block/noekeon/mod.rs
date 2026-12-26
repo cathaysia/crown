@@ -108,7 +108,10 @@ impl BlockCipher for Noekeon {
         Self::BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let mut state = [0u32; 4];
         let mut in_ptr = &*inout;
         for i in 0..4 {
@@ -129,9 +132,13 @@ impl BlockCipher for Noekeon {
         for i in 0..4 {
             out_ptr.put_u32(state[i]);
         }
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let mut state = [0u32; 4];
         let mut in_ptr = &*inout;
         for i in 0..4 {
@@ -152,6 +159,7 @@ impl BlockCipher for Noekeon {
         for i in 0..4 {
             out_ptr.put_u32(state[i]);
         }
+        Ok(())
     }
 }
 

@@ -479,20 +479,22 @@ impl TestRng {
     }
 }
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         for chunk in out.chunks_mut(8) {
             let bytes = self.next_u64().to_le_bytes();
             chunk.copy_from_slice(&bytes[..chunk.len()]);
         }
+        Ok(())
     }
 }
 
 struct ZeroRng;
 
-impl Rng for ZeroRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for ZeroRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         out.fill(0);
+        Ok(())
     }
 }
 
@@ -627,7 +629,7 @@ fn craft_forged_small_order_r_sig(
 
 #[test]
 fn verify_strict_rejects_all_four_small_order_public_keys() {
-    use crate::curve448::fe;
+    use crate::internal::curve448::fe;
 
     let points = small_order_points();
     let mut seen = Vec::new();
@@ -1018,10 +1020,10 @@ fn verify_strict_rejects_non_canonical_encodings_and_off_curve() {
         // Confirm [4]([S]B - R - [k]A) == O while [S]B != R + [k]A.
         let rhs = ge::add(&r_mixed_pt, &ge::scalarmult(&a_pt, &k));
         let neg_rhs = ge::P3 {
-            x: crate::curve448::fe::neg(&rhs.x),
+            x: crate::internal::curve448::fe::neg(&rhs.x),
             y: rhs.y,
             z: rhs.z,
-            t: crate::curve448::fe::neg(&rhs.t),
+            t: crate::internal::curve448::fe::neg(&rhs.t),
         };
         let diff = ge::add(&ge::scalarmult_base(&s_mal), &neg_rhs);
         assert!(!diff.is_identity());
@@ -1155,8 +1157,8 @@ fn verify_batch_multi_item_mixed_contexts_and_forgeries() {
     let mut msgs = [[0u8; 20]; N];
 
     for i in 0..N {
-        let secret = Ed448PrivateKey::generate(&mut keygen_rng);
-        keygen_rng.fill_bytes(&mut msgs[i]);
+        let secret = Ed448PrivateKey::generate(&mut keygen_rng).unwrap();
+        keygen_rng.try_fill_bytes(&mut msgs[i]).unwrap();
         pks[i] = secret.public_key();
         sigs[i] = secret.sign(&msgs[i], contexts[i]).unwrap();
         assert_eq!(
@@ -1368,7 +1370,7 @@ fn sign_ph_rejects_oversized_context() {
 #[test]
 fn key_and_signature_conversions_and_generate() {
     let mut rng = TestRng::new(0x0ed4_4800);
-    let sk = Ed448PrivateKey::generate(&mut rng);
+    let sk = Ed448PrivateKey::generate(&mut rng).unwrap();
     let pk = sk.public_key();
     let msg = b"ed448 key type roundtrip";
     let sig = sk.sign(msg, b"ctx").unwrap();

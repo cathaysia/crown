@@ -2,16 +2,16 @@
 #![allow(dead_code)]
 //! X448 Diffie-Hellman (RFC 7748 §5), software only.
 //!
-//! Montgomery ladder over the shared radix-2^56 field ([`crate::curve448::fe`]),
+//! Montgomery ladder over the shared radix-2^56 field (`crate::internal::curve448::fe`),
 //! shaped after [`crate::x25519`]. Scalars are clamped with
 //! `k[0] &= 252; k[55] |= 128` and the ladder runs 448 bit steps.
 //!
 //! Keys are represented by [`X448PrivateKey`] and [`X448PublicKey`], and
 //! key agreement yields a [`SharedSecret`] that is zeroized on drop.
 
-use crate::curve448::fe;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::internal::curve448::fe;
+use crate::rng::CryptoRng;
 use crate::utils::subtle::constant_time_eq;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -156,10 +156,10 @@ impl X448PrivateKey {
     }
 
     /// Generate a random X448 private key using `rng`.
-    pub fn generate(rng: &mut impl Rng) -> Self {
+    pub fn generate(rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         let mut key = Self([0u8; PRIVATE_KEY_SIZE]);
-        rng.fill_bytes(&mut key.0);
-        key
+        rng.try_fill_bytes(&mut key.0)?;
+        Ok(key)
     }
 
     /// Construct a private key from a 56-byte array.

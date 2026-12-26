@@ -161,10 +161,13 @@ fn time_stamp_req_round_trip() {
     let encoded = request.encode();
     let parsed = TimeStampReq::parse(&encoded).unwrap();
     assert_eq!(parsed, request);
-    assert!(parsed
+    parsed
         .verify_message_imprint(b"crown timestamp payload")
-        .unwrap());
-    assert!(!parsed.verify_message_imprint(b"other payload").unwrap());
+        .unwrap();
+    assert_eq!(
+        parsed.verify_message_imprint(b"other payload"),
+        Err(crate::error::CryptoError::AuthenticationFailed)
+    );
 
     let pem = request.to_pem();
     assert!(pem.starts_with("-----BEGIN TIME STAMP REQUEST-----"));

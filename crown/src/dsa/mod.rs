@@ -2,13 +2,13 @@
 //! DSA (FIPS 186-4) with SHA-256.
 //!
 //! Signature is `(r, s)` over the multiplicative subgroup of order `q`
-//! modulo `p`. Nonces come from the caller-supplied [`Rng`]; for the
+//! modulo `p`. Nonces come from the caller-supplied [`CryptoRng`]; for the
 //! deterministic RFC 6979 path feed it an HMAC-DRBG derived from the key.
 
-use crate::bn::Bn;
 use crate::ecdsa::{digest, DigestId};
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::internal::bn::Bn;
+use crate::rng::CryptoRng;
 
 use alloc::string::String;
 use alloc::vec;
@@ -97,7 +97,7 @@ impl DsaParams {
     /// and `(3072, 256)`. The generator is the canonical small-base search
     /// of A.2.3 starting at `h = 2`.
     #[cfg(feature = "alloc")]
-    pub fn generate(l: usize, n: usize, rng: &mut impl Rng) -> CryptoResult<Self> {
+    pub fn generate(l: usize, n: usize, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         generate_params_inner(l, n, rng)
     }
 }
@@ -141,12 +141,12 @@ impl DsaSignature {
 
     /// Encode as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
     pub fn to_der(&self) -> Vec<u8> {
-        crate::ec::encode_der_sig(&self.r, &self.s)
+        crate::internal::ec::encode_der_sig(&self.r, &self.s)
     }
 
     /// Decode from ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
     pub fn from_der(der: &[u8]) -> CryptoResult<Self> {
-        let (r, s) = crate::ec::decode_der_sig(der)?;
+        let (r, s) = crate::internal::ec::decode_der_sig(der)?;
         Self::from_bn(r, s)
     }
 }
@@ -267,9 +267,13 @@ impl DsaPrivateKey {
     }
 
     /// Generate a DSA private key from `params`.
-    pub fn generate(params: DsaParams, rng: &mut impl Rng) -> CryptoResult<Self> {
-        let mut x = sample_k(&params.q, rng)
-            .map_err(|_| CryptoError::StrError("dsa: failed to sample private key"))?;
+    pub fn generate(params: DsaParams, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
+        let mut x = sample_k(&params.q, rng).map_err(|err| match err {
+            CryptoError::StrError("dsa: failed to sample nonce") => {
+                CryptoError::StrError("dsa: failed to sample private key")
+            }
+            other => other,
+        })?;
         let y = match params.g.mod_pow_odd_consttime(&x, &params.p) {
             Ok(y) => y,
             Err(_) => {
@@ -349,7 +353,7 @@ impl DsaPrivateKey {
         &self,
         hash: DigestId,
         msg: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<DsaSignature> {
         let params = &self.params;
         let p = &params.p;
@@ -414,13 +418,13 @@ fn hash_to_int(hash: &[u8], q: &Bn) -> Bn {
 }
 
 /// Sample `k` uniformly in `[1, q-1]`.
-fn sample_k(q: &Bn, rng: &mut impl Rng) -> CryptoResult<Bn> {
+fn sample_k(q: &Bn, rng: &mut impl CryptoRng) -> CryptoResult<Bn> {
     let q_bits = q.bit_len();
     let buf_len = q_bits.div_ceil(8);
     let excess_bits = buf_len * 8 - q_bits;
     let mut buf = Zeroizing::new(vec![0u8; buf_len]);
     for _ in 0..128 {
-        rng.fill_bytes(&mut buf);
+        rng.try_fill_bytes(&mut buf)?;
         if excess_bits > 0 {
             buf[0] &= 0xffu8 >> excess_bits;
         }
@@ -455,7 +459,7 @@ fn inc_be(buf: &mut [u8]) {
 }
 
 #[cfg(feature = "alloc")]
-fn generate_params_inner(l: usize, n: usize, rng: &mut impl Rng) -> CryptoResult<DsaParams> {
+fn generate_params_inner(l: usize, n: usize, rng: &mut impl CryptoRng) -> CryptoResult<DsaParams> {
     let hash: fn(&[u8]) -> Vec<u8>;
     let seedlen: usize;
     match (l, n) {
@@ -483,7 +487,7 @@ fn generate_params_inner(l: usize, n: usize, rng: &mut impl Rng) -> CryptoResult
         // top and bottom bits are forced; only the low N bits of the
         // digest are used (equal to the whole digest for our sizes).
         let mut seed = alloc::vec![0u8; seedlen];
-        rng.fill_bytes(&mut seed);
+        rng.try_fill_bytes(&mut seed)?;
         let mut q_bytes = hash(&seed);
         q_bytes[0] |= 0x80;
         q_bytes[n / 8 - 1] |= 0x01;
@@ -610,8 +614,8 @@ mod tests {
         k: Vec<u8>,
         used: bool,
     }
-    impl Rng for FixedK {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for FixedK {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             if !self.used {
                 let n = out.len().min(self.k.len());
                 let start = self.k.len().saturating_sub(out.len());
@@ -627,6 +631,7 @@ mod tests {
                     *b = 0;
                 }
             }
+            Ok(())
         }
     }
 
@@ -726,12 +731,13 @@ mod tests {
     #[test]
     fn generate_sign_verify_roundtrip() {
         struct CounterRng(u64);
-        impl Rng for CounterRng {
-            fn fill_bytes(&mut self, out: &mut [u8]) {
+        impl CryptoRng for CounterRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
                 for b in out.iter_mut() {
                     self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                     *b = (self.0 >> 33) as u8;
                 }
+                Ok(())
             }
         }
         let mut rng = CounterRng(0x0123_4567_89ab_cdef);
@@ -844,12 +850,13 @@ mod tests {
     #[ignore = "slow parameter generation; run explicitly (fast under --release)"]
     fn generate_params_2048_256() {
         struct R(u64);
-        impl Rng for R {
-            fn fill_bytes(&mut self, out: &mut [u8]) {
+        impl CryptoRng for R {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
                 for b in out.iter_mut() {
                     self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                     *b = (self.0 >> 33) as u8;
                 }
+                Ok(())
             }
         }
         let mut rng = R(0x1234_5678_9abc_def0);
@@ -887,14 +894,15 @@ mod tests {
     }
 
     #[cfg(feature = "alloc")]
-    fn test_rng() -> impl Rng {
+    fn test_rng() -> impl CryptoRng {
         struct R(u64);
-        impl Rng for R {
-            fn fill_bytes(&mut self, out: &mut [u8]) {
+        impl CryptoRng for R {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
                 for b in out.iter_mut() {
                     self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                     *b = (self.0 >> 33) as u8;
                 }
+                Ok(())
             }
         }
         R(7)
@@ -906,8 +914,8 @@ mod tests {
         valid_byte: u8,
         calls: usize,
     }
-    impl Rng for StagedRng {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for StagedRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             let b = if self.calls < self.invalid_draws {
                 self.invalid_byte
             } else {
@@ -915,6 +923,7 @@ mod tests {
             };
             self.calls += 1;
             out.fill(b);
+            Ok(())
         }
     }
 
@@ -1055,13 +1064,14 @@ mod tests {
             draws: Vec<Vec<u8>>,
             idx: usize,
         }
-        impl Rng for SequenceRng {
-            fn fill_bytes(&mut self, out: &mut [u8]) {
+        impl CryptoRng for SequenceRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
                 let src = &self.draws[self.idx];
                 self.idx += 1;
                 out.fill(0);
                 let pad = out.len() - src.len();
                 out[pad..].copy_from_slice(src);
+                Ok(())
             }
         }
 
@@ -1176,12 +1186,13 @@ mod tests {
             draw: Vec<u8>,
             calls: usize,
         }
-        impl Rng for RepeatingRng {
-            fn fill_bytes(&mut self, out: &mut [u8]) {
+        impl CryptoRng for RepeatingRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
                 self.calls += 1;
                 out.fill(0);
                 let pad = out.len() - self.draw.len();
                 out[pad..].copy_from_slice(&self.draw);
+                Ok(())
             }
         }
         let mut repeat_zero_s = RepeatingRng {

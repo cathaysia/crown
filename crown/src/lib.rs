@@ -7,27 +7,33 @@
 //!
 //! ## 🚀 Quick Start
 //!
-//! For most use cases, we recommend using the high-level `envelope` module (requires the `alloc`
-//! feature, enabled by default), which provides unified interfaces for common cryptographic
-//! operations:
+//! Use the zero-cost, typed algorithm modules directly for compile-time safety
+//! and zero heap overhead:
 //!
 //! ```rust
-//! use crown::envelope::*;
+//! use crown::aead::gcm::AesGcm;
+//! use crown::aead::Aead;
 //! use crown::core::Update;
+//! use crown::hash::{sha256, Hash};
 //!
-//! // Hash operations
-//! let mut hasher = EvpHash::new_sha256()?;
+//! // Streaming SHA-256
+//! let mut hasher = sha256::new256();
 //! hasher.update(b"hello world");
-//! let digest = hasher.sum();
+//! let digest: [u8; 32] = hasher.finalize();
 //!
-//! // AEAD encryption
+//! // AES-GCM authenticated encryption
 //! # let key = [0u8; 16];
 //! # let nonce = [0u8; 12];
-//! # let mut data = [0u8; 1024];
-//! let cipher = EvpAeadCipher::new_aes_gcm(&key)?;
-//! cipher.seal_in_place_separate_tag(&mut data, &nonce, &[])?;
-//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! # let mut data = [0u8; 64];
+//! let cipher = AesGcm::new(&key)?;
+//! let tag = cipher.seal_in_place_separate_tag(&mut data, &nonce, &[])?;
+//! cipher.open_in_place_separate_tag(&mut data, &tag, &nonce, &[])?;
+//! # Ok::<(), crown::error::CryptoError>(())
 //! ```
+//!
+//! When algorithm selection is determined at runtime (for example from OIDs or
+//! configuration), the [`envelope`] module *(feature `alloc`)* provides
+//! type-erased dispatch wrappers (`EvpHash`, `EvpMac`, `EvpAeadCipher`, etc.).
 //!
 //! ## 📚 Library Structure
 //!
@@ -42,16 +48,16 @@
 //! - **[`padding`]** - Padding schemes for block alignment
 //! - **[`kdf`]** - Key derivation functions
 //! - **[`otp`]** - One-time password algorithms (HOTP / TOTP)
-//! - **[`rng`]** - Random number generation traits and OS CSPRNG integration
+//! - **[`rng`]** - Cryptographically secure RNG traits and OS CSPRNG integration
 //!
 //! ### Feature-Gated Modules
 //!
-//! - **`envelope`** *(feature `alloc`)* - High-level unified interfaces (recommended for most users)
+//! - **`envelope`** *(feature `alloc`)* - Type-erased runtime algorithm dispatch
 //! - **`drbg`** *(feature `alloc`)* - Deterministic random bit generators
 //! - **`password_hash`** *(feature `password`)* - Specialized password hashing functions
-//! - **Asymmetric cryptography** *(feature `asymmetric`)* - `bn`, `curve448`, `dh`, `ec`, `ecdh`,
-//!   `ecdsa`, `ed25519`, `sm2`, `x25519`, `x448`, plus `ed448` and `rsa` (with `alloc`) and `dsa`
-//!   (with `legacy`)
+//! - **Asymmetric cryptography** *(feature `asymmetric`)* - `dh`, `ecdh`,
+//!   `ecdsa`, `ed25519`, `sm2`, `x25519`, `x448`, plus `ed448`, `hpke`, and `rsa`
+//!   (with `alloc`) and `dsa` (with `legacy`)
 //! - **Post-quantum cryptography** *(feature `pqc`)* - `ml_kem`, `ml_dsa`, `slh_dsa`
 //! - **PKI & ASN.1** *(feature `pki`)* - `asn1`, `cmp`, `cms`, `crmf`, `ocsp`, `pkcs12`, `pkcs7`,
 //!   `ts`, `x509`
@@ -85,20 +91,14 @@ pub mod aead;
 #[cfg(feature = "pki")]
 pub mod asn1;
 pub mod block;
-#[cfg(feature = "asymmetric")]
-pub mod bn;
 #[cfg(feature = "pki")]
 pub mod cmp;
 #[cfg(feature = "pki")]
 pub mod cms;
 #[cfg(feature = "asymmetric")]
-pub mod curve448;
-#[cfg(feature = "asymmetric")]
 pub mod dh;
 #[cfg(all(feature = "asymmetric", feature = "legacy"))]
 pub mod dsa;
-#[cfg(feature = "asymmetric")]
-pub mod ec;
 #[cfg(feature = "asymmetric")]
 pub mod ecdh;
 #[cfg(feature = "asymmetric")]
@@ -111,6 +111,11 @@ pub mod envelope;
 pub mod hash;
 #[cfg(all(feature = "asymmetric", feature = "alloc"))]
 pub mod hpke;
+#[cfg(all(feature = "asymmetric", not(feature = "unstable")))]
+pub(crate) mod internal;
+#[cfg(all(feature = "asymmetric", feature = "unstable"))]
+#[doc(hidden)]
+pub mod internal;
 pub mod kdf;
 pub mod mac;
 #[cfg(feature = "pqc")]

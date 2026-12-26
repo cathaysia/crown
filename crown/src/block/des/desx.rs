@@ -10,7 +10,7 @@ use crate::block::des::Des;
 use crate::block::{BlockCipher, BlockCipherMarker};
 
 impl BlockCipherMarker for Desx {}
-use crate::error::CryptoResult;
+use crate::error::{CryptoError, CryptoResult};
 
 /// DES-X block cipher: 8-byte blocks, three 8-byte keys.
 pub struct Desx {
@@ -36,28 +36,34 @@ impl BlockCipher for Desx {
         8
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        assert!(inout.len() >= 8, "DES-X block must be 8 bytes");
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let block = &mut inout[..8];
         for i in 0..8 {
             block[i] ^= self.k2[i];
         }
-        self.des.encrypt_block(block);
+        self.des.encrypt_block(block)?;
         for i in 0..8 {
             block[i] ^= self.k1[i];
         }
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        assert!(inout.len() >= 8, "DES-X block must be 8 bytes");
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let block = &mut inout[..8];
         for i in 0..8 {
             block[i] ^= self.k1[i];
         }
-        self.des.decrypt_block(block);
+        self.des.decrypt_block(block)?;
         for i in 0..8 {
             block[i] ^= self.k2[i];
         }
+        Ok(())
     }
 }
 
@@ -79,9 +85,9 @@ mod tests {
         let c = desx();
         let mut buf = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
         let pt = buf;
-        c.encrypt_block(&mut buf);
+        c.encrypt_block(&mut buf).unwrap();
         assert_ne!(buf, pt);
-        c.decrypt_block(&mut buf);
+        c.decrypt_block(&mut buf).unwrap();
         assert_eq!(buf, pt);
     }
 
@@ -95,12 +101,12 @@ mod tests {
     fn known_vector() {
         let c = desx();
         let mut buf = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
-        c.encrypt_block(&mut buf);
+        c.encrypt_block(&mut buf).unwrap();
         assert_eq!(
             &buf[..],
             &[0x0c, 0x89, 0xda, 0x6a, 0x51, 0xf8, 0x4b, 0x49][..]
         );
-        c.decrypt_block(&mut buf);
+        c.decrypt_block(&mut buf).unwrap();
         assert_eq!(
             &buf[..],
             &[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef][..]
@@ -119,12 +125,12 @@ mod tests {
         )
         .unwrap();
         let mut buf = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
-        c.encrypt_block(&mut buf);
+        c.encrypt_block(&mut buf).unwrap();
         assert_eq!(
             &buf[..],
             &[0x56, 0xcc, 0x09, 0xe7, 0xcf, 0xdc, 0x4c, 0xef][..]
         );
-        c.decrypt_block(&mut buf);
+        c.decrypt_block(&mut buf).unwrap();
         assert_eq!(
             &buf[..],
             &[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef][..]

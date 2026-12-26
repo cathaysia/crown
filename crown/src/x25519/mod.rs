@@ -14,7 +14,7 @@
 mod fe64;
 
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::utils::subtle::constant_time_eq;
 use fe64::{add, cswap, from_bytes, invert, mul, mul121666, sq, sub, to_bytes, Fe64};
 use zeroize::{Zeroize, Zeroizing};
@@ -156,10 +156,10 @@ impl X25519PrivateKey {
     }
 
     /// Generate a random X25519 private key using `rng`.
-    pub fn generate(rng: &mut impl Rng) -> Self {
+    pub fn generate(rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         let mut key = Self([0u8; PRIVATE_KEY_SIZE]);
-        rng.fill_bytes(&mut key.0);
-        key
+        rng.try_fill_bytes(&mut key.0)?;
+        Ok(key)
     }
 
     /// Construct a private key from a 32-byte array.

@@ -6,8 +6,8 @@
 //! shape of [`crate::ed25519::ge`]. Addition and doubling follow the
 //! complete formulas in RFC 8032 §5.2.4.
 
-use crate::curve448::fe;
-use crate::curve448::fe::Fe;
+use crate::internal::curve448::fe;
+use crate::internal::curve448::fe::Fe;
 use crate::utils::subtle::constant_time_eq;
 use subtle::{ConditionallySelectable, ConstantTimeEq};
 

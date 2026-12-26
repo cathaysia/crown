@@ -358,12 +358,20 @@ impl BlockCipher for Khazad {
         Self::BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         self.crypt_block(inout, &self.enc_keys);
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         self.crypt_block(inout, &self.dec_keys);
+        Ok(())
     }
 }
 

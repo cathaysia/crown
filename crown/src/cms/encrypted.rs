@@ -11,7 +11,7 @@ use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, OID_PKCS7_ENCRYPTED_DATA};
 use crate::asn1::pem;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::x509::algorithm::Hash;
 use crate::x509::attribute::Attribute;
 use crate::x509::pbe::{Pbes2, Pbes2Cipher};
@@ -109,9 +109,9 @@ impl EncryptedData {
         content: &[u8],
         cipher: Cipher,
         key: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
-        let content_cipher = cipher.new_content_cipher(rng);
+        let content_cipher = cipher.new_content_cipher(rng)?;
         let encrypted_content = content_cipher.encrypt(key, content)?;
         Ok(EncryptedData {
             version: 0,
@@ -142,11 +142,11 @@ impl EncryptedData {
         password: &[u8],
         cipher: Cipher,
         iterations: u32,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         let pbe_cipher = pbes2_cipher(cipher, rng)?;
         let mut salt = vec![0u8; 16];
-        rng.fill_bytes(&mut salt);
+        rng.try_fill_bytes(&mut salt)?;
         let pbes2 = Pbes2 {
             salt,
             iterations,
@@ -179,11 +179,11 @@ impl EncryptedData {
 }
 
 /// Map a CBC content cipher onto the PBES2 schemes (GCM has no PBES2 form).
-fn pbes2_cipher(cipher: Cipher, rng: &mut impl Rng) -> CryptoResult<Pbes2Cipher> {
+fn pbes2_cipher(cipher: Cipher, rng: &mut impl CryptoRng) -> CryptoResult<Pbes2Cipher> {
     match cipher {
         Cipher::Aes128Cbc | Cipher::Aes192Cbc | Cipher::Aes256Cbc => {
             let mut iv = vec![0u8; 16];
-            rng.fill_bytes(&mut iv);
+            rng.try_fill_bytes(&mut iv)?;
             Ok(match cipher {
                 Cipher::Aes128Cbc => Pbes2Cipher::Aes128Cbc { iv },
                 Cipher::Aes192Cbc => Pbes2Cipher::Aes192Cbc { iv },
@@ -192,7 +192,7 @@ fn pbes2_cipher(cipher: Cipher, rng: &mut impl Rng) -> CryptoResult<Pbes2Cipher>
         }
         Cipher::DesEde3Cbc => {
             let mut iv = vec![0u8; 8];
-            rng.fill_bytes(&mut iv);
+            rng.try_fill_bytes(&mut iv)?;
             Ok(Pbes2Cipher::DesEde3Cbc { iv })
         }
         _ => Err(CryptoError::UnsupportedOperation(

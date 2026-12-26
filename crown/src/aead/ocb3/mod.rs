@@ -9,30 +9,34 @@ use crate::{
     aead::{Aead, AeadUser},
     block::{BlockCipher, MAX_BLOCK_SIZE},
     error::{CryptoError, CryptoResult},
+    utils::subtle::constant_time_eq,
 };
+use zeroize::Zeroize;
 
 /// One OCB block; `MAX_BLOCK_SIZE` covers every supported cipher, the active
 /// prefix is `block_size()` bytes.
 type Block = tinyvec::ArrayVec<[u8; MAX_BLOCK_SIZE]>;
 
-pub trait Ocb3 {
+/// Trait for block ciphers that can be converted into OCB3 mode.
+pub trait Ocb3: Sized {
+    /// Concrete OCB3 AEAD type parameterized by tag and nonce sizes.
+    type Cipher<const TAG_SIZE: usize, const NONCE_SIZE: usize>: Aead<TAG_SIZE>
+        + Send
+        + Sync
+        + 'static;
+
     fn to_ocb3<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         self,
-    ) -> CryptoResult<impl Aead<TAG_SIZE>>;
+    ) -> CryptoResult<Self::Cipher<TAG_SIZE, NONCE_SIZE>>;
 }
 
 impl Ocb3 for Aes {
+    type Cipher<const TAG_SIZE: usize, const NONCE_SIZE: usize> = AesOcb3<TAG_SIZE, NONCE_SIZE>;
+
     fn to_ocb3<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         self,
-    ) -> CryptoResult<impl Aead<TAG_SIZE>> {
-        #[cfg(crown_x86_64_asm)]
-        {
-            AesOcb::<TAG_SIZE, NONCE_SIZE>::new(self)
-        }
-        #[cfg(not(crown_x86_64_asm))]
-        {
-            Ok(Ocb3Impl::<TAG_SIZE, NONCE_SIZE, Aes>::new(self))
-        }
+    ) -> CryptoResult<Self::Cipher<TAG_SIZE, NONCE_SIZE>> {
+        AesOcb3::from_cipher(self)
     }
 }
 
@@ -40,34 +44,60 @@ pub trait Ocb3Marker {}
 
 impl<T> Ocb3 for T
 where
-    T: BlockCipher + Ocb3Marker,
+    T: BlockCipher + Ocb3Marker + Send + Sync + 'static,
 {
+    type Cipher<const TAG_SIZE: usize, const NONCE_SIZE: usize> =
+        Ocb3Cipher<TAG_SIZE, NONCE_SIZE, T>;
+
     fn to_ocb3<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         self,
-    ) -> CryptoResult<impl Aead<TAG_SIZE>> {
-        Ok(Ocb3Impl::<TAG_SIZE, NONCE_SIZE, _>::new(self))
+    ) -> CryptoResult<Self::Cipher<TAG_SIZE, NONCE_SIZE>> {
+        Ocb3Cipher::new(self)
     }
 }
 
-struct Ocb3Impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> {
+/// Generic OCB3 AEAD implementation over a [`BlockCipher`].
+pub struct Ocb3Cipher<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> {
     cipher: T,
     l_star: [u8; MAX_BLOCK_SIZE],
     l_dollar: [u8; MAX_BLOCK_SIZE],
     l: [[u8; MAX_BLOCK_SIZE]; 64],
 }
 
-impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
-    Ocb3Impl<TAG_SIZE, NONCE_SIZE, T>
+impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Drop
+    for Ocb3Cipher<TAG_SIZE, NONCE_SIZE, T>
 {
-    pub fn new(cipher: T) -> Self {
-        assert!(TAG_SIZE <= cipher.block_size());
-        assert!((1..cipher.block_size()).contains(&NONCE_SIZE));
+    fn drop(&mut self) {
+        self.l_star.zeroize();
+        self.l_dollar.zeroize();
+        for entry in &mut self.l {
+            entry.zeroize();
+        }
+    }
+}
 
+impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
+    Ocb3Cipher<TAG_SIZE, NONCE_SIZE, T>
+{
+    /// Creates a new OCB3 AEAD cipher wrapping `cipher`.
+    pub fn new(cipher: T) -> CryptoResult<Self> {
         let block_size = cipher.block_size();
+        if TAG_SIZE == 0 || TAG_SIZE > block_size {
+            return Err(CryptoError::InvalidTagSize {
+                expected: "1..=block_size",
+                actual: TAG_SIZE,
+            });
+        }
+        if !(1..block_size).contains(&NONCE_SIZE) {
+            return Err(CryptoError::InvalidNonceSize {
+                expected: "1..block_size",
+                actual: NONCE_SIZE,
+            });
+        }
 
         let mut l_star = [0u8; MAX_BLOCK_SIZE];
         l_star[..block_size].fill(0);
-        cipher.encrypt_block(&mut l_star[..block_size]);
+        cipher.encrypt_block(&mut l_star[..block_size])?;
 
         let mut l_dollar = [0u8; MAX_BLOCK_SIZE];
         l_dollar[..block_size].copy_from_slice(&l_star[..block_size]);
@@ -83,13 +113,14 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
             Self::double(&mut current[..block_size]);
             l[i][..block_size].copy_from_slice(&current[..block_size]);
         });
+        current.zeroize();
 
-        Self {
+        Ok(Self {
             cipher,
             l_star,
             l_dollar,
             l,
-        }
+        })
     }
 
     fn double(block: &mut [u8]) {
@@ -126,7 +157,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
         }
     }
 
-    fn process_nonce(&self, nonce: &[u8]) -> tinyvec::ArrayVec<[u8; MAX_BLOCK_SIZE]> {
+    fn process_nonce(&self, nonce: &[u8]) -> CryptoResult<tinyvec::ArrayVec<[u8; MAX_BLOCK_SIZE]>> {
         let block_size = self.cipher.block_size();
         let mut nonce_formatted = new_array(block_size);
         let mut stretch = [0u8; 24];
@@ -139,7 +170,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
 
         let mut ktop = nonce_formatted;
         ktop[block_size - 1] &= 0xc0;
-        self.cipher.encrypt_block(&mut ktop);
+        self.cipher.encrypt_block(&mut ktop)?;
 
         stretch[..16].copy_from_slice(&ktop[..16]);
         for i in 0..8 {
@@ -173,14 +204,14 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
             }
         }
 
-        offset
+        Ok(offset)
     }
 
     /// `HASH(K, A)`: fold the additional data into `sum`. AAD keeps its own
     /// offset chain, so the message offset is untouched.
-    fn aad_sum(&self, additional_data: &[u8], sum: &mut Block) {
+    fn aad_sum(&self, additional_data: &[u8], sum: &mut Block) -> CryptoResult<()> {
         if additional_data.is_empty() {
-            return;
+            return Ok(());
         }
 
         let block_size = self.cipher.block_size();
@@ -195,7 +226,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
 
             Self::xor_blocks(&mut ad_offset, self.get_l(i + 1));
             Self::xor_blocks(&mut block, &ad_offset);
-            self.cipher.encrypt_block(&mut block);
+            self.cipher.encrypt_block(&mut block)?;
             Self::xor_blocks(sum, &block);
         }
 
@@ -207,9 +238,11 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
             block[..remaining].copy_from_slice(&additional_data[start..start + remaining]);
             block[remaining] = 0x80;
             Self::xor_blocks(&mut block, &ad_offset);
-            self.cipher.encrypt_block(&mut block);
+            self.cipher.encrypt_block(&mut block)?;
             Self::xor_blocks(sum, &block);
         }
+
+        Ok(())
     }
 
     /// Portable whole-block loop: `Offset_i = Offset_{i-1} xor L_{ntz(i)}`,
@@ -220,7 +253,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
         offset: &mut Block,
         checksum: &mut Block,
         enc: bool,
-    ) {
+    ) -> CryptoResult<()> {
         let block_size = self.cipher.block_size();
         let full_blocks = inout.len() / block_size;
 
@@ -239,9 +272,9 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
 
             Self::xor_blocks(block, offset);
             if enc {
-                self.cipher.encrypt_block(block);
+                self.cipher.encrypt_block(block)?;
             } else {
-                self.cipher.decrypt_block(block);
+                self.cipher.decrypt_block(block)?;
             }
             Self::xor_blocks(block, offset);
 
@@ -251,21 +284,29 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
                 }
             }
         }
+
+        Ok(())
     }
 
     /// The trailing partial block, if any: `Offset_* = Offset_m xor L_*`,
     /// `Pad = E_K(Offset_*)`, and the checksum's `0x80` padding bit.
-    fn tail(&self, inout: &mut [u8], offset: &mut Block, checksum: &mut Block, enc: bool) {
+    fn tail(
+        &self,
+        inout: &mut [u8],
+        offset: &mut Block,
+        checksum: &mut Block,
+        enc: bool,
+    ) -> CryptoResult<()> {
         let block_size = self.cipher.block_size();
         let full_blocks = inout.len() / block_size;
         let remaining = inout.len() % block_size;
         if remaining == 0 {
-            return;
+            return Ok(());
         }
 
         Self::xor_blocks(offset, &self.l_star[..block_size]);
         let mut pad = *offset;
-        self.cipher.encrypt_block(&mut pad);
+        self.cipher.encrypt_block(&mut pad)?;
 
         let start = full_blocks * block_size;
         if enc {
@@ -280,24 +321,30 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
             }
         }
         checksum[remaining] ^= 0x80;
+        Ok(())
     }
 
     /// `Tag = E_K(Checksum xor Offset_m xor L_$ ) xor HASH(K, A)`, truncated.
-    fn finalize_tag(&self, checksum: &mut Block, offset: &Block, sum: &Block) -> [u8; TAG_SIZE] {
+    fn finalize_tag(
+        &self,
+        checksum: &mut Block,
+        offset: &Block,
+        sum: &Block,
+    ) -> CryptoResult<[u8; TAG_SIZE]> {
         let block_size = self.cipher.block_size();
         Self::xor_blocks(checksum, &offset[..block_size]);
         Self::xor_blocks(checksum, &self.l_dollar[..block_size]);
-        self.cipher.encrypt_block(checksum);
+        self.cipher.encrypt_block(checksum)?;
         Self::xor_blocks(checksum, &sum[..block_size]);
 
         let mut tag = [0u8; TAG_SIZE];
         tag.copy_from_slice(&checksum[..TAG_SIZE]);
-        tag
+        Ok(tag)
     }
 }
 
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> AeadUser
-    for Ocb3Impl<TAG_SIZE, NONCE_SIZE, T>
+    for Ocb3Cipher<TAG_SIZE, NONCE_SIZE, T>
 {
     fn nonce_size(&self) -> usize {
         NONCE_SIZE
@@ -309,7 +356,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> AeadUser
 }
 
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Aead<TAG_SIZE>
-    for Ocb3Impl<TAG_SIZE, NONCE_SIZE, T>
+    for Ocb3Cipher<TAG_SIZE, NONCE_SIZE, T>
 {
     fn seal_in_place_separate_tag(
         &self,
@@ -325,15 +372,15 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Aead<TAG_SI
         }
 
         let block_size = self.cipher.block_size();
-        let mut offset = self.process_nonce(nonce);
+        let mut offset = self.process_nonce(nonce)?;
         let mut checksum = new_array(block_size);
         let mut sum = new_array(block_size);
 
-        self.aad_sum(additional_data, &mut sum);
-        self.portable_block_loop(inout, &mut offset, &mut checksum, true);
-        self.tail(inout, &mut offset, &mut checksum, true);
+        self.aad_sum(additional_data, &mut sum)?;
+        self.portable_block_loop(inout, &mut offset, &mut checksum, true)?;
+        self.tail(inout, &mut offset, &mut checksum, true)?;
 
-        Ok(self.finalize_tag(&mut checksum, &offset, &sum))
+        self.finalize_tag(&mut checksum, &offset, &sum)
     }
 
     fn open_in_place_separate_tag(
@@ -358,16 +405,17 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Aead<TAG_SI
         }
 
         let block_size = self.cipher.block_size();
-        let mut offset = self.process_nonce(nonce);
+        let mut offset = self.process_nonce(nonce)?;
         let mut checksum = new_array(block_size);
         let mut sum = new_array(block_size);
 
-        self.aad_sum(additional_data, &mut sum);
-        self.portable_block_loop(inout, &mut offset, &mut checksum, false);
-        self.tail(inout, &mut offset, &mut checksum, false);
+        self.aad_sum(additional_data, &mut sum)?;
+        self.portable_block_loop(inout, &mut offset, &mut checksum, false)?;
+        self.tail(inout, &mut offset, &mut checksum, false)?;
 
-        let computed_tag = self.finalize_tag(&mut checksum, &offset, &sum);
-        if computed_tag.as_slice() != tag {
+        let computed_tag = self.finalize_tag(&mut checksum, &offset, &sum)?;
+        if !constant_time_eq(computed_tag.as_slice(), tag) {
+            inout.fill(0);
             return Err(CryptoError::AuthenticationFailed);
         }
 
@@ -382,28 +430,38 @@ fn new_array(block_size: usize) -> tinyvec::ArrayVec<[u8; MAX_BLOCK_SIZE]> {
     arr
 }
 
-// ---- AES-NI fused body -------------------------------------------------
+// ---- AES-OCB3 (with optional AES-NI fused body on x86_64) --------------
 
-/// AES-OCB using the fused whole-block body of `aesni-x86_64.pl`. The driver
-/// mirrors `CRYPTO_ocb128_{encrypt,decrypt}` (`crypto/modes/ocb128.c`): the
-/// routine walks the full blocks, the AAD, the partial block and the tag stay
-/// here. A CPU without AES-NI (or a non-AES cipher, which never reaches this
-/// type) keeps the portable loop.
-#[cfg(crown_x86_64_asm)]
-struct AesOcb<const TAG_SIZE: usize, const NONCE_SIZE: usize> {
-    inner: Ocb3Impl<TAG_SIZE, NONCE_SIZE, Aes>,
+/// AES-OCB3 authenticated encryption cipher.
+///
+/// Uses the fused AES-NI whole-block body (`CRYPTO_ocb128_{encrypt,decrypt}`)
+/// on `x86_64` when AES-NI is available, and falls back transparently to the
+/// portable implementation on all other platforms.
+pub struct AesOcb3<const TAG_SIZE: usize = 16, const NONCE_SIZE: usize = 12> {
+    inner: Ocb3Cipher<TAG_SIZE, NONCE_SIZE, Aes>,
 }
 
-#[cfg(crown_x86_64_asm)]
-impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesOcb<TAG_SIZE, NONCE_SIZE> {
-    fn new(cipher: Aes) -> CryptoResult<Self> {
-        assert!(TAG_SIZE <= cipher.block_size());
-        assert!((1..cipher.block_size()).contains(&NONCE_SIZE));
+impl AesOcb3<16, 12> {
+    /// Creates a new AES-OCB3 cipher with 16-byte tags and 12-byte nonces.
+    pub fn new(key: &[u8]) -> CryptoResult<Self> {
+        Self::from_key(key)
+    }
+}
+
+impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesOcb3<TAG_SIZE, NONCE_SIZE> {
+    /// Creates a new AES-OCB3 cipher from a 16-, 24-, or 32-byte AES key.
+    pub fn from_key(key: &[u8]) -> CryptoResult<Self> {
+        Self::from_cipher(Aes::new(key)?)
+    }
+
+    /// Creates a new AES-OCB3 cipher from an existing [`Aes`] instance.
+    pub fn from_cipher(cipher: Aes) -> CryptoResult<Self> {
         Ok(Self {
-            inner: Ocb3Impl::new(cipher),
+            inner: Ocb3Cipher::new(cipher)?,
         })
     }
 
+    #[cfg(crown_x86_64_asm)]
     fn validate_nonce(&self, nonce: &[u8]) -> CryptoResult<()> {
         if nonce.len() != NONCE_SIZE {
             return Err(CryptoError::InvalidNonceSize {
@@ -416,6 +474,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesOcb<TAG_SIZE, NONCE_SIZE
 
     /// The AES-NI schedule for `enc`, or `None` when the fused body is not
     /// available. OCB decryption runs the inverse cipher.
+    #[cfg(crown_x86_64_asm)]
     fn fused_key(&self, enc: bool) -> Option<aesni::AesKey> {
         if !aesni::supported() {
             return None;
@@ -426,16 +485,22 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesOcb<TAG_SIZE, NONCE_SIZE
     /// Whole-block loop: the fused body when available, the portable loop
     /// otherwise. `Offset_i = Offset_{i-1} xor L_{ntz(i)}` for the 1-based
     /// block index, so `start_block_num` is 1.
-    fn block_loop(&self, inout: &mut [u8], offset: &mut Block, checksum: &mut Block, enc: bool) {
+    #[cfg(crown_x86_64_asm)]
+    fn block_loop(
+        &self,
+        inout: &mut [u8],
+        offset: &mut Block,
+        checksum: &mut Block,
+        enc: bool,
+    ) -> CryptoResult<()> {
         let block_size = self.inner.cipher.block_size();
         let full_blocks = inout.len() / block_size;
         if full_blocks == 0 {
-            return;
+            return Ok(());
         }
 
         let Some(key) = self.fused_key(enc) else {
-            self.inner.portable_block_loop(inout, offset, checksum, enc);
-            return;
+            return self.inner.portable_block_loop(inout, offset, checksum, enc);
         };
 
         // The assembly wants the `L_i` table at a 16-byte stride; the stored
@@ -464,11 +529,11 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesOcb<TAG_SIZE, NONCE_SIZE
 
         offset[..16].copy_from_slice(&off);
         checksum[..16].copy_from_slice(&ck);
+        Ok(())
     }
 }
 
-#[cfg(crown_x86_64_asm)]
-impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser for AesOcb<TAG_SIZE, NONCE_SIZE> {
+impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser for AesOcb3<TAG_SIZE, NONCE_SIZE> {
     fn nonce_size(&self) -> usize {
         NONCE_SIZE
     }
@@ -478,9 +543,8 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser for AesOcb<TAG_SIZ
     }
 }
 
-#[cfg(crown_x86_64_asm)]
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
-    for AesOcb<TAG_SIZE, NONCE_SIZE>
+    for AesOcb3<TAG_SIZE, NONCE_SIZE>
 {
     fn seal_in_place_separate_tag(
         &self,
@@ -488,18 +552,25 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
         nonce: &[u8],
         additional_data: &[u8],
     ) -> CryptoResult<[u8; TAG_SIZE]> {
-        self.validate_nonce(nonce)?;
+        #[cfg(crown_x86_64_asm)]
+        {
+            self.validate_nonce(nonce)?;
 
-        let block_size = self.inner.cipher.block_size();
-        let mut offset = self.inner.process_nonce(nonce);
-        let mut checksum = new_array(block_size);
-        let mut sum = new_array(block_size);
+            let block_size = self.inner.cipher.block_size();
+            let mut offset = self.inner.process_nonce(nonce)?;
+            let mut checksum = new_array(block_size);
+            let mut sum = new_array(block_size);
 
-        self.inner.aad_sum(additional_data, &mut sum);
-        self.block_loop(inout, &mut offset, &mut checksum, true);
-        self.inner.tail(inout, &mut offset, &mut checksum, true);
+            self.inner.aad_sum(additional_data, &mut sum)?;
+            self.block_loop(inout, &mut offset, &mut checksum, true)?;
+            self.inner.tail(inout, &mut offset, &mut checksum, true)?;
 
-        Ok(self.inner.finalize_tag(&mut checksum, &offset, &sum))
+            self.inner.finalize_tag(&mut checksum, &offset, &sum)
+        }
+
+        #[cfg(not(crown_x86_64_asm))]
+        self.inner
+            .seal_in_place_separate_tag(inout, nonce, additional_data)
     }
 
     fn open_in_place_separate_tag(
@@ -509,41 +580,43 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
         nonce: &[u8],
         additional_data: &[u8],
     ) -> CryptoResult<()> {
-        self.validate_nonce(nonce)?;
-        if tag.len() != TAG_SIZE {
-            return Err(CryptoError::InvalidTagSize {
-                expected: "TAG_SIZE",
-                actual: tag.len(),
-            });
-        }
-
-        let block_size = self.inner.cipher.block_size();
-        let mut offset = self.inner.process_nonce(nonce);
-        let mut checksum = new_array(block_size);
-        let mut sum = new_array(block_size);
-
-        self.inner.aad_sum(additional_data, &mut sum);
-        self.block_loop(inout, &mut offset, &mut checksum, false);
-        self.inner.tail(inout, &mut offset, &mut checksum, false);
-
-        if self
-            .inner
-            .finalize_tag(&mut checksum, &offset, &sum)
-            .as_slice()
-            != tag
+        #[cfg(crown_x86_64_asm)]
         {
-            inout.fill(0);
-            return Err(CryptoError::AuthenticationFailed);
+            self.validate_nonce(nonce)?;
+            if tag.len() != TAG_SIZE {
+                return Err(CryptoError::InvalidTagSize {
+                    expected: "TAG_SIZE",
+                    actual: tag.len(),
+                });
+            }
+
+            let block_size = self.inner.cipher.block_size();
+            let mut offset = self.inner.process_nonce(nonce)?;
+            let mut checksum = new_array(block_size);
+            let mut sum = new_array(block_size);
+
+            self.inner.aad_sum(additional_data, &mut sum)?;
+            self.block_loop(inout, &mut offset, &mut checksum, false)?;
+            self.inner.tail(inout, &mut offset, &mut checksum, false)?;
+
+            let computed = self.inner.finalize_tag(&mut checksum, &offset, &sum)?;
+            if !constant_time_eq(computed.as_slice(), tag) {
+                inout.fill(0);
+                return Err(CryptoError::AuthenticationFailed);
+            }
+
+            Ok(())
         }
 
-        Ok(())
+        #[cfg(not(crown_x86_64_asm))]
+        self.inner
+            .open_in_place_separate_tag(inout, tag, nonce, additional_data)
     }
 }
 
 #[cfg(all(test, crown_x86_64_asm))]
 mod asm_tests {
     use super::*;
-    use crate::block::aes::Aes;
     use alloc::vec::Vec;
 
     /// The fused AES-NI body must agree with the portable loop on every
@@ -556,8 +629,8 @@ mod asm_tests {
         let nonce = [0x22u8; 12];
         let aad = [0x33u8; 24];
 
-        let fused = AesOcb::<16, 12>::new(Aes::new(&key).unwrap()).unwrap();
-        let portable = Ocb3Impl::<16, 12, Aes>::new(Aes::new(&key).unwrap());
+        let fused = AesOcb3::<16, 12>::from_cipher(Aes::new(&key).unwrap()).unwrap();
+        let portable = Ocb3Cipher::<16, 12, Aes>::new(Aes::new(&key).unwrap()).unwrap();
 
         for len in [0usize, 1, 15, 16, 17, 31, 32, 33, 64, 100] {
             let msg: Vec<u8> = (0..len).map(|i| i as u8).collect();

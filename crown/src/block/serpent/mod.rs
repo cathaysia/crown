@@ -94,9 +94,9 @@ impl BlockCipher for Serpent {
         Self::BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < Self::BLOCK_SIZE {
-            panic!("crypto/serpent: inout not full block");
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         let mut words = [
@@ -132,11 +132,12 @@ impl BlockCipher for Serpent {
         inout[4..8].copy_from_slice(&words[1].to_le_bytes());
         inout[8..12].copy_from_slice(&words[2].to_le_bytes());
         inout[12..16].copy_from_slice(&words[3].to_le_bytes());
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < Self::BLOCK_SIZE {
-            panic!("crypto/serpent: inout not full block");
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         let mut words = [
@@ -172,6 +173,7 @@ impl BlockCipher for Serpent {
         inout[4..8].copy_from_slice(&words[1].to_le_bytes());
         inout[8..12].copy_from_slice(&words[2].to_le_bytes());
         inout[12..16].copy_from_slice(&words[3].to_le_bytes());
+        Ok(())
     }
 }
 

@@ -288,7 +288,7 @@ fn xts_crypt<C: XtsCipher>(
 
     let mut t = Zeroizing::new([0u8; BLOCK_SIZE]);
     t.copy_from_slice(tweak);
-    k2.encrypt_block(&mut *t);
+    k2.encrypt_block(&mut *t)?;
 
     let mut len = total;
     if !enc && !len.is_multiple_of(BLOCK_SIZE) {
@@ -302,9 +302,9 @@ fn xts_crypt<C: XtsCipher>(
             scratch[i] = inout[pos + i] ^ t[i];
         }
         if enc {
-            k1.encrypt_block(&mut *scratch);
+            k1.encrypt_block(&mut *scratch)?;
         } else {
-            k1.decrypt_block(&mut *scratch);
+            k1.decrypt_block(&mut *scratch)?;
         }
         for i in 0..BLOCK_SIZE {
             inout[pos + i] = scratch[i] ^ t[i];
@@ -332,7 +332,7 @@ fn xts_crypt<C: XtsCipher>(
         for i in 0..BLOCK_SIZE {
             scratch[i] = last[i] ^ t[i];
         }
-        k1.encrypt_block(&mut *scratch);
+        k1.encrypt_block(&mut *scratch)?;
         for i in 0..BLOCK_SIZE {
             last[i] = scratch[i] ^ t[i];
         }
@@ -349,7 +349,7 @@ fn xts_crypt<C: XtsCipher>(
         for i in 0..BLOCK_SIZE {
             scratch[i] ^= t1[i];
         }
-        k1.decrypt_block(&mut *scratch);
+        k1.decrypt_block(&mut *scratch)?;
         for i in 0..BLOCK_SIZE {
             scratch[i] ^= t1[i];
         }
@@ -361,7 +361,7 @@ fn xts_crypt<C: XtsCipher>(
         for i in 0..BLOCK_SIZE {
             scratch[i] ^= t[i];
         }
-        k1.decrypt_block(&mut *scratch);
+        k1.decrypt_block(&mut *scratch)?;
         for i in 0..BLOCK_SIZE {
             inout[pos + i] = scratch[i] ^ t[i];
         }

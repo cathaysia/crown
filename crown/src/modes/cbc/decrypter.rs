@@ -1,58 +1,45 @@
 use crate::{
-    block::{BlockCipher, BlockCipherMarker},
-    modes::BlockMode,
+    block::BlockCipher,
+    error::{CryptoError, CryptoResult},
+    modes::{BlockDecryptor, BlockModeUser},
     utils::{copy, subtle::xor::xor_bytes},
 };
 use zeroize::Zeroize;
 
 use super::CbcImpl;
 
-/// Trait for ciphers that have optimized CBC decryption implementation
-pub trait CbcDecryptor<B: BlockCipher> {
-    /// Creates a new CBC decrypter
-    ///
-    /// # Panics
-    ///
-    /// Panics if the IV length doesn't match the block size
-    fn to_cbc_dec(self, iv: &[u8]) -> impl BlockMode + 'static;
-}
+/// Generic CBC decryptor over any [`BlockCipher`].
+pub struct CbcDecryptor<B: BlockCipher>(pub(super) CbcImpl<B>);
 
-pub trait CbcDecryptorMarker {}
-impl<T: BlockCipherMarker> CbcDecryptorMarker for T {}
-
-impl<B: BlockCipher + CbcDecryptorMarker + 'static> CbcDecryptor<B> for B {
-    fn to_cbc_dec(self, iv: &[u8]) -> impl BlockMode + 'static {
-        CbcDecryptorImpl(CbcImpl::new(self, iv))
+impl<B: BlockCipher> CbcDecryptor<B> {
+    /// Creates a new CBC decryptor wrapping `cipher` with the given `iv`.
+    ///
+    /// Returns [`CryptoError::InvalidIvSize`] if `iv.len() != cipher.block_size()`.
+    pub fn new(cipher: B, iv: &[u8]) -> CryptoResult<Self> {
+        Ok(Self(CbcImpl::new(cipher, iv)?))
     }
 }
 
-impl CbcDecryptor<crate::block::aes::Aes> for crate::block::aes::Aes {
-    fn to_cbc_dec(self, iv: &[u8]) -> impl BlockMode + 'static {
-        crate::block::aes::cbc::CBCDecrypter::new(self, iv.try_into().unwrap())
-    }
-}
-
-/// CBC decrypter
-pub(super) struct CbcDecryptorImpl<B: BlockCipher>(pub(super) CbcImpl<B>);
-
-impl<B: BlockCipher> Zeroize for CbcDecryptorImpl<B> {
+impl<B: BlockCipher> Zeroize for CbcDecryptor<B> {
     fn zeroize(&mut self) {
         self.0.zeroize();
     }
 }
 
-impl<B: BlockCipher> BlockMode for CbcDecryptorImpl<B> {
+impl<B: BlockCipher> BlockModeUser for CbcDecryptor<B> {
     fn block_size(&self) -> usize {
         self.0.block_size
     }
+}
 
-    fn encrypt(&mut self, inout: &mut [u8]) {
+impl<B: BlockCipher> BlockDecryptor for CbcDecryptor<B> {
+    fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         if !inout.len().is_multiple_of(self.0.block_size) {
-            panic!("crypto/cipher: input not full blocks");
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         if inout.is_empty() {
-            return;
+            return Ok(());
         }
 
         let block_size = self.0.block_size;
@@ -71,7 +58,10 @@ impl<B: BlockCipher> BlockMode for CbcDecryptorImpl<B> {
             let (head, tail) = inout.split_at_mut(start);
             let cur = &mut tail[..block_size];
 
-            self.0.b.decrypt_block(cur);
+            if let Err(err) = self.0.b.decrypt_block(cur) {
+                self.0.tmp.as_mut_slice().zeroize();
+                return Err(err);
+            }
             xor_bytes(cur, &head[prev..start]);
 
             end = start;
@@ -79,16 +69,16 @@ impl<B: BlockCipher> BlockMode for CbcDecryptorImpl<B> {
         }
 
         // The first block is special because it uses the saved iv
-        self.0.b.decrypt_block(&mut inout[start..end]);
+        if let Err(err) = self.0.b.decrypt_block(&mut inout[start..end]) {
+            self.0.tmp.as_mut_slice().zeroize();
+            return Err(err);
+        }
         xor_bytes(&mut inout[start..end], &self.0.iv);
 
         // Set the new iv to the last ciphertext block we copied earlier, and
         // scrub the old iv sitting in tmp.
         core::mem::swap(&mut self.0.iv, &mut self.0.tmp);
         self.0.tmp.as_mut_slice().zeroize();
-    }
-
-    fn decrypt(&mut self, _inout: &mut [u8]) {
-        unreachable!()
+        Ok(())
     }
 }

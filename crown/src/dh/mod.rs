@@ -4,9 +4,9 @@
 //! [`DhPublicKey::from_bytes`] and [`DhPrivateKey::diffie_hellman`] reject
 //! public values `y <= 1` and `y >= p - 1` per RFC 2631 / NIST SP 800-56A.
 
-use crate::bn::Bn;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::internal::bn::Bn;
+use crate::rng::CryptoRng;
 
 use alloc::string::String;
 use alloc::vec;
@@ -301,14 +301,14 @@ impl DhPrivateKey {
     }
 
     /// Generate a DH private key uniformly in `[2, p - 2]` under `params`.
-    pub fn generate(params: DhParams, rng: &mut impl Rng) -> CryptoResult<Self> {
+    pub fn generate(params: DhParams, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         let pm1 = params.p.sub(&Bn::one())?;
         let p_bits = params.p.bit_len();
         let buf_len = p_bits.div_ceil(8);
         let excess_bits = buf_len * 8 - p_bits;
         let mut buf = Zeroizing::new(vec![0u8; buf_len]);
         for _ in 0..256 {
-            rng.fill_bytes(&mut buf);
+            rng.try_fill_bytes(&mut buf)?;
             if excess_bits > 0 {
                 buf[0] &= 0xffu8 >> excess_bits;
             }
@@ -408,12 +408,13 @@ mod tests {
     use super::*;
 
     struct CounterRng(u64);
-    impl Rng for CounterRng {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for CounterRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             for b in out.iter_mut() {
                 self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                 *b = (self.0 >> 33) as u8;
             }
+            Ok(())
         }
     }
 
@@ -504,9 +505,10 @@ mod tests {
     #[test]
     fn rejects_trivial_publics_and_invalid_privates() {
         struct ConstRng(u8);
-        impl Rng for ConstRng {
-            fn fill_bytes(&mut self, out: &mut [u8]) {
+        impl CryptoRng for ConstRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
                 out.fill(self.0);
+                Ok(())
             }
         }
 

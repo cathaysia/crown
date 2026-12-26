@@ -142,6 +142,12 @@ impl core::fmt::Debug for HmacDrbg {
     }
 }
 
+impl crate::rng::CryptoRng for HmacDrbg {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+        self.generate(out, &[])
+    }
+}
+
 #[cfg(feature = "rand-core")]
 impl rand_core::TryRngCore for HmacDrbg {
     type Error = CryptoError;
@@ -349,6 +355,12 @@ impl HashDrbg {
 impl core::fmt::Debug for HashDrbg {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("HashDrbg").finish_non_exhaustive()
+    }
+}
+
+impl crate::rng::CryptoRng for HashDrbg {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+        self.generate(out, &[])
     }
 }
 
@@ -834,32 +846,186 @@ mod tests {
         assert_eq!(post_reseed, expected_post_reseed);
     }
 
+    #[test]
+    fn drbg_direct_crypto_rng_matches_generate_and_enforces_reseed_interval() {
+        let entropy = [0x51u8; 32];
+        let nonce = [0x62u8; 16];
+
+        // HmacDrbg direct CryptoRng
+        let mut direct_hmac = HmacDrbg::new(&entropy, &nonce, b"crypto-rng");
+        let mut trait_hmac = HmacDrbg::new(&entropy, &nonce, b"crypto-rng");
+
+        let mut expected = [0u8; 48];
+        let mut actual = [0xCCu8; 48];
+        direct_hmac.generate(&mut expected, &[]).unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut actual).unwrap();
+        assert_ne!(actual, [0u8; 48]);
+        assert_eq!(actual, expected);
+
+        direct_hmac.generate(&mut [], &[]).unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut []).unwrap();
+        let mut after_empty_exp = [0u8; 16];
+        let mut after_empty_act = [0xCCu8; 16];
+        direct_hmac.generate(&mut after_empty_exp, &[]).unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut after_empty_act).unwrap();
+        assert_eq!(after_empty_act, after_empty_exp);
+
+        direct_hmac.reseed_counter = RESEED_INTERVAL;
+        trait_hmac.reseed_counter = RESEED_INTERVAL;
+        let mut expected_boundary = [0u8; 16];
+        let mut boundary = [0xCCu8; 16];
+        direct_hmac.generate(&mut expected_boundary, &[]).unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut boundary).unwrap();
+        assert_eq!(direct_hmac.reseed_counter, RESEED_INTERVAL + 1);
+        assert_eq!(trait_hmac.reseed_counter, RESEED_INTERVAL + 1);
+        assert_ne!(boundary, [0xCCu8; 16]);
+        assert_ne!(boundary, [0u8; 16]);
+        assert_eq!(boundary, expected_boundary);
+
+        let mut sentinel = [0xAAu8; 16];
+        assert_eq!(
+            crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut sentinel),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(sentinel, [0xAAu8; 16]);
+        assert_eq!(
+            crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut []),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(trait_hmac.reseed_counter, RESEED_INTERVAL + 1);
+
+        direct_hmac.reseed(&[0x99u8; 32], b"");
+        trait_hmac.reseed(&[0x99u8; 32], b"");
+        assert_eq!(direct_hmac.reseed_counter, 1);
+        assert_eq!(trait_hmac.reseed_counter, 1);
+        let mut expected_post_reseed = [0u8; 16];
+        let mut post_reseed = [0xCCu8; 16];
+        direct_hmac
+            .generate(&mut expected_post_reseed, &[])
+            .unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut post_reseed).unwrap();
+        assert_ne!(post_reseed, [0xCCu8; 16]);
+        assert_ne!(post_reseed, [0u8; 16]);
+        assert_eq!(post_reseed, expected_post_reseed);
+        assert_eq!(trait_hmac.reseed_counter, 2);
+
+        // HashDrbg direct CryptoRng
+        let mut direct_hash = HashDrbg::new(&entropy, &nonce, b"crypto-rng");
+        let mut trait_hash = HashDrbg::new(&entropy, &nonce, b"crypto-rng");
+
+        let mut expected_hash = [0u8; 48];
+        let mut actual_hash = [0xCCu8; 48];
+        direct_hash.generate(&mut expected_hash, &[]).unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut actual_hash).unwrap();
+        assert_ne!(actual_hash, [0u8; 48]);
+        assert_eq!(actual_hash, expected_hash);
+
+        direct_hash.generate(&mut [], &[]).unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut []).unwrap();
+        let mut after_empty_hash_exp = [0u8; 16];
+        let mut after_empty_hash_act = [0xCCu8; 16];
+        direct_hash
+            .generate(&mut after_empty_hash_exp, &[])
+            .unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut after_empty_hash_act).unwrap();
+        assert_eq!(after_empty_hash_act, after_empty_hash_exp);
+
+        direct_hash.reseed_counter = RESEED_INTERVAL;
+        trait_hash.reseed_counter = RESEED_INTERVAL;
+        let mut expected_boundary_hash = [0u8; 16];
+        let mut boundary_hash = [0xCCu8; 16];
+        direct_hash
+            .generate(&mut expected_boundary_hash, &[])
+            .unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut boundary_hash).unwrap();
+        assert_eq!(direct_hash.reseed_counter, RESEED_INTERVAL + 1);
+        assert_eq!(trait_hash.reseed_counter, RESEED_INTERVAL + 1);
+        assert_ne!(boundary_hash, [0xCCu8; 16]);
+        assert_ne!(boundary_hash, [0u8; 16]);
+        assert_eq!(boundary_hash, expected_boundary_hash);
+
+        let mut sentinel_hash = [0x55u8; 16];
+        assert_eq!(
+            crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut sentinel_hash),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(sentinel_hash, [0x55u8; 16]);
+        assert_eq!(
+            crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut []),
+            Err(CryptoError::InvalidParameterStr("reseed required"))
+        );
+        assert_eq!(trait_hash.reseed_counter, RESEED_INTERVAL + 1);
+
+        direct_hash.reseed(&[0x88u8; 32], b"");
+        trait_hash.reseed(&[0x88u8; 32], b"");
+        assert_eq!(direct_hash.reseed_counter, 1);
+        assert_eq!(trait_hash.reseed_counter, 1);
+        let mut expected_post_reseed_hash = [0u8; 16];
+        let mut post_reseed_hash = [0xCCu8; 16];
+        direct_hash
+            .generate(&mut expected_post_reseed_hash, &[])
+            .unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut post_reseed_hash).unwrap();
+        assert_ne!(post_reseed_hash, [0xCCu8; 16]);
+        assert_ne!(post_reseed_hash, [0u8; 16]);
+        assert_eq!(post_reseed_hash, expected_post_reseed_hash);
+        assert_eq!(trait_hash.reseed_counter, 2);
+    }
+
     #[cfg(feature = "rand-core")]
     #[test]
-    fn drbg_unwrap_err_bridges_into_crown_rng_via_rand_core_adapter() {
+    fn drbg_bridges_into_crown_crypto_rng_via_rand_core_adapter() {
         let entropy = [0x77u8; 32];
         let nonce = [0x88u8; 16];
 
         let mut direct_hmac = HmacDrbg::new(&entropy, &nonce, b"bridge");
-        let mut bridged_hmac = crate::rng::RandCoreAdapter::new(rand_core::TryRngCore::unwrap_err(
-            HmacDrbg::new(&entropy, &nonce, b"bridge"),
-        ));
+        let mut bridged_hmac =
+            crate::rng::RandCoreAdapter::new(HmacDrbg::new(&entropy, &nonce, b"bridge"));
+        let mut bridged_hmac_unwrap = crate::rng::RandCoreAdapter::new(
+            rand_core::TryRngCore::unwrap_err(HmacDrbg::new(&entropy, &nonce, b"bridge")),
+        );
         let mut expected = [0u8; 40];
         let mut actual = [0xCCu8; 40];
+        let mut actual_unwrap = [0xCCu8; 40];
         direct_hmac.generate(&mut expected, &[]).unwrap();
-        crate::rng::Rng::fill_bytes(&mut bridged_hmac, &mut actual);
+        crate::rng::CryptoRng::try_fill_bytes(&mut bridged_hmac, &mut actual).unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut bridged_hmac_unwrap, &mut actual_unwrap)
+            .unwrap();
         assert_ne!(actual, [0u8; 40]);
         assert_eq!(actual, expected);
+        assert_eq!(actual_unwrap, expected);
+
+        bridged_hmac.inner_mut().reseed_counter = RESEED_INTERVAL + 1;
+        let mut err_buf = [0xAAu8; 16];
+        assert_eq!(
+            crate::rng::CryptoRng::try_fill_bytes(&mut bridged_hmac, &mut err_buf),
+            Err(CryptoError::RngError)
+        );
+        assert_eq!(err_buf, [0xAAu8; 16]);
 
         let mut direct_hash = HashDrbg::new(&entropy, &nonce, b"bridge");
-        let mut bridged_hash = crate::rng::RandCoreAdapter::new(rand_core::TryRngCore::unwrap_err(
-            HashDrbg::new(&entropy, &nonce, b"bridge"),
-        ));
+        let mut bridged_hash =
+            crate::rng::RandCoreAdapter::new(HashDrbg::new(&entropy, &nonce, b"bridge"));
+        let mut bridged_hash_unwrap = crate::rng::RandCoreAdapter::new(
+            rand_core::TryRngCore::unwrap_err(HashDrbg::new(&entropy, &nonce, b"bridge")),
+        );
         let mut expected_hash = [0u8; 40];
         let mut actual_hash = [0xCCu8; 40];
+        let mut actual_hash_unwrap = [0xCCu8; 40];
         direct_hash.generate(&mut expected_hash, &[]).unwrap();
-        crate::rng::Rng::fill_bytes(&mut bridged_hash, &mut actual_hash);
+        crate::rng::CryptoRng::try_fill_bytes(&mut bridged_hash, &mut actual_hash).unwrap();
+        crate::rng::CryptoRng::try_fill_bytes(&mut bridged_hash_unwrap, &mut actual_hash_unwrap)
+            .unwrap();
         assert_ne!(actual_hash, [0u8; 40]);
         assert_eq!(actual_hash, expected_hash);
+        assert_eq!(actual_hash_unwrap, expected_hash);
+
+        bridged_hash.inner_mut().reseed_counter = RESEED_INTERVAL + 1;
+        let mut err_buf_hash = [0x55u8; 16];
+        assert_eq!(
+            crate::rng::CryptoRng::try_fill_bytes(&mut bridged_hash, &mut err_buf_hash),
+            Err(CryptoError::RngError)
+        );
+        assert_eq!(err_buf_hash, [0x55u8; 16]);
     }
 }

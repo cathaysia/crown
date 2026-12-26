@@ -10,8 +10,9 @@ use crown::pkcs12::{Bag, SafeBag};
 use crown::pkcs7::{Pkcs7, SignerIdentifier};
 use crown::x509::{
     AlgorithmIdentifier, AuthorityKeyIdentifier, Certificate, CertificateList,
-    CertificationRequest, EncryptedPrivateKeyInfo, ExtendedKeyUsage, GeneralName, Hash, KeyUsage,
-    ParsedExtension, PolicyQualifier, PrivateKey, PrivateKeyInfo, PublicKey, SignatureAlgorithm,
+    CertificationRequest, CurveId, EncryptedPrivateKeyInfo, ExtendedKeyUsage, GeneralName, Hash,
+    KeyUsage, ParsedExtension, PolicyQualifier, PrivateKey, PrivateKeyInfo, PublicKey,
+    SignatureAlgorithm,
 };
 
 fn js_error(error: impl core::fmt::Display) -> JsValue {
@@ -111,9 +112,9 @@ fn public_key_algorithm(key: &PublicKey) -> String {
     match key {
         PublicKey::Rsa(_) => "rsaEncryption".to_string(),
         PublicKey::Ec(key) => match key.curve() {
-            crown::ec::CurveId::P256 => "id-ecPublicKey (prime256v1)",
-            crown::ec::CurveId::P384 => "id-ecPublicKey (secp384r1)",
-            crown::ec::CurveId::P521 => "id-ecPublicKey (secp521r1)",
+            CurveId::P256 => "id-ecPublicKey (prime256v1)",
+            CurveId::P384 => "id-ecPublicKey (secp384r1)",
+            CurveId::P521 => "id-ecPublicKey (secp521r1)",
         }
         .to_string(),
         PublicKey::Ed25519(_) => "Ed25519".to_string(),
@@ -140,9 +141,9 @@ fn public_key_bits(key: &PublicKey) -> Option<usize> {
     Some(match key {
         PublicKey::Rsa(key) => key.size() * 8,
         PublicKey::Ec(key) => match key.curve() {
-            crown::ec::CurveId::P256 => 256,
-            crown::ec::CurveId::P384 => 384,
-            crown::ec::CurveId::P521 => 521,
+            CurveId::P256 => 256,
+            CurveId::P384 => 384,
+            CurveId::P521 => 521,
         },
         PublicKey::Sm2(_) | PublicKey::Ed25519(_) | PublicKey::X25519(_) => 256,
         PublicKey::Ed448(_) => 456,
@@ -372,7 +373,7 @@ fn certificate_json(certificate: &Certificate) -> Value {
         "is_ca": tbs.is_ca(),
         "self_signed": self_signed,
         "self_signature_valid": if self_signed {
-            Some(certificate.verify_signature(certificate.public_key()).unwrap_or(false))
+            Some(certificate.verify_signature(certificate.public_key()).is_ok())
         } else {
             None
         },
@@ -391,7 +392,7 @@ fn csr_json(csr: &CertificationRequest) -> Value {
         "public_key_bits": public_key_bits(&info.subject_public_key_info.public_key),
         "public_key": colon_hex(&info.subject_public_key_info.key),
         "signature_algorithm": signature_algorithm_name(csr.signature_algorithm()),
-        "signature_valid": csr.verify_signature().unwrap_or(false),
+        "signature_valid": csr.verify_signature().is_ok(),
     })
 }
 
@@ -547,12 +548,16 @@ fn signature_algorithm_name_with_digest(
     }
 }
 
-fn load_pkcs7(data: &[u8]) -> Result<Pkcs7, JsValue> {
+fn load_pkcs7_inner(data: &[u8]) -> crown::error::CryptoResult<Pkcs7> {
     if let Some(text) = is_pem(data) {
-        let block = pem::parse_first(text).map_err(js_error)?;
-        return Pkcs7::parse(&block.data).map_err(js_error);
+        let block = pem::parse_first(text)?;
+        return Pkcs7::parse(&block.data);
     }
-    Pkcs7::parse(data).map_err(js_error)
+    Pkcs7::parse(data)
+}
+
+fn load_pkcs7(data: &[u8]) -> Result<Pkcs7, JsValue> {
+    load_pkcs7_inner(data).map_err(js_error)
 }
 
 /// Parse a CMS / PKCS#7 object (PEM or DER) and return a JSON report.
@@ -560,6 +565,29 @@ fn load_pkcs7(data: &[u8]) -> Result<Pkcs7, JsValue> {
 pub fn pkcs7_parse(data: &[u8]) -> Result<String, JsValue> {
     let pkcs7 = load_pkcs7(data)?;
     serde_json::to_string(&pkcs7_json(&pkcs7)).map_err(|error| js_error(error.to_string()))
+}
+
+fn pkcs7_verify_inner(
+    data: &[u8],
+    detached: Option<&[u8]>,
+    sm2_id: Option<&str>,
+) -> crown::error::CryptoResult<bool> {
+    let pkcs7 = load_pkcs7_inner(data)?;
+    let Pkcs7::SignedData(signed_data) = &pkcs7 else {
+        return Err(crown::error::CryptoError::StrError(
+            "not a CMS SignedData object",
+        ));
+    };
+    let detached = detached.filter(|content| !content.is_empty());
+    let result = match sm2_id {
+        Some(id) if !id.is_empty() => signed_data.verify_with_sm2_id(detached, id.as_bytes()),
+        _ => signed_data.verify(detached),
+    };
+    match result {
+        Ok(()) => Ok(true),
+        Err(crown::error::CryptoError::AuthenticationFailed) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Verify a CMS SignedData object. `detached` carries the content for
@@ -571,20 +599,7 @@ pub fn pkcs7_verify(
     detached: Option<Vec<u8>>,
     sm2_id: Option<String>,
 ) -> Result<bool, JsValue> {
-    let pkcs7 = load_pkcs7(data)?;
-    let Pkcs7::SignedData(signed_data) = &pkcs7 else {
-        return Err(JsValue::from_str("not a CMS SignedData object"));
-    };
-    let detached = detached.as_deref().filter(|content| !content.is_empty());
-    let result = match sm2_id.as_deref() {
-        Some(id) if !id.is_empty() => signed_data.verify_with_sm2_id(detached, id.as_bytes()),
-        _ => signed_data.verify(detached),
-    };
-    match result {
-        Ok(()) => Ok(true),
-        Err(crown::error::CryptoError::AuthenticationFailed) => Ok(false),
-        Err(error) => Err(js_error(error)),
-    }
+    pkcs7_verify_inner(data, detached.as_deref(), sm2_id.as_deref()).map_err(js_error)
 }
 
 fn load_pkcs12(
@@ -745,6 +760,13 @@ mod tests {
         let value = pkcs7_json(&pkcs7);
         assert_eq!(value["detached"], true);
         assert!(pkcs7_verify(CMS_DETACHED, Some(PAYLOAD.to_vec()), None).unwrap());
+        assert!(!pkcs7_verify(CMS_DETACHED, Some(b"wrong payload".to_vec()), None).unwrap());
+        assert_eq!(
+            pkcs7_verify_inner(CMS_DETACHED, None, None),
+            Err(crown::error::CryptoError::StrError(
+                "pkcs7: detached content missing"
+            ))
+        );
     }
 
     #[test]
@@ -954,9 +976,9 @@ pub fn ocsp_verify(response: &[u8], issuer: &[u8]) -> Result<String, JsValue> {
 /// An RNG backed by the wasm `getrandom` implementation.
 struct WasmRng;
 
-impl crown::rng::Rng for WasmRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
-        let _ = getrandom::fill(out);
+impl crown::rng::CryptoRng for WasmRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
+        getrandom::fill(out).map_err(|_| crown::error::CryptoError::RngError)
     }
 }
 
@@ -1021,7 +1043,7 @@ mod extra_tests {
         let report: Value = serde_json::from_str(&ac_parse(AC).unwrap()).unwrap();
         assert_eq!(report["kind"], "attribute-certificate");
         assert_eq!(report["version"], 2);
-        assert!(report["attributes"].as_array().unwrap().len() >= 1);
+        assert!(!report["attributes"].as_array().unwrap().is_empty());
         // x509_parse auto-detects the PEM label.
         let report: Value = serde_json::from_str(&x509_parse(AC).unwrap()).unwrap();
         assert_eq!(report["kind"], "attribute-certificate");
@@ -1040,10 +1062,17 @@ mod extra_tests {
         assert_eq!(report["message_imprint_matches"], true);
 
         struct WasmTestRng(u64);
-        impl crown::rng::Rng for WasmTestRng {
-            fn fill_bytes(&mut self, out: &mut [u8]) {
-                WasmRng.fill_bytes(out);
-                let _ = &mut self.0;
+        impl crown::rng::CryptoRng for WasmTestRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
+                for chunk in out.chunks_mut(8) {
+                    self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                    let mut z = self.0;
+                    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                    let bytes = (z ^ (z >> 31)).to_le_bytes();
+                    chunk.copy_from_slice(&bytes[..chunk.len()]);
+                }
+                Ok(())
             }
         }
         let authenticated = AuthenticatedDataBuilder::new(PAYLOAD.to_vec())
@@ -1059,6 +1088,8 @@ mod extra_tests {
     #[test]
     fn cmp_bindings() {
         const CMP_IR: &[u8] = include_bytes!("../../crown/tests/data/pki/cmp_ir_secret.der");
+        const CMP_IR_SIGNED: &[u8] = include_bytes!("../../crown/tests/data/pki/cmp_ir_signed.der");
+
         let report: Value = serde_json::from_str(&cmp_parse(CMP_IR).unwrap()).unwrap();
         assert_eq!(report["kind"], "cmp");
         assert_eq!(report["pvno"], 2);
@@ -1067,6 +1098,20 @@ mod extra_tests {
         assert_eq!(report["requests"][0]["popo"], "signature");
         assert!(cmp_verify(CMP_IR, Some("test".to_string())).unwrap());
         assert!(!cmp_verify(CMP_IR, Some("wrong".to_string())).unwrap());
+        // Password-only message fails signature-mode verification.
+        assert!(!cmp_verify(CMP_IR, None).unwrap());
+
+        // Signature-protected message verifies in signature mode (`None`),
+        // rejects password mode, and rejects a tampered signature.
+        assert!(cmp_verify(CMP_IR_SIGNED, None).unwrap());
+        assert!(!cmp_verify(CMP_IR_SIGNED, Some("test".to_string())).unwrap());
+
+        let mut tampered_msg = crown::cmp::PkiMessage::parse(CMP_IR_SIGNED).unwrap();
+        let sig = &mut tampered_msg.protection.as_mut().unwrap().value;
+        let last = sig.len() - 1;
+        sig[last] ^= 0x01;
+        let tampered_der = tampered_msg.encode();
+        assert!(!cmp_verify(&tampered_der, None).unwrap());
     }
 
     #[test]
@@ -1341,5 +1386,9 @@ pub fn cmp_verify(data: &[u8], password: Option<String>) -> Result<bool, JsValue
         Some(password) if !password.is_empty() => message.verify_password(password.as_bytes()),
         _ => message.verify_signature(),
     };
-    result.map_err(js_error)
+    match result {
+        Ok(()) => Ok(true),
+        Err(crown::error::CryptoError::AuthenticationFailed) => Ok(false),
+        Err(error) => Err(js_error(error)),
+    }
 }

@@ -4,7 +4,7 @@
 //! between the generic, odd-modulus and constant-time exponentiation paths.
 
 use arbitrary::Arbitrary;
-use crown::bn::{Bn, Montgomery};
+use crown::internal::bn::{Bn, Montgomery};
 use libfuzzer_sys::fuzz_target;
 
 #[derive(Arbitrary, Debug)]

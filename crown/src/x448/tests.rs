@@ -32,12 +32,21 @@ impl TestRng {
     }
 }
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         for chunk in out.chunks_mut(8) {
             let bytes = self.next_u64().to_le_bytes();
             chunk.copy_from_slice(&bytes[..chunk.len()]);
         }
+        Ok(())
+    }
+}
+
+struct FailingRng;
+
+impl CryptoRng for FailingRng {
+    fn try_fill_bytes(&mut self, _out: &mut [u8]) -> CryptoResult<()> {
+        Err(CryptoError::RngError)
     }
 }
 
@@ -163,8 +172,8 @@ fn zero_output_is_err() {
 #[test]
 fn generate_and_slice_roundtrips() {
     let mut rng = TestRng::new(0x0448_0001);
-    let alice = X448PrivateKey::generate(&mut rng);
-    let bob = X448PrivateKey::generate(&mut rng);
+    let alice = X448PrivateKey::generate(&mut rng).unwrap();
+    let bob = X448PrivateKey::generate(&mut rng).unwrap();
     assert_ne!(alice, bob);
 
     let alice_roundtrip = X448PrivateKey::from_slice(alice.to_bytes().as_slice()).unwrap();
@@ -237,4 +246,13 @@ fn private_key_and_shared_secret_debug_redacted_and_zeroized() {
     sk.zeroize_secrets();
     assert_eq!(sk.0, [0u8; PRIVATE_KEY_SIZE]);
     assert_ne!(sk, sk_clone);
+}
+
+#[test]
+fn failing_crypto_rng_propagates_without_panicking() {
+    let mut rng = FailingRng;
+    assert_eq!(
+        X448PrivateKey::generate(&mut rng).unwrap_err(),
+        CryptoError::RngError
+    );
 }

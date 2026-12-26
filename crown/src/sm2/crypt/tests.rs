@@ -1,5 +1,5 @@
 use super::*;
-use crate::ec::{mul_base, Curve};
+use crate::internal::ec::{mul_base, Curve};
 
 fn example_curve() -> Curve {
     // GB/T 32918.1-2016 annex A example curve (used by the worked examples
@@ -30,8 +30,8 @@ struct FixedK {
     k: [u8; 32],
     used: bool,
 }
-impl Rng for FixedK {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for FixedK {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         if !self.used {
             out.copy_from_slice(&self.k);
             self.used = true;
@@ -40,6 +40,7 @@ impl Rng for FixedK {
                 *b = 0;
             }
         }
+        Ok(())
     }
 }
 
@@ -123,12 +124,13 @@ fn bouncycastle_fixed_k_kats() {
 #[test]
 fn random_roundtrip_raw_and_der() {
     struct R(u64);
-    impl Rng for R {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for R {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             for b in out.iter_mut() {
                 self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                 *b = (self.0 >> 33) as u8;
             }
+            Ok(())
         }
     }
     let mut rng = R(0x5B17_4B7C_0000_0001);
@@ -219,12 +221,13 @@ fn openssl_cli_interop_vectors() {
 #[test]
 fn sm2_p256_encrypt_decrypt_roundtrip() {
     struct R(u64);
-    impl Rng for R {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for R {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             for b in out.iter_mut() {
                 self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                 *b = (self.0 >> 33) as u8;
             }
+            Ok(())
         }
     }
     let mut rng = R(0x0123_4567_89ab_cdef);

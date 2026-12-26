@@ -9,10 +9,10 @@ fn test_safer_k64() {
 
     let cipher = Safer::new_k64(&key, 6).unwrap();
     let mut buf = pt;
-    cipher.encrypt_block(&mut buf);
+    cipher.encrypt_block(&mut buf).unwrap();
     assert_eq!(buf, expected_ct);
 
-    cipher.decrypt_block(&mut buf);
+    cipher.decrypt_block(&mut buf).unwrap();
     assert_eq!(buf, pt);
 }
 
@@ -24,10 +24,10 @@ fn test_safer_sk64() {
 
     let cipher = Safer::new_sk64(&key, 6).unwrap();
     let mut buf = pt;
-    cipher.encrypt_block(&mut buf);
+    cipher.encrypt_block(&mut buf).unwrap();
     assert_eq!(buf, expected_ct);
 
-    cipher.decrypt_block(&mut buf);
+    cipher.decrypt_block(&mut buf).unwrap();
     assert_eq!(buf, pt);
 }
 
@@ -39,10 +39,10 @@ fn test_safer_sk128() {
 
     let cipher = Safer::new_sk128(&key, 0).unwrap();
     let mut buf = pt;
-    cipher.encrypt_block(&mut buf);
+    cipher.encrypt_block(&mut buf).unwrap();
     assert_eq!(buf, expected_ct);
 
-    cipher.decrypt_block(&mut buf);
+    cipher.decrypt_block(&mut buf).unwrap();
     assert_eq!(buf, pt);
 }
 

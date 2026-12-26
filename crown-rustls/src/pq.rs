@@ -2,12 +2,16 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
+use crown::error::CryptoError;
 use crown::ml_kem::{MlKemPrivateKey, MlKemPublicKey, MlKemVariant};
-use rustls::crypto::{ActiveKeyExchange, CompletedKeyExchange, SharedSecret, SupportedKxGroup};
+use crown::rng::OsRng;
+use rustls::crypto::{
+    ActiveKeyExchange, CompletedKeyExchange, GetRandomFailed, SharedSecret, SupportedKxGroup,
+};
 use rustls::ffdhe_groups::FfdheGroup;
 use rustls::{Error, NamedGroup, PeerMisbehaved, ProtocolVersion};
 
-use crate::{kx, CheckedOsRng};
+use crate::kx;
 
 const INVALID_KEY_SHARE: Error = Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare);
 
@@ -98,10 +102,10 @@ impl fmt::Debug for MlKemGroup {
 
 impl SupportedKxGroup for MlKemGroup {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let mut rng = CheckedOsRng::new();
-        let res = MlKemPrivateKey::generate(self.variant, &mut rng);
-        rng.check()?;
-        let sk = res.map_err(|_| Error::General("ML-KEM key generation failed".into()))?;
+        let sk = MlKemPrivateKey::generate(self.variant, &mut OsRng).map_err(|err| match err {
+            CryptoError::RngError => GetRandomFailed.into(),
+            _ => Error::General("ML-KEM key generation failed".into()),
+        })?;
         let encaps_key = sk.public_key();
 
         Ok(Box::new(ActiveMlKem {
@@ -114,10 +118,10 @@ impl SupportedKxGroup for MlKemGroup {
     fn start_and_complete(&self, client_share: &[u8]) -> Result<CompletedKeyExchange, Error> {
         let pk = MlKemPublicKey::from_bytes(self.variant, client_share)
             .map_err(|_| INVALID_KEY_SHARE)?;
-        let mut rng = CheckedOsRng::new();
-        let res = pk.encapsulate(&mut rng);
-        rng.check()?;
-        let (ct, ss) = res.map_err(|_| INVALID_KEY_SHARE)?;
+        let (ct, ss) = pk.encapsulate(&mut OsRng).map_err(|err| match err {
+            CryptoError::RngError => GetRandomFailed.into(),
+            _ => INVALID_KEY_SHARE,
+        })?;
 
         Ok(CompletedKeyExchange {
             group: self.group,

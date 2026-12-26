@@ -1,4 +1,4 @@
-use super::{BlockMode, CbcEncryptor};
+use super::{BlockDecryptor, BlockEncryptor, Cbc};
 use crate::modes::common_test::*;
 
 struct CbcAesTest {
@@ -57,9 +57,17 @@ fn test_cbc_encrypter_aes() {
     for case in CBC_AESTESTS {
         let mut c = crate::block::aes::Aes::new(case.key)
             .unwrap()
-            .to_cbc_enc(case.iv);
+            .to_cbc_enc(case.iv)
+            .unwrap();
         let mut dst = case.input.to_vec();
-        c.encrypt(&mut dst);
-        assert_eq!(dst, case.output, "{} failed", case.name)
+        c.encrypt(&mut dst).unwrap();
+        assert_eq!(dst, case.output, "{} encrypt failed", case.name);
+
+        let mut d = crate::block::aes::Aes::new(case.key)
+            .unwrap()
+            .to_cbc_dec(case.iv)
+            .unwrap();
+        d.decrypt(&mut dst).unwrap();
+        assert_eq!(dst, case.input, "{} decrypt failed", case.name);
     }
 }

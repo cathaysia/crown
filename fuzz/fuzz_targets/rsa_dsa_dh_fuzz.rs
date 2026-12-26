@@ -8,11 +8,11 @@
 use std::sync::OnceLock;
 
 use arbitrary::Arbitrary;
-use crown::bn::Bn;
 use crown::dh::{DhParams, DhPrivateKey, DhPublicKey};
 use crown::dsa::{DsaParams, DsaPrivateKey, DsaSignature};
 use crown::ecdsa::DigestId;
 use crown::envelope::EvpHash;
+use crown::internal::bn::Bn;
 use crown::rsa::RsaPrivateKey;
 use libfuzzer_sys::fuzz_target;
 
@@ -151,7 +151,7 @@ fuzz_target!(|action: Action| {
             assert!(
                 key.public()
                     .verify_pkcs1v15(EvpHash::new_sha256, msg, &sig)
-                    .unwrap(),
+                    .is_ok(),
                 "pkcs1 verify rejected its own signature"
             );
             if pss {
@@ -163,16 +163,16 @@ fuzz_target!(|action: Action| {
                 assert!(
                     key.public()
                         .verify_pss(EvpHash::new_sha256, msg, &sig, salt_len)
-                        .unwrap(),
+                        .is_ok(),
                     "pss verify rejected its own signature"
                 );
                 let mut bad = sig;
                 let at = (salt as usize) % bad.len();
                 bad[at] ^= 1;
                 assert!(
-                    !key.public()
+                    key.public()
                         .verify_pss(EvpHash::new_sha256, msg, &bad, salt_len)
-                        .unwrap(),
+                        .is_err(),
                     "pss verify accepted a mutated signature"
                 );
             }

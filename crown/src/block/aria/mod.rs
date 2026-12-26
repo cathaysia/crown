@@ -418,12 +418,20 @@ impl BlockCipher for Aria {
         16
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         Self::crypt_block(inout, &self.ek, self.rounds);
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         Self::crypt_block(inout, &self.dk, self.rounds);
+        Ok(())
     }
 }
 

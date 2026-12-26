@@ -59,10 +59,10 @@ fn rfc_5794_appendix_a_vectors() {
         let cipher = Aria::new(test.key).unwrap();
         let mut block = test.plaintext;
 
-        cipher.encrypt_block(&mut block);
+        cipher.encrypt_block(&mut block).unwrap();
         assert_eq!(block, test.ciphertext);
 
-        cipher.decrypt_block(&mut block);
+        cipher.decrypt_block(&mut block).unwrap();
         assert_eq!(block, test.plaintext);
     }
 }

@@ -8,12 +8,13 @@
 //! the function is a predicate.
 
 use super::*;
+use crate::math::OsRng;
 use crown::asn1::pem;
 use crown::pkcs12::{Bag, Pfx, SafeBag};
 use crown::pkcs7::Pkcs7 as InnerPkcs7;
 use crown::x509::{
-    Certificate as InnerCertificate, CertificateList, CertificationRequest, Hash, PrivateKeyInfo,
-    PublicKey, SignatureAlgorithm,
+    Certificate as InnerCertificate, CertificateList, CertificationRequest, CurveId, Hash,
+    PrivateKeyInfo, PublicKey, SignatureAlgorithm,
 };
 
 /// An opaque parsed X.509 certificate.
@@ -34,10 +35,10 @@ pub struct Pkcs12 {
     mac_verified: Option<bool>,
 }
 
-fn crypto_result(result: crown::error::CryptoResult<bool>) -> i32 {
+fn crypto_result(result: crown::error::CryptoResult<()>) -> i32 {
     match result {
-        Ok(true) => 1,
-        Ok(false) => 0,
+        Ok(()) => 1,
+        Err(crown::error::CryptoError::AuthenticationFailed) => 0,
         Err(_) => -1,
     }
 }
@@ -928,9 +929,9 @@ pub unsafe extern "C" fn public_key_bits(data: *const u8, len: usize) -> i64 {
     match &spki.public_key {
         PublicKey::Rsa(key) => key.size() as i64 * 8,
         PublicKey::Ec(key) => match key.curve() {
-            crown::ec::CurveId::P256 => 256,
-            crown::ec::CurveId::P384 => 384,
-            crown::ec::CurveId::P521 => 521,
+            CurveId::P256 => 256,
+            CurveId::P384 => 384,
+            CurveId::P521 => 521,
         },
         PublicKey::Sm2(_) => 256,
         PublicKey::Dsa(key) => be_bit_len(&key.params().p_bytes()) as i64,
@@ -948,16 +949,6 @@ fn be_bit_len(bytes: &[u8]) -> usize {
         None => return 0,
     };
     trimmed.len() * 8 - trimmed[0].leading_zeros() as usize
-}
-
-/// `/dev/urandom` byte source for the randomized PKCS#8 encryption.
-struct OsRng;
-
-impl crown::rng::Rng for OsRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
-        use std::io::Read;
-        let _ = std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(out));
-    }
 }
 
 /// The signature algorithm OID of a certificate as a dotted string.
@@ -1573,11 +1564,7 @@ pub unsafe extern "C" fn cmp_message_verify_password(
     let Some(password) = (unsafe { optional_slice(password, password_len) }) else {
         return -1;
     };
-    match message.0.verify_password(password) {
-        Ok(true) => 1,
-        Ok(false) => 0,
-        Err(_) => -1,
-    }
+    crypto_result(message.0.verify_password(password))
 }
 
 /// Verify the signature-based protection against the signer in `extraCerts`.
@@ -1586,9 +1573,87 @@ pub unsafe extern "C" fn cmp_message_verify_signature(message: *const CmpMessage
     let Some(message) = (unsafe { ref_from_ptr(message) }) else {
         return -1;
     };
-    match message.0.verify_signature() {
-        Ok(true) => 1,
-        Ok(false) => 0,
-        Err(_) => -1,
+    crypto_result(message.0.verify_signature())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CA_PEM: &[u8] = include_bytes!("../../crown/tests/data/pki/ca.pem");
+    const LEAF_PEM: &[u8] = include_bytes!("../../crown/tests/data/pki/leaf.pem");
+    const EC_PEM: &[u8] = include_bytes!("../../crown/tests/data/pki/ec.pem");
+    const CSR: &[u8] = include_bytes!("../../crown/tests/data/pki/leaf.csr");
+    const CMP_IR: &[u8] = include_bytes!("../../crown/tests/data/pki/cmp_ir_secret.der");
+    const CMP_IR_SIGNED: &[u8] = include_bytes!("../../crown/tests/data/pki/cmp_ir_signed.der");
+
+    #[test]
+    fn verify_signature_and_cmp_return_codes_preserved() {
+        unsafe {
+            let ca = certificate_parse(CA_PEM.as_ptr(), CA_PEM.len());
+            let leaf = certificate_parse(LEAF_PEM.as_ptr(), LEAF_PEM.len());
+            let ec = certificate_parse(EC_PEM.as_ptr(), EC_PEM.len());
+            assert!(!ca.is_null());
+            assert!(!leaf.is_null());
+            assert!(!ec.is_null());
+
+            assert_eq!(certificate_verify_signature(ca, ca), 1);
+            assert_eq!(certificate_verify_signature(leaf, ca), 1);
+            assert_eq!(certificate_verify_signature(leaf, leaf), 0);
+            // Mismatched key type (RSA signature verified with EC key) takes
+            // `crypto_result`'s non-auth `-1` branch.
+            assert_eq!(certificate_verify_signature(leaf, ec), -1);
+            assert_eq!(certificate_verify_signature(std::ptr::null(), ca), -1);
+
+            certificate_free(ca);
+            certificate_free(leaf);
+            certificate_free(ec);
+
+            let csr = csr_parse(CSR.as_ptr(), CSR.len());
+            assert!(!csr.is_null());
+            assert_eq!(csr_verify_signature(csr, std::ptr::null(), 0), 1);
+            assert_eq!(
+                csr_verify_signature(std::ptr::null(), std::ptr::null(), 0),
+                -1
+            );
+            csr_free(csr);
+
+            let mut tampered_csr_der = pem::parse_first(core::str::from_utf8(CSR).unwrap())
+                .unwrap()
+                .data;
+            let last = tampered_csr_der.len() - 1;
+            tampered_csr_der[last] ^= 0x01;
+            let tampered_csr = csr_parse(tampered_csr_der.as_ptr(), tampered_csr_der.len());
+            assert!(!tampered_csr.is_null());
+            assert_eq!(csr_verify_signature(tampered_csr, std::ptr::null(), 0), 0);
+            csr_free(tampered_csr);
+
+            let cmp = cmp_message_parse(CMP_IR.as_ptr(), CMP_IR.len());
+            assert!(!cmp.is_null());
+            assert_eq!(cmp_message_verify_password(cmp, b"test".as_ptr(), 4), 1);
+            assert_eq!(cmp_message_verify_password(cmp, b"wrong".as_ptr(), 5), 0);
+            assert_eq!(cmp_message_verify_signature(cmp), 0);
+            cmp_message_free(cmp);
+
+            let cmp_signed = cmp_message_parse(CMP_IR_SIGNED.as_ptr(), CMP_IR_SIGNED.len());
+            assert!(!cmp_signed.is_null());
+            assert_eq!(cmp_message_verify_signature(cmp_signed), 1);
+            assert_eq!(
+                cmp_message_verify_password(cmp_signed, b"test".as_ptr(), 4),
+                0
+            );
+            assert_eq!(cmp_message_verify_signature(std::ptr::null()), -1);
+            cmp_message_free(cmp_signed);
+
+            let mut tampered_msg = crown::cmp::PkiMessage::parse(CMP_IR_SIGNED).unwrap();
+            let sig = &mut tampered_msg.protection.as_mut().unwrap().value;
+            let last = sig.len() - 1;
+            sig[last] ^= 0x01;
+            let tampered_cmp_der = tampered_msg.encode();
+            let tampered_cmp = cmp_message_parse(tampered_cmp_der.as_ptr(), tampered_cmp_der.len());
+            assert!(!tampered_cmp.is_null());
+            assert_eq!(cmp_message_verify_signature(tampered_cmp), 0);
+            cmp_message_free(tampered_cmp);
+        }
     }
 }

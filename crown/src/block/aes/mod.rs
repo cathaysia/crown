@@ -265,6 +265,31 @@ impl Aes {
         encrypt_block(self, inout);
     }
 
+    fn decrypt_block_internal(&self, inout: &mut [u8]) {
+        #[cfg(crown_x86_64_asm)]
+        {
+            if aesni::supported() {
+                aesni::decrypt_block(inout, &self.dec_key);
+            } else if crate::block::aes::asm::vpaes_supported() {
+                crate::block::aes::asm::vpaes_decrypt_block(inout, &self.dec_key);
+            } else {
+                ttable::decrypt_block(inout, &self.dec_key);
+            }
+        }
+        #[cfg(crown_aarch64_asm)]
+        {
+            if aesv8::supported() {
+                aesv8::decrypt_block(inout, &self.dec_key);
+            } else {
+                generic::decrypt_block_generic(&self.block, inout);
+            }
+        }
+        #[cfg(crown_riscv64_asm)]
+        riscv64::decrypt_block(inout, &self.dec_key);
+        #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
+        decrypt_block(self, inout);
+    }
+
     /// AES-NI-format schedule for the fused mode routines (XTS, OCB): `enc`
     /// selects the forward schedule and `!enc` the inverse one.
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
@@ -372,7 +397,7 @@ impl Aes {
             for i in 0..n {
                 saved.copy_from_slice(&inout[i * 16..i * 16 + 16]);
                 let blk = &mut inout[i * 16..i * 16 + 16];
-                self.decrypt_block(blk);
+                self.decrypt_block_internal(blk);
                 for j in 0..16 {
                     blk[j] ^= prev_ct[j];
                 }
@@ -394,62 +419,22 @@ impl BlockCipher for Aes {
         Self::BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < Self::BLOCK_SIZE {
-            panic!("crypto/aes: inout not full block");
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
-        #[cfg(crown_x86_64_asm)]
-        {
-            if aesni::supported() {
-                aesni::encrypt_block(inout, &self.enc_key);
-            } else if crate::block::aes::asm::vpaes_supported() {
-                crate::block::aes::asm::vpaes_encrypt_block(inout, &self.enc_key);
-            } else {
-                ttable::encrypt_block(inout, &self.enc_key);
-            }
-        }
-        #[cfg(crown_aarch64_asm)]
-        {
-            if aesv8::supported() {
-                aesv8::encrypt_block(inout, &self.enc_key);
-            } else {
-                generic::encrypt_block_generic(&self.block, inout);
-            }
-        }
-        #[cfg(crown_riscv64_asm)]
-        riscv64::encrypt_block(inout, &self.enc_key);
-        #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
-        encrypt_block(self, inout);
+        self.encrypt_block_internal(inout);
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < Self::BLOCK_SIZE {
-            panic!("crypto/aes: output not full block");
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
-        #[cfg(crown_x86_64_asm)]
-        {
-            if aesni::supported() {
-                aesni::decrypt_block(inout, &self.dec_key);
-            } else if crate::block::aes::asm::vpaes_supported() {
-                crate::block::aes::asm::vpaes_decrypt_block(inout, &self.dec_key);
-            } else {
-                ttable::decrypt_block(inout, &self.dec_key);
-            }
-        }
-        #[cfg(crown_aarch64_asm)]
-        {
-            if aesv8::supported() {
-                aesv8::decrypt_block(inout, &self.dec_key);
-            } else {
-                generic::decrypt_block_generic(&self.block, inout);
-            }
-        }
-        #[cfg(crown_riscv64_asm)]
-        riscv64::decrypt_block(inout, &self.dec_key);
-        #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
-        decrypt_block(self, inout);
+        self.decrypt_block_internal(inout);
+        Ok(())
     }
 
     fn bulk_crypt(&self, inout: &mut [u8], enc: bool) -> bool {

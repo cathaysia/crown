@@ -20,9 +20,9 @@ impl BlockCipher for Safer {
         8
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < 8 {
-            panic!("crypto/safer: inout not full block");
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         let mut a = inout[0];
@@ -137,11 +137,12 @@ impl BlockCipher for Safer {
         inout[5] = f;
         inout[6] = g;
         inout[7] = h;
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < 8 {
-            panic!("crypto/safer: inout not full block");
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         let mut a = inout[0];
@@ -257,6 +258,7 @@ impl BlockCipher for Safer {
         inout[5] = f;
         inout[6] = g;
         inout[7] = h;
+        Ok(())
     }
 }
 

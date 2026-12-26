@@ -91,7 +91,7 @@ impl Skipjack {
         ((g1 as u16) << 8) | (g2 as u16)
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block_inner(&self, inout: &mut [u8]) {
         let mut buf = &*inout;
         let mut w1 = buf.get_u16();
         let mut w2 = buf.get_u16();
@@ -141,7 +141,7 @@ impl Skipjack {
         buf.put_u16(w4);
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block_inner(&self, inout: &mut [u8]) {
         let mut buf = &*inout;
         let mut w1 = buf.get_u16();
         let mut w2 = buf.get_u16();
@@ -195,11 +195,19 @@ impl BlockCipher for Skipjack {
         SKIPJACK_BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        self.encrypt_block(inout);
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != SKIPJACK_BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+        self.encrypt_block_inner(inout);
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        self.decrypt_block(inout);
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != SKIPJACK_BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+        self.decrypt_block_inner(inout);
+        Ok(())
     }
 }

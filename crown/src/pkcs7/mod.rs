@@ -27,7 +27,7 @@ use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier};
 use crate::asn1::time::Asn1Time;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::x509::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
 use crate::x509::attribute::Attribute;
 use crate::x509::cert::Certificate;
@@ -475,24 +475,20 @@ impl SignedData {
                         return Err(CryptoError::AuthenticationFailed);
                     }
                 }
-                if !algorithm.verify_with_sm2_id(
+                algorithm.verify_with_sm2_id(
                     certificate.public_key(),
                     attrs_der,
                     &signer.signature,
                     sm2_id,
-                )? {
-                    return Err(CryptoError::AuthenticationFailed);
-                }
+                )?;
             }
             (None, None) => {
-                if !algorithm.verify_with_sm2_id(
+                algorithm.verify_with_sm2_id(
                     certificate.public_key(),
                     content,
                     &signer.signature,
                     sm2_id,
-                )? {
-                    return Err(CryptoError::AuthenticationFailed);
-                }
+                )?;
             }
             _ => {
                 return Err(CryptoError::StrError(
@@ -594,7 +590,7 @@ impl SignedDataBuilder {
         certificate: &Certificate,
         digest: Hash,
         signature_algorithm: SignatureAlgorithm,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<SignedData> {
         self.sign_with_sm2_id(
             key,
@@ -614,7 +610,7 @@ impl SignedDataBuilder {
         digest: Hash,
         signature_algorithm: SignatureAlgorithm,
         sm2_id: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<SignedData> {
         let content = self.content.clone();
         let digest_value = digest.digest(&content)?;

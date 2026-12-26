@@ -10,35 +10,51 @@ use crate::{
     error::{CryptoError, CryptoResult},
     utils::subtle::constant_time_eq,
 };
+use zeroize::Zeroize;
 
 const EAX_BLOCK_SIZE: usize = 16;
 
-pub trait Eax {
+pub trait Eax: Sized + BlockCipher {
     /// Converts a 128-bit block cipher into EAX mode with a fixed tag size.
     ///
     /// The nonce length is configured at construction time and checked on
     /// every seal or open operation.
-    fn to_eax<const TAG_SIZE: usize>(self, nonce_size: usize) -> CryptoResult<impl Aead<TAG_SIZE>>;
+    fn to_eax<const TAG_SIZE: usize>(
+        self,
+        nonce_size: usize,
+    ) -> CryptoResult<EaxCipher<Self, TAG_SIZE>>;
 }
 
 impl<T> Eax for T
 where
     T: BlockCipher,
 {
-    fn to_eax<const TAG_SIZE: usize>(self, nonce_size: usize) -> CryptoResult<impl Aead<TAG_SIZE>> {
-        EaxImpl::<T, TAG_SIZE>::new(self, nonce_size)
+    fn to_eax<const TAG_SIZE: usize>(
+        self,
+        nonce_size: usize,
+    ) -> CryptoResult<EaxCipher<Self, TAG_SIZE>> {
+        EaxCipher::<T, TAG_SIZE>::new(self, nonce_size)
     }
 }
 
-struct EaxImpl<B: BlockCipher, const TAG_SIZE: usize> {
+/// Generic EAX AEAD cipher over any 128-bit [`BlockCipher`].
+pub struct EaxCipher<B: BlockCipher, const TAG_SIZE: usize = 16> {
     cipher: B,
     nonce_size: usize,
     subkey1: [u8; EAX_BLOCK_SIZE],
     subkey2: [u8; EAX_BLOCK_SIZE],
 }
 
-impl<B: BlockCipher, const TAG_SIZE: usize> EaxImpl<B, TAG_SIZE> {
-    fn new(cipher: B, nonce_size: usize) -> CryptoResult<Self> {
+impl<B: BlockCipher, const TAG_SIZE: usize> Drop for EaxCipher<B, TAG_SIZE> {
+    fn drop(&mut self) {
+        self.subkey1.zeroize();
+        self.subkey2.zeroize();
+    }
+}
+
+impl<B: BlockCipher, const TAG_SIZE: usize> EaxCipher<B, TAG_SIZE> {
+    /// Creates a new EAX AEAD cipher wrapping `cipher` with the given `nonce_size`.
+    pub fn new(cipher: B, nonce_size: usize) -> CryptoResult<Self> {
         if cipher.block_size() != EAX_BLOCK_SIZE {
             return Err(CryptoError::UnsupportedBlockSize(cipher.block_size()));
         }
@@ -51,7 +67,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxImpl<B, TAG_SIZE> {
         }
 
         let mut subkey1 = [0u8; EAX_BLOCK_SIZE];
-        cipher.encrypt_block(&mut subkey1);
+        cipher.encrypt_block(&mut subkey1)?;
         Self::double(&mut subkey1);
 
         let mut subkey2 = subkey1;
@@ -74,14 +90,18 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxImpl<B, TAG_SIZE> {
         block[EAX_BLOCK_SIZE - 1] ^= 0x87 & carry.wrapping_neg();
     }
 
-    fn mac_block(&self, state: &mut [u8; EAX_BLOCK_SIZE], block: &[u8; EAX_BLOCK_SIZE]) {
+    fn mac_block(
+        &self,
+        state: &mut [u8; EAX_BLOCK_SIZE],
+        block: &[u8; EAX_BLOCK_SIZE],
+    ) -> CryptoResult<()> {
         for i in 0..EAX_BLOCK_SIZE {
             state[i] ^= block[i];
         }
-        self.cipher.encrypt_block(state);
+        self.cipher.encrypt_block(state)
     }
 
-    fn omac(&self, domain: u8, data: &[u8]) -> [u8; EAX_BLOCK_SIZE] {
+    fn omac(&self, domain: u8, data: &[u8]) -> CryptoResult<[u8; EAX_BLOCK_SIZE]> {
         let mut state = [0u8; EAX_BLOCK_SIZE];
         let mut domain_block = [0u8; EAX_BLOCK_SIZE];
         domain_block[EAX_BLOCK_SIZE - 1] = domain;
@@ -90,11 +110,11 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxImpl<B, TAG_SIZE> {
             for i in 0..EAX_BLOCK_SIZE {
                 domain_block[i] ^= self.subkey1[i];
             }
-            self.mac_block(&mut state, &domain_block);
-            return state;
+            self.mac_block(&mut state, &domain_block)?;
+            return Ok(state);
         }
 
-        self.mac_block(&mut state, &domain_block);
+        self.mac_block(&mut state, &domain_block)?;
 
         let complete_last_block = data.len().is_multiple_of(EAX_BLOCK_SIZE);
         let last_block_start = if complete_last_block {
@@ -106,7 +126,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxImpl<B, TAG_SIZE> {
         for chunk in data[..last_block_start].as_chunks::<EAX_BLOCK_SIZE>().0 {
             let mut block = [0u8; EAX_BLOCK_SIZE];
             block.copy_from_slice(chunk);
-            self.mac_block(&mut state, &block);
+            self.mac_block(&mut state, &block)?;
         }
 
         let mut last_block = [0u8; EAX_BLOCK_SIZE];
@@ -122,9 +142,9 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxImpl<B, TAG_SIZE> {
                 last_block[i] ^= self.subkey2[i];
             }
         }
-        self.mac_block(&mut state, &last_block);
+        self.mac_block(&mut state, &last_block)?;
 
-        state
+        Ok(state)
     }
 
     fn tag(
@@ -132,16 +152,16 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxImpl<B, TAG_SIZE> {
         nonce_tag: &[u8; EAX_BLOCK_SIZE],
         ciphertext: &[u8],
         additional_data: &[u8],
-    ) -> [u8; TAG_SIZE] {
-        let header_tag = self.omac(1, additional_data);
-        let message_tag = self.omac(2, ciphertext);
+    ) -> CryptoResult<[u8; TAG_SIZE]> {
+        let header_tag = self.omac(1, additional_data)?;
+        let message_tag = self.omac(2, ciphertext)?;
         let mut tag = [0u8; TAG_SIZE];
 
         for i in 0..TAG_SIZE {
             tag[i] = nonce_tag[i] ^ header_tag[i] ^ message_tag[i];
         }
 
-        tag
+        Ok(tag)
     }
 
     fn increment_counter(counter: &mut [u8; EAX_BLOCK_SIZE]) {
@@ -153,16 +173,21 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxImpl<B, TAG_SIZE> {
         }
     }
 
-    fn apply_ctr(&self, inout: &mut [u8], initial_counter: &[u8; EAX_BLOCK_SIZE]) {
+    fn apply_ctr(
+        &self,
+        inout: &mut [u8],
+        initial_counter: &[u8; EAX_BLOCK_SIZE],
+    ) -> CryptoResult<()> {
         let mut counter = *initial_counter;
         for chunk in inout.chunks_mut(EAX_BLOCK_SIZE) {
             let mut mask = counter;
-            self.cipher.encrypt_block(&mut mask);
+            self.cipher.encrypt_block(&mut mask)?;
             for i in 0..chunk.len() {
                 chunk[i] ^= mask[i];
             }
             Self::increment_counter(&mut counter);
         }
+        Ok(())
     }
 
     fn validate_nonce(&self, nonce: &[u8]) -> CryptoResult<()> {
@@ -177,7 +202,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxImpl<B, TAG_SIZE> {
     }
 }
 
-impl<B: BlockCipher, const TAG_SIZE: usize> AeadUser for EaxImpl<B, TAG_SIZE> {
+impl<B: BlockCipher, const TAG_SIZE: usize> AeadUser for EaxCipher<B, TAG_SIZE> {
     fn nonce_size(&self) -> usize {
         self.nonce_size
     }
@@ -187,7 +212,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize> AeadUser for EaxImpl<B, TAG_SIZE> {
     }
 }
 
-impl<B: BlockCipher, const TAG_SIZE: usize> Aead<TAG_SIZE> for EaxImpl<B, TAG_SIZE> {
+impl<B: BlockCipher, const TAG_SIZE: usize> Aead<TAG_SIZE> for EaxCipher<B, TAG_SIZE> {
     fn seal_in_place_separate_tag(
         &self,
         inout: &mut [u8],
@@ -196,9 +221,9 @@ impl<B: BlockCipher, const TAG_SIZE: usize> Aead<TAG_SIZE> for EaxImpl<B, TAG_SI
     ) -> CryptoResult<[u8; TAG_SIZE]> {
         self.validate_nonce(nonce)?;
 
-        let nonce_tag = self.omac(0, nonce);
-        self.apply_ctr(inout, &nonce_tag);
-        Ok(self.tag(&nonce_tag, inout, additional_data))
+        let nonce_tag = self.omac(0, nonce)?;
+        self.apply_ctr(inout, &nonce_tag)?;
+        self.tag(&nonce_tag, inout, additional_data)
     }
 
     fn open_in_place_separate_tag(
@@ -216,13 +241,13 @@ impl<B: BlockCipher, const TAG_SIZE: usize> Aead<TAG_SIZE> for EaxImpl<B, TAG_SI
             });
         }
 
-        let nonce_tag = self.omac(0, nonce);
-        let expected_tag = self.tag(&nonce_tag, inout, additional_data);
+        let nonce_tag = self.omac(0, nonce)?;
+        let expected_tag = self.tag(&nonce_tag, inout, additional_data)?;
         if !constant_time_eq(&expected_tag, tag) {
             return Err(CryptoError::AuthenticationFailed);
         }
 
-        self.apply_ctr(inout, &nonce_tag);
+        self.apply_ctr(inout, &nonce_tag)?;
         Ok(())
     }
 }

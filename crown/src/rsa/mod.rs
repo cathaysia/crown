@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! RSA (RFC 8017), ported from OpenSSL `crypto/rsa` (`rsa_ossl.c`,
 //! `rsa_pkcs1.c`, `rsa_pss.c`, `rsa_oaep.c`, `rsa_gen.c`) on top of the
-//! [`crate::bn`] big-number layer.
+//! `crate::internal::bn` big-number layer.
 //!
 //! Supported operations, all software only:
 //!
@@ -13,31 +13,24 @@
 //!   division by small primes, 64 Miller-Rabin rounds for <= 2048-bit
 //!   primes, FIPS 186-4 |p - q| distance, d = e^-1 mod (p-1)(q-1)).
 //!
-//! Randomness is injected: every operation that needs fresh bytes takes an
-//! [`Rng`] argument, keeping the crate free of a built-in entropy source.
+//! Randomness is injected: every operation that needs fresh bytes takes a
+//! [`CryptoRng`] argument, keeping the crate free of a built-in entropy source.
 
 pub mod der;
 pub(crate) mod prime;
 #[cfg(test)]
 mod tests;
 
-use crate::bn::Bn;
 use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::{Hash, HashUser};
+use crate::internal::bn::Bn;
 use crate::kdf::HashFactory;
+use crate::rng::CryptoRng;
 use crate::utils::subtle::constant_time_eq;
 use alloc::vec::Vec;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq, ConstantTimeLess};
 use zeroize::{Zeroize, Zeroizing};
-
-pub use crate::rng::Rng;
-
-impl Rng for dyn FnMut(&mut [u8]) + '_ {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
-        self(out);
-    }
-}
 
 fn digest(hash: HashFactory, parts: &[&[u8]]) -> CryptoResult<Vec<u8>> {
     let mut h = hash()?;
@@ -111,6 +104,11 @@ impl RsaPublicKey {
         self.n.byte_len()
     }
 
+    /// The modulus size in bits.
+    pub fn bit_len(&self) -> usize {
+        self.n.bit_len()
+    }
+
     pub fn n(&self) -> Vec<u8> {
         self.n.to_be_bytes()
     }
@@ -131,7 +129,7 @@ impl RsaPublicKey {
     }
 
     /// PKCS#1 v1.5 encryption (EME-PKCS1-v1_5).
-    pub fn encrypt_pkcs1v15(&self, rng: &mut impl Rng, msg: &[u8]) -> CryptoResult<Vec<u8>> {
+    pub fn encrypt_pkcs1v15(&self, rng: &mut impl CryptoRng, msg: &[u8]) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(eme_pkcs1_encode(rng, msg, self.size())?);
         self.encrypt_raw(&em)
     }
@@ -140,7 +138,7 @@ impl RsaPublicKey {
     pub fn encrypt_oaep(
         &self,
         hash: HashFactory,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
         msg: &[u8],
     ) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(eme_oaep_encode(hash, rng, msg, self.size(), &[])?);
@@ -148,34 +146,49 @@ impl RsaPublicKey {
     }
 
     /// Verify a PKCS#1 v1.5 signature over `msg`.
-    pub fn verify_pkcs1v15(&self, hash: HashFactory, msg: &[u8], sig: &[u8]) -> CryptoResult<bool> {
+    ///
+    /// Returns `Ok(())` on success, `Err(CryptoError::AuthenticationFailed)` on
+    /// signature mismatch, invalid length, or invalid padding, and propagates
+    /// digest/parameter errors otherwise.
+    pub fn verify_pkcs1v15(&self, hash: HashFactory, msg: &[u8], sig: &[u8]) -> CryptoResult<()> {
+        let expected = emsa_pkcs1_encode(hash, msg, self.size())?;
         let em = self.recover(sig)?;
-        let expected = emsa_pkcs1_encode(hash, msg, em.len())?;
-        Ok(constant_time_eq(&em, &expected))
+        if constant_time_eq(&em, &expected) {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
     }
 
     /// Verify a PSS signature over `msg` with the given salt length.
+    ///
+    /// Returns `Ok(())` on success, `Err(CryptoError::AuthenticationFailed)` on
+    /// signature mismatch, invalid length, invalid padding, or invalid salt,
+    /// and propagates digest/parameter errors otherwise.
     pub fn verify_pss(
         &self,
         hash: HashFactory,
         msg: &[u8],
         sig: &[u8],
         salt_len: usize,
-    ) -> CryptoResult<bool> {
+    ) -> CryptoResult<()> {
+        let mut h = hash()?;
+        h.update(msg);
+        let m_hash = h.sum();
         let em = self.recover(sig)?;
         let em_bits = self.n.bit_len() - 1;
-        emsa_pss_verify(hash, msg, &em, em_bits, salt_len)
+        emsa_pss_verify(hash, &m_hash, &em, em_bits, salt_len)
     }
 
     /// Apply the public exponent to `sig` and left-pad to the modulus
     /// size.
     fn recover(&self, sig: &[u8]) -> CryptoResult<Vec<u8>> {
         if sig.len() != self.size() {
-            return Err(CryptoError::StrError("rsa: signature length mismatch"));
+            return Err(CryptoError::AuthenticationFailed);
         }
         let s_bn = Bn::from_be_bytes(sig);
         if !s_bn.lt(&self.n) {
-            return Err(CryptoError::StrError("rsa: signature out of range"));
+            return Err(CryptoError::AuthenticationFailed);
         }
         let m = s_bn.mod_pow(&self.e, &self.n)?;
         m.to_be_bytes_padded(self.size())
@@ -220,7 +233,7 @@ impl RsaPrivateKey {
 
     /// Generate a `bits`-bit key pair with public exponent `e`
     /// (OpenSSL-style prime generation; see [`prime`]).
-    pub fn generate(bits: usize, e: u64, rng: &mut impl Rng) -> CryptoResult<Self> {
+    pub fn generate(bits: usize, e: u64, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         if bits < 512 || !bits.is_multiple_of(2) {
             return Err(CryptoError::StrError(
                 "rsa: key size must be an even number >= 512",
@@ -274,7 +287,7 @@ impl RsaPrivateKey {
     fn derive_blinding_factor(
         &self,
         c: &[u8],
-        rng: Option<&mut dyn Rng>,
+        rng: Option<&mut dyn CryptoRng>,
     ) -> CryptoResult<Option<(Zeroizing<Bn>, Zeroizing<Bn>)>> {
         if self.public.n.lt(&Bn::from_u64(4)) {
             return Ok(None);
@@ -285,7 +298,7 @@ impl RsaPrivateKey {
             const RNG_ATTEMPTS: u32 = 64;
             let mut buf = Zeroizing::new(alloc::vec![0u8; k]);
             for _ in 0..RNG_ATTEMPTS {
-                r_gen.fill_bytes(&mut buf);
+                r_gen.try_fill_bytes(&mut buf)?;
                 let r = Zeroizing::new(Bn::from_be_bytes(&buf).modulus(&self.public.n));
                 if !r.is_zero() && !r.is_one() {
                     if let Ok(r_inv) = r.mod_inverse(&self.public.n) {
@@ -360,7 +373,7 @@ impl RsaPrivateKey {
     fn decrypt_raw_with_blinding(
         &self,
         c: &[u8],
-        rng: Option<&mut dyn Rng>,
+        rng: Option<&mut dyn CryptoRng>,
     ) -> CryptoResult<Vec<u8>> {
         let k = self.public.size();
         if c.len() != k {
@@ -429,7 +442,7 @@ impl RsaPrivateKey {
     }
 
     /// Raw RSA private primitive with fresh randomized blinding from `rng`.
-    pub fn decrypt_raw_blinded(&self, c: &[u8], rng: &mut impl Rng) -> CryptoResult<Vec<u8>> {
+    pub fn decrypt_raw_blinded(&self, c: &[u8], rng: &mut impl CryptoRng) -> CryptoResult<Vec<u8>> {
         self.decrypt_raw_with_blinding(c, Some(rng))
     }
 
@@ -440,7 +453,11 @@ impl RsaPrivateKey {
     }
 
     /// PKCS#1 v1.5 decryption with fresh randomized blinding from `rng`.
-    pub fn decrypt_pkcs1v15_blinded(&self, ct: &[u8], rng: &mut impl Rng) -> CryptoResult<Vec<u8>> {
+    pub fn decrypt_pkcs1v15_blinded(
+        &self,
+        ct: &[u8],
+        rng: &mut impl CryptoRng,
+    ) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(self.decrypt_raw_with_blinding(ct, Some(rng))?);
         eme_pkcs1_decode(&em)
     }
@@ -457,7 +474,7 @@ impl RsaPrivateKey {
         &self,
         hash: HashFactory,
         ct: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(self.decrypt_raw_with_blinding(ct, Some(rng))?);
         eme_oaep_decode(hash, &em, &[])
@@ -475,7 +492,7 @@ impl RsaPrivateKey {
         &self,
         hash: HashFactory,
         msg: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(emsa_pkcs1_encode(hash, msg, self.public.size())?);
         self.decrypt_raw_with_blinding(&em, Some(rng))
@@ -487,7 +504,7 @@ impl RsaPrivateKey {
         hash: HashFactory,
         msg: &[u8],
         salt_len: usize,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Vec<u8>> {
         let em_bits = self.public.n.bit_len() - 1;
         let em = Zeroizing::new(emsa_pss_encode(hash, msg, em_bits, salt_len, rng)?);
@@ -515,7 +532,7 @@ fn mgf1(hash: HashFactory, seed: &[u8], mask_len: usize) -> CryptoResult<Vec<u8>
 
 /// EME-PKCS1-v1_5 encoding: `00 02 || PS || 00 || msg` with at least 8
 /// nonzero padding bytes drawn from the RNG.
-fn eme_pkcs1_encode(rng: &mut impl Rng, msg: &[u8], k: usize) -> CryptoResult<Vec<u8>> {
+fn eme_pkcs1_encode(rng: &mut impl CryptoRng, msg: &[u8], k: usize) -> CryptoResult<Vec<u8>> {
     if msg.len() > k - 11 {
         return Err(CryptoError::StrError("rsa: message too long"));
     }
@@ -527,7 +544,7 @@ fn eme_pkcs1_encode(rng: &mut impl Rng, msg: &[u8], k: usize) -> CryptoResult<Ve
     // the message, and the padding is fresh randomness).
     for byte in &mut em[2..2 + ps_len] {
         loop {
-            rng.fill_bytes(core::slice::from_mut(byte));
+            rng.try_fill_bytes(core::slice::from_mut(byte))?;
             if *byte != 0 {
                 break;
             }
@@ -742,7 +759,7 @@ fn emsa_pss_encode(
     msg: &[u8],
     em_bits: usize,
     salt_len: usize,
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> CryptoResult<Vec<u8>> {
     let mut h = hash()?;
     h.update(msg);
@@ -754,7 +771,7 @@ fn emsa_pss_encode(
     }
 
     let mut salt = Zeroizing::new(alloc::vec![0u8; salt_len]);
-    rng.fill_bytes(&mut salt);
+    rng.try_fill_bytes(&mut salt)?;
 
     // M' = 0x00 * 8 || mHash || salt
     let m_prime_hash = {
@@ -789,18 +806,16 @@ fn emsa_pss_encode(
 /// EMSA-PSS verification (RFC 8017 section 9.1.2).
 fn emsa_pss_verify(
     hash: HashFactory,
-    msg: &[u8],
+    m_hash: &[u8],
     em: &[u8],
     em_bits: usize,
     salt_len: usize,
-) -> CryptoResult<bool> {
-    let mut h = hash()?;
-    h.update(msg);
-    let m_hash = h.sum();
+) -> CryptoResult<()> {
     let h_len = m_hash.len();
     let em_len = em_bits.div_ceil(8);
-    if em_len < h_len + salt_len + 2 || em.len() != em_len || em[em.len() - 1] != 0xbc {
-        return Ok(false);
+    let min_len = h_len.checked_add(salt_len).and_then(|v| v.checked_add(2));
+    if min_len.is_none_or(|min| em_len < min) || em.len() != em_len || em[em.len() - 1] != 0xbc {
+        return Err(CryptoError::AuthenticationFailed);
     }
 
     let db = &em[..em_len - h_len - 1];
@@ -810,7 +825,7 @@ fn emsa_pss_verify(
     // zero; only DB (after unmasking, step 11) may have them cleared.
     let top_bits = 8 * em_len - em_bits;
     if top_bits > 0 && db[0] >> (8 - top_bits) != 0 {
-        return Ok(false);
+        return Err(CryptoError::AuthenticationFailed);
     }
 
     let db_mask = mgf1(hash, h_prime, db.len())?;
@@ -825,23 +840,27 @@ fn emsa_pss_verify(
     // DB must be 0x00..00 01 salt.
     for b in &masked_db[..masked_db.len() - salt_len - 1] {
         if *b != 0x00 {
-            return Ok(false);
+            return Err(CryptoError::AuthenticationFailed);
         }
     }
     if masked_db[masked_db.len() - salt_len - 1] != 0x01 {
-        return Ok(false);
+        return Err(CryptoError::AuthenticationFailed);
     }
     let salt = &masked_db[masked_db.len() - salt_len..];
 
     let zeros = [0u8; 8];
-    let m_prime_hash = digest(hash, &[&zeros, &m_hash, salt])?;
-    Ok(constant_time_eq(&m_prime_hash, h_prime))
+    let m_prime_hash = digest(hash, &[&zeros, m_hash, salt])?;
+    if constant_time_eq(&m_prime_hash, h_prime) {
+        Ok(())
+    } else {
+        Err(CryptoError::AuthenticationFailed)
+    }
 }
 
 /// EME-OAEP encoding (RFC 8017 section 7.1.1) with the given label.
 fn eme_oaep_encode(
     hash: HashFactory,
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
     msg: &[u8],
     k: usize,
     label: &[u8],
@@ -867,7 +886,7 @@ fn eme_oaep_encode(
     db[db_len - msg.len() - 1] = 0x01;
     db[db_len - msg.len()..].copy_from_slice(msg);
 
-    rng.fill_bytes(seed);
+    rng.try_fill_bytes(seed)?;
 
     let db_mask = Zeroizing::new(mgf1(hash, seed, db_len)?);
     for (b, m) in db.iter_mut().zip(db_mask.iter()) {

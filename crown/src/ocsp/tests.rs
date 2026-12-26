@@ -19,6 +19,7 @@ use alloc::vec;
 
 use crate::asn1::pem;
 use crate::asn1::time::Asn1Time;
+use crate::error::CryptoError;
 use crate::ocsp::{
     CertId, CertStatus, CrlReason, OcspRequest, OcspResponder, OcspResponse, OcspResponseStatus,
     ResponderId, SingleResponse,
@@ -48,8 +49,8 @@ const RESPONDER_KEY_PEM: &str = include_str!("../../tests/data/pki/rsa_pkcs8.pem
 /// pattern as the PKCS#7 tests).
 struct TestRng(u64);
 
-impl crate::rng::Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crate::rng::CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crate::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -57,6 +58,7 @@ impl crate::rng::Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
@@ -203,12 +205,14 @@ fn openssl_revoked_response_reports_reason() {
         other => panic!("unexpected status {other:?}"),
     }
     response.verify(&ca).unwrap();
-    assert!(response
-        .check_request_nonce(&OcspRequest::parse(REQUEST_REVOKED).unwrap())
-        .is_ok());
-    assert!(response
-        .check_request_nonce(&OcspRequest::parse(REQUEST).unwrap())
-        .is_err());
+    assert_eq!(
+        response.check_request_nonce(&OcspRequest::parse(REQUEST_REVOKED).unwrap()),
+        Ok(())
+    );
+    assert_eq!(
+        response.check_request_nonce(&OcspRequest::parse(REQUEST).unwrap()),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -225,15 +229,21 @@ fn openssl_delegated_response_verifies_with_eku() {
 
     // An explicit certificate that does not match the responder id fails.
     let mismatched = response.verify_with_responder(&ca, Some(&bad_responder));
-    assert!(mismatched.is_err());
+    assert_eq!(
+        mismatched,
+        Err(CryptoError::StrError(
+            "ocsp: responder certificate does not match the responder id"
+        ))
+    );
 
     // A delegated responder without the OCSP signing EKU is rejected even
     // though its certificate chains to the issuer.
     let bad = OcspResponse::parse(RESPONSE_BAD_EKU).unwrap();
-    let error = bad.verify(&ca).unwrap_err();
-    assert!(
-        error.to_string().contains("OCSP signing"),
-        "unexpected error: {error}"
+    assert_eq!(
+        bad.verify(&ca),
+        Err(CryptoError::StrError(
+            "ocsp: responder certificate is not authorized for OCSP signing"
+        ))
     );
 }
 
@@ -330,19 +340,39 @@ fn negative_verification_cases() {
     let ca = certificate(CA_PEM);
     let leaf = certificate(LEAF_PEM);
 
-    // A tampered signature must not verify.
+    // Flipping the last byte (`s` LSB) keeps the ECDSA DER canonical so
+    // `EcdsaPublicKey::verify` actually runs and rejects authentication.
     let response = OcspResponse::parse(RESPONSE_GOOD).unwrap();
     let mut basic = response.basic().unwrap();
-    basic.signature[0] ^= 0x80;
+    let last = basic.signature.len() - 1;
+    basic.signature[last] ^= 0x01;
     let tampered = OcspResponse::successful(&basic);
-    assert!(tampered.verify(&ca).is_err());
+    assert_eq!(tampered.verify(&ca), Err(CryptoError::AuthenticationFailed));
+
+    // Flipping byte 0 corrupts the ECDSA DER SEQUENCE tag (`0x30`) and fails
+    // DER parsing before verification.
+    let mut bad_der = response.basic().unwrap();
+    bad_der.signature[0] ^= 0x80;
+    assert_eq!(
+        OcspResponse::successful(&bad_der).verify(&ca),
+        Err(CryptoError::InvalidParameterStr("der: invalid tag"))
+    );
 
     // A wrong issuer must not verify.
-    assert!(response.verify(&leaf).is_err());
+    assert_eq!(
+        response.verify(&leaf),
+        Err(CryptoError::StrError("x509: issuer name mismatch"))
+    );
 
-    // The wrong nonce must not verify.
-    assert!(response.check_nonce(Some(b"bogus")).is_err());
-    assert!(response.check_nonce(None).is_err());
+    // The wrong nonce and an unexpected nonce must not verify.
+    assert_eq!(
+        response.check_nonce(Some(b"bogus")),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        response.check_nonce(None),
+        Err(CryptoError::StrError("ocsp: unexpected response nonce"))
+    );
 
     // A response without a nonce does not satisfy a request that has one.
     let mut rng = TestRng(3);
@@ -367,8 +397,11 @@ fn negative_verification_cases() {
         )
         .unwrap();
     let no_nonce = OcspResponse::successful(&basic);
-    assert!(no_nonce.check_nonce(None).is_ok());
-    assert!(no_nonce.check_nonce(Some(b"expected")).is_err());
+    assert_eq!(no_nonce.check_nonce(None), Ok(()));
+    assert_eq!(
+        no_nonce.check_nonce(Some(b"expected")),
+        Err(CryptoError::StrError("ocsp: response has no nonce"))
+    );
 }
 
 #[test]
@@ -387,7 +420,10 @@ fn response_status_values() {
         assert_eq!(status.name(), name);
         assert!(!status.text().is_empty());
     }
-    assert!(OcspResponseStatus::from_u8(4).is_err());
+    assert_eq!(
+        OcspResponseStatus::from_u8(4),
+        Err(CryptoError::StrError("ocsp: unknown response status value"))
+    );
 }
 
 #[test]
@@ -408,7 +444,10 @@ fn crl_reason_values() {
         assert_eq!(CrlReason::from_u8(reason.as_u8()).unwrap(), reason);
         assert!(!reason.name().is_empty());
     }
-    assert!(CrlReason::from_u8(7).is_err());
+    assert_eq!(
+        CrlReason::from_u8(7),
+        Err(CryptoError::StrError("x509: unknown CRL reason value"))
+    );
 
     // Every reason round-trips through a CertStatus encoding.
     let ca = certificate(CA_PEM);

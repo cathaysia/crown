@@ -109,7 +109,10 @@ impl BlockCipher for Multi2 {
         Self::BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let mut p = [0u32; 2];
         let mut in_ptr = &*inout;
         p[0] = in_ptr.get_u32();
@@ -148,9 +151,13 @@ impl BlockCipher for Multi2 {
         let mut out_ptr = inout;
         out_ptr.put_u32(p[0]);
         out_ptr.put_u32(p[1]);
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let mut p = [0u32; 2];
         let mut in_ptr = &*inout;
         p[0] = in_ptr.get_u32();
@@ -185,6 +192,7 @@ impl BlockCipher for Multi2 {
         let mut out_ptr = inout;
         out_ptr.put_u32(p[0]);
         out_ptr.put_u32(p[1]);
+        Ok(())
     }
 }
 

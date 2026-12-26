@@ -8,11 +8,9 @@ pub unsafe extern "C" fn ed25519_keygen(seed: *mut u8, public: *mut u8) -> i32 {
     if seed.is_null() || public.is_null() {
         return -1;
     }
-    let mut rng = OsRng::new();
-    let sk = Ed25519PrivateKey::generate(&mut rng);
-    if rng.failed {
+    let Ok(sk) = Ed25519PrivateKey::generate(&mut OsRng) else {
         return -1;
-    }
+    };
     let sk_bytes = sk.to_bytes();
     let pk = sk.public_key();
     unsafe {
@@ -88,6 +86,56 @@ pub unsafe extern "C" fn ed25519_verify(
             1
         } else {
             0
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ed25519_cabi_keygen_sign_verify() {
+        unsafe {
+            let (mut seed, mut pk) = ([0u8; 32], [0u8; 32]);
+            assert_eq!(ed25519_keygen(seed.as_mut_ptr(), pk.as_mut_ptr()), 0);
+
+            let msg = b"crown cabi ed25519";
+            let mut sig = [0u8; 64];
+            assert_eq!(
+                ed25519_sign(
+                    seed.as_ptr(),
+                    seed.len(),
+                    msg.as_ptr(),
+                    msg.len(),
+                    sig.as_mut_ptr(),
+                ),
+                0
+            );
+            assert_eq!(
+                ed25519_verify(
+                    pk.as_ptr(),
+                    pk.len(),
+                    msg.as_ptr(),
+                    msg.len(),
+                    sig.as_ptr(),
+                    sig.len(),
+                ),
+                1
+            );
+
+            sig[0] ^= 0x01;
+            assert_eq!(
+                ed25519_verify(
+                    pk.as_ptr(),
+                    pk.len(),
+                    msg.as_ptr(),
+                    msg.len(),
+                    sig.as_ptr(),
+                    sig.len(),
+                ),
+                0
+            );
         }
     }
 }

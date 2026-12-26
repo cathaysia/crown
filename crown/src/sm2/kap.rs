@@ -20,10 +20,10 @@
 //! the GB/T 32918.3-2016 worked example uses the example curve of
 //! GB/T 32918.1-2016 annex A, covered by crate-internal tests.
 
-use crate::bn::Bn;
-use crate::ec::{coord32, Curve, Point};
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sm3::sum_sm3;
+use crate::internal::bn::Bn;
+use crate::internal::ec::{coord32, Curve, Point};
 use crate::kdf::{sskdf::x963_derive_hash, HashFactory};
 use crate::sm2::{compute_za_on, sm2_curve, Sm2PrivateKey, Sm2PublicKey};
 
@@ -269,7 +269,7 @@ pub(crate) fn key_agree_on(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ec::mul_base;
+    use crate::internal::ec::mul_base;
 
     fn bn(s: &str) -> Bn {
         let bytes: Vec<u8> = (0..s.len())
@@ -688,12 +688,13 @@ mod tests {
     #[test]
     fn sm2_p256_key_agree_roundtrip_and_redaction() {
         struct CounterRng(u64);
-        impl crate::rng::Rng for CounterRng {
-            fn fill_bytes(&mut self, out: &mut [u8]) {
+        impl crate::rng::CryptoRng for CounterRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
                 for b in out.iter_mut() {
                     self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                     *b = (self.0 >> 33) as u8;
                 }
+                Ok(())
             }
         }
         let mut rng = CounterRng(0xCAFE_BABE_1234_5678);

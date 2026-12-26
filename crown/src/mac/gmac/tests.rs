@@ -138,9 +138,19 @@ fn non_16_byte_block_cipher_rejected() {
             8
         }
 
-        fn encrypt_block(&self, _inout: &mut [u8]) {}
+        fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+            if inout.len() != 8 {
+                return Err(CryptoError::InvalidBlockSize(inout.len()));
+            }
+            Ok(())
+        }
 
-        fn decrypt_block(&self, _inout: &mut [u8]) {}
+        fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+            if inout.len() != 8 {
+                return Err(CryptoError::InvalidBlockSize(inout.len()));
+            }
+            Ok(())
+        }
     }
 
     assert_eq!(

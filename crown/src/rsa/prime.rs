@@ -8,9 +8,9 @@
 //! * Miller-Rabin with 64 rounds (128 above 2048 bits) — the modern
 //!   `bn_mr_min_checks` default.
 
-use super::Rng;
-use crate::bn::Bn;
 use crate::error::{CryptoError, CryptoResult};
+use crate::internal::bn::Bn;
+use crate::rng::CryptoRng;
 use alloc::vec::Vec;
 use zeroize::Zeroizing;
 
@@ -50,7 +50,7 @@ fn small_primes() -> Vec<u64> {
 
 /// Generate a `bits`-bit probable prime coprime to `e` (i.e. with
 /// `gcd(p - 1, e) == 1`).
-pub fn generate_prime(bits: usize, e: u64, rng: &mut impl Rng) -> CryptoResult<Bn> {
+pub fn generate_prime(bits: usize, e: u64, rng: &mut impl CryptoRng) -> CryptoResult<Bn> {
     if bits < 128 {
         return Err(CryptoError::StrError("rsa: prime too small"));
     }
@@ -60,7 +60,7 @@ pub fn generate_prime(bits: usize, e: u64, rng: &mut impl Rng) -> CryptoResult<B
         // Random candidate: top two bits set, bottom bit odd
         // (BN_RAND_TOP_TWO | BN_RAND_BOTTOM_ODD).
         let mut bytes = Zeroizing::new(alloc::vec![0u8; bits.div_ceil(8)]);
-        rng.fill_bytes(&mut bytes);
+        rng.try_fill_bytes(&mut bytes)?;
         let extra = bytes.len() * 8 - bits;
         if extra > 0 {
             bytes[0] &= 0xff >> extra;
@@ -87,7 +87,7 @@ pub fn generate_prime(bits: usize, e: u64, rng: &mut impl Rng) -> CryptoResult<B
 }
 
 /// Miller-Rabin probabilistic primality test (FIPS 186-4 C.3.1).
-pub fn is_probable_prime(n: &Bn, rounds: usize, rng: &mut impl Rng) -> CryptoResult<bool> {
+pub fn is_probable_prime(n: &Bn, rounds: usize, rng: &mut impl CryptoRng) -> CryptoResult<bool> {
     if n.lt(&Bn::from_u64(3)) || n.is_even() {
         return Ok(false);
     }
@@ -105,13 +105,13 @@ pub fn is_probable_prime(n: &Bn, rounds: usize, rng: &mut impl Rng) -> CryptoRes
 
     // Montgomery setup depends only on the public modulus, so it is
     // hoisted out of the witness loop.
-    let mont = crate::bn::Montgomery::new(n)?;
+    let mont = crate::internal::bn::Montgomery::new(n)?;
     let one_m = Zeroizing::new(mont.to_mont(&Bn::one()));
     let n1_m = Zeroizing::new(mont.to_mont(&n1));
 
     'rounds: for _ in 0..rounds {
         let mut buf = Zeroizing::new(alloc::vec![0u8; n.byte_len() + 8]);
-        rng.fill_bytes(&mut buf);
+        rng.try_fill_bytes(&mut buf)?;
         let witness = Zeroizing::new(
             Bn::from_be_bytes(&buf)
                 .modulus(&range)

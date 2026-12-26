@@ -1,13 +1,21 @@
 #![forbid(unsafe_code)]
-//! Random byte source traits and OS CSPRNG support.
+//! Cryptographically secure random byte source traits and OS CSPRNG support.
 
-#[cfg(feature = "getrandom")]
-use crate::error::{CryptoError, CryptoResult};
+#[cfg(any(feature = "getrandom", feature = "rand-core"))]
+use crate::error::CryptoError;
+use crate::error::CryptoResult;
 
-/// Random byte source used by key generation and randomized padding.
-pub trait Rng {
-    /// Fill `out` with random bytes.
-    fn fill_bytes(&mut self, out: &mut [u8]);
+/// Cryptographically secure random byte source used by key generation,
+/// randomized signatures/encryption, padding, and PKI operations.
+pub trait CryptoRng {
+    /// Fill `out` with cryptographically secure random bytes.
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()>;
+}
+
+impl<R: CryptoRng + ?Sized> CryptoRng for &mut R {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+        (**self).try_fill_bytes(out)
+    }
 }
 
 /// Fill `out` with cryptographically secure bytes from the operating system CSPRNG.
@@ -30,9 +38,9 @@ impl OsRng {
 }
 
 #[cfg(feature = "getrandom")]
-impl Rng for OsRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
-        fill_os_random(out).expect("OS cryptographic random source failed");
+impl CryptoRng for OsRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+        fill_os_random(out)
     }
 }
 
@@ -60,7 +68,8 @@ impl rand_core::TryRngCore for OsRng {
 #[cfg(all(feature = "getrandom", feature = "rand-core"))]
 impl rand_core::TryCryptoRng for OsRng {}
 
-/// Adapter that bridges any [`rand_core::CryptoRng`] into [`Rng`].
+/// Adapter that bridges any [`rand_core::TryCryptoRng`] (including infallible
+/// [`rand_core::CryptoRng`] generators) into [`CryptoRng`].
 #[cfg(feature = "rand-core")]
 pub struct RandCoreAdapter<R>(pub R);
 
@@ -95,9 +104,9 @@ impl<R> core::fmt::Debug for RandCoreAdapter<R> {
 }
 
 #[cfg(feature = "rand-core")]
-impl<R: rand_core::CryptoRng> Rng for RandCoreAdapter<R> {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
-        rand_core::RngCore::fill_bytes(&mut self.0, out);
+impl<R: rand_core::TryCryptoRng> CryptoRng for RandCoreAdapter<R> {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+        rand_core::TryRngCore::try_fill_bytes(&mut self.0, out).map_err(|_| CryptoError::RngError)
     }
 }
 
@@ -136,13 +145,15 @@ mod tests {
 
     #[cfg(feature = "getrandom")]
     #[test]
-    fn os_rng_try_fill_bytes_and_rng_trait_produce_distinct_non_zero_outputs() {
+    fn os_rng_try_fill_bytes_and_crypto_rng_trait_produce_distinct_non_zero_outputs() {
         let mut rng = OsRng;
         assert_eq!(rng.try_fill_bytes(&mut []), Ok(()));
-        Rng::fill_bytes(&mut rng, &mut []);
+        assert_eq!(CryptoRng::try_fill_bytes(&mut rng, &mut []), Ok(()));
 
         assert_full_os_fill_overwrites(|buf| assert_eq!(rng.try_fill_bytes(buf), Ok(())));
-        assert_full_os_fill_overwrites(|buf| Rng::fill_bytes(&mut rng, buf));
+        assert_full_os_fill_overwrites(|buf| {
+            assert_eq!(CryptoRng::try_fill_bytes(&mut rng, buf), Ok(()));
+        });
     }
 
     #[cfg(feature = "rand-core")]
@@ -184,25 +195,141 @@ mod tests {
     impl rand_core::CryptoRng for SequenceCryptoRng {}
 
     #[cfg(feature = "rand-core")]
+    struct FailingTryCryptoRng;
+
+    #[cfg(feature = "rand-core")]
+    impl rand_core::TryRngCore for FailingTryCryptoRng {
+        type Error = CryptoError;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            Err(CryptoError::RngError)
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            Err(CryptoError::RngError)
+        }
+
+        fn try_fill_bytes(&mut self, _dst: &mut [u8]) -> Result<(), Self::Error> {
+            Err(CryptoError::RngError)
+        }
+    }
+
+    #[cfg(feature = "rand-core")]
+    impl rand_core::TryCryptoRng for FailingTryCryptoRng {}
+
+    #[cfg(feature = "rand-core")]
+    #[derive(Debug)]
+    struct ForeignRngError;
+
+    #[cfg(feature = "rand-core")]
+    impl core::fmt::Display for ForeignRngError {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.write_str("foreign rng failure")
+        }
+    }
+
+    #[cfg(feature = "rand-core")]
+    impl core::error::Error for ForeignRngError {}
+
+    #[cfg(feature = "rand-core")]
+    struct ForeignFailingTryCryptoRng;
+
+    #[cfg(feature = "rand-core")]
+    impl rand_core::TryRngCore for ForeignFailingTryCryptoRng {
+        type Error = ForeignRngError;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            Err(ForeignRngError)
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            Err(ForeignRngError)
+        }
+
+        fn try_fill_bytes(&mut self, _dst: &mut [u8]) -> Result<(), Self::Error> {
+            Err(ForeignRngError)
+        }
+    }
+
+    #[cfg(feature = "rand-core")]
+    impl rand_core::TryCryptoRng for ForeignFailingTryCryptoRng {}
+
+    #[cfg(feature = "rand-core")]
     #[test]
-    fn rand_core_adapter_passthrough_and_accessors() {
+    fn rand_core_adapter_passthrough_error_and_accessors() {
+        fn fill_via_generic_crypto_rng<R: CryptoRng>(
+            mut rng: R,
+            dst: &mut [u8],
+        ) -> CryptoResult<()> {
+            rng.try_fill_bytes(dst)
+        }
+
         let mut adapter = RandCoreAdapter::new(SequenceCryptoRng::new(0x10));
 
-        Rng::fill_bytes(&mut adapter, &mut []);
+        assert_eq!(CryptoRng::try_fill_bytes(&mut adapter, &mut []), Ok(()));
         assert_eq!(adapter.inner().next, 0x10);
 
         let mut first = [0u8; 5];
-        Rng::fill_bytes(&mut adapter, &mut first);
+        assert_eq!(CryptoRng::try_fill_bytes(&mut adapter, &mut first), Ok(()));
         assert_eq!(first, [0x10, 0x11, 0x12, 0x13, 0x14]);
         assert_eq!(adapter.inner().next, 0x15);
 
         adapter.inner_mut().next = 0xA0;
         let mut second = [0u8; 3];
-        Rng::fill_bytes(&mut adapter, &mut second);
+        assert_eq!(CryptoRng::try_fill_bytes(&mut adapter, &mut second), Ok(()));
         assert_eq!(second, [0xA0, 0xA1, 0xA2]);
 
+        // Exercise blanket `impl<R: CryptoRng + ?Sized> CryptoRng for &mut R`
+        // for both sized `&mut RandCoreAdapter<_>` and unsized `&mut dyn CryptoRng`.
+        let mut via_mut_ref = [0u8; 2];
+        assert_eq!(
+            fill_via_generic_crypto_rng(&mut adapter, &mut via_mut_ref),
+            Ok(())
+        );
+        assert_eq!(via_mut_ref, [0xA3, 0xA4]);
+
+        let mut via_dyn_ref = [0u8; 2];
+        let dyn_rng: &mut dyn CryptoRng = &mut adapter;
+        assert_eq!(
+            fill_via_generic_crypto_rng(dyn_rng, &mut via_dyn_ref),
+            Ok(())
+        );
+        assert_eq!(via_dyn_ref, [0xA5, 0xA6]);
+
         let inner = adapter.into_inner();
-        assert_eq!(inner.next, 0xA3);
+        assert_eq!(inner.next, 0xA7);
+
+        let mut failing = RandCoreAdapter::new(FailingTryCryptoRng);
+        let mut buf = [0xCCu8; 4];
+        assert_eq!(
+            CryptoRng::try_fill_bytes(&mut failing, &mut buf),
+            Err(CryptoError::RngError)
+        );
+        assert_eq!(buf, [0xCCu8; 4]);
+
+        let mut foreign_failing = RandCoreAdapter::new(ForeignFailingTryCryptoRng);
+        let mut foreign_buf = [0xCCu8; 4];
+        assert_eq!(
+            CryptoRng::try_fill_bytes(&mut foreign_failing, &mut foreign_buf),
+            Err(CryptoError::RngError)
+        );
+        assert_eq!(foreign_buf, [0xCCu8; 4]);
+
+        // Exercise blanket `&mut R` impl with failing adapters (sized and ?Sized).
+        let mut failing_mut_buf = [0xCCu8; 4];
+        assert_eq!(
+            fill_via_generic_crypto_rng(&mut foreign_failing, &mut failing_mut_buf),
+            Err(CryptoError::RngError)
+        );
+        assert_eq!(failing_mut_buf, [0xCCu8; 4]);
+
+        let mut failing_dyn_buf = [0xCCu8; 4];
+        let dyn_failing: &mut dyn CryptoRng = &mut foreign_failing;
+        assert_eq!(
+            fill_via_generic_crypto_rng(dyn_failing, &mut failing_dyn_buf),
+            Err(CryptoError::RngError)
+        );
+        assert_eq!(failing_dyn_buf, [0xCCu8; 4]);
     }
 
     #[cfg(feature = "rand-core")]
@@ -299,7 +426,17 @@ mod tests {
         assert_ne!(unwrapped_u64_a, [0u64; 2]);
         assert_ne!(unwrapped_u64_a, unwrapped_u64_b);
 
+        let mut adapted_fallible = RandCoreAdapter::new(OsRng);
+        assert_full_os_fill_overwrites(|buf| {
+            assert_eq!(
+                CryptoRng::try_fill_bytes(&mut adapted_fallible, buf),
+                Ok(())
+            );
+        });
+
         let mut adapted = RandCoreAdapter::new(rand_core::TryRngCore::unwrap_err(OsRng));
-        assert_full_os_fill_overwrites(|buf| Rng::fill_bytes(&mut adapted, buf));
+        assert_full_os_fill_overwrites(|buf| {
+            assert_eq!(CryptoRng::try_fill_bytes(&mut adapted, buf), Ok(()));
+        });
     }
 }

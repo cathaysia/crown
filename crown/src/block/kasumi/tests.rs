@@ -56,7 +56,7 @@ fn kasumi_test() {
         let kasumi = Kasumi::new(&test.key).expect("Failed to create Kasumi instance");
 
         let mut encrypt_buf = test.pt;
-        kasumi.encrypt_block(&mut encrypt_buf);
+        kasumi.encrypt_block(&mut encrypt_buf).unwrap();
         assert_eq!(
             encrypt_buf, test.ct,
             "Kasumi Encrypt test {} failed: expected {:02x?}, got {:02x?}",
@@ -64,7 +64,7 @@ fn kasumi_test() {
         );
 
         let mut decrypt_buf = test.ct;
-        kasumi.decrypt_block(&mut decrypt_buf);
+        kasumi.decrypt_block(&mut decrypt_buf).unwrap();
         assert_eq!(
             decrypt_buf, test.pt,
             "Kasumi Decrypt test {} failed: expected {:02x?}, got {:02x?}",

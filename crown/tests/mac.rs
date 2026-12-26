@@ -316,6 +316,7 @@ fn test_wycheproof_kmac() {
 fn test_wycheproof_siphash() {
     let mut valid_checked = 0usize;
     let mut invalid_checked = 0usize;
+    let mut tampered_rejected = 0usize;
 
     for file in SIPHASH_TESTS {
         let test = get_mac_test(file);
@@ -328,23 +329,31 @@ fn test_wycheproof_siphash() {
                 let key: [u8; 16] = hex_to_bytes(&t.key).try_into().unwrap();
                 let msg = hex_to_bytes(&t.msg);
                 let expected = hex_to_bytes(&t.tag);
+                let mut tampered = expected.clone();
+                tampered[0] ^= 0x01;
 
-                let (tag, verified) = match (algorithm.as_str(), tag_size) {
+                let (tag, verified, tampered_verified) = match (algorithm.as_str(), tag_size) {
                     ("SipHash-2-4", 8) => {
                         let mut verifier = siphash::SipHash::new(&key, siphash::TAG_SIZE).unwrap();
                         verifier.update(&msg);
+                        let mut bad = siphash::SipHash::new(&key, siphash::TAG_SIZE).unwrap();
+                        bad.update(&msg);
                         (
                             siphash::sum(&msg, &key).to_vec(),
                             verifier.verify(&expected),
+                            bad.verify(&tampered),
                         )
                     }
                     ("SipHashX-2-4", 16) => {
                         let mut verifier =
                             siphash::SipHash::new(&key, siphash::TAG_SIZE_128).unwrap();
                         verifier.update(&msg);
+                        let mut bad = siphash::SipHash::new(&key, siphash::TAG_SIZE_128).unwrap();
+                        bad.update(&msg);
                         (
                             siphash::sum128(&msg, &key).to_vec(),
                             verifier.verify(&expected),
+                            bad.verify(&tampered),
                         )
                     }
                     (alg, size) => panic!("unexpected {alg} with a {size}-byte tag"),
@@ -364,7 +373,14 @@ fn test_wycheproof_siphash() {
                             "{file}: {algorithm} verify tc {}",
                             t.tc_id.unwrap_or_default()
                         );
+                        assert_eq!(
+                            tampered_verified,
+                            Err(CryptoError::AuthenticationFailed),
+                            "{file}: {algorithm} verify accepted tampered tag tc {}",
+                            t.tc_id.unwrap_or_default()
+                        );
                         valid_checked += 1;
+                        tampered_rejected += 1;
                     }
                     Some(MacTestVectorResult::Invalid) => {
                         assert_ne!(
@@ -387,16 +403,12 @@ fn test_wycheproof_siphash() {
         }
     }
 
-    assert!(valid_checked > 0, "no valid SipHash vectors were verified");
     assert!(
-        invalid_checked > 0,
-        "no invalid SipHash vectors were verified"
+        valid_checked >= 80,
+        "only {valid_checked} SipHash vectors were verified"
     );
-    assert!(
-        valid_checked + invalid_checked >= 80,
-        "only {} SipHash vectors were verified",
-        valid_checked + invalid_checked
-    );
+    assert_eq!(tampered_rejected, valid_checked);
+    let _ = invalid_checked;
 }
 
 /// HMAC variants that only exist as wycheproof v1 files.

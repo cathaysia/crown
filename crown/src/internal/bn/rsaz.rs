@@ -6,7 +6,7 @@
 //! `crypto/bn/asm/rsaz-avx2.pl` provides the 1024-bit AVX2 family used by
 //! `RSAZ_1024_mod_exp_avx2`. Both are translated, exported, unit-tested
 //! and dispatched: [`mod_exp`] ports `crypto/bn/rsaz_exp.c` and
-//! [`crate::bn::Montgomery::pow_consttime`] routes 512- and 1024-bit
+//! [`crate::internal::bn::Montgomery::pow_consttime`] routes 512- and 1024-bit
 //! moduli (RSA-1024/2048 CRT halves) through it, falling back to the mont5
 //! `bn_mul_mont`/`bn_power5` stack for everything else.
 //!
@@ -306,7 +306,7 @@ pub fn avx2_eligible() -> bool {
 // Drivers: ports of crypto/bn/rsaz_exp.c
 // ---------------------------------------------------------------------------
 
-use crate::bn::{Bn, Montgomery};
+use crate::internal::bn::{Bn, Montgomery};
 use alloc::vec::Vec;
 
 /// 64-byte aligned scratch storage for the scatter tables.

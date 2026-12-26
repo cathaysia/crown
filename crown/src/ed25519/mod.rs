@@ -44,7 +44,7 @@ use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha512::new512;
 use crate::hash::Hash;
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::utils::subtle::constant_time_eq;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -371,10 +371,10 @@ impl Ed25519PrivateKey {
     }
 
     /// Generate a random Ed25519 private key using `rng`.
-    pub fn generate(rng: &mut impl Rng) -> Self {
+    pub fn generate(rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         let mut key = Self([0u8; SECRET_KEY_SIZE]);
-        rng.fill_bytes(&mut key.0);
-        key
+        rng.try_fill_bytes(&mut key.0)?;
+        Ok(key)
     }
 
     /// Construct a private key from a 32-byte secret seed.
@@ -481,7 +481,7 @@ impl Drop for Ed25519PrivateKey {
 /// [`Ed25519PublicKey::verify_strict`].
 pub fn verify_batch(
     items: &[(&Ed25519PublicKey, &Ed25519Signature, &[u8])],
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> CryptoResult<()> {
     if items.is_empty() {
         return Ok(());
@@ -515,7 +515,7 @@ pub fn verify_batch(
         // Force z_i odd (coprime to cofactor 8) so z_i != 0 and [z_i]T != O
         // for every non-trivial torsion point T, preserving 127 bits of
         // entropy while preventing even weights from masking mixed-order R.
-        rng.fill_bytes(&mut *z_bytes);
+        rng.try_fill_bytes(&mut *z_bytes)?;
         z_bytes[0] |= 1;
         z_scalar[..16].copy_from_slice(&*z_bytes);
 

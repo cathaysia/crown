@@ -58,21 +58,29 @@ pub mod twofish;
 #[cfg(feature = "legacy")]
 pub mod xtea;
 
+use crate::error::CryptoResult;
+
 pub const MAX_BLOCK_SIZE: usize = 144;
 
-/// A Block represents an implementation of block cipher
-/// using a given key. It provides the capability to encrypt
-/// or decrypt individual blocks. The mode implementations
-/// extend that capability to streams of blocks.
+/// A block cipher keyed with a fixed key, operating on single fixed-size blocks.
+///
+/// Higher-level modes ([`crate::modes`]) and AEADs ([`crate::aead`]) build on
+/// top of this trait.
 pub trait BlockCipher {
-    /// the cipher's block size(bytes).
+    /// The cipher's block size in bytes.
     fn block_size(&self) -> usize;
 
-    /// encrypt a block.
-    fn encrypt_block(&self, inout: &mut [u8]);
+    /// Encrypt a single block in place.
+    ///
+    /// Returns [`CryptoError::InvalidBlockSize`](crate::error::CryptoError::InvalidBlockSize)
+    /// when `inout.len() != self.block_size()`.
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()>;
 
-    /// decrypt a block.
-    fn decrypt_block(&self, inout: &mut [u8]);
+    /// Decrypt a single block in place.
+    ///
+    /// Returns [`CryptoError::InvalidBlockSize`](crate::error::CryptoError::InvalidBlockSize)
+    /// when `inout.len() != self.block_size()`.
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()>;
 
     /// Optional fused hook over a whole multiple of the block size, in place
     /// (ECB uses it to reach the assembly routines that interleave blocks).

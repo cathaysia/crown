@@ -180,10 +180,10 @@ impl MlKemPublicKey {
     /// [`Self::encapsulate_deterministic`]. Returns `(ciphertext, shared_secret)`.
     pub fn encapsulate(
         &self,
-        rng: &mut impl crate::rng::Rng,
+        rng: &mut impl crate::rng::CryptoRng,
     ) -> CryptoResult<(Vec<u8>, SharedSecret<32>)> {
         let mut m = Zeroizing::new([0u8; 32]);
-        rng.fill_bytes(&mut *m);
+        rng.try_fill_bytes(&mut *m)?;
         self.encapsulate_deterministic(&m)
     }
 
@@ -224,9 +224,12 @@ impl MlKemPrivateKey {
     ///
     /// Draws a 64-byte `(d ‖ z)` seed from `rng` and delegates to
     /// [`Self::from_seed`].
-    pub fn generate(variant: MlKemVariant, rng: &mut impl crate::rng::Rng) -> CryptoResult<Self> {
+    pub fn generate(
+        variant: MlKemVariant,
+        rng: &mut impl crate::rng::CryptoRng,
+    ) -> CryptoResult<Self> {
         let mut seed = Zeroizing::new([0u8; 64]);
-        rng.fill_bytes(&mut *seed);
+        rng.try_fill_bytes(&mut *seed)?;
         Self::from_seed(variant, &seed)
     }
 

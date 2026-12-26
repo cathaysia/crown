@@ -3,7 +3,7 @@
 //! input itself.
 #![allow(dead_code)]
 
-/// xorshift64* generator implementing [`crown::rng::Rng`].
+/// xorshift64* generator implementing [`crown::rng::CryptoRng`].
 pub struct DetRng {
     state: u64,
 }
@@ -24,12 +24,13 @@ impl DetRng {
     }
 }
 
-impl crown::rng::Rng for DetRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crown::rng::CryptoRng for DetRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
         for chunk in out.chunks_mut(8) {
             let v = self.next_u64().to_le_bytes();
             chunk.copy_from_slice(&v[..chunk.len()]);
         }
+        Ok(())
     }
 }
 

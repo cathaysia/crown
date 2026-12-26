@@ -51,10 +51,10 @@ fn test_rc6_encrypt_decrypt() {
     for (key, pt, ct) in testcase {
         let k = Rc6::new(key).unwrap();
         let mut ciphertext = pt.to_vec();
-        k.encrypt_block(&mut ciphertext);
+        k.encrypt_block(&mut ciphertext).unwrap();
         assert_eq!(ciphertext, ct);
         let mut plaintext = ciphertext.clone();
-        k.decrypt_block(&mut plaintext);
+        k.decrypt_block(&mut plaintext).unwrap();
         assert_eq!(pt, plaintext);
     }
 }

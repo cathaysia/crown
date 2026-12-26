@@ -24,9 +24,8 @@ use crate::block::serpent::Serpent;
 #[cfg(feature = "legacy")]
 use crate::block::skipjack::Skipjack;
 use crate::block::sm4::Sm4;
-use crate::block::BlockCipher;
-use crate::modes::cbc::{CbcDecryptor, CbcEncryptor};
-use crate::modes::BlockMode;
+use crate::modes::cbc::Cbc;
+use crate::modes::{BlockDecryptor, BlockEncryptor};
 use crate::{block::aes::Aes, block::camellia::Camellia, block::twofish::Twofish, padding::Pkcs7};
 #[cfg(feature = "legacy")]
 use crate::{
@@ -55,10 +54,7 @@ macro_rules! cbc_from_ciphers {
     ($enc:expr, $dec:expr, $iv:expr) => {{
         let enc = $enc;
         let dec = $dec;
-        if $iv.len() != enc.block_size() {
-            return Err(CryptoError::InvalidIvSize($iv.len()));
-        }
-        Self::new_impl(enc.to_cbc_enc($iv), dec.to_cbc_dec($iv), Box::new(Pkcs7))
+        Self::new_impl(enc.to_cbc_enc($iv)?, dec.to_cbc_dec($iv)?, Box::new(Pkcs7))
     }};
 }
 
@@ -91,8 +87,8 @@ impl EvpBlockCipher {
     );
 
     fn new_impl(
-        enc: impl BlockMode + Send + Sync + 'static,
-        dec: impl BlockMode + Send + Sync + 'static,
+        enc: impl BlockEncryptor + Send + Sync + 'static,
+        dec: impl BlockDecryptor + Send + Sync + 'static,
         padding: Box<dyn Padding>,
     ) -> CryptoResult<Self> {
         Ok(EvpBlockCipher {
@@ -130,7 +126,7 @@ impl EvpBlockCipher {
             return Err(CryptoError::InvalidLength);
         }
         self.padding.pad(&mut inout[start..end], pos - start);
-        self.cipher.encrypt(&mut inout[..end]);
+        self.cipher.encrypt(&mut inout[..end])?;
 
         Ok(end)
     }
@@ -146,11 +142,11 @@ impl EvpBlockCipher {
     /// ```
     ///
     pub fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<usize> {
-        if !inout.len().is_multiple_of(self.block_size()) {
+        if inout.is_empty() || !inout.len().is_multiple_of(self.block_size()) {
             return Err(CryptoError::InvalidLength);
         }
 
-        self.cipher.decrypt(inout);
+        self.cipher.decrypt(inout)?;
         let start = inout.len() - self.block_size();
         let end = inout.len();
 
@@ -171,7 +167,7 @@ impl EvpBlockCipher {
         assert!(len > pos);
 
         inout.resize(len, 0);
-        self.encrypt(inout, pos).unwrap();
+        self.encrypt(inout, pos)?;
         Ok(())
     }
 

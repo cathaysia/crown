@@ -99,7 +99,7 @@ fn num_bytes(radix: u32, num_digits: usize) -> usize {
 }
 
 /// AES-CBC-MAC over `data` (a multiple of 16 bytes), IV = 0.
-fn cbc_mac(aes: &Aes, data: &[u8]) -> [u8; 16] {
+fn cbc_mac(aes: &Aes, data: &[u8]) -> CryptoResult<[u8; 16]> {
     debug_assert!(data.len().is_multiple_of(16) && !data.is_empty());
     let mut state = [0u8; 16];
     let mut block = Zeroizing::new([0u8; 16]);
@@ -107,14 +107,14 @@ fn cbc_mac(aes: &Aes, data: &[u8]) -> [u8; 16] {
         for i in 0..16 {
             block[i] = state[i] ^ chunk[i];
         }
-        aes.encrypt_block(&mut *block);
+        aes.encrypt_block(&mut *block)?;
         state = *block;
     }
-    state
+    Ok(state)
 }
 
 /// `S = R || AES_K(R ⊕ 1) || AES_K(R ⊕ 2) || …` truncated to `d` bytes.
-fn prf_expand(aes: &Aes, r: &[u8; 16], d: usize) -> Zeroizing<Vec<u8>> {
+fn prf_expand(aes: &Aes, r: &[u8; 16], d: usize) -> CryptoResult<Zeroizing<Vec<u8>>> {
     let mut s = Zeroizing::new(Vec::with_capacity(d + 16));
     s.extend_from_slice(r);
     let mut counter: u128 = 1;
@@ -125,13 +125,13 @@ fn prf_expand(aes: &Aes, r: &[u8; 16], d: usize) -> Zeroizing<Vec<u8>> {
         for i in 0..16 {
             x[i] ^= c[i];
         }
-        aes.encrypt_block(&mut *x);
+        aes.encrypt_block(&mut *x)?;
         s.extend_from_slice(&*x);
         counter += 1;
     }
     s[d..].zeroize();
     s.truncate(d);
-    s
+    Ok(s)
 }
 
 /// Big-endian bytes → little-endian digits in `radix`, truncated to `m`
@@ -228,7 +228,7 @@ fn round_y(
     b_bytes: usize,
     pad: usize,
     m: usize,
-) -> Zeroizing<Vec<u32>> {
+) -> CryptoResult<Zeroizing<Vec<u32>>> {
     // Q = T || 0^pad || [i] || [B] as b_bytes
     let mut q = Zeroizing::new(Vec::with_capacity(tweak.len() + pad + 1 + b_bytes));
     q.extend_from_slice(tweak);
@@ -241,12 +241,12 @@ fn round_y(
     let mut pq = Zeroizing::new(Vec::with_capacity(16 + q.len()));
     pq.extend_from_slice(p);
     pq.extend_from_slice(&q);
-    let r = Zeroizing::new(cbc_mac(aes, &pq));
+    let r = Zeroizing::new(cbc_mac(aes, &pq)?);
 
     // d = 4 * ceil(b/4) + 4, with b fixed from v (SP 800-38G step 4).
     let d = 4 * b_bytes.div_ceil(4) + 4;
-    let s = prf_expand(aes, &r, d);
-    bytes_to_digits_mod(&s, radix, m)
+    let s = prf_expand(aes, &r, d)?;
+    Ok(bytes_to_digits_mod(&s, radix, m))
 }
 
 fn ff1_crypt(
@@ -290,13 +290,13 @@ fn ff1_crypt(
 
         if encrypt {
             // a = A_in (m), bb = B_in (n-m); PRF input is B_in.
-            let y = round_y(&aes, &p, tweak, &bb, i, radix, b, pad, m);
+            let y = round_y(&aes, &p, tweak, &bb, i, radix, b, pad, m)?;
             let c = Zeroizing::new(mod_add(&a, &y, radix));
             a = bb;
             bb = c;
         } else {
             // a = A_out (n-m), bb = B_out (m); B_in = a, A_in = (B_out - y).
-            let y = round_y(&aes, &p, tweak, &a, i, radix, b, pad, m);
+            let y = round_y(&aes, &p, tweak, &a, i, radix, b, pad, m)?;
             let c = Zeroizing::new(mod_sub(&bb, &y, radix));
             let b_in = a;
             a = c;

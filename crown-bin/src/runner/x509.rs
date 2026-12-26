@@ -228,11 +228,11 @@ pub fn run_x509(args: ArgsX509) -> anyhow::Result<()> {
         }
         X509Op::CsrVerify { input, sm2_id } => {
             let csr = pki::load_csr(&input)?;
-            let valid = match &sm2_id {
-                Some(id) => csr.verify_signature_with_sm2_id(id.as_bytes())?,
-                None => csr.verify_signature()?,
+            let result = match &sm2_id {
+                Some(id) => csr.verify_signature_with_sm2_id(id.as_bytes()),
+                None => csr.verify_signature(),
             };
-            report(valid)?;
+            report_verify(result)?;
         }
         X509Op::AcInfo { input } => {
             let certificate = pki::load_attribute_certificate(&input)?;
@@ -264,11 +264,11 @@ pub fn run_x509(args: ArgsX509) -> anyhow::Result<()> {
         } => {
             let crl = pki::load_crl(&input)?;
             let issuer = pki::load_certificate(&issuer)?;
-            let valid = match &sm2_id {
-                Some(id) => crl.verify_signature_with_sm2_id(issuer.public_key(), id.as_bytes())?,
-                None => crl.verify_signature(issuer.public_key())?,
+            let result = match &sm2_id {
+                Some(id) => crl.verify_signature_with_sm2_id(issuer.public_key(), id.as_bytes()),
+                None => crl.verify_signature(issuer.public_key()),
             };
-            report(valid)?;
+            report_verify(result)?;
         }
         X509Op::CrlCheck {
             input,
@@ -278,12 +278,16 @@ pub fn run_x509(args: ArgsX509) -> anyhow::Result<()> {
         } => {
             let crl = pki::load_crl(&input)?;
             let issuer = pki::load_certificate(&issuer)?;
-            let valid = match &sm2_id {
-                Some(id) => crl.verify_signature_with_sm2_id(issuer.public_key(), id.as_bytes())?,
-                None => crl.verify_signature(issuer.public_key())?,
+            let result = match &sm2_id {
+                Some(id) => crl.verify_signature_with_sm2_id(issuer.public_key(), id.as_bytes()),
+                None => crl.verify_signature(issuer.public_key()),
             };
-            if !valid {
-                anyhow::bail!("CRL signature verification failed");
+            match result {
+                Ok(()) => {}
+                Err(crown::error::CryptoError::AuthenticationFailed) => {
+                    anyhow::bail!("CRL signature verification failed");
+                }
+                Err(error) => return Err(error.into()),
             }
             let serial = hex::decode(&serial)?;
             match crl.is_revoked(&serial) {
@@ -329,12 +333,16 @@ fn parse_reason(text: &str) -> anyhow::Result<CrlReason> {
     })
 }
 
-fn report(valid: bool) -> anyhow::Result<()> {
-    if valid {
-        println!("OK");
-        Ok(())
-    } else {
-        println!("FAILURE");
-        std::process::exit(1);
+fn report_verify(result: crown::error::CryptoResult<()>) -> anyhow::Result<()> {
+    match result {
+        Ok(()) => {
+            println!("OK");
+            Ok(())
+        }
+        Err(crown::error::CryptoError::AuthenticationFailed) => {
+            println!("FAILURE");
+            std::process::exit(1);
+        }
+        Err(error) => Err(error.into()),
     }
 }

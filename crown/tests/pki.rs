@@ -42,12 +42,9 @@ fn pyca_x509_roots_verify() {
         let certificate =
             Certificate::from_pem(&text).unwrap_or_else(|err| panic!("parse {path}: {err:?}"));
         assert!(certificate.is_self_signed(), "{path}: not self-signed");
-        assert!(
-            certificate
-                .verify_signature(certificate.public_key())
-                .unwrap_or_else(|err| panic!("verify {path}: {err:?}")),
-            "{path}: self-signature failed"
-        );
+        certificate
+            .verify_signature(certificate.public_key())
+            .unwrap_or_else(|err| panic!("verify {path}: {err:?}"));
         // Re-encoding is byte-exact.
         let der = crown::asn1::pem::parse_first(&text).unwrap().data;
         assert_eq!(certificate.encode(), der, "{path}: re-encode");
@@ -129,12 +126,9 @@ fn pyca_csrs_verify() {
             CertificationRequest::parse(&data)
         }
         .unwrap_or_else(|err| panic!("parse {path}: {err:?}"));
-        assert!(
-            request
-                .verify_signature()
-                .unwrap_or_else(|err| panic!("verify {path}: {err:?}")),
-            "{path}: self-signature failed"
-        );
+        request
+            .verify_signature()
+            .unwrap_or_else(|err| panic!("verify {path}: {err:?}"));
         // The DER encoding roundtrips exactly.
         assert_eq!(
             CertificationRequest::parse(&request.encode())
@@ -151,7 +145,7 @@ fn pyca_csrs_verify() {
     // A CSR with a broken signature must be rejected.
     let invalid = read("x509/requests/invalid_signature.pem");
     let request = CertificationRequest::from_pem(&String::from_utf8(invalid).unwrap()).unwrap();
-    assert!(!request.verify_signature().unwrap());
+    assert!(request.verify_signature().is_err());
 }
 
 #[test]
@@ -194,7 +188,7 @@ fn pyca_crls_parse_and_verify() {
             .iter()
             .find(|cert| *cert.subject() == crl.tbs().issuer)
         {
-            if crl.verify_signature(issuer.public_key()).unwrap_or(false) {
+            if crl.verify_signature(issuer.public_key()).is_ok() {
                 verified += 1;
             }
         }

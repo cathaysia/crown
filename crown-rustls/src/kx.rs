@@ -2,14 +2,12 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crown::ec::CurveId;
-use crown::ecdh::{EcdhPrivateKey, EcdhPublicKey};
+use crown::ecdh::{CurveId, EcdhPrivateKey, EcdhPublicKey};
+use crown::rng::OsRng;
 use crown::x25519::{X25519PrivateKey, X25519PublicKey};
 use rustls::crypto::{ActiveKeyExchange, GetRandomFailed, SharedSecret, SupportedKxGroup};
 use rustls::ffdhe_groups::FfdheGroup;
 use rustls::{Error, NamedGroup, PeerMisbehaved};
-
-use crate::CheckedOsRng;
 
 /// Ephemeral ECDH on Curve25519 (RFC 7748).
 pub static X25519: &dyn SupportedKxGroup = &X25519Group;
@@ -36,9 +34,7 @@ impl fmt::Debug for X25519Group {
 
 impl SupportedKxGroup for X25519Group {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let mut rng = CheckedOsRng::new();
-        let private = X25519PrivateKey::generate(&mut rng);
-        rng.check()?;
+        let private = X25519PrivateKey::generate(&mut OsRng).map_err(|_| GetRandomFailed)?;
         let pub_key = private.public_key();
         Ok(Box::new(X25519KeyExchange { private, pub_key }))
     }
@@ -94,10 +90,8 @@ impl fmt::Debug for EcdheGroup {
 
 impl SupportedKxGroup for EcdheGroup {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let mut rng = CheckedOsRng::new();
-        let res = EcdhPrivateKey::generate(self.curve_id, &mut rng);
-        rng.check()?;
-        let private = res.map_err(|_| GetRandomFailed)?;
+        let private =
+            EcdhPrivateKey::generate(self.curve_id, &mut OsRng).map_err(|_| GetRandomFailed)?;
         let pub_key = private.public_key().to_sec1_bytes();
 
         Ok(Box::new(EcdheKeyExchange {
@@ -150,8 +144,7 @@ impl ActiveKeyExchange for EcdheKeyExchange {
 mod tests {
     use alloc::format;
 
-    use crown::bn::Bn;
-    use crown::ec;
+    use crown::ecdsa::EcdsaPublicKey;
 
     use super::*;
 
@@ -194,10 +187,24 @@ mod tests {
     #[test]
     fn ecdhe_rejects_infinity_off_curve_compressed_and_non_canonical() {
         const INVALID: Error = Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare);
+        // FIPS 186-4 field primes p for P-256 and P-384.
+        const P256_P: [u8; 32] = [
+            0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff,
+        ];
+        const P384_P: [u8; 48] = [
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+        ];
 
-        for (group, curve_id) in [(SECP256R1, CurveId::P256), (SECP384R1, CurveId::P384)] {
-            let curve = ec::curve(curve_id);
-            let n = ec::field_bytes(&curve);
+        for (group, curve_id, prime_p) in [
+            (SECP256R1, CurveId::P256, &P256_P[..]),
+            (SECP384R1, CurveId::P384, &P384_P[..]),
+        ] {
+            let n = curve_id.field_bytes();
 
             // Empty and infinity encodings
             assert_eq!(group.start().unwrap().complete(&[]).err(), Some(INVALID));
@@ -206,18 +213,28 @@ mod tests {
                 Some(INVALID)
             );
 
-            // Actual compressed SEC1 point (1 + n bytes) must be rejected in TLS 1.3 ECDHE.
+            // Deterministically test BOTH compressed SEC1 point parities (0x02 and 0x03)
+            // against both `complete` and `start_and_complete`: TLS 1.3 ECDHE requires
+            // uncompressed points only.
+            for prefix in [0x02u8, 0x03u8] {
+                let compressed = (1u8..128)
+                    .find_map(|xv| {
+                        let mut comp = alloc::vec![0u8; 1 + n];
+                        comp[0] = prefix;
+                        comp[n] = xv;
+                        EcdsaPublicKey::from_sec1_bytes(curve_id, &comp)
+                            .ok()
+                            .map(|_| comp)
+                    })
+                    .expect("curve has a small-x compressed point");
+                assert_eq!(
+                    group.start().unwrap().complete(&compressed).err(),
+                    Some(INVALID)
+                );
+                assert_eq!(group.start_and_complete(&compressed).err(), Some(INVALID));
+            }
+
             let valid_pub = group.start().unwrap().pub_key().to_vec();
-            let mut compressed = alloc::vec![if valid_pub.last().unwrap() & 1 == 1 {
-                0x03
-            } else {
-                0x02
-            }];
-            compressed.extend_from_slice(&valid_pub[1..1 + n]);
-            assert_eq!(
-                group.start().unwrap().complete(&compressed).err(),
-                Some(INVALID)
-            );
 
             // Wrong prefix at uncompressed length
             let mut bad_prefix = valid_pub.clone();
@@ -237,27 +254,26 @@ mod tests {
 
             // True non-canonical coordinate: find a valid curve point (x, y) with small x
             // so x + p fits in `n` bytes AND (x + p mod p, y) IS on the curve.
-            let mut exp = curve.p.add(&Bn::one());
-            exp.shr1();
-            exp.shr1();
-            let (x_small, y_valid) = (1u64..128)
+            let canon = (1u8..128)
                 .find_map(|xv| {
-                    let x = Bn::from_u64(xv);
-                    let rhs = x
-                        .modmul(&x, &curve.p)
-                        .modmul(&x, &curve.p)
-                        .add(&curve.a.modmul(&x, &curve.p))
-                        .add(&curve.b)
-                        .modulus(&curve.p);
-                    let y = rhs.mod_pow(&exp, &curve.p).ok()?;
-                    (y.modmul(&y, &curve.p) == rhs).then_some((x, y))
+                    let mut comp = alloc::vec![0u8; 1 + n];
+                    comp[0] = 0x02;
+                    comp[n] = xv;
+                    EcdsaPublicKey::from_sec1_bytes(curve_id, &comp)
+                        .ok()
+                        .map(|pk| pk.to_sec1_bytes())
                 })
                 .expect("curve has a small-x point");
+            assert!(group.start().unwrap().complete(&canon).is_ok());
 
-            let x_plus_p = x_small.add(&curve.p);
-            let mut non_canonical = alloc::vec![0x04];
-            non_canonical.extend_from_slice(&x_plus_p.to_be_bytes_padded(n).unwrap());
-            non_canonical.extend_from_slice(&y_valid.to_be_bytes_padded(n).unwrap());
+            let mut non_canonical = canon;
+            let mut carry = 0u16;
+            for i in (0..n).rev() {
+                let sum = u16::from(non_canonical[1 + i]) + u16::from(prime_p[i]) + carry;
+                non_canonical[1 + i] = sum as u8;
+                carry = sum >> 8;
+            }
+            assert_eq!(carry, 0);
             assert_eq!(
                 group.start().unwrap().complete(&non_canonical).err(),
                 Some(INVALID)

@@ -1,52 +1,73 @@
-use crate::{block::aes::Aes, block::BlockCipher, modes::BlockMode, utils::subtle::xor::xor_bytes};
+use crate::{
+    block::aes::Aes,
+    block::BlockCipher,
+    error::{CryptoError, CryptoResult},
+    modes::{BlockDecryptor, BlockModeUser},
+    utils::subtle::xor::xor_bytes,
+};
+use zeroize::{Zeroize, Zeroizing};
 
-/// CBC decrypter structure
-pub struct CBCDecrypter {
+/// AES-CBC decryptor.
+pub struct AesCbcDecryptor {
     block: Aes,
-    iv: [u8; Aes::BLOCK_SIZE],
+    pub(super) iv: [u8; Aes::BLOCK_SIZE],
 }
 
-impl BlockMode for CBCDecrypter {
-    /// Returns the block size
+impl Zeroize for AesCbcDecryptor {
+    fn zeroize(&mut self) {
+        self.iv.zeroize();
+    }
+}
+
+impl Drop for AesCbcDecryptor {
+    fn drop(&mut self) {
+        self.iv.zeroize();
+    }
+}
+
+impl BlockModeUser for AesCbcDecryptor {
+    /// Returns the block size (16 bytes).
     fn block_size(&self) -> usize {
         Aes::BLOCK_SIZE
     }
+}
 
-    /// Decrypts multiple blocks
+impl BlockDecryptor for AesCbcDecryptor {
+    /// Decrypts whole 16-byte blocks in place.
     ///
-    /// # Arguments
-    /// * `dst` - Output buffer
-    /// * `src` - Input data
-    ///
-    /// # Panics
-    /// * If input is not full blocks
-    /// * If output buffer is smaller than input
-    /// * If buffers have invalid overlap
-    fn encrypt(&mut self, inout: &mut [u8]) {
+    /// Returns [`CryptoError::InvalidBlockSize`] if `inout.len()` is not a
+    /// multiple of 16 bytes.
+    fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+        if !inout.len().is_multiple_of(Aes::BLOCK_SIZE) {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         if inout.is_empty() {
-            return;
+            return Ok(());
         }
 
-        self.crypt_blocks_dec(inout);
-    }
-
-    fn decrypt(&mut self, _inout: &mut [u8]) {
-        unreachable!()
+        self.crypt_blocks_dec(inout)
     }
 }
 
-impl CBCDecrypter {
-    /// Creates a new CBC decrypter
-    ///
-    /// # Arguments
-    /// * `block` - AES block cipher
-    /// * `iv` - Initialization vector, must be 16 bytes
-    pub fn new(block: Aes, iv: [u8; Aes::BLOCK_SIZE]) -> Self {
-        Self { block, iv }
+impl AesCbcDecryptor {
+    /// Creates a new AES-CBC decryptor from a 16-, 24-, or 32-byte `key` and
+    /// a 16-byte `iv`.
+    pub fn new(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+        let block = Aes::new(key)?;
+        Self::from_cipher(block, iv)
     }
 
-    /// Generic CBC decryption function
-    fn crypt_blocks_dec(&mut self, inout: &mut [u8]) {
+    /// Creates a new AES-CBC decryptor from an existing [`Aes`] cipher and a
+    /// 16-byte `iv`.
+    pub fn from_cipher(block: Aes, iv: &[u8]) -> CryptoResult<Self> {
+        let iv: [u8; Aes::BLOCK_SIZE] = iv
+            .try_into()
+            .map_err(|_| CryptoError::InvalidIvSize(iv.len()))?;
+        Ok(Self { block, iv })
+    }
+
+    /// Generic CBC decryption function.
+    fn crypt_blocks_dec(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         #[cfg(any(
             crown_x86_64_asm,
             crown_aarch64_asm,
@@ -57,7 +78,7 @@ impl CBCDecrypter {
         {
             if inout.len() >= 16 {
                 self.block.cbc_blocks(inout, &mut self.iv, false);
-                return;
+                return Ok(());
             }
         }
 
@@ -68,23 +89,22 @@ impl CBCDecrypter {
         let mut start = end - Aes::BLOCK_SIZE;
 
         // Copy the last block of ciphertext as the IV of the next call
-        let iv = self.iv;
-        if end >= Aes::BLOCK_SIZE {
-            self.iv.copy_from_slice(&inout[start..end]);
-        }
+        let iv = Zeroizing::new(self.iv);
+        let mut next_iv = Zeroizing::new([0u8; Aes::BLOCK_SIZE]);
+        next_iv.copy_from_slice(&inout[start..end]);
 
         while start < inout.len() {
             // Decrypt the block
-            self.block.decrypt_block(&mut inout[start..end]);
+            self.block.decrypt_block(&mut inout[start..end])?;
 
             if start > 0 {
                 let prev = start - Aes::BLOCK_SIZE;
-                let mut prev_ct = [0u8; Aes::BLOCK_SIZE];
+                let mut prev_ct = Zeroizing::new([0u8; Aes::BLOCK_SIZE]);
                 prev_ct.copy_from_slice(&inout[prev..start]);
-                xor_bytes(&mut inout[start..end], &prev_ct);
+                xor_bytes(&mut inout[start..end], &*prev_ct);
             } else {
                 // The first block is special because it uses the saved iv
-                xor_bytes(&mut inout[start..end], &iv);
+                xor_bytes(&mut inout[start..end], &*iv);
             }
 
             if start == 0 {
@@ -94,5 +114,8 @@ impl CBCDecrypter {
             end -= Aes::BLOCK_SIZE;
             start -= Aes::BLOCK_SIZE;
         }
+
+        self.iv = *next_iv;
+        Ok(())
     }
 }

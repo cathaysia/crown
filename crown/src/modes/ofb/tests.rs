@@ -167,7 +167,10 @@ fn test_ofb_stream_des() {
     }
 }
 
-fn test_stream_cipher<B: BlockCipher + OfbMarker + Clone + 'static>(cipher: B, iv: &[u8]) {
+fn test_stream_cipher<B: BlockCipher + OfbMarker + Clone + Send + Sync + 'static>(
+    cipher: B,
+    iv: &[u8],
+) {
     use rand::Rng;
     let mut rng = rand::rng();
 

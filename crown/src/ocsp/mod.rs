@@ -16,7 +16,7 @@
 //!   issuer (or a delegated responder certificate) following the semantics of
 //!   OpenSSL's `OCSP_basic_verify`;
 //! - [`OcspResponder`] signs responses with a caller-supplied
-//!   [`Rng`](crate::rng::Rng).
+//!   [`CryptoRng`](crate::rng::CryptoRng).
 //!
 //! ```
 //! use crown::ocsp::OcspResponse;
@@ -44,7 +44,7 @@ use crate::asn1::oid::{self, ObjectIdentifier};
 use crate::asn1::pem;
 use crate::asn1::time::Asn1Time;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::x509::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
 use crate::x509::cert::Certificate;
 use crate::x509::extensions::{Extension, GeneralName};
@@ -498,7 +498,7 @@ impl OcspRequest {
         signature_algorithm: SignatureAlgorithm,
         key: &PrivateKey,
         certs: Vec<Certificate>,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<()> {
         let signer = certs.first().ok_or(CryptoError::StrError(
             "ocsp: signing requires the signer certificate",
@@ -520,21 +520,22 @@ impl OcspRequest {
     /// Verify the request signature (RFC 6960 `optionalSignature`).
     ///
     /// With `signer` given, its public key must verify the signature;
-    /// otherwise every attached certificate is tried. A key of an
-    /// incompatible type simply does not verify (returns `false`). Signed
-    /// requests are rare in practice and RFC 6960 does not define trust
-    /// semantics for them, so the caller decides what the signer's identity
-    /// means.
-    pub fn verify_signature(&self, signer: Option<&Certificate>) -> CryptoResult<bool> {
+    /// otherwise every attached certificate is tried. Returns
+    /// `Err(CryptoError::AuthenticationFailed)` when the request is unsigned,
+    /// the key type is incompatible with the signature algorithm, or
+    /// verification fails. Signed requests are rare in practice and RFC 6960
+    /// does not define trust semantics for them, so the caller decides what
+    /// the signer's identity means.
+    pub fn verify_signature(&self, signer: Option<&Certificate>) -> CryptoResult<()> {
         let Some(signature) = &self.optional_signature else {
-            return Ok(false);
+            return Err(CryptoError::AuthenticationFailed);
         };
         let tbs = self.tbs_der();
-        let verify = |certificate: &Certificate| -> CryptoResult<bool> {
+        let verify = |certificate: &Certificate| -> CryptoResult<()> {
             let algorithm = SignatureAlgorithm::from_identifier(&signature.signature_algorithm)?;
             match algorithm.verify(certificate.public_key(), &tbs, &signature.signature) {
                 // The algorithm cannot apply to this key: it did not sign.
-                Err(CryptoError::UnsupportedOperation(_)) => Ok(false),
+                Err(CryptoError::UnsupportedOperation(_)) => Err(CryptoError::AuthenticationFailed),
                 other => other,
             }
         };
@@ -542,11 +543,13 @@ impl OcspRequest {
             return verify(signer);
         }
         for certificate in &signature.certs {
-            if verify(certificate)? {
-                return Ok(true);
+            match verify(certificate) {
+                Ok(()) => return Ok(()),
+                Err(CryptoError::AuthenticationFailed) => continue,
+                Err(err) => return Err(err),
             }
         }
-        Ok(false)
+        Err(CryptoError::AuthenticationFailed)
     }
 }
 
@@ -970,13 +973,11 @@ impl BasicOcspResponse {
             ));
         }
         let algorithm = SignatureAlgorithm::from_identifier(&self.signature_algorithm)?;
-        if !algorithm.verify(
+        algorithm.verify(
             responder.public_key(),
             &self.tbs_response_data.encode(),
             &self.signature,
-        )? {
-            return Err(CryptoError::AuthenticationFailed);
-        }
+        )?;
         if !same_certificate(responder, issuer) {
             // Delegated responder: signed by the issuer and valid at
             // producedAt, and authorized for OCSP signing.
@@ -1235,7 +1236,7 @@ impl OcspResponder {
         produced_at: Asn1Time,
         next_update: Option<Asn1Time>,
         nonce: Option<&[u8]>,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<BasicOcspResponse> {
         let responses = responses
             .into_iter()

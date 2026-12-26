@@ -8,8 +8,8 @@ fn test_camellia() {
         let mut inout = [0u8; 16];
         rand::fill(&mut inout);
         let mut out = inout;
-        let _ = enc.encrypt_block(&mut out);
-        let _ = enc.decrypt_block(&mut out);
+        enc.encrypt_block(&mut out).unwrap();
+        enc.decrypt_block(&mut out).unwrap();
         assert_eq!(inout, out);
     }
 }
@@ -96,9 +96,9 @@ fn test_gloden() {
     {
         let cipher = Camellia::new(&key[..keylen], Some(0)).unwrap();
         let mut pt_copy = pt;
-        let _ = cipher.encrypt_block(&mut pt_copy);
+        cipher.encrypt_block(&mut pt_copy).unwrap();
         assert_eq!(ct, pt_copy);
-        let _ = cipher.decrypt_block(&mut pt_copy);
+        cipher.decrypt_block(&mut pt_copy).unwrap();
         assert_eq!(pt, pt_copy);
     }
 }

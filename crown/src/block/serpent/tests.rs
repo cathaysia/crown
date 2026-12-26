@@ -15,10 +15,10 @@ fn test_libtomcrypt_vector_128bit() {
 
     let serpent = Serpent::new(&key).unwrap();
     let mut block = pt;
-    serpent.encrypt_block(&mut block);
+    serpent.encrypt_block(&mut block).unwrap();
     assert_eq!(block, expected_ct);
 
-    serpent.decrypt_block(&mut block);
+    serpent.decrypt_block(&mut block).unwrap();
     assert_eq!(block, pt);
 }
 
@@ -37,9 +37,9 @@ fn test_libtomcrypt_vector1() {
 
     let serpent = Serpent::new(&key).unwrap();
     let mut block = pt;
-    serpent.encrypt_block(&mut block);
+    serpent.encrypt_block(&mut block).unwrap();
     assert_eq!(block, expected_ct);
 
-    serpent.decrypt_block(&mut block);
+    serpent.decrypt_block(&mut block).unwrap();
     assert_eq!(block, pt);
 }
