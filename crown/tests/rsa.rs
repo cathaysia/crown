@@ -6,7 +6,7 @@ mod utils;
 mod wycheproof;
 
 use crown::envelope::EvpHash;
-use crown::error::CryptoResult;
+use crown::error::{CryptoError, CryptoResult};
 use crown::rsa::{RsaPrivateKey, RsaPublicKey};
 use wycheproof::eddsa::*;
 use wycheproof::rsa::*;
@@ -74,21 +74,23 @@ fn test_wycheproof_rsa_pkcs1_verify() {
             for t in group.tests {
                 let msg = hex_or_empty(&t.msg);
                 let sig = hex_or_empty(&t.sig);
-                let ok = key.verify_pkcs1v15(hash, &msg, &sig).unwrap_or(false);
+                let res = key.verify_pkcs1v15(hash, &msg, &sig);
 
                 match t.result {
                     Some(RsaTestVectorResult::Valid) => {
-                        assert!(
-                            ok,
+                        assert_eq!(
+                            res,
+                            Ok(()),
                             "{file}: valid PKCS#1 v1.5 signature rejected (tc {})",
                             t.tc_id.unwrap_or_default()
                         );
                         checked += 1;
                     }
                     Some(RsaTestVectorResult::Invalid) => {
-                        assert!(
-                            !ok,
-                            "{file}: invalid PKCS#1 v1.5 signature accepted (tc {})",
+                        assert_eq!(
+                            res,
+                            Err(CryptoError::AuthenticationFailed),
+                            "{file}: invalid PKCS#1 v1.5 signature did not fail authentication (tc {})",
                             t.tc_id.unwrap_or_default()
                         );
                         checked += 1;
@@ -134,23 +136,23 @@ fn test_wycheproof_rsa_pss_verify() {
             for t in group.tests {
                 let msg = hex_or_empty(&t.msg);
                 let sig = hex_or_empty(&t.sig);
-                let ok = key
-                    .verify_pss(hash, &msg, &sig, salt_len.max(0) as usize)
-                    .unwrap_or(false);
+                let res = key.verify_pss(hash, &msg, &sig, salt_len.max(0) as usize);
 
                 match t.result {
                     Some(RsaTestVectorResult::Valid) => {
-                        assert!(
-                            ok,
+                        assert_eq!(
+                            res,
+                            Ok(()),
                             "{file}: valid PSS signature rejected (tc {}, salt {salt_len})",
                             t.tc_id.unwrap_or_default()
                         );
                         checked += 1;
                     }
                     Some(RsaTestVectorResult::Invalid) => {
-                        assert!(
-                            !ok,
-                            "{file}: invalid PSS signature accepted (tc {})",
+                        assert_eq!(
+                            res,
+                            Err(CryptoError::AuthenticationFailed),
+                            "{file}: invalid PSS signature did not fail authentication (tc {})",
                             t.tc_id.unwrap_or_default()
                         );
                         checked += 1;
@@ -409,7 +411,7 @@ fn test_wycheproof_rsa_pkcs1_sign() {
                     "{file}: signature for tc {}",
                     t.tc_id.unwrap_or_default()
                 );
-                assert!(key.public().verify_pkcs1v15(hash, &msg, &sig).unwrap());
+                key.public().verify_pkcs1v15(hash, &msg, &sig).unwrap();
                 checked += 1;
             }
         }

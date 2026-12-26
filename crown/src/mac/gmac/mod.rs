@@ -46,7 +46,7 @@ impl<B: BlockCipher> Gmac<B> {
         }
 
         let mut h = [0u8; BLOCK];
-        cipher.encrypt_block(&mut h);
+        cipher.encrypt_block(&mut h)?;
 
         Ok(Gmac {
             cipher,
@@ -124,7 +124,9 @@ impl<B: BlockCipher> Mac<16> for Gmac<B> {
         let mut tag = [0u8; BLOCK];
         tag[..IV_SIZE].copy_from_slice(&self.iv);
         tag[BLOCK - 1] = 1;
-        self.cipher.encrypt_block(&mut tag);
+        self.cipher
+            .encrypt_block(&mut tag)
+            .expect("block size validated at construction");
         let mut y = [0u8; BLOCK];
         self.ghash.sum_into(&mut y);
         for (t, y) in tag.iter_mut().zip(y.iter()) {

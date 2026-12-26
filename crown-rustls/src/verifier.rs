@@ -4,8 +4,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Debug, Formatter};
 
-use crown::ec::CurveId;
-use crown::ecdsa::DigestId;
+use crown::ecdsa::{CurveId, DigestId};
 use crown::error::CryptoError;
 use crown::ml_dsa::MlDsaVariant;
 use crown::ocsp::{
@@ -754,8 +753,9 @@ mod tests {
     use crown::asn1::time::Asn1Time;
     use crown::ecdsa::EcdsaPrivateKey;
     use crown::ed25519::Ed25519PrivateKey;
+    use crown::error::CryptoResult;
     use crown::ml_dsa::MlDsaPrivateKey;
-    use crown::rng::Rng;
+    use crown::rng::CryptoRng;
     use crown::x509::{
         CertificateBuilder, Hash as X509Hash, Name, PrivateKey, SignatureAlgorithm as X509SigAlg,
         SubjectPublicKeyInfo,
@@ -779,12 +779,13 @@ mod tests {
         }
     }
 
-    impl Rng for TestRng {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for TestRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             for chunk in out.chunks_mut(8) {
                 let bytes = self.next_u64().to_le_bytes();
                 chunk.copy_from_slice(&bytes[..chunk.len()]);
             }
+            Ok(())
         }
     }
 

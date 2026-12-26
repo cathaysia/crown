@@ -12,7 +12,7 @@ use bytes::BufMut;
 
 use crate::{
     block::{BlockCipher, BlockCipherMarker},
-    error::CryptoResult,
+    error::{CryptoError, CryptoResult},
 };
 
 const BLOCK_SIZE: usize = 8;
@@ -67,9 +67,9 @@ impl BlockCipher for Rc2 {
         BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < BLOCK_SIZE {
-            panic!("src and dst must be at least {} bytes", BLOCK_SIZE);
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         let mut r0 = u16::from_le_bytes(inout[0..2].try_into().unwrap());
@@ -196,11 +196,12 @@ impl BlockCipher for Rc2 {
         inout.put_u16_le(r1);
         inout.put_u16_le(r2);
         inout.put_u16_le(r3);
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < BLOCK_SIZE {
-            panic!("src and dst must be at least {} bytes", BLOCK_SIZE);
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         let mut r0 = u16::from_le_bytes(inout[0..2].try_into().unwrap());
@@ -339,6 +340,7 @@ impl BlockCipher for Rc2 {
         inout.put_u16_le(r1);
         inout.put_u16_le(r2);
         inout.put_u16_le(r3);
+        Ok(())
     }
 }
 

@@ -17,7 +17,7 @@ paste = "1.0"
 
 [dependencies.crown]
 path = "../crown"
-features = ["std", "alloc", "password", "legacy"]
+features = ["std", "alloc", "password", "legacy", "unstable"]
 
 [dependencies.crown-rustls]
 path = "../crown-rustls"

@@ -93,7 +93,7 @@ fn test_cipher_encrypt() {
         };
 
         let mut out = test.input.to_vec();
-        cipher.encrypt_block(&mut out);
+        cipher.encrypt_block(&mut out).unwrap();
 
         for (j, (&actual, &expected)) in out.iter().zip(test.output.iter()).enumerate() {
             if actual != expected {
@@ -117,7 +117,7 @@ fn test_cipher_decrypt() {
         };
 
         let mut plain = test.output.to_vec();
-        cipher.decrypt_block(&mut plain);
+        cipher.decrypt_block(&mut plain).unwrap();
 
         for (j, (&actual, &expected)) in plain.iter().zip(test.input.iter()).enumerate() {
             if actual != expected {
@@ -143,9 +143,14 @@ fn test_aes_block() {
                 let plaintext = vec![0u8; Aes::BLOCK_SIZE];
                 let mut ciphertext = vec![0u8; Aes::BLOCK_SIZE];
 
-                cipher.encrypt_block(&mut ciphertext);
+                cipher.encrypt_block(&mut ciphertext).unwrap();
+                assert_ne!(
+                    ciphertext, plaintext,
+                    "AES-{} encryption left plaintext unchanged",
+                    keylen
+                );
                 let mut decrypted = ciphertext.clone();
-                cipher.decrypt_block(&mut decrypted);
+                cipher.decrypt_block(&mut decrypted).unwrap();
 
                 assert_eq!(plaintext, decrypted, "AES-{} round trip failed", keylen);
             }
@@ -179,12 +184,23 @@ fn test_block_size() {
 }
 
 #[test]
-#[should_panic(expected = "inout not full block")]
-fn test_encrypt_short_output() {
+fn test_invalid_block_sizes() {
     let key = vec![0u8; 16];
     let cipher = Aes::new(&key).unwrap();
-    let mut dst = vec![0u8; 15]; // Too short
-    cipher.encrypt_block(&mut dst);
+    for &invalid_len in &[0usize, 15, 17, 32] {
+        let mut buf = vec![0xa5u8; invalid_len];
+        let original = buf.clone();
+        assert_eq!(
+            cipher.encrypt_block(&mut buf),
+            Err(CryptoError::InvalidBlockSize(invalid_len))
+        );
+        assert_eq!(buf, original);
+        assert_eq!(
+            cipher.decrypt_block(&mut buf),
+            Err(CryptoError::InvalidBlockSize(invalid_len))
+        );
+        assert_eq!(buf, original);
+    }
 }
 
 #[test]

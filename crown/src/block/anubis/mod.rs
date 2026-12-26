@@ -255,11 +255,19 @@ impl BlockCipher for Anubis {
         // 16..40
         16
     }
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         Self::crypt_block(inout, &self.enc, self.rounds);
+        Ok(())
     }
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         Self::crypt_block(inout, &self.dec, self.rounds);
+        Ok(())
     }
 }
 

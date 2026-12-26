@@ -8,7 +8,7 @@ use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier, OID_PKCS7_ENVELOPED_DATA};
 use crate::asn1::pem;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::x509::algorithm::AlgorithmIdentifier;
 use crate::x509::attribute::Attribute;
 use crate::x509::cert::Certificate;
@@ -333,7 +333,7 @@ pub struct EnvelopedDataBuilder {
     pending_kek: Vec<(Vec<u8>, Vec<u8>)>,
     originator_info: Option<OriginatorInfo>,
     unprotected_attrs: Vec<Attribute>,
-    error: Option<String>,
+    error: Option<CryptoError>,
 }
 
 impl EnvelopedDataBuilder {
@@ -362,7 +362,7 @@ impl EnvelopedDataBuilder {
         mut self,
         certificate: &Certificate,
         cipher: Cipher,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> Self {
         self.prepare(cipher, rng);
         if self.error.is_some() {
@@ -382,7 +382,7 @@ impl EnvelopedDataBuilder {
         certificate: &Certificate,
         cipher: Cipher,
         hash: crate::x509::algorithm::Hash,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> Self {
         self.prepare(cipher, rng);
         if self.error.is_some() {
@@ -430,7 +430,7 @@ impl EnvelopedDataBuilder {
         mut self,
         certificate: &Certificate,
         cipher: Cipher,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> Self {
         self.prepare(cipher, rng);
         if self.error.is_some() {
@@ -445,14 +445,14 @@ impl EnvelopedDataBuilder {
     }
 
     /// Generate the CEK, wrap it for every recipient and encrypt the content.
-    pub fn build(mut self, rng: &mut impl Rng) -> CryptoResult<EnvelopedData> {
+    pub fn build(mut self, rng: &mut impl CryptoRng) -> CryptoResult<EnvelopedData> {
         if let Some(error) = self.error.take() {
-            return Err(CryptoError::UnsupportedOperation(error));
+            return Err(error);
         }
         let cipher = self
             .cipher
             .ok_or(CryptoError::StrError("cms: no recipients"))?;
-        self.ensure_cek(cipher, rng);
+        self.ensure_cek(cipher, rng)?;
         let cek = self
             .cek
             .clone()
@@ -469,7 +469,7 @@ impl EnvelopedDataBuilder {
         if self.recipients.is_empty() {
             return Err(CryptoError::StrError("cms: no recipients"));
         }
-        let content_cipher = cipher.new_content_cipher(rng);
+        let content_cipher = cipher.new_content_cipher(rng)?;
         let encrypted_content = content_cipher.encrypt(&cek, &self.content)?;
         let version = envelope_version(
             &self.recipients,
@@ -495,7 +495,7 @@ impl EnvelopedDataBuilder {
     /// for `cms -encrypt -aes-256-gcm`.
     pub fn build_auth_enveloped(
         self,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<super::auth::AuthEnvelopedData> {
         let data = self.build(rng)?;
         super::auth::AuthEnvelopedData::from_enveloped_data(data)
@@ -504,33 +504,34 @@ impl EnvelopedDataBuilder {
     fn set_cipher(&mut self, cipher: Cipher) {
         match self.cipher {
             Some(existing) if existing != cipher => {
-                self.record_error("cms: inconsistent content cipher".to_string());
+                self.fail(CryptoError::UnsupportedOperation(
+                    "cms: inconsistent content cipher".to_string(),
+                ));
             }
             Some(_) => {}
             None => self.cipher = Some(cipher),
         }
     }
 
-    fn prepare(&mut self, cipher: Cipher, rng: &mut impl Rng) {
+    fn prepare(&mut self, cipher: Cipher, rng: &mut impl CryptoRng) {
         self.set_cipher(cipher);
         if self.error.is_none() {
-            self.ensure_cek(cipher, rng);
+            if let Err(err) = self.ensure_cek(cipher, rng) {
+                self.fail(err);
+            }
         }
     }
 
-    fn ensure_cek(&mut self, cipher: Cipher, rng: &mut impl Rng) {
+    fn ensure_cek(&mut self, cipher: Cipher, rng: &mut impl CryptoRng) -> CryptoResult<()> {
         if self.cek.is_none() {
             let mut cek = vec![0u8; cipher.key_len()];
-            rng.fill_bytes(&mut cek);
+            rng.try_fill_bytes(&mut cek)?;
             self.cek = Some(cek);
         }
+        Ok(())
     }
 
     fn fail(&mut self, error: CryptoError) {
-        self.record_error(alloc::format!("{error}"));
-    }
-
-    fn record_error(&mut self, error: String) {
         if self.error.is_none() {
             self.error = Some(error);
         }

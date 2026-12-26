@@ -3,15 +3,16 @@ use wasm_bindgen::prelude::*;
 
 struct WasmRng;
 
-impl crown::rng::Rng for WasmRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
-        let _ = getrandom::fill(out);
+impl crown::rng::CryptoRng for WasmRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
+        getrandom::fill(out).map_err(|_| crown::error::CryptoError::RngError)
     }
 }
 
 #[wasm_bindgen]
 pub fn ed25519_keygen() -> Result<Vec<u8>, JsValue> {
-    let sk = Ed25519PrivateKey::generate(&mut WasmRng);
+    let sk =
+        Ed25519PrivateKey::generate(&mut WasmRng).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let pk = sk.public_key();
     let mut out = Vec::with_capacity(64);
     out.extend_from_slice(sk.to_bytes().as_slice());
@@ -33,4 +34,23 @@ pub fn ed25519_verify(public: &[u8], msg: &[u8], sig: &[u8]) -> Result<bool, JsV
     let sg = Ed25519Signature::from_slice(sig)
         .map_err(|_| JsValue::from_str("bad key/signature length"))?;
     Ok(pk.verify(msg, &sg).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ed25519_wasm_keygen_sign_verify() {
+        let kp = ed25519_keygen().unwrap();
+        assert_eq!(kp.len(), 64);
+        let (sk, pk) = kp.split_at(32);
+        let msg = b"crown wasm ed25519";
+        let mut sig = ed25519_sign(sk, msg).unwrap();
+        assert_eq!(sig.len(), 64);
+        assert!(ed25519_verify(pk, msg, &sig).unwrap());
+
+        sig[0] ^= 0x01;
+        assert!(!ed25519_verify(pk, msg, &sig).unwrap());
+    }
 }

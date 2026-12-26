@@ -338,24 +338,20 @@ fn verify_signer_with_certificate(
                     return Err(CryptoError::AuthenticationFailed);
                 }
             }
-            if !algorithm.verify_with_sm2_id(
+            algorithm.verify_with_sm2_id(
                 certificate.public_key(),
                 attrs_der,
                 &signer.signature,
                 crate::sm2::DEFAULT_ID,
-            )? {
-                return Err(CryptoError::AuthenticationFailed);
-            }
+            )?;
         }
         (None, None) => {
-            if !algorithm.verify_with_sm2_id(
+            algorithm.verify_with_sm2_id(
                 certificate.public_key(),
                 content,
                 &signer.signature,
                 crate::sm2::DEFAULT_ID,
-            )? {
-                return Err(CryptoError::AuthenticationFailed);
-            }
+            )?;
         }
         _ => {
             return Err(CryptoError::StrError(

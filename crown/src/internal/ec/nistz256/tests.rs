@@ -6,8 +6,8 @@
 #![cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
 
 use super::asm;
-use crate::bn::{Bn, Montgomery};
-use crate::ec::{curve, generator, CurveId, Point};
+use crate::internal::bn::{Bn, Montgomery};
+use crate::internal::ec::{curve, generator, CurveId, Point};
 
 fn bn_from_limbs(l: &[u64]) -> Bn {
     let mut be = Vec::with_capacity(l.len() * 8);
@@ -38,7 +38,7 @@ fn hex_bn(s: &str) -> Bn {
     Bn::from_be_bytes(&bytes)
 }
 
-fn p256() -> crate::ec::Curve {
+fn p256() -> crate::internal::ec::Curve {
     curve(CurveId::P256)
 }
 
@@ -412,13 +412,13 @@ fn driver_matches_software() {
     let c = p256();
     let g = generator(&c);
     for k in [1u32, 2, 3, 7, 16, 255] {
-        let scalar = crate::bn::Bn::from_u32(k);
+        let scalar = crate::internal::bn::Bn::from_u32(k);
         let soft = g.mul_with_soft(&c, &scalar);
         let base = super::driver::mul_base(&scalar, &c.n).expect("mul_base");
         assert_eq!(base, soft, "mul_base k={k}");
     }
     for k in [1u32, 2, 3, 7, 16, 255] {
-        let scalar = crate::bn::Bn::from_u32(k);
+        let scalar = crate::internal::bn::Bn::from_u32(k);
         let soft = g.mul_with_soft(&c, &scalar);
         let var = super::driver::mul(&g, &scalar, &c.n).expect("mul");
         assert_eq!(var, soft, "mul k={k}");
@@ -451,7 +451,7 @@ fn driver_matches_software() {
                 .wrapping_add(1442695040888963407);
             *byte = (state >> 33) as u8;
         }
-        let scalar = crate::bn::Bn::from_be_bytes(&bytes).modulus(&c.n);
+        let scalar = crate::internal::bn::Bn::from_be_bytes(&bytes).modulus(&c.n);
         let soft_base = g.mul_with_soft(&c, &scalar);
         let base = super::driver::mul_base(&scalar, &c.n).expect("mul_base random");
         assert_eq!(base, soft_base, "mul_base round {round}");

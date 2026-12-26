@@ -174,10 +174,13 @@ impl SlhDsaPrivateKey {
     ///
     /// Draws `3n` bytes of entropy (`SK.seed || SK.prf || PK.seed`) from `rng`
     /// and delegates to [`Self::from_seed`].
-    pub fn generate(variant: SlhDsaVariant, rng: &mut impl crate::rng::Rng) -> CryptoResult<Self> {
+    pub fn generate(
+        variant: SlhDsaVariant,
+        rng: &mut impl crate::rng::CryptoRng,
+    ) -> CryptoResult<Self> {
         let seed_len = 3 * variant.params().n;
         let mut seed = Zeroizing::new([0u8; 3 * MAX_N]);
-        rng.fill_bytes(&mut seed[..seed_len]);
+        rng.try_fill_bytes(&mut seed[..seed_len])?;
         Self::from_seed(variant, &seed[..seed_len])
     }
 

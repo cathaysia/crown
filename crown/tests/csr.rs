@@ -18,8 +18,8 @@ const SIGNING_KEY_PEM: &str = include_str!("data/pki/rsa_pkcs8.pem");
 
 struct TestRng(u64);
 
-impl crown::rng::Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crown::rng::CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -27,6 +27,7 @@ impl crown::rng::Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
@@ -41,7 +42,7 @@ fn signing_key() -> crown::x509::PrivateKey {
 #[test]
 fn extension_request_parses_from_an_openssl_csr() {
     let csr = CertificationRequest::from_pem(CSR_PEM).expect("parse CSR");
-    assert!(csr.verify_signature().unwrap(), "CSR self-signature");
+    assert!(csr.verify_signature().is_ok(), "CSR self-signature");
 
     let extensions = csr.extensions().expect("extensionRequest parses");
     assert_eq!(extensions.len(), 4, "BC, KU, EKU and SAN requested");
@@ -124,7 +125,7 @@ fn certificates_can_carry_the_requested_extensions() {
     assert!(usage.digital_signature && usage.key_encipherment);
 
     // The issued certificate verifies with the signing key and round-trips.
-    assert!(issued.verify_signature(&key.public_key().unwrap()).unwrap());
+    issued.verify_signature(&key.public_key().unwrap()).unwrap();
     let reparsed = Certificate::parse(&issued.encode()).unwrap();
     assert_eq!(reparsed.encode(), issued.encode());
 

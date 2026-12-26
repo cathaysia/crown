@@ -1178,6 +1178,7 @@ impl Montgomery {
     }
 
     /// Convert out of Montgomery form: `a / R mod n`.
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_mont(&self, a: &Bn) -> Bn {
         let one = Bn::one();
         self.mont_mul(a, &one)
@@ -1406,7 +1407,7 @@ impl Montgomery {
         // RSAZ owns 512- and 1024-bit moduli (RSA-1024/2048 CRT halves)
         // when the CPU supports it; everything else stays on mont5.
         if e.limbs.len() <= num {
-            if let Some(result) = crate::bn::rsaz::mod_exp(self, a_mont, e) {
+            if let Some(result) = crate::internal::bn::rsaz::mod_exp(self, a_mont, e) {
                 return result;
             }
         }

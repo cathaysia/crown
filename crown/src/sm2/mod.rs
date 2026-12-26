@@ -16,11 +16,11 @@ pub mod crypt;
 #[cfg(feature = "alloc")]
 pub mod kap;
 
-use crate::bn::Bn;
-use crate::ec::{coord32, Curve, Point};
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sm3::sum_sm3;
-use crate::rng::Rng;
+use crate::internal::bn::Bn;
+use crate::internal::ec::{coord32, Curve, Point};
+use crate::rng::CryptoRng;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -42,7 +42,7 @@ fn bn_hex(s: &str) -> Bn {
 }
 
 /// SM2-P-256 curve parameters (GM/T 0003.1).
-pub fn sm2_curve() -> Curve {
+pub(crate) fn sm2_curve() -> Curve {
     Curve::from_parts(
         bn_hex("FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFF"),
         bn_hex("FFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFC"),
@@ -79,10 +79,10 @@ fn digest_e(za: &[u8; 32], msg: &[u8]) -> Bn {
 }
 
 /// Sample `k` in `[1, n-1]`.
-pub(crate) fn sample_k(n: &Bn, rng: &mut impl Rng) -> CryptoResult<Bn> {
+pub(crate) fn sample_k(n: &Bn, rng: &mut impl CryptoRng) -> CryptoResult<Bn> {
     let mut buf = Zeroizing::new([0u8; 32]);
     for _ in 0..128 {
-        rng.fill_bytes(&mut *buf);
+        rng.try_fill_bytes(&mut *buf)?;
         let mut k = Bn::from_be_bytes(&*buf);
         if k.ct_in_range_1_to(n) {
             return Ok(k);
@@ -132,12 +132,12 @@ impl Sm2Signature {
 
     /// Encode as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
     pub fn to_der(&self) -> Vec<u8> {
-        crate::ec::encode_der_sig(&self.r, &self.s)
+        crate::internal::ec::encode_der_sig(&self.r, &self.s)
     }
 
     /// Decode from ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
     pub fn from_der(der: &[u8]) -> CryptoResult<Self> {
-        let (r, s) = crate::ec::decode_der_sig(der)?;
+        let (r, s) = crate::internal::ec::decode_der_sig(der)?;
         Self::from_bn(r, s)
     }
 
@@ -178,7 +178,7 @@ impl Sm2PublicKey {
     /// Decode a canonical uncompressed SEC1 public key (`0x04 || x || y`) on SM2-P-256.
     pub fn from_sec1_bytes(bytes: &[u8]) -> CryptoResult<Self> {
         let c = sm2_curve();
-        let point = crate::ec::decode_strict_uncompressed(&c, bytes)?;
+        let point = crate::internal::ec::decode_strict_uncompressed(&c, bytes)?;
         Ok(Self { point })
     }
 
@@ -222,7 +222,7 @@ impl Sm2PublicKey {
         if t.is_zero() {
             return Err(CryptoError::AuthenticationFailed);
         }
-        let g = crate::ec::generator(&c);
+        let g = crate::internal::ec::generator(&c);
         let sg = g.mul_with(&c, &sig.s);
         let tp = self.point.mul_with(&c, &t);
         let point = sg.add_with(&c, &tp);
@@ -245,13 +245,13 @@ impl Sm2PublicKey {
 
     /// Encrypt `msg` on SM2-P-256 in the OpenSSL-compatible DER form.
     #[cfg(feature = "alloc")]
-    pub fn encrypt(&self, msg: &[u8], rng: &mut impl Rng) -> CryptoResult<Vec<u8>> {
+    pub fn encrypt(&self, msg: &[u8], rng: &mut impl CryptoRng) -> CryptoResult<Vec<u8>> {
         crypt::encrypt(&sm2_curve(), &self.point, msg, rng)
     }
 
     /// Encrypt `msg` on SM2-P-256 in the raw `0x04 || x1 || y1 || C3 || C2` form.
     #[cfg(feature = "alloc")]
-    pub fn encrypt_raw(&self, msg: &[u8], rng: &mut impl Rng) -> CryptoResult<Vec<u8>> {
+    pub fn encrypt_raw(&self, msg: &[u8], rng: &mut impl CryptoRng) -> CryptoResult<Vec<u8>> {
         crypt::encrypt_raw(&sm2_curve(), &self.point, msg, rng)
     }
 }
@@ -292,12 +292,12 @@ impl Sm2PrivateKey {
     }
 
     /// Generate a fresh SM2-P-256 private key uniformly in `[1, n - 2]`.
-    pub fn generate(rng: &mut impl Rng) -> CryptoResult<Self> {
+    pub fn generate(rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         let c = sm2_curve();
         let n_minus_1 = c.n.sub(&Bn::one())?;
         let mut buf = Zeroizing::new([0u8; 32]);
         for _ in 0..128 {
-            rng.fill_bytes(&mut *buf);
+            rng.try_fill_bytes(&mut *buf)?;
             let mut d = Bn::from_be_bytes(&*buf);
             if d.ct_in_range_1_to(&n_minus_1) {
                 return Ok(Self { scalar: d });
@@ -346,24 +346,29 @@ impl Sm2PrivateKey {
     /// Derive the corresponding SM2-P-256 public key `[d]G`.
     pub fn public_key(&self) -> Sm2PublicKey {
         let c = sm2_curve();
-        let point = crate::ec::mul_base(&c, &self.scalar);
+        let point = crate::internal::ec::mul_base(&c, &self.scalar);
         Sm2PublicKey { point }
     }
 
     /// Sign `msg` under user identity `id`.
-    pub fn sign(&self, msg: &[u8], id: &[u8], rng: &mut impl Rng) -> CryptoResult<Sm2Signature> {
+    pub fn sign(
+        &self,
+        msg: &[u8],
+        id: &[u8],
+        rng: &mut impl CryptoRng,
+    ) -> CryptoResult<Sm2Signature> {
         let c = sm2_curve();
         let n = &c.n;
         let one_plus_d = Zeroizing::new(self.scalar.add_mod_consttime(&Bn::one(), n));
         let inv = Zeroizing::new(one_plus_d.mod_inv_prime_consttime(n)?);
 
-        let pub_key = crate::ec::mul_base(&c, &self.scalar);
+        let pub_key = crate::internal::ec::mul_base(&c, &self.scalar);
         let za = compute_za_on(&c, id, &pub_key);
         let e = digest_e(&za, msg);
 
         for _ in 0..128 {
             let k = Zeroizing::new(sample_k(n, rng)?);
-            let kg = crate::ec::mul_base(&c, &k);
+            let kg = crate::internal::ec::mul_base(&c, &k);
             if kg.is_infinity() {
                 continue;
             }
@@ -390,7 +395,11 @@ impl Sm2PrivateKey {
     }
 
     /// Sign `msg` under [`DEFAULT_ID`].
-    pub fn sign_default_id(&self, msg: &[u8], rng: &mut impl Rng) -> CryptoResult<Sm2Signature> {
+    pub fn sign_default_id(
+        &self,
+        msg: &[u8],
+        rng: &mut impl CryptoRng,
+    ) -> CryptoResult<Sm2Signature> {
         self.sign(msg, DEFAULT_ID, rng)
     }
 
@@ -415,8 +424,8 @@ mod tests {
         k: Vec<u8>,
         used: bool,
     }
-    impl Rng for FixedK {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for FixedK {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             if !self.used {
                 let n = out.len().min(self.k.len());
                 out[..n].copy_from_slice(&self.k[..n]);
@@ -426,6 +435,7 @@ mod tests {
                     *b = 0;
                 }
             }
+            Ok(())
         }
     }
 
@@ -481,12 +491,13 @@ mod tests {
     #[test]
     fn sign_verify_roundtrip() {
         struct CounterRng(u64);
-        impl Rng for CounterRng {
-            fn fill_bytes(&mut self, out: &mut [u8]) {
+        impl CryptoRng for CounterRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
                 for b in out.iter_mut() {
                     self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                     *b = (self.0 >> 33) as u8;
                 }
+                Ok(())
             }
         }
         let mut rng = CounterRng(0x0bad_c0de_0bad_c0de);
@@ -524,8 +535,8 @@ mod tests {
         valid_byte: u8,
         calls: usize,
     }
-    impl Rng for StagedRng {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for StagedRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             let b = if self.calls < self.invalid_draws {
                 self.invalid_byte
             } else {
@@ -533,6 +544,7 @@ mod tests {
             };
             self.calls += 1;
             out.fill(b);
+            Ok(())
         }
     }
 
@@ -633,7 +645,7 @@ mod tests {
         let k_nowrap = n.sub(&Bn::from_u64(2)).unwrap();
 
         for (expect_wrap, k) in [(true, k_wrap), (false, k_nowrap)] {
-            let kg = crate::ec::mul_base(&c, &k);
+            let kg = crate::internal::ec::mul_base(&c, &k);
             let expect_r = e.add(&kg.x.modulus(n)).modulus(n);
             let rd = expect_r.modmul(&d, n);
             assert_eq!(k.lt(&rd), expect_wrap, "wrap predicate mismatch");

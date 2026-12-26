@@ -185,8 +185,15 @@ impl TimeStampReq {
         pem::encode("TIME STAMP REQUEST", &self.encode())
     }
 
-    /// Whether `data` matches the request's message imprint.
-    pub fn verify_message_imprint(&self, data: &[u8]) -> CryptoResult<bool> {
-        self.message_imprint.matches(data)
+    /// Verify that `data` matches the request's message imprint.
+    ///
+    /// Returns `Err(CryptoError::AuthenticationFailed)` when the digest does
+    /// not match.
+    pub fn verify_message_imprint(&self, data: &[u8]) -> CryptoResult<()> {
+        if self.message_imprint.matches(data)? {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
     }
 }

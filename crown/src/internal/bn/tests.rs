@@ -316,7 +316,7 @@ fn pow_consttime_matches_windowed_1024() {
 #[cfg(crown_x86_64_asm)]
 mod rsaz_tests {
     use super::*;
-    use crate::bn::rsaz;
+    use crate::internal::bn::rsaz;
 
     fn to_limbs(bytes: &[u8], limbs: usize) -> Vec<u64> {
         let mut v = vec![0u64; limbs];

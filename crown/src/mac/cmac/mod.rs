@@ -85,7 +85,7 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
 
         // Subkey generation: L = E(K, 0^n); K1 = doubling(L); K2 = doubling(K1).
         let mut l = [0u8; BLOCK_SIZE];
-        cipher.encrypt_block(&mut l);
+        cipher.encrypt_block(&mut l)?;
         let k1 = Self::doubling(&l);
         l.zeroize();
         let k2 = Self::doubling(&k1);
@@ -140,7 +140,9 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         // Flush the pending block; it is complete only if more data follows.
         if *pos == BLOCK_SIZE {
             Self::xor(mac, buf);
-            cipher.encrypt_block(mac);
+            cipher
+                .encrypt_block(mac)
+                .expect("block size validated at construction");
             *pos = 0;
         }
         let n = core::cmp::min(p.len(), BLOCK_SIZE - *pos);
@@ -152,7 +154,9 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
             // `buf` is a full block and more data follows: it is no longer the
             // last block, so absorb it.
             Self::xor(mac, buf);
-            cipher.encrypt_block(mac);
+            cipher
+                .encrypt_block(mac)
+                .expect("block size validated at construction");
 
             let n = core::cmp::min(p.len(), BLOCK_SIZE);
             buf[..n].copy_from_slice(&p[..n]);
@@ -182,7 +186,9 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         }
         Self::xor(mac, &last);
         last.zeroize();
-        cipher.encrypt_block(mac);
+        cipher
+            .encrypt_block(mac)
+            .expect("block size validated at construction");
     }
 
     /// Compute CMAC over the concatenation of `parts` without mutating

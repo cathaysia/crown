@@ -8,10 +8,10 @@ fn test_khazad_nessie_set1_0() {
 
     let cipher = Khazad::new(&key).unwrap();
     let mut block = pt.clone();
-    cipher.encrypt_block(&mut block);
+    cipher.encrypt_block(&mut block).unwrap();
     assert_eq!(block, expected_ct, "Encryption failed");
 
-    cipher.decrypt_block(&mut block);
+    cipher.decrypt_block(&mut block).unwrap();
     assert_eq!(block, pt, "Decryption failed");
 }
 
@@ -23,10 +23,10 @@ fn test_khazad_nessie_set1_7() {
 
     let cipher = Khazad::new(&key).unwrap();
     let mut block = pt.clone();
-    cipher.encrypt_block(&mut block);
+    cipher.encrypt_block(&mut block).unwrap();
     assert_eq!(block, expected_ct, "Encryption failed");
 
-    cipher.decrypt_block(&mut block);
+    cipher.decrypt_block(&mut block).unwrap();
     assert_eq!(block, pt, "Decryption failed");
 }
 
@@ -38,10 +38,10 @@ fn test_khazad_nessie_set2_0() {
 
     let cipher = Khazad::new(&key).unwrap();
     let mut block = pt.clone();
-    cipher.encrypt_block(&mut block);
+    cipher.encrypt_block(&mut block).unwrap();
     assert_eq!(block, expected_ct, "Encryption failed");
 
-    cipher.decrypt_block(&mut block);
+    cipher.decrypt_block(&mut block).unwrap();
     assert_eq!(block, pt, "Decryption failed");
 }
 
@@ -53,10 +53,10 @@ fn test_khazad_nessie_set2_1() {
 
     let cipher = Khazad::new(&key).unwrap();
     let mut block = pt.clone();
-    cipher.encrypt_block(&mut block);
+    cipher.encrypt_block(&mut block).unwrap();
     assert_eq!(block, expected_ct, "Encryption failed");
 
-    cipher.decrypt_block(&mut block);
+    cipher.decrypt_block(&mut block).unwrap();
     assert_eq!(block, pt, "Decryption failed");
 }
 
@@ -68,9 +68,9 @@ fn test_khazad_nessie_set3_1() {
 
     let cipher = Khazad::new(&key).unwrap();
     let mut block = pt.clone();
-    cipher.encrypt_block(&mut block);
+    cipher.encrypt_block(&mut block).unwrap();
     assert_eq!(block, expected_ct, "Encryption failed");
 
-    cipher.decrypt_block(&mut block);
+    cipher.decrypt_block(&mut block).unwrap();
     assert_eq!(block, pt, "Decryption failed");
 }

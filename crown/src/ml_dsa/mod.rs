@@ -182,9 +182,12 @@ impl MlDsaPrivateKey {
     /// Generate a random ML-DSA private key using `rng`.
     ///
     /// Draws a 32-byte seed from `rng` and delegates to [`Self::from_seed`].
-    pub fn generate(variant: MlDsaVariant, rng: &mut impl crate::rng::Rng) -> CryptoResult<Self> {
+    pub fn generate(
+        variant: MlDsaVariant,
+        rng: &mut impl crate::rng::CryptoRng,
+    ) -> CryptoResult<Self> {
         let mut seed = Zeroizing::new([0u8; 32]);
-        rng.fill_bytes(&mut *seed);
+        rng.try_fill_bytes(&mut *seed)?;
         Self::from_seed(variant, &seed)
     }
 

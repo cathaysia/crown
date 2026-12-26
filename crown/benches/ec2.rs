@@ -1,16 +1,18 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
-use crown::bn::Bn;
-use crown::ec::{field_bytes, CurveId};
 use crown::ecdh::EcdhPrivateKey;
-use crown::ecdsa::{DigestId, EcdsaPrivateKey};
+use crown::ecdsa::{CurveId, DigestId, EcdsaPrivateKey};
+use crown::error::CryptoResult;
+use crown::internal::bn::Bn;
+use crown::internal::ec::{self, field_bytes};
 
 struct BenchRng;
 
-impl crown::rng::Rng for BenchRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crown::rng::CryptoRng for BenchRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         rand::fill(out);
+        Ok(())
     }
 }
 
@@ -24,7 +26,7 @@ fn rand_scalar(bytes: usize, top_mask: u8) -> Bn {
 }
 
 fn bench_p384(c: &mut Criterion) {
-    let curve = crown::ec::curve(CurveId::P384);
+    let curve = ec::curve(CurveId::P384);
     let fb = field_bytes(&curve);
     let d = rand_scalar(fb, 0x7f);
     let d_bytes = d.to_be_bytes_padded(fb).unwrap();
@@ -34,7 +36,7 @@ fn bench_p384(c: &mut Criterion) {
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_mul_base", |b| {
-        b.iter(|| black_box(crown::ec::mul_base(black_box(&curve), black_box(&d))))
+        b.iter(|| black_box(ec::mul_base(black_box(&curve), black_box(&d))))
     });
     group.bench_function("rustcrypto_public_from_secret", |b| {
         use p384::elliptic_curve::sec1::ToEncodedPoint;
@@ -104,7 +106,7 @@ fn bench_p384(c: &mut Criterion) {
 }
 
 fn bench_p521(c: &mut Criterion) {
-    let curve = crown::ec::curve(CurveId::P521);
+    let curve = ec::curve(CurveId::P521);
     let fb = field_bytes(&curve);
     // 66 bytes = 528 bits; keep the scalar below 2^521.
     let d = rand_scalar(fb, 0x01);
@@ -115,7 +117,7 @@ fn bench_p521(c: &mut Criterion) {
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_mul_base", |b| {
-        b.iter(|| black_box(crown::ec::mul_base(black_box(&curve), black_box(&d))))
+        b.iter(|| black_box(ec::mul_base(black_box(&curve), black_box(&d))))
     });
     group.bench_function("rustcrypto_public_from_secret", |b| {
         use p521::elliptic_curve::sec1::ToEncodedPoint;

@@ -1,6 +1,9 @@
 use crate::{
-    aead::{eax::Eax, Aead},
-    block::{aes::Aes, BlockCipher},
+    aead::{
+        eax::{Eax, EaxCipher},
+        Aead,
+    },
+    block::{aes::Aes, sm4::Sm4, BlockCipher},
     error::CryptoError,
 };
 
@@ -84,6 +87,124 @@ fn authentication_failure_does_not_decrypt() {
 }
 
 #[test]
+fn eax_cipher_direct_constructor_matches_to_eax() {
+    let key = [0x11u8; 16];
+    let nonce = [0x22u8; 12];
+    let aad = b"eax-aad";
+    let plaintext = *b"direct EaxCipher::new roundtrip!";
+
+    let direct_aes = EaxCipher::<Aes>::new(Aes::new(&key).unwrap(), nonce.len()).unwrap();
+    let trait_aes = Aes::new(&key).unwrap().to_eax::<16>(nonce.len()).unwrap();
+    let mut ct = plaintext;
+    let mut ref_ct = plaintext;
+    let tag = direct_aes
+        .seal_in_place_separate_tag(&mut ct, &nonce, aad)
+        .unwrap();
+    let ref_tag = trait_aes
+        .seal_in_place_separate_tag(&mut ref_ct, &nonce, aad)
+        .unwrap();
+    assert_ne!(ct, plaintext);
+    assert_ne!(tag, [0u8; 16]);
+    assert_eq!(ct, ref_ct);
+    assert_eq!(tag, ref_tag);
+    direct_aes
+        .open_in_place_separate_tag(&mut ct, &tag, &nonce, aad)
+        .unwrap();
+    assert_eq!(ct, plaintext);
+
+    let direct_sm4 = EaxCipher::<Sm4>::new(Sm4::new(&key).unwrap(), nonce.len()).unwrap();
+    let trait_sm4 = Sm4::new(&key).unwrap().to_eax::<16>(nonce.len()).unwrap();
+    let mut ct2 = plaintext;
+    let mut ref_ct2 = plaintext;
+    let tag2 = direct_sm4
+        .seal_in_place_separate_tag(&mut ct2, &nonce, aad)
+        .unwrap();
+    let ref_tag2 = trait_sm4
+        .seal_in_place_separate_tag(&mut ref_ct2, &nonce, aad)
+        .unwrap();
+    assert_ne!(ct2, plaintext);
+    assert_ne!(tag2, [0u8; 16]);
+    assert_eq!(ct2, ref_ct2);
+    assert_eq!(tag2, ref_tag2);
+    direct_sm4
+        .open_in_place_separate_tag(&mut ct2, &tag2, &nonce, aad)
+        .unwrap();
+    assert_eq!(ct2, plaintext);
+}
+
+#[test]
+fn eax_rejects_tampered_ciphertext_wrong_aad_and_wrong_tag_len() {
+    let key = [0x55u8; 16];
+    let nonce = [0x66u8; 12];
+    let aad = b"eax-header";
+    let plaintext = *b"authenticated eax payload bytes";
+    let cipher = EaxCipher::<Aes>::new(Aes::new(&key).unwrap(), nonce.len()).unwrap();
+
+    let mut sealed = plaintext;
+    let tag = cipher
+        .seal_in_place_separate_tag(&mut sealed, &nonce, aad)
+        .unwrap();
+    assert_ne!(sealed, plaintext);
+
+    // Tampered ciphertext returns AuthenticationFailed without decrypting.
+    let mut bad_ct = sealed;
+    bad_ct[0] ^= 0x01;
+    let expected_bad_ct = bad_ct;
+    assert_eq!(
+        cipher.open_in_place_separate_tag(&mut bad_ct, &tag, &nonce, aad),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(bad_ct, expected_bad_ct);
+
+    // Wrong AAD returns AuthenticationFailed without decrypting.
+    let mut wrong_aad_ct = sealed;
+    assert_eq!(
+        cipher.open_in_place_separate_tag(&mut wrong_aad_ct, &tag, &nonce, b"wrong-header"),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(wrong_aad_ct, sealed);
+
+    // Short and overlong detached tags return InvalidTagSize without decrypting.
+    let mut short_tag_ct = sealed;
+    assert_eq!(
+        cipher.open_in_place_separate_tag(&mut short_tag_ct, &tag[..15], &nonce, aad),
+        Err(CryptoError::InvalidTagSize {
+            expected: "TAG_SIZE",
+            actual: 15,
+        })
+    );
+    assert_eq!(short_tag_ct, sealed);
+
+    let mut overlong_tag = [0u8; 17];
+    overlong_tag[..16].copy_from_slice(&tag);
+    let mut long_tag_ct = sealed;
+    assert_eq!(
+        cipher.open_in_place_separate_tag(&mut long_tag_ct, &overlong_tag, &nonce, aad),
+        Err(CryptoError::InvalidTagSize {
+            expected: "TAG_SIZE",
+            actual: 17,
+        })
+    );
+    assert_eq!(long_tag_ct, sealed);
+
+    // Combined open_in_place with buffer shorter than tag size returns AuthenticationFailed.
+    for len in 0..16 {
+        let mut short_buf = alloc::vec![0u8; len];
+        assert_eq!(
+            cipher.open_in_place(&mut short_buf, &nonce, aad),
+            Err(CryptoError::AuthenticationFailed)
+        );
+    }
+
+    // Valid open recovers original plaintext.
+    let mut recovered = sealed;
+    cipher
+        .open_in_place_separate_tag(&mut recovered, &tag, &nonce, aad)
+        .unwrap();
+    assert_eq!(recovered, plaintext);
+}
+
+#[test]
 fn supports_truncated_tags() {
     let key = [0x11; 16];
     let nonce = [0x22; 12];
@@ -114,14 +235,30 @@ fn validates_parameters() {
             8
         }
 
-        fn encrypt_block(&self, _inout: &mut [u8]) {}
+        fn encrypt_block(&self, _inout: &mut [u8]) -> crate::error::CryptoResult<()> {
+            Ok(())
+        }
 
-        fn decrypt_block(&self, _inout: &mut [u8]) {}
+        fn decrypt_block(&self, _inout: &mut [u8]) -> crate::error::CryptoResult<()> {
+            Ok(())
+        }
     }
 
     assert!(matches!(
         Aes::new(&[0; 16]).unwrap().to_eax::<0>(12),
         Err(CryptoError::InvalidTagSize { actual: 0, .. })
+    ));
+    assert!(matches!(
+        EaxCipher::<Aes, 0>::new(Aes::new(&[0; 16]).unwrap(), 12),
+        Err(CryptoError::InvalidTagSize { actual: 0, .. })
+    ));
+    assert!(matches!(
+        Aes::new(&[0; 16]).unwrap().to_eax::<17>(12),
+        Err(CryptoError::InvalidTagSize { actual: 17, .. })
+    ));
+    assert!(matches!(
+        EaxCipher::<Aes, 17>::new(Aes::new(&[0; 16]).unwrap(), 12),
+        Err(CryptoError::InvalidTagSize { actual: 17, .. })
     ));
     assert!(matches!(
         Block8.to_eax::<8>(12),

@@ -6,11 +6,11 @@ fn test_skipjack() {
     rand::fill(&mut key);
     let enc = super::Skipjack::new(&key).unwrap();
     for _ in 0..1000 {
-        let mut inout = [0u8; 16];
+        let mut inout = [0u8; 8];
         rand::fill(&mut inout);
         let mut out = inout;
-        enc.encrypt_block(&mut out);
-        enc.decrypt_block(&mut out);
+        enc.encrypt_block(&mut out).unwrap();
+        enc.decrypt_block(&mut out).unwrap();
         assert_eq!(inout, out);
     }
 }
@@ -24,10 +24,10 @@ fn test_skipjack_basic() {
     let cipher = Skipjack::new(&key).unwrap();
 
     let mut data = plaintext;
-    cipher.encrypt_block(&mut data);
+    cipher.encrypt_block(&mut data).unwrap();
     assert_eq!(data, expected_ciphertext);
 
-    cipher.decrypt_block(&mut data);
+    cipher.decrypt_block(&mut data).unwrap();
     assert_eq!(data, plaintext);
 }
 
@@ -39,11 +39,11 @@ fn test_skipjack_multiple_rounds() {
     let mut data = [0u8; 8];
 
     for _ in 0..1000 {
-        cipher.encrypt_block(&mut data);
+        cipher.encrypt_block(&mut data).unwrap();
     }
 
     for _ in 0..1000 {
-        cipher.decrypt_block(&mut data);
+        cipher.decrypt_block(&mut data).unwrap();
     }
 
     assert_eq!(data, [0u8; 8]);

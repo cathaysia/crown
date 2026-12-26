@@ -6,8 +6,9 @@
 //! panicking.
 
 use arbitrary::Arbitrary;
-use crown::bn::Bn;
-use crown::ec::{CurveId, Point};
+use crown::ecdsa::CurveId;
+use crown::internal::bn::Bn;
+use crown::internal::ec::{self, Point};
 use libfuzzer_sys::fuzz_target;
 
 #[path = "common/det_rng.rs"]
@@ -99,7 +100,7 @@ fuzz_target!(|action: Action| {
                     "ecdsa verify rejected its own signature"
                 );
                 if mutate {
-                    let c = crown::ec::curve(id);
+                    let c = ec::curve(id);
                     let s = Bn::from_be_bytes(&sig.s_bytes());
                     let s2 = s.add(&Bn::one()).modulus(&c.n);
                     if let Ok(mutated) = crown::ecdsa::EcdsaSignature::from_components(
@@ -147,7 +148,7 @@ fuzz_target!(|action: Action| {
             }
         }
         Action::PointRoundTrip { curve, sec1 } => {
-            let c = crown::ec::curve(curve_of(curve));
+            let c = ec::curve(curve_of(curve));
             if let Ok(p) = Point::from_bytes(&c, &sec1) {
                 let bytes = p.to_bytes_with(&c);
                 let back = Point::from_bytes(&c, &bytes).unwrap();

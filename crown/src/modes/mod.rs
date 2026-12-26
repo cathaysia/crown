@@ -32,22 +32,42 @@ pub mod ff1;
 #[cfg(test)]
 pub mod common_test;
 
-/// A block cipher running in a block-based mode of operation (CBC, ECB, etc.).
-pub trait BlockMode {
+use crate::error::CryptoResult;
+
+/// Common metadata for block-based cipher modes (CBC, ECB, etc.).
+pub trait BlockModeUser {
     /// Return the mode's block size in bytes.
     fn block_size(&self) -> usize;
+}
 
-    /// Encrypt whole blocks in place. `inout.len()` must be a multiple of
-    /// [`BlockMode::block_size`].
+/// A block cipher running in an encrypting block mode (such as CBC encryptor
+/// or ECB).
+pub trait BlockEncryptor: BlockModeUser {
+    /// Encrypt whole blocks in place.
+    ///
+    /// Returns [`CryptoError::InvalidBlockSize`](crate::error::CryptoError::InvalidBlockSize)
+    /// when `inout.len()` is not a multiple of [`BlockModeUser::block_size`].
     ///
     /// Multiple calls behave as if the concatenated slices were encrypted in a
-    /// single run: the mode retains chaining state between calls.
-    fn encrypt(&mut self, inout: &mut [u8]);
+    /// single run: stateful modes retain chaining state between calls.
+    fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()>;
+}
 
-    /// Decrypt whole blocks in place. `inout.len()` must be a multiple of
-    /// [`BlockMode::block_size`].
+/// A block cipher running in a decrypting block mode (such as CBC decryptor
+/// or ECB).
+pub trait BlockDecryptor: BlockModeUser {
+    /// Decrypt whole blocks in place.
+    ///
+    /// Returns [`CryptoError::InvalidBlockSize`](crate::error::CryptoError::InvalidBlockSize)
+    /// when `inout.len()` is not a multiple of [`BlockModeUser::block_size`].
     ///
     /// Multiple calls behave as if the concatenated slices were decrypted in a
-    /// single run: the mode retains chaining state between calls.
-    fn decrypt(&mut self, inout: &mut [u8]);
+    /// single run: stateful modes retain chaining state between calls.
+    fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()>;
 }
+
+/// A bidirectional block mode supporting both encryption and decryption
+/// (such as ECB).
+pub trait BlockMode: BlockEncryptor + BlockDecryptor {}
+
+impl<T: BlockEncryptor + BlockDecryptor + ?Sized> BlockMode for T {}

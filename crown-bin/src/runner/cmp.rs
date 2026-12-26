@@ -12,16 +12,20 @@ pub fn run_cmp(args: ArgsCmp) -> anyhow::Result<()> {
         }
         CmpOp::Verify { input, password } => {
             let message = PkiMessage::parse(&pki::load_der_payload(&input)?)?;
-            let valid = match &password {
-                Some(password) => message.verify_password(password.as_bytes())?,
-                None => message.verify_signature()?,
+            let result = match &password {
+                Some(password) => message.verify_password(password.as_bytes()),
+                None => message.verify_signature(),
             };
-            if valid {
-                println!("OK");
-                Ok(())
-            } else {
-                println!("FAILURE");
-                std::process::exit(1);
+            match result {
+                Ok(()) => {
+                    println!("OK");
+                    Ok(())
+                }
+                Err(crown::error::CryptoError::AuthenticationFailed) => {
+                    println!("FAILURE");
+                    std::process::exit(1);
+                }
+                Err(error) => Err(error.into()),
             }
         }
     }

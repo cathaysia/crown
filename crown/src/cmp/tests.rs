@@ -15,8 +15,8 @@ const RSA_KEY_PEM: &str = include_str!(concat!(
 
 struct TestRng(u64);
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -24,6 +24,7 @@ impl Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
@@ -119,20 +120,41 @@ fn error_and_pkiconf_bodies_round_trip() {
 }
 
 #[test]
+fn unprotected_message_fails_verification() {
+    let key = rsa_key();
+    let message = PkiMessage::new(header(), ir_body(&key));
+    assert!(message.protection.is_none());
+    assert_eq!(
+        message.verify_password(b"secret"),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        message.verify_signature(),
+        Err(CryptoError::AuthenticationFailed)
+    );
+}
+
+#[test]
 fn password_protection_round_trip_and_tamper() {
     let key = rsa_key();
     let mut message = PkiMessage::new(header(), ir_body(&key));
     message
         .protect_password(b"secret", &mut TestRng(3))
         .unwrap();
-    assert!(message.verify_password(b"secret").unwrap());
-    assert!(!message.verify_password(b"wrong").unwrap());
-    assert!(!message.verify_signature().unwrap());
+    message.verify_password(b"secret").unwrap();
+    assert_eq!(
+        message.verify_password(b"wrong"),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        message.verify_signature(),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     let der = message.encode();
     let parsed = PkiMessage::parse(&der).expect("parse");
     assert_eq!(parsed, message);
-    assert!(parsed.verify_password(b"secret").unwrap());
+    parsed.verify_password(b"secret").unwrap();
 
     // Tampering with the body invalidates the MAC.
     let mut tampered = parsed.clone();
@@ -144,7 +166,10 @@ fn password_protection_round_trip_and_tamper() {
     }
     let der = tampered.encode();
     let tampered = PkiMessage::parse(&der).unwrap();
-    assert!(!tampered.verify_password(b"secret").unwrap());
+    assert_eq!(
+        tampered.verify_password(b"secret"),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -172,20 +197,26 @@ fn signature_protection_round_trip_and_tamper() {
         )
         .unwrap();
     assert_eq!(message.extra_certs.len(), 1);
-    assert!(message.verify_signature().unwrap());
-    assert!(!message.verify_password(b"secret").unwrap());
+    message.verify_signature().unwrap();
+    assert_eq!(
+        message.verify_password(b"secret"),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     let der = message.encode();
     let parsed = PkiMessage::parse(&der).expect("parse");
     assert_eq!(parsed, message);
-    assert!(parsed.verify_signature().unwrap());
+    parsed.verify_signature().unwrap();
 
     // Tampering with the header invalidates the signature.
     let mut tampered = parsed.clone();
     tampered.header.transaction_id = Some(vec![9; 16]);
     let der = tampered.encode();
     let tampered = PkiMessage::parse(&der).unwrap();
-    assert!(!tampered.verify_signature().unwrap());
+    assert_eq!(
+        tampered.verify_signature(),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]

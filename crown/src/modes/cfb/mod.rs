@@ -1,5 +1,4 @@
 //! CFB (Cipher Feedback) Mode implementation.
-//!
 
 use crate::block::BlockCipher;
 use crate::block::BlockCipherMarker;
@@ -14,8 +13,8 @@ use zeroize::{Zeroize, Zeroizing};
 #[cfg(test)]
 mod tests;
 
-/// CFB stream cipher implementation
-struct CfbImpl<B: BlockCipher> {
+/// Full-block CFB stream cipher over any [`BlockCipher`].
+pub struct CfbCipher<B: BlockCipher> {
     b: B,
     next: Vec<u8>,
     out: Vec<u8>,
@@ -23,7 +22,44 @@ struct CfbImpl<B: BlockCipher> {
     decrypt: bool,
 }
 
-impl<B: BlockCipher> Zeroize for CfbImpl<B> {
+impl<B: BlockCipher> CfbCipher<B> {
+    /// Creates a new full-block CFB encryptor with the given `iv`.
+    ///
+    /// Returns [`CryptoError::InvalidIvSize`] if `iv.len() != cipher.block_size()`.
+    pub fn new_encryptor(cipher: B, iv: &[u8]) -> CryptoResult<Self> {
+        Self::new_inner(cipher, iv, false)
+    }
+
+    /// Creates a new full-block CFB decryptor with the given `iv`.
+    ///
+    /// Returns [`CryptoError::InvalidIvSize`] if `iv.len() != cipher.block_size()`.
+    pub fn new_decryptor(cipher: B, iv: &[u8]) -> CryptoResult<Self> {
+        Self::new_inner(cipher, iv, true)
+    }
+
+    fn new_inner(block: B, iv: &[u8], decrypt: bool) -> CryptoResult<Self> {
+        let block_size = block.block_size();
+        if block_size == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
+        if iv.len() != block_size {
+            return Err(CryptoError::InvalidIvSize(iv.len()));
+        }
+
+        let mut next = vec![0u8; block_size];
+        copy(&mut next, iv);
+
+        Ok(Self {
+            b: block,
+            out: vec![0u8; block_size],
+            next,
+            out_used: block_size,
+            decrypt,
+        })
+    }
+}
+
+impl<B: BlockCipher> Zeroize for CfbCipher<B> {
     fn zeroize(&mut self) {
         self.next.as_mut_slice().zeroize();
         self.out.as_mut_slice().zeroize();
@@ -32,78 +68,83 @@ impl<B: BlockCipher> Zeroize for CfbImpl<B> {
     }
 }
 
-impl<B: BlockCipher> Drop for CfbImpl<B> {
+impl<B: BlockCipher> Drop for CfbCipher<B> {
     fn drop(&mut self) {
         self.zeroize();
     }
 }
 
-/// Trait for block ciphers that can be used with CFB mode
-pub trait Cfb {
-    /// Create a new CFB encryptor with the given IV
-    fn to_cfb_encryptor(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static>;
+/// Trait for block ciphers that can be used with CFB mode.
+pub trait Cfb: Sized {
+    /// Concrete full-block CFB stream cipher type.
+    type Cipher: StreamCipher + Send + Sync + 'static;
 
-    /// Create a new CFB decrypter with the given IV
-    fn to_cfb_decryptor(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static>;
+    /// Create a new CFB encryptor with the given IV.
+    fn to_cfb_encryptor(self, iv: &[u8]) -> CryptoResult<Self::Cipher>;
+
+    /// Create a new CFB decryptor with the given IV.
+    fn to_cfb_decryptor(self, iv: &[u8]) -> CryptoResult<Self::Cipher>;
 
     /// Create a new CFB1 (1-bit feedback) encryptor with the given IV.
-    fn to_cfb1_encryptor(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static>
+    fn to_cfb1_encryptor(self, iv: &[u8]) -> CryptoResult<CfbBitsCipher<Self>>
     where
-        Self: BlockCipher + Sized + 'static,
+        Self: BlockCipher,
     {
-        new_cfb_bits(self, iv, 1, false)
+        CfbBitsCipher::new_cfb1_encryptor(self, iv)
     }
 
-    /// Create a new CFB1 (1-bit feedback) decrypter with the given IV.
-    fn to_cfb1_decryptor(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static>
+    /// Create a new CFB1 (1-bit feedback) decryptor with the given IV.
+    fn to_cfb1_decryptor(self, iv: &[u8]) -> CryptoResult<CfbBitsCipher<Self>>
     where
-        Self: BlockCipher + Sized + 'static,
+        Self: BlockCipher,
     {
-        new_cfb_bits(self, iv, 1, true)
+        CfbBitsCipher::new_cfb1_decryptor(self, iv)
     }
 
     /// Create a new CFB8 (8-bit feedback) encryptor with the given IV.
-    fn to_cfb8_encryptor(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static>
+    fn to_cfb8_encryptor(self, iv: &[u8]) -> CryptoResult<CfbBitsCipher<Self>>
     where
-        Self: BlockCipher + Sized + 'static,
+        Self: BlockCipher,
     {
-        new_cfb_bits(self, iv, 8, false)
+        CfbBitsCipher::new_cfb8_encryptor(self, iv)
     }
 
-    /// Create a new CFB8 (8-bit feedback) decrypter with the given IV.
-    fn to_cfb8_decryptor(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static>
+    /// Create a new CFB8 (8-bit feedback) decryptor with the given IV.
+    fn to_cfb8_decryptor(self, iv: &[u8]) -> CryptoResult<CfbBitsCipher<Self>>
     where
-        Self: BlockCipher + Sized + 'static,
+        Self: BlockCipher,
     {
-        new_cfb_bits(self, iv, 8, true)
+        CfbBitsCipher::new_cfb8_decryptor(self, iv)
     }
 }
 
-/// Marker trait for types that can be used with CFB
+/// Marker trait for types that can be used with CFB.
 pub trait CfbMarker {}
 impl<T: BlockCipherMarker> CfbMarker for T {}
 
 impl<T> Cfb for T
 where
-    T: BlockCipher + CfbMarker + 'static,
+    T: BlockCipher + CfbMarker + Send + Sync + 'static,
 {
-    fn to_cfb_encryptor(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static> {
-        new_cfb(self, iv, false)
+    type Cipher = CfbCipher<T>;
+
+    fn to_cfb_encryptor(self, iv: &[u8]) -> CryptoResult<Self::Cipher> {
+        CfbCipher::new_encryptor(self, iv)
     }
 
-    fn to_cfb_decryptor(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static> {
-        new_cfb(self, iv, true)
+    fn to_cfb_decryptor(self, iv: &[u8]) -> CryptoResult<Self::Cipher> {
+        CfbCipher::new_decryptor(self, iv)
     }
 }
 
-impl<B: BlockCipher> StreamCipher for CfbImpl<B> {
+impl<B: BlockCipher> StreamCipher for CfbCipher<B> {
     fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let mut inout = inout;
 
         while !inout.is_empty() {
             if self.out_used == self.out.len() {
                 self.out.copy_from_slice(&self.next);
-                self.b.encrypt_block(&mut self.out);
+                self.b.encrypt_block(&mut self.out)?;
                 self.out_used = 0;
             }
 
@@ -136,14 +177,56 @@ impl<B: BlockCipher> StreamCipher for CfbImpl<B> {
 /// shifted by `bits` per processed unit (one bit or one byte) and the
 /// feedback is the ciphertext (encryption) or the received ciphertext
 /// (decryption).
-struct CfbBitsImpl<B: BlockCipher> {
+pub struct CfbBitsCipher<B: BlockCipher> {
     b: B,
     reg: Vec<u8>,
     bits: u8,
     decrypt: bool,
 }
 
-impl<B: BlockCipher> Zeroize for CfbBitsImpl<B> {
+impl<B: BlockCipher> CfbBitsCipher<B> {
+    /// Creates a new CFB1 (1-bit feedback) encryptor with the given `iv`.
+    pub fn new_cfb1_encryptor(cipher: B, iv: &[u8]) -> CryptoResult<Self> {
+        Self::new_bits(cipher, iv, 1, false)
+    }
+
+    /// Creates a new CFB1 (1-bit feedback) decryptor with the given `iv`.
+    pub fn new_cfb1_decryptor(cipher: B, iv: &[u8]) -> CryptoResult<Self> {
+        Self::new_bits(cipher, iv, 1, true)
+    }
+
+    /// Creates a new CFB8 (8-bit feedback) encryptor with the given `iv`.
+    pub fn new_cfb8_encryptor(cipher: B, iv: &[u8]) -> CryptoResult<Self> {
+        Self::new_bits(cipher, iv, 8, false)
+    }
+
+    /// Creates a new CFB8 (8-bit feedback) decryptor with the given `iv`.
+    pub fn new_cfb8_decryptor(cipher: B, iv: &[u8]) -> CryptoResult<Self> {
+        Self::new_bits(cipher, iv, 8, true)
+    }
+
+    /// Creates a new 1- or 8-bit feedback CFB stream cipher. `bits` must be 1 or 8.
+    pub fn new_bits(cipher: B, iv: &[u8], bits: u8, decrypt: bool) -> CryptoResult<Self> {
+        if bits != 1 && bits != 8 {
+            return Err(CryptoError::InvalidParameterStr("cfb: bits must be 1 or 8"));
+        }
+        let block_size = cipher.block_size();
+        if block_size == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
+        if iv.len() != block_size {
+            return Err(CryptoError::InvalidIvSize(iv.len()));
+        }
+        Ok(Self {
+            b: cipher,
+            reg: iv.to_vec(),
+            bits,
+            decrypt,
+        })
+    }
+}
+
+impl<B: BlockCipher> Zeroize for CfbBitsCipher<B> {
     fn zeroize(&mut self) {
         self.reg.as_mut_slice().zeroize();
         self.bits.zeroize();
@@ -151,20 +234,20 @@ impl<B: BlockCipher> Zeroize for CfbBitsImpl<B> {
     }
 }
 
-impl<B: BlockCipher> Drop for CfbBitsImpl<B> {
+impl<B: BlockCipher> Drop for CfbBitsCipher<B> {
     fn drop(&mut self) {
         self.zeroize();
     }
 }
 
-impl<B: BlockCipher> StreamCipher for CfbBitsImpl<B> {
+impl<B: BlockCipher> StreamCipher for CfbBitsCipher<B> {
     fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let bs = self.b.block_size();
         let mut ks = Zeroizing::new(vec![0u8; bs]);
         for byte in inout.iter_mut() {
             if self.bits == 8 {
                 ks.copy_from_slice(&self.reg);
-                self.b.encrypt_block(&mut ks);
+                self.b.encrypt_block(&mut ks)?;
                 let feedback = if self.decrypt { *byte } else { *byte ^ ks[0] };
                 *byte ^= ks[0];
                 self.reg.copy_within(1.., 0);
@@ -174,7 +257,7 @@ impl<B: BlockCipher> StreamCipher for CfbBitsImpl<B> {
                 let mut out_byte = 0u8;
                 for i in 0..8 {
                     ks.copy_from_slice(&self.reg);
-                    self.b.encrypt_block(&mut ks);
+                    self.b.encrypt_block(&mut ks)?;
                     let in_bit = (*byte >> (7 - i)) & 1;
                     let out_bit = in_bit ^ (ks[0] >> 7);
                     let feedback = if self.decrypt { in_bit } else { out_bit };
@@ -192,61 +275,6 @@ impl<B: BlockCipher> StreamCipher for CfbBitsImpl<B> {
     }
 }
 
-/// Create a new CFB stream cipher
-///
-/// # Arguments
-/// * `block` - The block cipher to use
-/// * `iv` - The initialization vector, must be the same length as the block size
-/// * `decrypt` - Whether this is for decryption (true) or encryption (false)
-///
-/// # Returns
-/// A boxed StreamCipher implementation
-///
-/// # Panics
-/// Panics if the IV length doesn't match the block size
-fn new_cfb<B>(block: B, iv: &[u8], decrypt: bool) -> CryptoResult<impl StreamCipher>
-where
-    B: BlockCipher + 'static,
-{
-    let block_size = block.block_size();
-    if iv.len() != block_size {
-        return Err(CryptoError::InvalidIvSize(iv.len()));
-    }
-
-    let mut next = vec![0u8; block_size];
-    copy(&mut next, iv);
-
-    let cfb = CfbImpl {
-        b: block,
-        out: vec![0u8; block_size],
-        next,
-        out_used: block_size,
-        decrypt,
-    };
-
-    Ok(cfb)
-}
-
-/// Create a new 1- or 8-bit feedback CFB stream cipher. `bits` must be 1 or 8.
-fn new_cfb_bits<B>(block: B, iv: &[u8], bits: u8, decrypt: bool) -> CryptoResult<impl StreamCipher>
-where
-    B: BlockCipher + 'static,
-{
-    if bits != 1 && bits != 8 {
-        return Err(CryptoError::InvalidParameterStr("cfb: bits must be 1 or 8"));
-    }
-    let block_size = block.block_size();
-    if iv.len() != block_size {
-        return Err(CryptoError::InvalidIvSize(iv.len()));
-    }
-    Ok(CfbBitsImpl {
-        b: block,
-        reg: iv.to_vec(),
-        bits,
-        decrypt,
-    })
-}
-
 #[cfg(test)]
 mod zeroize_tests {
     use super::*;
@@ -257,13 +285,7 @@ mod zeroize_tests {
         let key = [0x11u8; 16];
         let iv = [0x22u8; 16];
 
-        let mut cfb = CfbImpl {
-            b: Aes::new(&key).unwrap(),
-            out: vec![0u8; 16],
-            next: iv.to_vec(),
-            out_used: 16,
-            decrypt: true,
-        };
+        let mut cfb = CfbCipher::new_decryptor(Aes::new(&key).unwrap(), &iv).unwrap();
         let mut buf = [0x77u8; 20];
         cfb.apply_keystream(&mut buf).unwrap();
         assert!(cfb.next.iter().any(|&b| b != 0));
@@ -277,12 +299,7 @@ mod zeroize_tests {
         assert_eq!(cfb.out_used, 0);
         assert!(!cfb.decrypt);
 
-        let mut cfb8 = CfbBitsImpl {
-            b: Aes::new(&key).unwrap(),
-            reg: iv.to_vec(),
-            bits: 8,
-            decrypt: true,
-        };
+        let mut cfb8 = CfbBitsCipher::new_cfb8_decryptor(Aes::new(&key).unwrap(), &iv).unwrap();
         let mut buf2 = [0x88u8; 12];
         cfb8.apply_keystream(&mut buf2).unwrap();
         assert!(cfb8.reg.iter().any(|&b| b != 0));

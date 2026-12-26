@@ -220,9 +220,10 @@ impl AesHeaderProtectionKey {
         }
         let mut block = [0u8; SAMPLE_LEN];
         block.copy_from_slice(sample);
-        self.0.encrypt_block(&mut block);
+        let res = self.0.encrypt_block(&mut block);
         let mask = [block[0], block[1], block[2], block[3], block[4]];
         block.zeroize();
+        res.map_err(|_| Error::EncryptError)?;
         Ok(mask)
     }
 }

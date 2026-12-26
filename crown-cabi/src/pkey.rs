@@ -5,9 +5,8 @@
 
 use super::*;
 use crate::math::OsRng;
-use crown::ec::CurveId;
 use crown::ecdh::{EcdhPrivateKey, EcdhPublicKey};
-use crown::ecdsa::{EcdsaPrivateKey, EcdsaPublicKey, EcdsaSignature};
+use crown::ecdsa::{CurveId, EcdsaPrivateKey, EcdsaPublicKey, EcdsaSignature};
 use crown::rsa::{RsaPrivateKey, RsaPublicKey};
 use crown::x25519::{X25519PrivateKey, X25519PublicKey};
 
@@ -100,11 +99,9 @@ pub unsafe extern "C" fn crown_x25519_keypair(private: *mut u8, public: *mut u8)
     if private.is_null() || public.is_null() {
         return -1;
     }
-    let mut rng = OsRng::new();
-    let sk = X25519PrivateKey::generate(&mut rng);
-    if rng.failed {
+    let Ok(sk) = X25519PrivateKey::generate(&mut OsRng) else {
         return -1;
-    }
+    };
     let sk_bytes = sk.to_bytes();
     let pk = sk.public_key();
     unsafe {
@@ -134,14 +131,10 @@ pub unsafe extern "C" fn crown_ec_key_generate(curve: u32) -> *mut EcKeyHandle {
     let Some(id) = curve_of(curve) else {
         return std::ptr::null_mut();
     };
-    let mut rng = OsRng::new();
-    let private = match EcdsaPrivateKey::generate(id, &mut rng) {
+    let private = match EcdsaPrivateKey::generate(id, &mut OsRng) {
         Ok(v) => v,
         Err(_) => return std::ptr::null_mut(),
     };
-    if rng.failed {
-        return std::ptr::null_mut();
-    }
     let public = private.public_key();
     Box::into_raw(Box::new(EcKeyHandle {
         id,
@@ -300,13 +293,9 @@ pub unsafe extern "C" fn crown_ecdsa_sign_digest(
     let Some(digest) = (unsafe { slice_from_raw_parts(digest, digest_len) }) else {
         return 0;
     };
-    let mut rng = OsRng::new();
-    let Ok(sig) = private.sign_prehash(digest, &mut rng) else {
+    let Ok(sig) = private.sign_prehash(digest, &mut OsRng) else {
         return 0;
     };
-    if rng.failed {
-        return 0;
-    }
     let Ok(fixed) = sig.to_fixed_bytes(key.id) else {
         return 0;
     };
@@ -632,4 +621,77 @@ pub unsafe extern "C" fn crown_rsa_verify_digest(
         return 0;
     };
     constant_time_eq(&recovered, &expected) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x25519_and_ecdsa_cabi_round_trip() {
+        unsafe {
+            let (mut sk1, mut pk1) = ([0u8; 32], [0u8; 32]);
+            let (mut sk2, mut pk2) = ([0u8; 32], [0u8; 32]);
+            assert_eq!(crown_x25519_keypair(sk1.as_mut_ptr(), pk1.as_mut_ptr()), 0);
+            assert_eq!(crown_x25519_keypair(sk2.as_mut_ptr(), pk2.as_mut_ptr()), 0);
+
+            let (mut sh1, mut sh2) = ([0u8; 32], [0u8; 32]);
+            assert_eq!(
+                crown_x25519(sk1.as_ptr(), pk2.as_ptr(), sh1.as_mut_ptr()),
+                0
+            );
+            assert_eq!(
+                crown_x25519(sk2.as_ptr(), pk1.as_ptr(), sh2.as_mut_ptr()),
+                0
+            );
+            assert_eq!(sh1, sh2);
+
+            let key = crown_ec_key_generate(0);
+            assert!(!key.is_null());
+            assert_eq!(crown_ec_key_curve(key), 0);
+
+            let mut pub_point = [0u8; 65];
+            let pub_len = crown_ec_key_public(key, pub_point.as_mut_ptr(), pub_point.len());
+            assert_eq!(pub_len, 65);
+
+            let digest = [0x5au8; 32];
+            let mut sig = [0u8; 64];
+            let sig_len = crown_ecdsa_sign_digest(
+                key,
+                digest.as_ptr(),
+                digest.len(),
+                sig.as_mut_ptr(),
+                sig.len(),
+            );
+            assert_eq!(sig_len, 64);
+            assert_eq!(
+                crown_ecdsa_verify_digest(
+                    0,
+                    pub_point.as_ptr(),
+                    pub_len,
+                    digest.as_ptr(),
+                    digest.len(),
+                    sig.as_ptr(),
+                    sig_len,
+                ),
+                1
+            );
+
+            sig[0] ^= 0xff;
+            assert_eq!(
+                crown_ecdsa_verify_digest(
+                    0,
+                    pub_point.as_ptr(),
+                    pub_len,
+                    digest.as_ptr(),
+                    digest.len(),
+                    sig.as_ptr(),
+                    sig_len,
+                ),
+                0
+            );
+
+            crown_ec_key_free(key);
+        }
+    }
 }

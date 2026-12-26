@@ -5,10 +5,10 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::ec::{self, CurveId};
-use crate::error::CryptoError;
+use crate::error::{CryptoError, CryptoResult};
 use crate::hpke::*;
-use crate::rng::Rng;
+use crate::internal::ec::{self, CurveId};
+use crate::rng::CryptoRng;
 
 struct TestRng(u64);
 
@@ -26,12 +26,13 @@ impl TestRng {
     }
 }
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         for chunk in out.chunks_mut(8) {
             let bytes = self.next_u64().to_le_bytes();
             chunk.copy_from_slice(&bytes[..chunk.len()]);
         }
+        Ok(())
     }
 }
 

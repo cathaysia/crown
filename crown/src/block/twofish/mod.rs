@@ -205,7 +205,10 @@ impl BlockCipher for Twofish {
     // Note that for amounts of data larger than a block,
     // it is not safe to just call Encrypt on successive blocks;
     // instead, use an encryption mode like CBC (see crypto/cipher/cbc.go).
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let s1 = &self.sbox[0];
         let s2 = &self.sbox[1];
         let s3 = &self.sbox[2];
@@ -265,10 +268,14 @@ impl BlockCipher for Twofish {
         inout.put_u32_le(tb);
         inout.put_u32_le(tc);
         inout.put_u32_le(td);
+        Ok(())
     }
 
     // Decrypt decrypts a 16-byte block from src to dst, which may overlap.
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let s1 = &self.sbox[0];
         let s2 = &self.sbox[1];
         let s3 = &self.sbox[2];
@@ -328,6 +335,7 @@ impl BlockCipher for Twofish {
         inout.put_u32_le(ib);
         inout.put_u32_le(ic);
         inout.put_u32_le(id);
+        Ok(())
     }
 }
 

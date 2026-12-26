@@ -7,16 +7,18 @@ use zeroize::Zeroize;
 
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier};
-use crate::bn::Bn;
 #[cfg(feature = "legacy")]
 use crate::dsa::{DsaParams, DsaPrivateKey, DsaPublicKey};
-use crate::ec::{self, CurveId};
 use crate::ecdsa::{EcdsaPrivateKey, EcdsaPublicKey};
 use crate::ed25519::{Ed25519PrivateKey, Ed25519PublicKey};
 use crate::ed448::{Ed448PrivateKey, Ed448PublicKey};
 use crate::error::{CryptoError, CryptoResult};
+use crate::internal::bn::Bn;
+#[cfg(test)]
+use crate::internal::ec;
+pub use crate::internal::ec::CurveId;
 use crate::ml_dsa::{MlDsaPrivateKey, MlDsaPublicKey, MlDsaVariant};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::rsa::{RsaPrivateKey, RsaPublicKey};
 use crate::slh_dsa::{SlhDsaPrivateKey, SlhDsaPublicKey, SlhDsaVariant};
 use crate::sm2::{Sm2PrivateKey, Sm2PublicKey};
@@ -398,7 +400,7 @@ impl PrivateKey {
         &self,
         algorithm: SignatureAlgorithm,
         msg: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Vec<u8>> {
         self.sign_with_sm2_id(algorithm, msg, crate::sm2::DEFAULT_ID, rng)
     }
@@ -409,7 +411,7 @@ impl PrivateKey {
         algorithm: SignatureAlgorithm,
         msg: &[u8],
         sm2_id: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Vec<u8>> {
         use SignatureAlgorithm as Alg;
         match (algorithm, self) {
@@ -663,7 +665,8 @@ impl EncryptedPrivateKeyInfo {
 
 /// Encode an EC private key as RFC 5915 `ECPrivateKey`, including the public
 /// key.
-pub fn encode_ec_private_key(
+#[cfg(test)]
+pub(crate) fn encode_ec_private_key(
     curve_oid: &[u64],
     scalar: &Bn,
     public_key: Option<&[u8]>,
@@ -781,8 +784,9 @@ fn decode_ml_dsa_private_key(variant: MlDsaVariant, bytes: &[u8]) -> CryptoResul
     MlDsaPrivateKey::from_bytes(variant, first)
 }
 
-/// Map an EC curve OID to its [`Curve`](crate::ec::Curve).
-pub(crate) fn ec_curve_from_oid(oid: &[u64]) -> CryptoResult<crate::ec::Curve> {
+/// Map an EC curve OID to its [`Curve`](crate::internal::ec::Curve).
+#[cfg(test)]
+pub(crate) fn ec_curve_from_oid(oid: &[u64]) -> CryptoResult<crate::internal::ec::Curve> {
     if oid == oid::OID_SM2 {
         return Ok(crate::sm2::sm2_curve());
     }
@@ -804,6 +808,7 @@ pub(crate) fn curve_id_from_oid(oid: &ObjectIdentifier) -> Option<CurveId> {
     }
 }
 
+#[cfg(test)]
 fn curve_id_from_oid_slice(oid: &[u64]) -> Option<CurveId> {
     if oid == oid::OID_SECP256R1 {
         Some(CurveId::P256)

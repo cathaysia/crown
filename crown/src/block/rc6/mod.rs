@@ -7,7 +7,7 @@ mod imp;
 use crate::{
     aead::ocb3::Ocb3Marker,
     block::{BlockCipher, BlockCipherMarker},
-    error::CryptoResult,
+    error::{CryptoError, CryptoResult},
 };
 use imp::*;
 
@@ -33,13 +33,17 @@ impl BlockCipher for Rc6 {
         16
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        let ret = rc6_ecb_encrypt(inout, &self.skey);
-        assert!(ret.is_ok());
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+        rc6_ecb_encrypt(inout, &self.skey)
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        let ret = rc6_ecb_decrypt(inout, &self.skey);
-        assert!(ret.is_ok());
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+        rc6_ecb_decrypt(inout, &self.skey)
     }
 }

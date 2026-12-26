@@ -105,8 +105,14 @@ impl Mdc2 {
         set_odd_parity(&mut self.h);
         set_odd_parity(&mut self.hh);
 
-        Des::new(&self.h).unwrap().encrypt_block(&mut d);
-        Des::new(&self.hh).unwrap().encrypt_block(&mut dd);
+        Des::new(&self.h)
+            .unwrap()
+            .encrypt_block(&mut d)
+            .expect("DES block size is 8");
+        Des::new(&self.hh)
+            .unwrap()
+            .encrypt_block(&mut dd)
+            .expect("DES block size is 8");
 
         let d0 = u32::from_le_bytes(d[0..4].try_into().unwrap());
         let d1 = u32::from_le_bytes(d[4..8].try_into().unwrap());

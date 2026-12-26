@@ -29,7 +29,7 @@ use crate::aead::Aead;
 use crate::block::aes::Aes;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hpke::kdf::{labeled_expand, labeled_extract};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 
 pub use kdf::KdfId;
 pub use kem::{
@@ -367,10 +367,10 @@ pub fn setup_base_sender(
     suite: HpkeSuite,
     pk_r: &[u8],
     info: &[u8],
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> CryptoResult<(Vec<u8>, SenderContext)> {
     let mut ikm_e = Zeroizing::new(alloc::vec![0u8; suite.kem.n_sk()]);
-    rng.fill_bytes(&mut ikm_e);
+    rng.try_fill_bytes(&mut ikm_e)?;
     setup_base_sender_deterministic(suite, pk_r, info, &ikm_e)
 }
 
@@ -409,7 +409,7 @@ pub fn seal(
     info: &[u8],
     aad: &[u8],
     plaintext: &[u8],
-    rng: &mut impl Rng,
+    rng: &mut impl CryptoRng,
 ) -> CryptoResult<(Vec<u8>, Vec<u8>)> {
     let (enc, mut ctx) = setup_base_sender(suite, pk_r, info, rng)?;
     let ct = ctx.seal(aad, plaintext)?;

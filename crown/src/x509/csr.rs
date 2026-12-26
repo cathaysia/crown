@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use crate::asn1::der::{self, Reader};
 use crate::asn1::pem;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 
 use super::algorithm::{AlgorithmIdentifier, SignatureAlgorithm};
 use super::attribute::Attribute;
@@ -166,12 +166,12 @@ impl CertificationRequest {
     ///
     /// SM2 requests use the GM/T default identity; see
     /// [`Self::verify_signature_with_sm2_id`] to override it.
-    pub fn verify_signature(&self) -> CryptoResult<bool> {
+    pub fn verify_signature(&self) -> CryptoResult<()> {
         self.verify_signature_with_sm2_id(crate::sm2::DEFAULT_ID)
     }
 
     /// Verify the self-signature with an explicit SM2 identity.
-    pub fn verify_signature_with_sm2_id(&self, sm2_id: &[u8]) -> CryptoResult<bool> {
+    pub fn verify_signature_with_sm2_id(&self, sm2_id: &[u8]) -> CryptoResult<()> {
         let algorithm = SignatureAlgorithm::from_identifier(&self.signature_algorithm)?;
         algorithm.verify_with_sm2_id(
             &self.info.subject_public_key_info.public_key,
@@ -188,7 +188,7 @@ impl CertificationRequest {
         attributes: Vec<Attribute>,
         signature_algorithm: SignatureAlgorithm,
         key: &PrivateKey,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         let info = CertificationRequestInfo {
             version: 0,

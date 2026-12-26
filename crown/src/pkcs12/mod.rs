@@ -20,7 +20,7 @@ use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier};
 use crate::asn1::pem;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::x509::algorithm::{AlgorithmIdentifier, Hash};
 use crate::x509::attribute::Attribute;
 use crate::x509::cert::Certificate;
@@ -418,7 +418,7 @@ impl Pfx {
         bags: Vec<SafeBag>,
         password: &[u8],
         mac_iterations: u32,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         // SafeContents -> ContentInfo -> AuthenticatedSafe -> authSafe.
         let safe_contents = encode_safe_contents(&bags);
@@ -433,7 +433,7 @@ impl Pfx {
         };
         let hash = Hash::Sha256;
         let mut salt = vec![0u8; 16];
-        rng.fill_bytes(&mut salt);
+        rng.try_fill_bytes(&mut salt)?;
         let key = mac_key(hash, password, &salt, mac_iterations, 32)?;
         let digest = hash.hmac(&key, &authenticated_safe)?;
         let mac = MacData {
@@ -459,7 +459,7 @@ impl Pfx {
         friendly_name: Option<&str>,
         local_key_id: &[u8],
         iterations: u32,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<SafeBag> {
         let encrypted = pbe::encrypt_private_key(
             &key.encode(),

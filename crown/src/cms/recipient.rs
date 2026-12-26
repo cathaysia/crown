@@ -8,11 +8,11 @@ use alloc::vec::Vec;
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid;
 use crate::asn1::time::Asn1Time;
-use crate::ec::CurveId;
 use crate::ecdh::{EcdhPrivateKey, EcdhPublicKey};
 use crate::error::{CryptoError, CryptoResult};
+use crate::internal::ec::CurveId;
 use crate::kdf::sskdf::x963_derive_hash;
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::rsa::{RsaPrivateKey, RsaPublicKey};
 use crate::x509::algorithm::{AlgorithmIdentifier, Hash};
 use crate::x509::cert::Certificate;
@@ -165,7 +165,7 @@ impl RsaKeyEncryption {
     pub fn encrypt(
         self,
         key: &RsaPublicKey,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
         cek: &[u8],
     ) -> CryptoResult<Vec<u8>> {
         match self {
@@ -302,7 +302,7 @@ impl KeyTransRecipientInfo {
     pub(crate) fn wrap(
         certificate: &Certificate,
         cek: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         Self::wrap_with(certificate, RsaKeyEncryption::Pkcs1v15, cek, rng)
     }
@@ -312,7 +312,7 @@ impl KeyTransRecipientInfo {
         certificate: &Certificate,
         encryption: RsaKeyEncryption,
         cek: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         let PublicKey::Rsa(public) = certificate.public_key() else {
             return Err(CryptoError::UnsupportedOperation(
@@ -412,18 +412,18 @@ impl PasswordRecipientInfo {
         iterations: u32,
         cipher: Cipher,
         cek: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         if iterations == 0 {
             return Err(CryptoError::StrError("cms: zero PBKDF2 iterations"));
         }
         let kek_cipher = KekCipher::for_content(cipher);
         let mut salt = vec![0u8; 16];
-        rng.fill_bytes(&mut salt);
+        rng.try_fill_bytes(&mut salt)?;
         let mut kek = vec![0u8; kek_cipher.key_len()];
         crate::x509::pbe::pbkdf2(Hash::Sha256, password, &salt, iterations, &mut kek)?;
         let mut iv = vec![0u8; kek_cipher.block_size()];
-        rng.fill_bytes(&mut iv);
+        rng.try_fill_bytes(&mut iv)?;
         let encrypted_key = kek_cipher.wrap(&kek, &iv, cek, rng)?;
 
         // PBKDF2-params with an explicit HMAC-SHA-256 PRF.
@@ -939,7 +939,7 @@ impl KeyAgreeRecipientInfo {
     pub(crate) fn wrap(
         certificate: &Certificate,
         cek: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         let ec_pk = match certificate.public_key() {
             PublicKey::Ec(ec_pk) => ec_pk,

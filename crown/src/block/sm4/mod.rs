@@ -93,55 +93,63 @@ impl BlockCipher for Sm4 {
         128 / 8
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         #[cfg(crown_x86_64_asm)]
         {
             if asm::sm4_supported() {
                 asm::encrypt_block(inout, &self.ek);
-                return;
+                return Ok(());
             }
         }
         #[cfg(crown_aarch64_asm)]
         {
             if asm::sm4_supported() {
                 asm::encrypt_block(inout, &self.hw_ek);
-                return;
+                return Ok(());
             }
         }
         #[cfg(crown_riscv64_asm)]
         {
             if asm::sm4_supported() {
                 asm::encrypt_block(inout, &self.hw_ek);
-                return;
+                return Ok(());
             }
         }
         s_sm4_do(inout, &(self.ek));
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         #[cfg(crown_x86_64_asm)]
         {
             if asm::sm4_supported() {
                 // The SM4-NI path consumes the forward round-key schedule.
                 asm::decrypt_block(inout, &self.ek);
-                return;
+                return Ok(());
             }
         }
         #[cfg(crown_aarch64_asm)]
         {
             if asm::sm4_supported() {
                 asm::decrypt_block(inout, &self.hw_dk);
-                return;
+                return Ok(());
             }
         }
         #[cfg(crown_riscv64_asm)]
         {
             if asm::sm4_supported() {
                 asm::decrypt_block(inout, &self.hw_dk);
-                return;
+                return Ok(());
             }
         }
         s_sm4_do(inout, &(self.dk));
+        Ok(())
     }
 }
 static SM4_SBOX_TABLE: [[u8; 16]; 16] = [

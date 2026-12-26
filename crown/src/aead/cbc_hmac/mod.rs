@@ -477,7 +477,7 @@ impl CbcHmacCore {
         }
 
         // CBC-encrypt the whole body from the fixed IV.
-        self.cbc_encrypt(&mut out, &self.fixed_iv);
+        self.cbc_encrypt(&mut out, &self.fixed_iv)?;
         Ok(out)
     }
 
@@ -504,7 +504,7 @@ impl CbcHmacCore {
         iv.copy_from_slice(iv_src);
 
         let mut plain = enc.to_vec();
-        self.cbc_decrypt(&mut plain, &iv);
+        self.cbc_decrypt(&mut plain, &iv)?;
 
         // Constant-time padding validation (Lucky13-style structure).
         let len = plain.len();
@@ -536,29 +536,31 @@ impl CbcHmacCore {
     }
 
     /// Portable CBC-encrypt over an exact multiple of the block size.
-    fn cbc_encrypt(&self, buf: &mut [u8], iv: &[u8; 16]) {
+    fn cbc_encrypt(&self, buf: &mut [u8], iv: &[u8; 16]) -> CryptoResult<()> {
         let mut prev = *iv;
         for chunk in buf.as_chunks_mut::<16>().0 {
             for i in 0..16 {
                 chunk[i] ^= prev[i];
             }
-            self.aes.encrypt_block(chunk);
+            self.aes.encrypt_block(chunk)?;
             prev.copy_from_slice(chunk);
         }
+        Ok(())
     }
 
     /// Portable CBC-decrypt over an exact multiple of the block size.
-    fn cbc_decrypt(&self, buf: &mut [u8], iv: &[u8; 16]) {
+    fn cbc_decrypt(&self, buf: &mut [u8], iv: &[u8; 16]) -> CryptoResult<()> {
         let mut prev = *iv;
         let mut cur = [0u8; 16];
         for chunk in buf.as_chunks_mut::<16>().0 {
             cur.copy_from_slice(chunk);
-            self.aes.decrypt_block(chunk);
+            self.aes.decrypt_block(chunk)?;
             for i in 0..16 {
                 chunk[i] ^= prev[i];
             }
             prev = cur;
         }
+        Ok(())
     }
 }
 

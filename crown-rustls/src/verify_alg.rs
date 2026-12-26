@@ -1,9 +1,5 @@
-use alloc::vec::Vec;
-
 use crown::asn1::der::{self, Reader};
-use crown::bn::Bn;
-use crown::ec::{self, CurveId};
-use crown::ecdsa::{DigestId, EcdsaPublicKey, EcdsaSignature};
+use crown::ecdsa::{CurveId, DigestId, EcdsaPublicKey, EcdsaSignature};
 use crown::ed25519::{Ed25519PublicKey, Ed25519Signature};
 use crown::envelope::EvpHash;
 use crown::kdf::HashFactory;
@@ -151,7 +147,8 @@ impl SignatureVerificationAlgorithm for CrownVerifyAlgorithm {
     ) -> Result<(), InvalidSignature> {
         match self.kind {
             VerifyKind::Ecdsa { curve, digest } => {
-                let key = parse_sec1_ecdsa_public_key(curve, public_key).ok_or(InvalidSignature)?;
+                let key = EcdsaPublicKey::from_sec1_bytes(curve, public_key)
+                    .map_err(|_| InvalidSignature)?;
                 verify_ecdsa(&key, digest, message, signature)
             }
             VerifyKind::Ed25519 => {
@@ -361,13 +358,17 @@ pub static ML_DSA_87: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorith
 /// Enforce rustls-webpki RSA key policy: odd modulus in `[2048, 8192]` bits
 /// and odd public exponent `>= 3`.
 pub(crate) fn validate_rsa_public_key(key: &RsaPublicKey) -> bool {
-    let n = Bn::from_be_bytes(&key.n());
-    let e = Bn::from_be_bytes(&key.e());
-    let bits = n.bit_len();
-    (MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits)
-        && n.is_odd()
-        && e.is_odd()
-        && !e.lt(&Bn::from_u64(3))
+    let bits = key.bit_len();
+    let n = key.n();
+    let e = key.e();
+    let n_odd = n.last().is_some_and(|b| b & 1 == 1);
+    let e_odd = e.last().is_some_and(|b| b & 1 == 1);
+    let e_trimmed = match e.iter().position(|&b| b != 0) {
+        Some(i) => &e[i..],
+        None => &[],
+    };
+    let e_ge_3 = e_trimmed.len() > 1 || e_trimmed.first().is_some_and(|&b| b >= 3);
+    (MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits) && n_odd && e_odd && e_ge_3
 }
 
 fn parse_and_validate_rsa_public_key(der: &[u8]) -> Option<RsaPublicKey> {
@@ -394,10 +395,8 @@ pub(crate) fn verify_rsa_pkcs1(
     if !validate_rsa_public_key(key) {
         return Err(InvalidSignature);
     }
-    match key.verify_pkcs1v15(hash.factory(), message, signature) {
-        Ok(true) => Ok(()),
-        _ => Err(InvalidSignature),
-    }
+    key.verify_pkcs1v15(hash.factory(), message, signature)
+        .map_err(|_| InvalidSignature)
 }
 
 pub(crate) fn verify_rsa_pss(
@@ -409,10 +408,8 @@ pub(crate) fn verify_rsa_pss(
     if !validate_rsa_public_key(key) {
         return Err(InvalidSignature);
     }
-    match key.verify_pss(hash.factory(), message, signature, hash.salt_len()) {
-        Ok(true) => Ok(()),
-        _ => Err(InvalidSignature),
-    }
+    key.verify_pss(hash.factory(), message, signature, hash.salt_len())
+        .map_err(|_| InvalidSignature)
 }
 
 pub(crate) fn verify_ed25519(
@@ -445,61 +442,6 @@ pub(crate) fn verify_ml_dsa(
         .map_err(|_| InvalidSignature)
 }
 
-/// Parse an RFC 5480 SEC1 ECDSA public key: uncompressed (`0x04 || x || y`) or
-/// compressed (`0x02`/`0x03 || x`), rejecting infinity (`0x00`) and non-canonical values.
-pub(crate) fn parse_sec1_ecdsa_public_key(
-    curve_id: CurveId,
-    bytes: &[u8],
-) -> Option<EcdsaPublicKey> {
-    let first = *bytes.first()?;
-    if first == 0x04 {
-        return EcdsaPublicKey::from_sec1_bytes(curve_id, bytes).ok();
-    }
-    if first != 0x02 && first != 0x03 {
-        return None;
-    }
-
-    let curve = ec::curve(curve_id);
-    let n = curve_id.field_bytes();
-    if bytes.len() != 1 + n {
-        return None;
-    }
-
-    let x = Bn::from_be_bytes(&bytes[1..]);
-    if !x.lt(&curve.p) {
-        return None;
-    }
-
-    // All three NIST primes satisfy p == 3 (mod 4), so sqrt(rhs) = rhs^((p + 1) / 4) mod p.
-    let x2 = x.modmul(&x, &curve.p);
-    let x3 = x2.modmul(&x, &curve.p);
-    let ax = curve.a.modmul(&x, &curve.p);
-    let rhs = x3.add(&ax).add(&curve.b).modulus(&curve.p);
-
-    let mut exp = curve.p.add(&Bn::one());
-    exp.shr1();
-    exp.shr1();
-    let y_root = rhs.mod_pow(&exp, &curve.p).ok()?;
-    if y_root.modmul(&y_root, &curve.p) != rhs {
-        return None;
-    }
-
-    let want_odd = first == 0x03;
-    let y = if y_root.is_odd() == want_odd {
-        y_root
-    } else if y_root.is_zero() {
-        return None;
-    } else {
-        curve.p.sub(&y_root).ok()?
-    };
-
-    let mut uncompressed = Vec::with_capacity(1 + 2 * n);
-    uncompressed.push(0x04);
-    uncompressed.extend_from_slice(&bytes[1..]);
-    uncompressed.extend_from_slice(&y.to_be_bytes_padded(n).ok()?);
-    EcdsaPublicKey::from_sec1_bytes(curve_id, &uncompressed).ok()
-}
-
 /// Strictly read a canonical DER positive INTEGER (rejecting negative values,
 /// zero, and non-minimal leading zero octets).
 fn read_strict_positive_integer<'a>(reader: &mut Reader<'a>) -> Option<&'a [u8]> {
@@ -519,8 +461,9 @@ mod tests {
 
     use crown::ecdsa::EcdsaPrivateKey;
     use crown::ed25519::Ed25519PrivateKey;
+    use crown::error::CryptoResult;
     use crown::ml_dsa::MlDsaPrivateKey;
-    use crown::rng::Rng;
+    use crown::rng::CryptoRng;
     use crown::rsa::{der as rsa_der, RsaPrivateKey};
 
     use super::*;
@@ -541,12 +484,13 @@ mod tests {
         }
     }
 
-    impl Rng for TestRng {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for TestRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             for chunk in out.chunks_mut(8) {
                 let bytes = self.next_u64().to_le_bytes();
                 chunk.copy_from_slice(&bytes[..chunk.len()]);
             }
+            Ok(())
         }
     }
 
@@ -589,14 +533,14 @@ mod tests {
             .unwrap();
 
         // Confirm the signatures themselves are valid so rejection is due to policy.
-        assert!(weak_sk
+        weak_sk
             .public()
             .verify_pkcs1v15(EvpHash::new_sha256, msg, &sig_pkcs1)
-            .unwrap());
-        assert!(weak_sk
+            .unwrap();
+        weak_sk
             .public()
             .verify_pss(EvpHash::new_sha256, msg, &sig_pss, 32)
-            .unwrap());
+            .unwrap();
 
         let pub_der = rsa_der::rsa_public_key_der(&weak_sk.public().n(), &weak_sk.public().e());
         assert!(matches!(
@@ -640,13 +584,17 @@ mod tests {
         let mut rng = TestRng::new(0x4543_4453);
         let msg = b"compressed sec1 ec point";
 
-        for (curve_id, digest, alg) in [
+        let curves = [
             (CurveId::P256, DigestId::Sha256, ECDSA_P256_SHA256),
             (CurveId::P384, DigestId::Sha384, ECDSA_P384_SHA384),
             (CurveId::P521, DigestId::Sha512, ECDSA_P521_SHA512),
-        ] {
+        ];
+        let mut valid_samples = alloc::vec::Vec::with_capacity(curves.len());
+
+        for (curve_id, digest, alg) in curves {
             let field_len = curve_id.field_bytes();
             let mut seen = [false; 2];
+            let mut sample: Option<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)> = None;
 
             for k in 1u8..32 {
                 let sk = EcdsaPrivateKey::from_bytes(curve_id, &[k]).unwrap();
@@ -664,6 +612,9 @@ mod tests {
                 let sig = sk.sign(digest, msg, &mut rng).unwrap().to_der();
 
                 assert!(alg.verify_signature(&compressed, msg, &sig).is_ok());
+                if sample.is_none() {
+                    sample = Some((compressed.clone(), sig.clone()));
+                }
 
                 // Flipped parity bit -> wrong y -> rejected.
                 let mut flipped_parity = compressed.clone();
@@ -686,6 +637,47 @@ mod tests {
                 ));
             }
             assert_eq!(seen, [true, true]);
+
+            let (compressed, sig) = sample.expect("valid compressed sample");
+            // Malformed compressed SEC1 inputs: empty, infinity, truncated,
+            // trailing byte, and non-canonical x >= p for both parities.
+            let truncated = &compressed[..compressed.len() - 1];
+            let mut trailing = compressed.clone();
+            trailing.push(0x00);
+            let mut non_canon_even = alloc::vec![0xffu8; 1 + field_len];
+            non_canon_even[0] = 0x02;
+            let mut non_canon_odd = alloc::vec![0xffu8; 1 + field_len];
+            non_canon_odd[0] = 0x03;
+
+            for bad_pk in [
+                &[][..],
+                &[0x00][..],
+                truncated,
+                &trailing,
+                &non_canon_even,
+                &non_canon_odd,
+            ] {
+                assert!(matches!(
+                    alg.verify_signature(bad_pk, msg, &sig),
+                    Err(InvalidSignature)
+                ));
+            }
+            valid_samples.push((alg, compressed, sig));
+        }
+
+        // Cross-curve compressed key rejection.
+        for i in 0..valid_samples.len() {
+            let (alg, _, ref sig) = valid_samples[i];
+            let (_, ref other_compressed, ref other_sig) =
+                valid_samples[(i + 1) % valid_samples.len()];
+            assert!(matches!(
+                alg.verify_signature(other_compressed, msg, sig),
+                Err(InvalidSignature)
+            ));
+            assert!(matches!(
+                alg.verify_signature(other_compressed, msg, other_sig),
+                Err(InvalidSignature)
+            ));
         }
     }
 

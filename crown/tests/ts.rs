@@ -23,8 +23,9 @@
 
 use crown::asn1::oid;
 use crown::cms::ContentInfo;
+use crown::error::CryptoError;
 use crown::pkcs7::SignedData;
-use crown::rng::Rng;
+use crown::rng::CryptoRng;
 use crown::ts::{
     Accuracy, MessageImprint, SigningCertificateV2, TimeStampReq, TimeStampResp, TimeStampSigner,
     OID_ID_AA_SIGNING_CERTIFICATE_V2, OID_ID_CT_TST_INFO, PKI_STATUS_GRANTED,
@@ -44,8 +45,8 @@ const POLICY: &str = "1.2.3.4.1";
 /// A small deterministic generator so the tests are reproducible.
 struct TestRng(u64);
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -53,6 +54,7 @@ impl Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
@@ -116,12 +118,14 @@ fn openssl_queries_parse() {
             hash,
             "{name}: hash algorithm"
         );
-        assert!(
-            request.verify_message_imprint(PAYLOAD).unwrap(),
+        assert_eq!(
+            request.verify_message_imprint(PAYLOAD),
+            Ok(()),
             "{name}: imprint"
         );
-        assert!(
-            !request.verify_message_imprint(b"tampered").unwrap(),
+        assert_eq!(
+            request.verify_message_imprint(b"tampered"),
+            Err(CryptoError::AuthenticationFailed),
             "{name}: tampered imprint accepted"
         );
         assert_eq!(request.cert_req, cert_req, "{name}: certReq");
@@ -226,16 +230,18 @@ fn openssl_responses_verify() {
         // Tampered message imprint must not verify against the response.
         let mut tampered = request.clone();
         tampered.message_imprint.hashed_message[0] ^= 1;
-        assert!(
-            response.verify_request(&tsa, &tampered).is_err(),
+        assert_eq!(
+            response.verify_request(&tsa, &tampered),
+            Err(CryptoError::AuthenticationFailed),
             "{response_name}: tampered imprint accepted"
         );
         // A mismatching nonce must not verify either.
         if request.nonce.is_some() {
             let mut wrong_nonce = request.clone();
             wrong_nonce.nonce = Some(vec![0xff; 8]);
-            assert!(
-                response.verify_request(&tsa, &wrong_nonce).is_err(),
+            assert_eq!(
+                response.verify_request(&tsa, &wrong_nonce),
+                Err(CryptoError::AuthenticationFailed),
                 "{response_name}: wrong nonce accepted"
             );
         }
@@ -247,8 +253,9 @@ fn openssl_responses_verify() {
             status: response.status.clone(),
             time_stamp_token: Some(signed_data.to_content_info()),
         };
-        assert!(
-            broken.verify(&tsa).is_err(),
+        assert_eq!(
+            broken.verify(&tsa),
+            Err(CryptoError::AuthenticationFailed),
             "{response_name}: tampered signature accepted"
         );
         checked += 1;
@@ -378,10 +385,16 @@ fn crown_rsa_reply_round_trip() {
     // Negative: a tampered imprint or nonce must be rejected.
     let mut tampered = request.clone();
     tampered.message_imprint.hashed_message[0] ^= 1;
-    assert!(parsed.verify_request(&tsa, &tampered).is_err());
+    assert_eq!(
+        parsed.verify_request(&tsa, &tampered),
+        Err(CryptoError::AuthenticationFailed)
+    );
     let mut wrong_nonce = request;
     wrong_nonce.nonce = Some(vec![0; 8]);
-    assert!(parsed.verify_request(&tsa, &wrong_nonce).is_err());
+    assert_eq!(
+        parsed.verify_request(&tsa, &wrong_nonce),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -408,7 +421,12 @@ fn verification_falls_back_to_supplied_certificate() {
         .verify_request(&certificate("ts_tsa.pem"), &request)
         .unwrap();
     // A certificate without the timeStamping EKU must be rejected.
-    assert!(stripped.verify(&certificate("ts_tsa_no_eku.pem")).is_err());
+    assert_eq!(
+        stripped.verify(&certificate("ts_tsa_no_eku.pem")),
+        Err(CryptoError::StrError(
+            "ts: TSA certificate has no extendedKeyUsage"
+        ))
+    );
 }
 
 #[test]
@@ -490,11 +508,14 @@ fn missing_eku_is_rejected() {
         .reply(&request, policy(), &[0x01], sample_time(), None, rng)
         .unwrap();
     // The embedded certificate has no timeStamping EKU.
-    assert!(response.verify(&no_eku).is_err());
+    let expected = Err(CryptoError::StrError(
+        "ts: TSA certificate has no extendedKeyUsage",
+    ));
+    assert_eq!(response.verify(&no_eku), expected);
     // Even verifying against the real TSA certificate fails, because the
     // token's own embedded signer certificate is located first.
-    assert!(response.verify(&certificate("ts_tsa.pem")).is_err());
-    assert!(response.verify_request(&no_eku, &request).is_err());
+    assert_eq!(response.verify(&certificate("ts_tsa.pem")), expected);
+    assert_eq!(response.verify_request(&no_eku, &request), expected);
 }
 
 #[test]
@@ -824,10 +845,11 @@ fn openssl_replies_to_crown_query() {
     assert_eq!(info.nonce, request.nonce);
     assert_eq!(info.policy.to_dotted_string(), POLICY);
     response.verify_request(&tsa, &request).unwrap();
-    assert!(response
-        .verify_request(
+    assert_eq!(
+        response.verify_request(
             &tsa,
             &TimeStampReq::for_data(PAYLOAD, Hash::Sha512, true).unwrap()
-        )
-        .is_err());
+        ),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }

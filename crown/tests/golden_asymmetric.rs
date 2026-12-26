@@ -4,16 +4,16 @@
 //!
 //! Vectors are lifted from the in-module KATs (cross-checked against the RFCs).
 
-use crown::bn::Bn;
 use crown::dh::{DhParams, DhPrivateKey, DhPublicKey};
 #[cfg(feature = "legacy")]
 use crown::dsa::{DsaParams, DsaPrivateKey, DsaPublicKey, DsaSignature};
-use crown::ec::{coord32, coord_padded, CurveId};
 use crown::ecdh::EcdhPrivateKey;
-use crown::ecdsa::{DigestId, EcdsaPrivateKey, EcdsaSignature};
+use crown::ecdsa::{CurveId, DigestId, EcdsaPrivateKey, EcdsaSignature};
 use crown::ed448::{self, Ed448PrivateKey, Ed448PublicKey};
-use crown::error::CryptoError;
-use crown::rng::Rng;
+use crown::error::{CryptoError, CryptoResult};
+use crown::internal::bn::Bn;
+use crown::internal::ec::{coord32, coord_padded};
+use crown::rng::CryptoRng;
 use crown::sm2::{Sm2PrivateKey, Sm2Signature};
 use crown::x448::{X448PrivateKey, X448PublicKey};
 
@@ -59,8 +59,8 @@ struct FixedK {
     used: bool,
 }
 
-impl Rng for FixedK {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for FixedK {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         if !self.used {
             let n = out.len().min(self.k.len());
             out[..n].copy_from_slice(&self.k[..n]);
@@ -70,6 +70,7 @@ impl Rng for FixedK {
                 *b = 0;
             }
         }
+        Ok(())
     }
 }
 
@@ -772,12 +773,13 @@ fn test_golden_sm2() {
     // (In-module test is roundtrip-only; no published vector.)
     {
         struct CounterRng(u64);
-        impl Rng for CounterRng {
-            fn fill_bytes(&mut self, out: &mut [u8]) {
+        impl CryptoRng for CounterRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
                 for b in out.iter_mut() {
                     self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                     *b = (self.0 >> 33) as u8;
                 }
+                Ok(())
             }
         }
         let mut rng = CounterRng(0x0bad_c0de_0bad_c0de);
@@ -805,12 +807,13 @@ fn test_golden_sm2() {
 #[test]
 fn test_golden_dh_modp2048() {
     struct CounterRng(u64);
-    impl Rng for CounterRng {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for CounterRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             for b in out.iter_mut() {
                 self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                 *b = (self.0 >> 33) as u8;
             }
+            Ok(())
         }
     }
 
@@ -957,10 +960,9 @@ fn test_golden_rsa_new_digests() {
     let mut checked = 0usize;
     for (name, hash, sig_hex) in cases {
         let sig = hex(sig_hex);
-        assert!(
-            public.verify_pkcs1v15(*hash, MSG, &sig).unwrap(),
-            "{name} verify"
-        );
+        public
+            .verify_pkcs1v15(*hash, MSG, &sig)
+            .unwrap_or_else(|err| panic!("{name} verify: {err:?}"));
         // Deterministic: crown's signing must reproduce OpenSSL's bytes.
         let ours = key.sign_pkcs1v15(*hash, MSG).unwrap();
         assert_eq!(ours, sig, "{name} sign parity");

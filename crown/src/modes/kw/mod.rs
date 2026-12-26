@@ -24,11 +24,11 @@ const DES3_WRAP_IV: [u8; 8] = [0x4a, 0xdd, 0xa2, 0x2c, 0x79, 0xe8, 0x21, 0x05];
 /// Apply one block operation in the chosen cipher direction. The RFC 3394
 /// loop uses the forward cipher; the OpenSSL `WRAP-INV` variants run the
 /// same loop with the inverse cipher.
-fn block_op(c: &Aes, block: &mut [u8; 16], inverse: bool) {
+fn block_op(c: &Aes, block: &mut [u8; 16], inverse: bool) -> CryptoResult<()> {
     if inverse {
-        c.decrypt_block(block);
+        c.decrypt_block(block)
     } else {
-        c.encrypt_block(block);
+        c.encrypt_block(block)
     }
 }
 
@@ -59,7 +59,7 @@ fn wrap_iv(c: &Aes, plaintext: &[u8], iv: &[u8; 8], inverse: bool) -> CryptoResu
             block[..8].copy_from_slice(&*a);
             block[8..].copy_from_slice(&r[i]);
             let t = (n * j + i + 1) as u64;
-            block_op(c, &mut block, inverse);
+            block_op(c, &mut block, inverse)?;
             a.copy_from_slice(&block[..8]);
             for k in 0..8 {
                 a[k] ^= ((t >> (56 - 8 * k)) & 0xff) as u8;
@@ -103,7 +103,7 @@ fn unwrap_core(c: &Aes, ct: &[u8], inverse: bool) -> CryptoResult<UnwrapCoreOutp
             block[..8].copy_from_slice(&*ai);
             block[8..].copy_from_slice(&r[i]);
             // Unwrap runs the opposite direction to the wrap.
-            block_op(c, &mut block, !inverse);
+            block_op(c, &mut block, !inverse)?;
             a.copy_from_slice(&block[..8]);
             r[i].copy_from_slice(&block[8..]);
         }
@@ -187,7 +187,7 @@ pub fn key_wrap_padded(c: &Aes, pt: &[u8]) -> CryptoResult<Vec<u8>> {
         block[..8].copy_from_slice(&*aiv);
         block[8..].copy_from_slice(&padded);
         let mut out = *block;
-        c.encrypt_block(&mut out);
+        c.encrypt_block(&mut out)?;
         return Ok(out.to_vec());
     }
     wrap_iv(c, &padded, &aiv, false)
@@ -207,7 +207,7 @@ pub fn key_unwrap_padded(c: &Aes, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     let (a, padded) = if ct.len() == 16 {
         let mut block = Zeroizing::new([0u8; 16]);
         block.copy_from_slice(ct);
-        c.decrypt_block(&mut *block);
+        c.decrypt_block(&mut *block)?;
         let mut a = Zeroizing::new([0u8; 8]);
         a.copy_from_slice(&block[..8]);
         (a, Zeroizing::new(block[8..].to_vec()))
@@ -234,7 +234,7 @@ pub fn key_wrap_padded_inv(c: &Aes, pt: &[u8]) -> CryptoResult<Vec<u8>> {
         let mut block = Zeroizing::new([0u8; 16]);
         block[..8].copy_from_slice(&*aiv);
         block[8..].copy_from_slice(&padded);
-        c.decrypt_block(&mut *block);
+        c.decrypt_block(&mut *block)?;
         return Ok(block.to_vec());
     }
     wrap_iv(c, &padded, &aiv, true)
@@ -251,7 +251,7 @@ pub fn key_unwrap_padded_inv(c: &Aes, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     let (a, padded) = if ct.len() == 16 {
         let mut block = Zeroizing::new([0u8; 16]);
         block.copy_from_slice(ct);
-        c.encrypt_block(&mut *block);
+        c.encrypt_block(&mut *block)?;
         let mut a = Zeroizing::new([0u8; 8]);
         a.copy_from_slice(&block[..8]);
         (a, Zeroizing::new(block[8..].to_vec()))
@@ -288,7 +288,7 @@ fn finish_unwrap_padded(
 
 /// CBC-encrypt/decrypt with an 8-byte block cipher, in place.
 #[cfg(feature = "legacy")]
-fn cbc8(c: &TripleDes, iv: &[u8; 8], buf: &mut [u8], encrypt: bool) {
+fn cbc8(c: &TripleDes, iv: &[u8; 8], buf: &mut [u8], encrypt: bool) -> CryptoResult<()> {
     let mut prev = Zeroizing::new(*iv);
     let mut cur = Zeroizing::new([0u8; 8]);
     for chunk in buf.as_chunks_mut::<8>().0 {
@@ -296,17 +296,18 @@ fn cbc8(c: &TripleDes, iv: &[u8; 8], buf: &mut [u8], encrypt: bool) {
             for i in 0..8 {
                 chunk[i] ^= prev[i];
             }
-            c.encrypt_block(chunk);
+            c.encrypt_block(chunk)?;
             prev.copy_from_slice(chunk);
         } else {
             cur.copy_from_slice(chunk);
-            c.decrypt_block(chunk);
+            c.decrypt_block(chunk)?;
             for i in 0..8 {
                 chunk[i] ^= prev[i];
             }
             *prev = *cur;
         }
     }
+    Ok(())
 }
 
 /// Triple-DES Key Wrap (RFC 3217 §3.1). `cek` must be 16 or 24 bytes. `iv`
@@ -334,14 +335,14 @@ pub fn des3_key_wrap(kek: &TripleDes, cek: &[u8], iv: &[u8; 8]) -> CryptoResult<
     let mut cekicv = Zeroizing::new(Vec::with_capacity(cek.len() + 8));
     cekicv.extend_from_slice(cek);
     cekicv.extend_from_slice(icv);
-    cbc8(kek, iv, &mut cekicv, true);
+    cbc8(kek, iv, &mut cekicv, true)?;
 
     // TEMP3 = reverse(IV || TEMP1); result = CBC(KEK, fixed IV, TEMP3).
     let mut temp3 = Vec::with_capacity(cekicv.len() + 8);
     temp3.extend_from_slice(iv);
     temp3.extend_from_slice(&cekicv);
     temp3.reverse();
-    cbc8(kek, &DES3_WRAP_IV, &mut temp3, true);
+    cbc8(kek, &DES3_WRAP_IV, &mut temp3, true)?;
     Ok(temp3)
 }
 
@@ -355,14 +356,14 @@ pub fn des3_key_unwrap(kek: &TripleDes, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     }
     // TEMP3 = CBC-decrypt(KEK, fixed IV, wrapped); TEMP2 = reverse(TEMP3).
     let mut temp3 = Zeroizing::new(ct.to_vec());
-    cbc8(kek, &DES3_WRAP_IV, &mut temp3, false);
+    cbc8(kek, &DES3_WRAP_IV, &mut temp3, false)?;
     temp3.reverse();
 
     // Split TEMP2 into the per-invocation IV and TEMP1; recover CEKICV.
     let mut iv = Zeroizing::new([0u8; 8]);
     iv.copy_from_slice(&temp3[..8]);
     let mut cekicv = Zeroizing::new(temp3[8..].to_vec());
-    cbc8(kek, &iv, &mut cekicv, false);
+    cbc8(kek, &iv, &mut cekicv, false)?;
 
     let (cek, icv) = cekicv.split_at(cekicv.len() - 8);
     // Key checksum verification (RFC 3217 §3.2 step 7). The parity check of

@@ -6,7 +6,7 @@ pub fn run_sign(args: ArgsSign) -> anyhow::Result<()> {
     match (args.algorithm, op.as_str()) {
         (SignAlgorithm::Ed25519, "keygen") => {
             use crown::ed25519::Ed25519PrivateKey;
-            let sk = Ed25519PrivateKey::generate(&mut FileRng);
+            let sk = Ed25519PrivateKey::generate(&mut FileRng)?;
             let pk = sk.public_key();
             println!("secret={}", hex::encode(sk.to_bytes().as_slice()));
             println!("public={}", hex::encode(pk.as_bytes()));
@@ -40,7 +40,7 @@ pub fn run_sign(args: ArgsSign) -> anyhow::Result<()> {
         }
         (SignAlgorithm::Ed448, "keygen") => {
             use crown::ed448::Ed448PrivateKey;
-            let sk = Ed448PrivateKey::generate(&mut FileRng);
+            let sk = Ed448PrivateKey::generate(&mut FileRng)?;
             let pk = sk.public_key();
             println!("secret={}", hex::encode(sk.to_bytes().as_slice()));
             println!("public={}", hex::encode(pk.as_bytes()));
@@ -80,7 +80,7 @@ pub fn run_sign(args: ArgsSign) -> anyhow::Result<()> {
                 _ => MlDsaVariant::MlDsa87,
             };
             let mut seed = [0u8; 32];
-            getrandom_fill(&mut seed);
+            crown::rng::fill_os_random(&mut seed)?;
             let sk = MlDsaPrivateKey::from_seed(variant, &seed)?;
             let pk = sk.public_key();
             println!("seed={}", hex::encode(seed));
@@ -134,7 +134,7 @@ pub fn run_sign(args: ArgsSign) -> anyhow::Result<()> {
             use crown::slh_dsa::SlhDsaPrivateKey;
             let variant = slh_variant(args.algorithm);
             let mut seed = [0u8; 48]; // 3n for n=16
-            getrandom_fill(&mut seed);
+            crown::rng::fill_os_random(&mut seed)?;
             let sk = SlhDsaPrivateKey::from_seed(variant, &seed)?;
             let pk = sk.public_key();
             println!("seed={}", hex::encode(seed));
@@ -195,11 +195,4 @@ fn slh_variant(a: crate::args::SignAlgorithm) -> crown::slh_dsa::SlhDsaVariant {
         crate::args::SignAlgorithm::SlhDsaShake128s => SlhDsaVariant::Shake_128s,
         _ => SlhDsaVariant::Shake_128f,
     }
-}
-
-fn getrandom_fill(buf: &mut [u8]) {
-    use std::io::Read;
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(buf))
-        .expect("failed to read /dev/urandom");
 }

@@ -101,13 +101,13 @@ fn counter_block(nonce: &[u8], value: u64, q: usize) -> [u8; CCM_BLOCK_SIZE] {
 
 /// CBC-MAC accumulator: fills 16-byte blocks and hands every complete one to
 /// the caller's encryption step.
-struct MacBlocks<F: FnMut(&[u8; CCM_BLOCK_SIZE])> {
+struct MacBlocks<F: FnMut(&[u8; CCM_BLOCK_SIZE]) -> CryptoResult<()>> {
     block: [u8; CCM_BLOCK_SIZE],
     offset: usize,
     mac_block: F,
 }
 
-impl<F: FnMut(&[u8; CCM_BLOCK_SIZE])> MacBlocks<F> {
+impl<F: FnMut(&[u8; CCM_BLOCK_SIZE]) -> CryptoResult<()>> MacBlocks<F> {
     fn new(mac_block: F) -> Self {
         Self {
             block: [0u8; CCM_BLOCK_SIZE],
@@ -116,60 +116,65 @@ impl<F: FnMut(&[u8; CCM_BLOCK_SIZE])> MacBlocks<F> {
         }
     }
 
-    fn write(&mut self, bytes: &[u8]) {
+    fn write(&mut self, bytes: &[u8]) -> CryptoResult<()> {
         for &byte in bytes {
             self.block[self.offset] = byte;
             self.offset += 1;
             if self.offset == CCM_BLOCK_SIZE {
-                (self.mac_block)(&self.block);
+                (self.mac_block)(&self.block)?;
                 self.block.fill(0);
                 self.offset = 0;
             }
         }
+        Ok(())
     }
 
-    fn finish(mut self) {
+    fn finish(mut self) -> CryptoResult<()> {
         if self.offset != 0 {
-            (self.mac_block)(&self.block);
+            (self.mac_block)(&self.block)?;
         }
+        Ok(())
     }
 }
 
 /// CBC-MAC the associated data, prefixed with its CCM length encoding.
-fn mac_aad_with<F: FnMut(&[u8; CCM_BLOCK_SIZE])>(aad: &[u8], mac_block: F) {
+fn mac_aad_with<F: FnMut(&[u8; CCM_BLOCK_SIZE]) -> CryptoResult<()>>(
+    aad: &[u8],
+    mac_block: F,
+) -> CryptoResult<()> {
     if aad.is_empty() {
-        return;
+        return Ok(());
     }
 
     let mut m = MacBlocks::new(mac_block);
     if aad.len() < 0xff00 {
-        m.write(&(aad.len() as u16).to_be_bytes());
+        m.write(&(aad.len() as u16).to_be_bytes())?;
     } else if u32::try_from(aad.len()).is_ok() {
-        m.write(&[0xff, 0xfe]);
-        m.write(&(aad.len() as u32).to_be_bytes());
+        m.write(&[0xff, 0xfe])?;
+        m.write(&(aad.len() as u32).to_be_bytes())?;
     } else {
-        m.write(&[0xff, 0xff]);
-        m.write(&(aad.len() as u64).to_be_bytes());
+        m.write(&[0xff, 0xff])?;
+        m.write(&(aad.len() as u64).to_be_bytes())?;
     }
-    m.write(aad);
-    m.finish();
+    m.write(aad)?;
+    m.finish()
 }
 
 /// Tag = CBC-MAC state XOR `E_K(A_0)`.
-fn mask_tag_with<const TAG_SIZE: usize, F: FnMut(&mut [u8; CCM_BLOCK_SIZE])>(
+fn mask_tag_with<const TAG_SIZE: usize, F: FnMut(&mut [u8; CCM_BLOCK_SIZE]) -> CryptoResult<()>>(
     tag: &[u8; CCM_BLOCK_SIZE],
     nonce: &[u8],
     q: usize,
     mut encrypt_block: F,
-) -> [u8; TAG_SIZE] {
+) -> CryptoResult<[u8; TAG_SIZE]> {
     let mut s0 = counter_block(nonce, 0, q);
-    encrypt_block(&mut s0);
+    encrypt_block(&mut s0)?;
 
     let mut result = [0u8; TAG_SIZE];
     for i in 0..TAG_SIZE {
         result[i] = tag[i] ^ s0[i];
     }
-    result
+    Ok(result)
 }
 
 /// `ctr64_add` of `crypto/modes/ccm128.c`: add `inc` to the big-endian
@@ -192,10 +197,17 @@ fn ctr64_add(counter: &mut [u8; CCM_BLOCK_SIZE], inc: usize) {
     }
 }
 
-pub trait Ccm {
+/// Trait for block ciphers that can be converted into CCM mode.
+pub trait Ccm: Sized {
+    /// Concrete CCM AEAD type parameterized by tag and nonce sizes.
+    type Cipher<const TAG_SIZE: usize, const NONCE_SIZE: usize>: Aead<TAG_SIZE>
+        + Send
+        + Sync
+        + 'static;
+
     fn to_ccm<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         self,
-    ) -> CryptoResult<impl Aead<TAG_SIZE>>;
+    ) -> CryptoResult<Self::Cipher<TAG_SIZE, NONCE_SIZE>>;
 }
 
 /// Ciphers that use the portable CCM driver. `Aes` implements [`Ccm`]
@@ -205,39 +217,39 @@ pub trait CcmMarker {}
 impl<T: BlockCipherMarker> CcmMarker for T {}
 
 impl Ccm for Aes {
+    type Cipher<const TAG_SIZE: usize, const NONCE_SIZE: usize> = AesCcm<TAG_SIZE, NONCE_SIZE>;
+
     fn to_ccm<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         self,
-    ) -> CryptoResult<impl Aead<TAG_SIZE>> {
-        #[cfg(crown_x86_64_asm)]
-        {
-            AesCcm::<TAG_SIZE, NONCE_SIZE>::new(self)
-        }
-        #[cfg(not(crown_x86_64_asm))]
-        {
-            CcmImpl::<Aes, TAG_SIZE, NONCE_SIZE>::new(self)
-        }
+    ) -> CryptoResult<Self::Cipher<TAG_SIZE, NONCE_SIZE>> {
+        AesCcm::from_cipher(self)
     }
 }
 
 impl<T> Ccm for T
 where
-    T: BlockCipher + CcmMarker + 'static,
+    T: BlockCipher + CcmMarker + Send + Sync + 'static,
 {
+    type Cipher<const TAG_SIZE: usize, const NONCE_SIZE: usize> =
+        CcmCipher<T, TAG_SIZE, NONCE_SIZE>;
+
     fn to_ccm<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         self,
-    ) -> CryptoResult<impl Aead<TAG_SIZE>> {
-        CcmImpl::<T, TAG_SIZE, NONCE_SIZE>::new(self)
+    ) -> CryptoResult<Self::Cipher<TAG_SIZE, NONCE_SIZE>> {
+        CcmCipher::new(self)
     }
 }
 
-struct CcmImpl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> {
+/// Generic CCM AEAD implementation over any 128-bit [`BlockCipher`].
+pub struct CcmCipher<B: BlockCipher, const TAG_SIZE: usize = 16, const NONCE_SIZE: usize = 12> {
     cipher: B,
 }
 
 impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize>
-    CcmImpl<B, TAG_SIZE, NONCE_SIZE>
+    CcmCipher<B, TAG_SIZE, NONCE_SIZE>
 {
-    fn new(cipher: B) -> CryptoResult<Self> {
+    /// Creates a new CCM AEAD cipher wrapping `cipher`.
+    pub fn new(cipher: B) -> CryptoResult<Self> {
         validate_params(cipher.block_size(), TAG_SIZE, NONCE_SIZE)?;
         Ok(Self { cipher })
     }
@@ -258,15 +270,19 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize>
         counter_block(nonce, value as u64, Self::q_size())
     }
 
-    fn mac_block(&self, state: &mut [u8; CCM_BLOCK_SIZE], block: &[u8; CCM_BLOCK_SIZE]) {
+    fn mac_block(
+        &self,
+        state: &mut [u8; CCM_BLOCK_SIZE],
+        block: &[u8; CCM_BLOCK_SIZE],
+    ) -> CryptoResult<()> {
         for i in 0..CCM_BLOCK_SIZE {
             state[i] ^= block[i];
         }
-        self.cipher.encrypt_block(state);
+        self.cipher.encrypt_block(state)
     }
 
-    fn mac_aad(&self, state: &mut [u8; CCM_BLOCK_SIZE], aad: &[u8]) {
-        mac_aad_with(aad, |block| self.mac_block(state, block));
+    fn mac_aad(&self, state: &mut [u8; CCM_BLOCK_SIZE], aad: &[u8]) -> CryptoResult<()> {
+        mac_aad_with(aad, |block| self.mac_block(state, block))
     }
 
     fn raw_tag(
@@ -274,26 +290,26 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize>
         plaintext: &[u8],
         nonce: &[u8],
         additional_data: &[u8],
-    ) -> [u8; CCM_BLOCK_SIZE] {
+    ) -> CryptoResult<[u8; CCM_BLOCK_SIZE]> {
         let mut state = [0u8; CCM_BLOCK_SIZE];
         let block = Self::b0(nonce, plaintext.len(), !additional_data.is_empty());
-        self.mac_block(&mut state, &block);
-        self.mac_aad(&mut state, additional_data);
+        self.mac_block(&mut state, &block)?;
+        self.mac_aad(&mut state, additional_data)?;
 
         for chunk in plaintext.chunks(CCM_BLOCK_SIZE) {
             let mut block = [0u8; CCM_BLOCK_SIZE];
             block[..chunk.len()].copy_from_slice(chunk);
-            self.mac_block(&mut state, &block);
+            self.mac_block(&mut state, &block)?;
         }
 
-        state
+        Ok(state)
     }
 
     fn apply_ctr(&self, inout: &mut [u8], nonce: &[u8]) -> CryptoResult<()> {
         let mut counter = 1usize;
         for chunk in inout.chunks_mut(CCM_BLOCK_SIZE) {
             let mut mask = Self::counter(nonce, counter);
-            self.cipher.encrypt_block(&mut mask);
+            self.cipher.encrypt_block(&mut mask)?;
             for i in 0..chunk.len() {
                 chunk[i] ^= mask[i];
             }
@@ -303,7 +319,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize>
         Ok(())
     }
 
-    fn mask_tag(&self, tag: &[u8; CCM_BLOCK_SIZE], nonce: &[u8]) -> [u8; TAG_SIZE] {
+    fn mask_tag(&self, tag: &[u8; CCM_BLOCK_SIZE], nonce: &[u8]) -> CryptoResult<[u8; TAG_SIZE]> {
         mask_tag_with(tag, nonce, Self::q_size(), |block| {
             self.cipher.encrypt_block(block)
         })
@@ -311,7 +327,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize>
 }
 
 impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser
-    for CcmImpl<B, TAG_SIZE, NONCE_SIZE>
+    for CcmCipher<B, TAG_SIZE, NONCE_SIZE>
 {
     fn nonce_size(&self) -> usize {
         NONCE_SIZE
@@ -323,7 +339,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser
 }
 
 impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
-    for CcmImpl<B, TAG_SIZE, NONCE_SIZE>
+    for CcmCipher<B, TAG_SIZE, NONCE_SIZE>
 {
     fn seal_in_place_separate_tag(
         &self,
@@ -333,9 +349,9 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SI
     ) -> CryptoResult<[u8; TAG_SIZE]> {
         self.validate_nonce_and_len(nonce, inout.len())?;
 
-        let tag = self.raw_tag(inout, nonce, additional_data);
+        let tag = self.raw_tag(inout, nonce, additional_data)?;
         self.apply_ctr(inout, nonce)?;
-        Ok(self.mask_tag(&tag, nonce))
+        self.mask_tag(&tag, nonce)
     }
 
     fn open_in_place_separate_tag(
@@ -354,7 +370,8 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SI
         }
 
         self.apply_ctr(inout, nonce)?;
-        let expected_tag = self.mask_tag(&self.raw_tag(inout, nonce, additional_data), nonce);
+        let raw = self.raw_tag(inout, nonce, additional_data)?;
+        let expected_tag = self.mask_tag(&raw, nonce)?;
         if !constant_time_eq(&expected_tag, tag) {
             inout.fill(0);
             return Err(CryptoError::AuthenticationFailed);
@@ -364,29 +381,38 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SI
     }
 }
 
-// ---- AES-NI fused body -------------------------------------------------
+// ---- AES-CCM (with optional AES-NI fused body on x86_64) ---------------
 
-/// AES-CCM with the AES-NI fused CBC-MAC + CTR body. The driver mirrors
-/// `CRYPTO_ccm128_{encrypt,decrypt}_ccm64` (`crypto/modes/ccm128.c`): the
-/// assembly handles whole 16-byte blocks, the partial tail and the tag mask
-/// stay here, and the counter block is advanced by `ctr64_add` because the
-/// body routine does not write it back.
+/// AES-CCM authenticated encryption cipher.
 ///
-/// A CPU without AES-NI keeps the portable driver: `Aes::enc_schedule`
-/// reports whether the schedule is in the AES-NI format the body needs.
-#[cfg(crown_x86_64_asm)]
-struct AesCcm<const TAG_SIZE: usize, const NONCE_SIZE: usize> {
-    portable: CcmImpl<Aes, TAG_SIZE, NONCE_SIZE>,
+/// Uses the fused AES-NI CBC-MAC + CTR body (`CRYPTO_ccm128_{encrypt,decrypt}_ccm64`)
+/// on `x86_64` when AES-NI is available, and falls back transparently to the
+/// portable driver on all other platforms.
+pub struct AesCcm<const TAG_SIZE: usize = 16, const NONCE_SIZE: usize = 12> {
+    portable: CcmCipher<Aes, TAG_SIZE, NONCE_SIZE>,
 }
 
-#[cfg(crown_x86_64_asm)]
+impl AesCcm<16, 12> {
+    /// Creates a new AES-CCM cipher with 16-byte tags and 12-byte nonces.
+    pub fn new(key: &[u8]) -> CryptoResult<Self> {
+        Self::from_key(key)
+    }
+}
+
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE> {
-    fn new(cipher: Aes) -> CryptoResult<Self> {
+    /// Creates a new AES-CCM cipher from a 16-, 24-, or 32-byte AES key.
+    pub fn from_key(key: &[u8]) -> CryptoResult<Self> {
+        Self::from_cipher(Aes::new(key)?)
+    }
+
+    /// Creates a new AES-CCM cipher from an existing [`Aes`] instance.
+    pub fn from_cipher(cipher: Aes) -> CryptoResult<Self> {
         Ok(Self {
-            portable: CcmImpl::new(cipher)?,
+            portable: CcmCipher::new(cipher)?,
         })
     }
 
+    #[cfg(crown_x86_64_asm)]
     fn fused_key(&self) -> Option<aesni::AesKey> {
         let (key, is_aesni) = self.portable.cipher.enc_schedule();
         if is_aesni {
@@ -396,13 +422,14 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
         }
     }
 
+    #[cfg(crown_x86_64_asm)]
     fn seal_fused(
         &self,
         key: &aesni::AesKey,
         inout: &mut [u8],
         nonce: &[u8],
         additional_data: &[u8],
-    ) -> [u8; TAG_SIZE] {
+    ) -> CryptoResult<[u8; TAG_SIZE]> {
         let q = q_size(NONCE_SIZE);
 
         // CBC-MAC step: XOR the block into the state and encrypt it.
@@ -411,6 +438,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
                 state[i] ^= block[i];
             }
             aesni::encrypt_block(state, key);
+            Ok(())
         };
 
         let mut state = [0u8; CCM_BLOCK_SIZE];
@@ -421,8 +449,8 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
             TAG_SIZE,
             q,
         );
-        mac(&mut state, &b0);
-        mac_aad_with(additional_data, |block| mac(&mut state, block));
+        mac(&mut state, &b0)?;
+        mac_aad_with(additional_data, |block| mac(&mut state, block))?;
 
         let blocks = inout.len() / CCM_BLOCK_SIZE;
         let mut counter = counter_block(nonce, 1, q);
@@ -443,9 +471,13 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
             }
         }
 
-        mask_tag_with(&state, nonce, q, |block| aesni::encrypt_block(block, key))
+        mask_tag_with(&state, nonce, q, |block| {
+            aesni::encrypt_block(block, key);
+            Ok(())
+        })
     }
 
+    #[cfg(crown_x86_64_asm)]
     fn open_fused(
         &self,
         key: &aesni::AesKey,
@@ -461,6 +493,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
                 state[i] ^= block[i];
             }
             aesni::encrypt_block(state, key);
+            Ok(())
         };
 
         let mut state = [0u8; CCM_BLOCK_SIZE];
@@ -471,8 +504,8 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
             TAG_SIZE,
             q,
         );
-        mac(&mut state, &b0);
-        mac_aad_with(additional_data, |block| mac(&mut state, block));
+        mac(&mut state, &b0)?;
+        mac_aad_with(additional_data, |block| mac(&mut state, block))?;
 
         let blocks = inout.len() / CCM_BLOCK_SIZE;
         let mut counter = counter_block(nonce, 1, q);
@@ -494,8 +527,10 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
             aesni::encrypt_block(&mut state, key);
         }
 
-        let expected: [u8; TAG_SIZE] =
-            mask_tag_with(&state, nonce, q, |block| aesni::encrypt_block(block, key));
+        let expected: [u8; TAG_SIZE] = mask_tag_with(&state, nonce, q, |block| {
+            aesni::encrypt_block(block, key);
+            Ok(())
+        })?;
         if !constant_time_eq(&expected, tag) {
             inout.fill(0);
             return Err(CryptoError::AuthenticationFailed);
@@ -505,7 +540,6 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
     }
 }
 
-#[cfg(crown_x86_64_asm)]
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser for AesCcm<TAG_SIZE, NONCE_SIZE> {
     fn nonce_size(&self) -> usize {
         NONCE_SIZE
@@ -516,7 +550,6 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AeadUser for AesCcm<TAG_SIZ
     }
 }
 
-#[cfg(crown_x86_64_asm)]
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
     for AesCcm<TAG_SIZE, NONCE_SIZE>
 {
@@ -526,13 +559,15 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
         nonce: &[u8],
         additional_data: &[u8],
     ) -> CryptoResult<[u8; TAG_SIZE]> {
-        self.portable.validate_nonce_and_len(nonce, inout.len())?;
-        match self.fused_key() {
-            Some(key) => Ok(self.seal_fused(&key, inout, nonce, additional_data)),
-            None => self
-                .portable
-                .seal_in_place_separate_tag(inout, nonce, additional_data),
+        #[cfg(crown_x86_64_asm)]
+        {
+            self.portable.validate_nonce_and_len(nonce, inout.len())?;
+            if let Some(key) = self.fused_key() {
+                return self.seal_fused(&key, inout, nonce, additional_data);
+            }
         }
+        self.portable
+            .seal_in_place_separate_tag(inout, nonce, additional_data)
     }
 
     fn open_in_place_separate_tag(
@@ -542,40 +577,195 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
         nonce: &[u8],
         additional_data: &[u8],
     ) -> CryptoResult<()> {
-        self.portable.validate_nonce_and_len(nonce, inout.len())?;
-        if tag.len() != TAG_SIZE {
-            return Err(CryptoError::InvalidTagSize {
-                expected: "TAG_SIZE",
-                actual: tag.len(),
-            });
+        #[cfg(crown_x86_64_asm)]
+        {
+            self.portable.validate_nonce_and_len(nonce, inout.len())?;
+            if tag.len() != TAG_SIZE {
+                return Err(CryptoError::InvalidTagSize {
+                    expected: "TAG_SIZE",
+                    actual: tag.len(),
+                });
+            }
+            if let Some(key) = self.fused_key() {
+                return self.open_fused(&key, inout, tag, nonce, additional_data);
+            }
         }
-        match self.fused_key() {
-            Some(key) => self.open_fused(&key, inout, tag, nonce, additional_data),
-            None => self
-                .portable
-                .open_in_place_separate_tag(inout, tag, nonce, additional_data),
-        }
+        self.portable
+            .open_in_place_separate_tag(inout, tag, nonce, additional_data)
     }
 }
 
-#[cfg(all(test, crown_x86_64_asm))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::aes::Aes;
-    use alloc::vec::Vec;
+    use crate::block::sm4::Sm4;
+
+    #[test]
+    fn named_aes_ccm_and_ccm_cipher_constructors() {
+        let key = [0x11u8; 16];
+        let nonce = [0x22u8; 12];
+        let mut buf = *b"direct AesCcm::new roundtrip";
+        let expected = buf;
+
+        let cipher = AesCcm::new(&key).unwrap();
+        let tag = cipher
+            .seal_in_place_separate_tag(&mut buf, &nonce, b"aad")
+            .unwrap();
+        assert_ne!(buf, expected);
+        assert_ne!(tag, [0u8; 16]);
+        let mut ref_buf = expected;
+        let ref_tag = Aes::new(&key)
+            .unwrap()
+            .to_ccm::<16, 12>()
+            .unwrap()
+            .seal_in_place_separate_tag(&mut ref_buf, &nonce, b"aad")
+            .unwrap();
+        assert_eq!(buf, ref_buf);
+        assert_eq!(tag, ref_tag);
+        cipher
+            .open_in_place_separate_tag(&mut buf, &tag, &nonce, b"aad")
+            .unwrap();
+        assert_eq!(buf, expected);
+
+        let sm4_ccm: CcmCipher<Sm4> = CcmCipher::new(Sm4::new(&key).unwrap()).unwrap();
+        let tag2 = sm4_ccm
+            .seal_in_place_separate_tag(&mut buf, &nonce, b"aad")
+            .unwrap();
+        assert_ne!(buf, expected);
+        assert_ne!(tag2, [0u8; 16]);
+        let mut ref_sm4_buf = expected;
+        let ref_sm4_tag = Sm4::new(&key)
+            .unwrap()
+            .to_ccm::<16, 12>()
+            .unwrap()
+            .seal_in_place_separate_tag(&mut ref_sm4_buf, &nonce, b"aad")
+            .unwrap();
+        assert_eq!(buf, ref_sm4_buf);
+        assert_eq!(tag2, ref_sm4_tag);
+        sm4_ccm
+            .open_in_place_separate_tag(&mut buf, &tag2, &nonce, b"aad")
+            .unwrap();
+        assert_eq!(buf, expected);
+    }
+
+    #[test]
+    fn ccm_rejects_invalid_params_and_zero_wipes_on_auth_failure() {
+        let key = [0x11u8; 16];
+        let nonce = [0x22u8; 12];
+        let aad = b"ccm-aad";
+
+        assert_eq!(
+            AesCcm::<3, 12>::from_key(&key).err(),
+            Some(CryptoError::InvalidTagSize {
+                expected: "4, 6, 8, 10, 12, 14, or 16",
+                actual: 3,
+            })
+        );
+        assert_eq!(
+            CcmCipher::<Sm4, 3, 12>::new(Sm4::new(&key).unwrap()).err(),
+            Some(CryptoError::InvalidTagSize {
+                expected: "4, 6, 8, 10, 12, 14, or 16",
+                actual: 3,
+            })
+        );
+        assert_eq!(
+            AesCcm::<16, 6>::from_key(&key).err(),
+            Some(CryptoError::InvalidNonceSize {
+                expected: "7..=13",
+                actual: 6,
+            })
+        );
+        assert_eq!(
+            CcmCipher::<Sm4, 16, 6>::new(Sm4::new(&key).unwrap()).err(),
+            Some(CryptoError::InvalidNonceSize {
+                expected: "7..=13",
+                actual: 6,
+            })
+        );
+
+        fn check_auth_failures(cipher: &impl Aead<16>, nonce: &[u8], aad: &[u8]) {
+            let plaintext = *b"multi-block ccm payload with partial!";
+            let mut sealed = plaintext;
+            let tag = cipher
+                .seal_in_place_separate_tag(&mut sealed, nonce, aad)
+                .unwrap();
+            assert_ne!(sealed, plaintext);
+
+            // Runtime nonce and tag length validation.
+            let mut untouched = sealed;
+            assert_eq!(
+                cipher.open_in_place_separate_tag(&mut untouched, &tag, &nonce[..11], aad),
+                Err(CryptoError::InvalidNonceSize {
+                    expected: "NONCE_SIZE",
+                    actual: 11,
+                })
+            );
+            assert_eq!(untouched, sealed);
+            assert_eq!(
+                cipher.open_in_place_separate_tag(&mut untouched, &tag[..15], nonce, aad),
+                Err(CryptoError::InvalidTagSize {
+                    expected: "TAG_SIZE",
+                    actual: 15,
+                })
+            );
+            assert_eq!(untouched, sealed);
+
+            // Tampered tag -> AuthenticationFailed + zero-wiped buffer.
+            let mut bad_tag = tag;
+            bad_tag[0] ^= 0x01;
+            let mut ct = sealed;
+            assert_eq!(
+                cipher.open_in_place_separate_tag(&mut ct, &bad_tag, nonce, aad),
+                Err(CryptoError::AuthenticationFailed)
+            );
+            assert!(ct.iter().all(|&b| b == 0));
+
+            // Tampered ciphertext -> AuthenticationFailed + zero-wiped buffer.
+            let mut ct = sealed;
+            ct[0] ^= 0x80;
+            assert_eq!(
+                cipher.open_in_place_separate_tag(&mut ct, &tag, nonce, aad),
+                Err(CryptoError::AuthenticationFailed)
+            );
+            assert!(ct.iter().all(|&b| b == 0));
+
+            // Wrong AAD -> AuthenticationFailed + zero-wiped buffer.
+            let mut ct = sealed;
+            assert_eq!(
+                cipher.open_in_place_separate_tag(&mut ct, &tag, nonce, b"wrong-aad"),
+                Err(CryptoError::AuthenticationFailed)
+            );
+            assert!(ct.iter().all(|&b| b == 0));
+
+            // Authentic open succeeds and recovers plaintext.
+            let mut recovered = sealed;
+            cipher
+                .open_in_place_separate_tag(&mut recovered, &tag, nonce, aad)
+                .unwrap();
+            assert_eq!(recovered, plaintext);
+        }
+
+        let aes_ccm = AesCcm::new(&key).unwrap();
+        let sm4_ccm: CcmCipher<Sm4> = CcmCipher::new(Sm4::new(&key).unwrap()).unwrap();
+        check_auth_failures(&aes_ccm, &nonce, aad);
+        check_auth_failures(&sm4_ccm, &nonce, aad);
+    }
 
     /// The fused AES-NI body must agree with the portable driver on every
     /// message length, including the empty message and the partial-block tail
     /// (on a CPU without AES-NI the fused path falls back, so this then
     /// compares the portable driver with itself).
+    #[cfg(crown_x86_64_asm)]
     #[test]
     fn aesni_fused_matches_portable() {
+        use alloc::vec::Vec;
+
         let key = [0x11u8; 16];
         let nonce = [0x22u8; 11];
         let aad = [0x33u8; 20];
 
-        let fused = AesCcm::<16, 11>::new(Aes::new(&key).unwrap()).unwrap();
-        let portable = CcmImpl::<Aes, 16, 11>::new(Aes::new(&key).unwrap()).unwrap();
+        let fused = AesCcm::<16, 11>::from_cipher(Aes::new(&key).unwrap()).unwrap();
+        let portable = CcmCipher::<Aes, 16, 11>::new(Aes::new(&key).unwrap()).unwrap();
 
         for len in [0usize, 1, 15, 16, 17, 31, 32, 33, 64, 100] {
             let msg: Vec<u8> = (0..len).map(|i| i as u8).collect();

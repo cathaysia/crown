@@ -152,11 +152,17 @@ impl BlockCipher for Idea {
         8
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        let _ = Self::process_block(&self.ek, inout);
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+        Self::process_block(&self.ek, inout)
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        let _ = Self::process_block(&self.dk, inout);
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != self.block_size() {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+        Self::process_block(&self.dk, inout)
     }
 }

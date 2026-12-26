@@ -13,7 +13,7 @@ pub use block_padding::*;
 
 use crate::{
     error::{CryptoError, CryptoResult},
-    modes::BlockMode,
+    modes::{BlockDecryptor, BlockEncryptor, BlockModeUser},
 };
 
 pub trait Padding: Send + Sync {
@@ -29,7 +29,7 @@ pub trait ToPaddingCrypt<C> {
 
 impl<C> ToPaddingCrypt<C> for C
 where
-    C: BlockMode,
+    C: BlockModeUser,
 {
     fn to_padding_crypt<P>(self, padding: P) -> BlockPadding<C, P>
     where
@@ -49,7 +49,7 @@ pub struct BlockPadding<C, P> {
 
 impl<C, P> BlockPadding<C, P>
 where
-    C: BlockMode,
+    C: BlockModeUser,
     P: Padding,
 {
     pub fn new(cipher: C, padding: P) -> Self {
@@ -59,7 +59,13 @@ where
     pub fn block_size(&self) -> usize {
         self.cipher.block_size()
     }
+}
 
+impl<C, P> BlockPadding<C, P>
+where
+    C: BlockEncryptor,
+    P: Padding,
+{
     /// Encrypts the input data with padding
     ///
     /// ```svgbob
@@ -81,34 +87,9 @@ where
             return Err(CryptoError::InvalidLength);
         }
         self.padding.pad(&mut inout[start..end], pos - start);
-        self.cipher.encrypt(&mut inout[..end]);
+        self.cipher.encrypt(&mut inout[..end])?;
 
         Ok(end)
-    }
-
-    /// Decrypts the input data with padding
-    ///
-    /// ```svgbob
-    /// |<------- inout ---------->|
-    /// +----------------+---------+
-    /// |   plaintext    | padding |
-    /// +----------------+---------+
-    /// |<-- returns --->|
-    /// ```
-    ///
-    pub fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<usize> {
-        if !inout.len().is_multiple_of(self.block_size()) {
-            return Err(CryptoError::InvalidLength);
-        }
-
-        self.cipher.encrypt(inout);
-        let start = inout.len() - self.block_size();
-        let end = inout.len();
-
-        let new_array = self.padding.unpad(&inout[start..end])?;
-        let len = new_array.len();
-
-        Ok(start + len)
     }
 
     #[cfg(feature = "alloc")]
@@ -122,8 +103,40 @@ where
         assert!(len > pos);
 
         inout.resize(len, 0);
-        self.encrypt(inout, pos).unwrap();
+        self.encrypt(inout, pos)?;
         Ok(())
+    }
+}
+
+impl<C, P> BlockPadding<C, P>
+where
+    C: BlockDecryptor,
+    P: Padding,
+{
+    /// Decrypts the input data with padding
+    ///
+    /// ```svgbob
+    /// |<------- inout ---------->|
+    /// +----------------+---------+
+    /// |   plaintext    | padding |
+    /// +----------------+---------+
+    /// |<-- returns --->|
+    /// ```
+    ///
+    pub fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<usize> {
+        let bs = self.block_size();
+        if inout.is_empty() || !inout.len().is_multiple_of(bs) {
+            return Err(CryptoError::InvalidLength);
+        }
+
+        self.cipher.decrypt(inout)?;
+        let start = inout.len() - bs;
+        let end = inout.len();
+
+        let new_array = self.padding.unpad(&inout[start..end])?;
+        let len = new_array.len();
+
+        Ok(start + len)
     }
 
     #[cfg(feature = "alloc")]

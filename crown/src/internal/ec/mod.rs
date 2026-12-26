@@ -3,8 +3,8 @@
 //! P-256, P-384 and P-521. Curve parameters follow FIPS 186-4 D.1.2.3,
 //! D.1.2.4 and D.1.2.5 (secp256r1 / secp384r1 / secp521r1).
 
-use crate::bn::{Bn, Montgomery};
 use crate::error::{CryptoError, CryptoResult};
+use crate::internal::bn::{Bn, Montgomery};
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 use zeroize::Zeroize;
 
@@ -44,7 +44,7 @@ pub struct Curve {
     pub n: Bn,
     /// Montgomery context over `p`; the field helpers run every product
     /// through it instead of falling back to `mul + divrem`.
-    mont: crate::bn::Montgomery,
+    mont: crate::internal::bn::Montgomery,
     /// Curve coefficient `a` in Montgomery form (a = -3 for the NIST curves).
     /// For P-521 (`fast_field`) it holds the plain value instead.
     a_mont: Bn,
@@ -763,6 +763,70 @@ pub(crate) fn decode_strict_uncompressed(c: &Curve, bytes: &[u8]) -> CryptoResul
             "ec: non-canonical point coordinate",
         ));
     }
+    let pt = Point {
+        x,
+        y,
+        infinity: false,
+    };
+    if !pt.is_on_curve(c) {
+        return Err(CryptoError::InvalidParameterStr("ec: point not on curve"));
+    }
+    Ok(pt)
+}
+
+/// Strictly decode a non-infinity SEC1 point on curve `c` in either
+/// uncompressed (`0x04 || x || y`) or compressed (`0x02`/`0x03 || x`) form,
+/// rejecting infinity, non-canonical coordinates (`>= p`), quadratic
+/// non-residues, and off-curve points.
+///
+/// Requires `c.p ≡ 3 (mod 4)` (true for P-256, P-384, P-521, and SM2).
+pub(crate) fn decode_strict_sec1(c: &Curve, bytes: &[u8]) -> CryptoResult<Point> {
+    let Some(&first) = bytes.first() else {
+        return Err(CryptoError::InvalidParameterStr("ec: empty point encoding"));
+    };
+    if first == 0x04 {
+        return decode_strict_uncompressed(c, bytes);
+    }
+    if first != 0x02 && first != 0x03 {
+        return Err(CryptoError::InvalidParameterStr("ec: bad point encoding"));
+    }
+    let n = field_bytes(c);
+    if bytes.len() != 1 + n {
+        return Err(CryptoError::InvalidParameterStr("ec: bad point encoding"));
+    }
+    // Verify p ≡ 3 (mod 4) so sqrt(rhs) = rhs^((p + 1) / 4) mod p holds.
+    if (c.p.limbs.first().copied().unwrap_or(0) & 3) != 3 {
+        return Err(CryptoError::InvalidParameterStr(
+            "ec: compressed point unsupported for curve prime",
+        ));
+    }
+    let x = Bn::from_be_bytes(&bytes[1..]);
+    if !x.lt(&c.p) {
+        return Err(CryptoError::InvalidParameterStr(
+            "ec: non-canonical point coordinate",
+        ));
+    }
+    let x2 = x.modmul(&x, &c.p);
+    let x3 = x2.modmul(&x, &c.p);
+    let ax = c.a.modmul(&x, &c.p);
+    let rhs = x3.add(&ax).add(&c.b).modulus(&c.p);
+
+    let mut exp = c.p.add(&Bn::one());
+    exp.shr1();
+    exp.shr1();
+    let y_root = rhs.mod_pow(&exp, &c.p)?;
+    if y_root.modmul(&y_root, &c.p) != rhs {
+        return Err(CryptoError::InvalidParameterStr("ec: point not on curve"));
+    }
+
+    let want_odd = first == 0x03;
+    let y = if y_root.is_odd() == want_odd {
+        y_root
+    } else if y_root.is_zero() {
+        return Err(CryptoError::InvalidParameterStr("ec: point not on curve"));
+    } else {
+        c.p.sub(&y_root)?
+    };
     let pt = Point {
         x,
         y,
@@ -2112,6 +2176,55 @@ mod tests {
         big_n.set_bit(FE_LIMBS * 64);
         c.n = big_n;
         let _ = generator(&c).mul_with_soft(&c, &Bn::one());
+    }
+
+    #[test]
+    fn decode_strict_sec1_y_zero_and_non_3_mod_4_prime() {
+        // Curve y^2 = x^3 + x (mod 23), p = 23 ≡ 3 (mod 4), containing (0, 0).
+        let c_mod3 = Curve::from_parts(
+            Bn::from_u64(23),
+            Bn::one(),
+            Bn::zero(),
+            Bn::from_u64(1),
+            Bn::from_u64(5),
+            Bn::from_u64(24),
+        );
+        assert_eq!(
+            decode_strict_sec1(&c_mod3, &[0x02, 0x00]),
+            Ok(Point {
+                x: Bn::zero(),
+                y: Bn::zero(),
+                infinity: false,
+            })
+        );
+        assert_eq!(
+            decode_strict_sec1(&c_mod3, &[0x03, 0x00]),
+            Err(CryptoError::InvalidParameterStr("ec: point not on curve"))
+        );
+
+        // Curve y^2 = x^3 + 2x + 2 (mod 17), p = 17 ≡ 1 (mod 4), containing (5, 1).
+        let c_mod1 = Curve::from_parts(
+            Bn::from_u64(17),
+            Bn::from_u64(2),
+            Bn::from_u64(2),
+            Bn::from_u64(5),
+            Bn::one(),
+            Bn::from_u64(19),
+        );
+        assert_eq!(
+            decode_strict_sec1(&c_mod1, &[0x02, 0x05]),
+            Err(CryptoError::InvalidParameterStr(
+                "ec: compressed point unsupported for curve prime"
+            ))
+        );
+        assert_eq!(
+            decode_strict_sec1(&c_mod1, &[0x04, 0x05, 0x01]),
+            Ok(Point {
+                x: Bn::from_u64(5),
+                y: Bn::one(),
+                infinity: false,
+            })
+        );
     }
 
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]

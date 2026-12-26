@@ -1,5 +1,6 @@
 //! Attribute certificate (RFC 5755) fixtures copied from the OpenSSL tree.
 
+use crown::error::CryptoError;
 use crown::x509::ac::AttributeCertificate;
 
 const BASE: &str = "tests/data/pki/";
@@ -60,8 +61,8 @@ fn openssl_attribute_certificates_parse_and_reencode() {
 /// A deterministic RNG for the signing test.
 struct TestRng(u64);
 
-impl crown::rng::Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crown::rng::CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -69,6 +70,7 @@ impl crown::rng::Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
@@ -76,7 +78,7 @@ impl crown::rng::Rng for TestRng {
 fn attribute_certificate_sign_and_verify() {
     use crown::asn1::oid::ObjectIdentifier;
     use crown::asn1::time::Asn1Time;
-    use crown::ec::CurveId;
+    use crown::ecdsa::CurveId;
     use crown::x509::ac::{
         attr, attribute_from_text, AttCertIssuer, AttCertValidityPeriod, AttributeCertificate,
         AttributeCertificateInfo, Holder, V2Form,
@@ -151,7 +153,7 @@ fn attribute_certificate_sign_and_verify() {
         der
     );
 
-    // The wrong issuer fails, and a tampered serial fails the signature.
+    // The wrong issuer fails, and a tampered signature byte fails verification.
     let other_key = PrivateKey::Ec(
         crown::ecdsa::EcdsaPrivateKey::generate(CurveId::P256, &mut rng).expect("keygen"),
     );
@@ -165,13 +167,21 @@ fn attribute_certificate_sign_and_verify() {
         &mut rng,
     )
     .expect("other certificate");
-    assert!(certificate.verify(&other_certificate, Some(now)).is_err());
+    assert_eq!(
+        certificate.verify(&other_certificate, Some(now)),
+        Err(CryptoError::StrError("x509: AC issuer name mismatch"))
+    );
+    assert_eq!(
+        certificate.verify_signature(other_certificate.public_key()),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     let mut tampered = der.clone();
     let last = tampered.len() - 1;
     tampered[last] ^= 1;
     let parsed = AttributeCertificate::parse(&tampered).expect("still parses");
-    assert!(!parsed
-        .verify_signature(holder_certificate.public_key())
-        .unwrap_or(true));
+    assert_eq!(
+        parsed.verify_signature(holder_certificate.public_key()),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }

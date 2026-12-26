@@ -208,9 +208,9 @@ fn test_golden_cts() {
         assert_eq!(ct.len(), 32);
         let aes = Aes::new(&key).unwrap();
         let mut c1 = iv;
-        aes.encrypt_block(&mut c1);
+        aes.encrypt_block(&mut c1).unwrap();
         let mut c2 = c1;
-        aes.encrypt_block(&mut c2);
+        aes.encrypt_block(&mut c2).unwrap();
         assert_eq!(&ct[..16], &c2[..], "CS3 swaps: first half is C2");
         assert_eq!(&ct[16..], &c1[..], "CS3 swaps: second half is C1");
         assert_eq!(c.decrypt(&ct).unwrap(), pt);
@@ -313,13 +313,13 @@ fn test_golden_desx() {
         .unwrap();
         let mut buf = [0x01u8, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
         let pt = buf;
-        c.encrypt_block(&mut buf);
+        c.encrypt_block(&mut buf).unwrap();
         assert_eq!(
             &buf[..],
             &[0x0c, 0x89, 0xda, 0x6a, 0x51, 0xf8, 0x4b, 0x49][..],
             "DESX known vector"
         );
-        c.decrypt_block(&mut buf);
+        c.decrypt_block(&mut buf).unwrap();
         assert_eq!(buf, pt, "DESX known vector roundtrip");
         checked += 1;
     }
@@ -335,13 +335,13 @@ fn test_golden_desx() {
         .unwrap();
         let mut buf = [0x01u8, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
         let pt = buf;
-        c.encrypt_block(&mut buf);
+        c.encrypt_block(&mut buf).unwrap();
         assert_eq!(
             &buf[..],
             &[0x56, 0xcc, 0x09, 0xe7, 0xcf, 0xdc, 0x4c, 0xef][..],
             "DESX zero-whitening == DES FIPS vector"
         );
-        c.decrypt_block(&mut buf);
+        c.decrypt_block(&mut buf).unwrap();
         assert_eq!(buf, pt, "DESX zero-whitening roundtrip");
         checked += 1;
     }

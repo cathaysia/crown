@@ -539,7 +539,7 @@ impl SignatureAlgorithm {
     /// ([`crate::sm2::DEFAULT_ID`]); use [`Self::verify_with_sm2_id`] to
     /// verify with a different identity, which OpenSSL's provider-based CLI
     /// requires (it defaults to an empty ID unless `distid` is set).
-    pub fn verify(self, key: &PublicKey, msg: &[u8], sig: &[u8]) -> CryptoResult<bool> {
+    pub fn verify(self, key: &PublicKey, msg: &[u8], sig: &[u8]) -> CryptoResult<()> {
         self.verify_inner(key, msg, sig, None)
     }
 
@@ -550,7 +550,7 @@ impl SignatureAlgorithm {
         msg: &[u8],
         sig: &[u8],
         sm2_id: &[u8],
-    ) -> CryptoResult<bool> {
+    ) -> CryptoResult<()> {
         self.verify_inner(key, msg, sig, Some(sm2_id))
     }
 
@@ -560,7 +560,7 @@ impl SignatureAlgorithm {
         msg: &[u8],
         sig: &[u8],
         sm2_id: Option<&[u8]>,
-    ) -> CryptoResult<bool> {
+    ) -> CryptoResult<()> {
         match (self, key) {
             (SignatureAlgorithm::RsaPkcs1v15(hash), PublicKey::Rsa(key)) => {
                 key.verify_pkcs1v15(hash.factory(), msg, sig)
@@ -573,22 +573,22 @@ impl SignatureAlgorithm {
                     CryptoError::UnsupportedOperation("digest not usable with ECDSA".to_string())
                 })?;
                 let sig = EcdsaSignature::from_der(sig)?;
-                map_verify_result(key.verify(digest, msg, &sig))
+                key.verify(digest, msg, &sig)
             }
             (SignatureAlgorithm::Ed25519, PublicKey::Ed25519(public)) => {
                 let sig = Ed25519Signature::from_slice(sig)
                     .map_err(|_| CryptoError::StrError("x509: invalid Ed25519 signature"))?;
-                map_verify_result(public.verify(msg, &sig))
+                public.verify(msg, &sig)
             }
             (SignatureAlgorithm::Ed448, PublicKey::Ed448(public)) => {
                 let sig = Ed448Signature::from_slice(sig)
                     .map_err(|_| CryptoError::StrError("x509: invalid Ed448 signature"))?;
-                map_verify_result(public.verify(msg, b"", &sig))
+                public.verify(msg, b"", &sig)
             }
             (SignatureAlgorithm::Sm2, PublicKey::Sm2(public)) => {
                 let sig = Sm2Signature::from_der(sig)?;
                 let id = sm2_id.unwrap_or(crate::sm2::DEFAULT_ID);
-                map_verify_result(public.verify(msg, id, &sig))
+                public.verify(msg, id, &sig)
             }
             #[cfg(feature = "legacy")]
             (SignatureAlgorithm::Dsa(hash), PublicKey::Dsa(public)) => {
@@ -596,19 +596,19 @@ impl SignatureAlgorithm {
                     CryptoError::UnsupportedOperation("digest not usable with DSA".to_string())
                 })?;
                 let sig = DsaSignature::from_der(sig)?;
-                map_verify_result(public.verify(digest, msg, &sig))
+                public.verify(digest, msg, &sig)
             }
             (SignatureAlgorithm::MlDsa(variant), PublicKey::MlDsa(key)) => {
                 if key.variant() != variant {
-                    return Ok(false);
+                    return Err(CryptoError::AuthenticationFailed);
                 }
-                map_verify_result(key.verify(msg, b"", sig))
+                key.verify(msg, b"", sig)
             }
             (SignatureAlgorithm::SlhDsa(variant), PublicKey::SlhDsa(key)) => {
                 if key.variant() != variant {
-                    return Ok(false);
+                    return Err(CryptoError::AuthenticationFailed);
                 }
-                map_verify_result(key.verify(msg, b"", sig, false))
+                key.verify(msg, b"", sig, false)
             }
             _ => Err(CryptoError::UnsupportedOperation(
                 "signature algorithm does not match public key".to_string(),
@@ -621,7 +621,7 @@ impl SignatureAlgorithm {
         self,
         key: &PrivateKey,
         msg: &[u8],
-        rng: &mut impl crate::rng::Rng,
+        rng: &mut impl crate::rng::CryptoRng,
     ) -> CryptoResult<Vec<u8>> {
         key.sign(self, msg, rng)
     }
@@ -698,29 +698,26 @@ impl SignatureAlgorithm {
     }
 }
 
-/// Map a typed verifier's `CryptoResult<()>` to X.509's `CryptoResult<bool>`,
-/// treating `AuthenticationFailed` as `Ok(false)` while propagating other errors.
-fn map_verify_result(res: CryptoResult<()>) -> CryptoResult<bool> {
-    match res {
-        Ok(()) => Ok(true),
-        Err(CryptoError::AuthenticationFailed) => Ok(false),
-        Err(err) => Err(err),
-    }
-}
-
 /// Decode an ECDSA/DSA/SM2 signature: `SEQUENCE { INTEGER r, INTEGER s }`.
-pub fn decode_ecdsa_signature(der_sig: &[u8]) -> CryptoResult<(crate::bn::Bn, crate::bn::Bn)> {
+#[cfg(test)]
+pub(crate) fn decode_ecdsa_signature(
+    der_sig: &[u8],
+) -> CryptoResult<(crate::internal::bn::Bn, crate::internal::bn::Bn)> {
     let mut reader = Reader::new(der_sig);
     let mut seq = reader.read_sequence()?;
-    let r = crate::bn::Bn::from_be_bytes(seq.read_integer()?);
-    let s = crate::bn::Bn::from_be_bytes(seq.read_integer()?);
+    let r = crate::internal::bn::Bn::from_be_bytes(seq.read_integer()?);
+    let s = crate::internal::bn::Bn::from_be_bytes(seq.read_integer()?);
     seq.expect_end()?;
     reader.expect_end()?;
     Ok((r, s))
 }
 
 /// Encode an ECDSA/DSA/SM2 signature: `SEQUENCE { INTEGER r, INTEGER s }`.
-pub fn encode_ecdsa_signature(r: &crate::bn::Bn, s: &crate::bn::Bn) -> Vec<u8> {
+#[cfg(test)]
+pub(crate) fn encode_ecdsa_signature(
+    r: &crate::internal::bn::Bn,
+    s: &crate::internal::bn::Bn,
+) -> Vec<u8> {
     let mut content = der::integer(&r.to_be_bytes());
     content.extend_from_slice(&der::integer(&s.to_be_bytes()));
     der::sequence(&content)

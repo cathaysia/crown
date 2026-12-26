@@ -93,7 +93,10 @@ impl BlockCipher for Blowfish {
         Self::BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let l = ((inout[0] as u32) << 24)
             | ((inout[1] as u32) << 16)
             | ((inout[2] as u32) << 8)
@@ -111,9 +114,13 @@ impl BlockCipher for Blowfish {
         inout[5] = (r >> 16) as u8;
         inout[6] = (r >> 8) as u8;
         inout[7] = r as u8;
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let l = ((inout[0] as u32) << 24)
             | ((inout[1] as u32) << 16)
             | ((inout[2] as u32) << 8)
@@ -131,5 +138,6 @@ impl BlockCipher for Blowfish {
         inout[5] = (r >> 16) as u8;
         inout[6] = (r >> 8) as u8;
         inout[7] = r as u8;
+        Ok(())
     }
 }

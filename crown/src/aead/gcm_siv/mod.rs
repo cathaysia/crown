@@ -180,7 +180,7 @@ impl AesGcmSiv {
     }
 
     /// Derive the per-nonce message-authentication and message-encryption keys.
-    fn derive_keys(&self, nonce: &[u8]) -> (u128, Aes) {
+    fn derive_keys(&self, nonce: &[u8]) -> CryptoResult<(u128, Aes)> {
         // The message-authentication key is always 16 bytes (counters 0-1);
         // the message-encryption key is key_len bytes (counters 2..).
         let mut mak = [0u8; 16];
@@ -192,19 +192,26 @@ impl AesGcmSiv {
                 block[..4].copy_from_slice(&counter.to_le_bytes());
                 block[4..].copy_from_slice(nonce);
                 counter += 1;
-                self.key.encrypt_block(&mut block);
+                self.key.encrypt_block(&mut block)?;
                 chunk.copy_from_slice(&block[..8]);
             }
         }
         let h = u128::from_le_bytes(mak);
         mak.zeroize();
-        let mek_aes = Aes::new(&mek).unwrap();
+        let mek_aes = Aes::new(&mek)?;
         mek.zeroize();
-        (h, mek_aes)
+        Ok((h, mek_aes))
     }
 
     /// Compute the raw S_s value and the final tag.
-    fn compute_tag(&self, h: u128, mek: &Aes, nonce: &[u8], aad: &[u8], pt: &[u8]) -> [u8; 16] {
+    fn compute_tag(
+        &self,
+        h: u128,
+        mek: &Aes,
+        nonce: &[u8],
+        aad: &[u8],
+        pt: &[u8],
+    ) -> CryptoResult<[u8; 16]> {
         // length_block = le64(aad_bits) || le64(pt_bits)
         let mut len_block = [0u8; 16];
         len_block[..8].copy_from_slice(&((aad.len() as u64) * 8).to_le_bytes());
@@ -232,16 +239,16 @@ impl AesGcmSiv {
         }
         sb[15] &= 0x7f;
         let mut tag = sb;
-        mek.encrypt_block(&mut tag);
-        tag
+        mek.encrypt_block(&mut tag)?;
+        Ok(tag)
     }
 
     /// AES-CTR with a little-endian 32-bit counter in the first 4 bytes.
-    fn ctr_xor(mek: &Aes, icb: &[u8; 16], data: &mut [u8]) {
+    fn ctr_xor(mek: &Aes, icb: &[u8; 16], data: &mut [u8]) -> CryptoResult<()> {
         let mut block = *icb;
         for chunk in data.chunks_mut(16) {
             let mut ks = block;
-            mek.encrypt_block(&mut ks);
+            mek.encrypt_block(&mut ks)?;
             for (i, b) in chunk.iter_mut().enumerate() {
                 *b ^= ks[i];
             }
@@ -251,6 +258,7 @@ impl AesGcmSiv {
             ctr = ctr.wrapping_add(1);
             block[..4].copy_from_slice(&ctr.to_le_bytes());
         }
+        Ok(())
     }
 }
 
@@ -282,12 +290,12 @@ impl Aead<16> for AesGcmSiv {
                 actual: nonce.len(),
             });
         }
-        let (mut h, mek) = self.derive_keys(nonce);
-        let tag = self.compute_tag(h, &mek, nonce, additional_data, inout);
+        let (mut h, mek) = self.derive_keys(nonce)?;
+        let tag = self.compute_tag(h, &mek, nonce, additional_data, inout)?;
         h.zeroize();
         let mut icb = tag;
         icb[15] |= 0x80;
-        Self::ctr_xor(&mek, &icb, inout);
+        Self::ctr_xor(&mek, &icb, inout)?;
         Ok(tag)
     }
 
@@ -310,14 +318,14 @@ impl Aead<16> for AesGcmSiv {
                 actual: tag.len(),
             });
         }
-        let (mut h, mek) = self.derive_keys(nonce);
+        let (mut h, mek) = self.derive_keys(nonce)?;
         let mut t = [0u8; 16];
         t.copy_from_slice(tag);
         let mut icb = t;
         icb[15] |= 0x80;
-        Self::ctr_xor(&mek, &icb, inout);
+        Self::ctr_xor(&mek, &icb, inout)?;
 
-        let expected = self.compute_tag(h, &mek, nonce, additional_data, inout);
+        let expected = self.compute_tag(h, &mek, nonce, additional_data, inout)?;
         h.zeroize();
         if !constant_time_eq(&expected, tag) {
             return Err(CryptoError::AuthenticationFailed);

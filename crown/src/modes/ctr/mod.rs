@@ -14,34 +14,89 @@ use zeroize::Zeroize;
 
 const STREAM_BUFFER_SIZE: usize = 512;
 
-pub trait Ctr {
-    fn to_ctr(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static>;
+/// Conversion trait for turning a block cipher into CTR stream mode.
+pub trait Ctr: Sized {
+    /// Concrete CTR stream cipher type.
+    type Cipher: StreamCipher + Send + Sync + 'static;
+
+    fn to_ctr(self, iv: &[u8]) -> CryptoResult<Self::Cipher>;
 }
 
 pub trait CtrMarker {}
 impl<T: BlockCipherMarker> CtrMarker for T {}
 
-impl Ctr for aes::Aes {
-    fn to_ctr(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static> {
-        Ok(AesCtrWrapper {
-            c: aes::ctr::Ctr::new(self, iv)?,
+/// AES-CTR stream cipher backed by hardware-accelerated AES-CTR routines when available.
+pub struct AesCtr {
+    c: aes::ctr::Ctr,
+}
+
+impl AesCtr {
+    /// Creates a new AES-CTR stream cipher from a 16-, 24-, or 32-byte `key`
+    /// and a 16-byte `iv`.
+    pub fn new(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+        let cipher = aes::Aes::new(key)?;
+        Self::from_cipher(cipher, iv)
+    }
+
+    /// Creates a new AES-CTR stream cipher from an existing [`aes::Aes`]
+    /// cipher and a 16-byte `iv`.
+    pub fn from_cipher(cipher: aes::Aes, iv: &[u8]) -> CryptoResult<Self> {
+        Ok(Self {
+            c: aes::ctr::Ctr::new(cipher, iv)?,
         })
+    }
+}
+
+impl StreamCipher for AesCtr {
+    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+        self.c.apply_keystream(inout)
+    }
+}
+
+impl Ctr for aes::Aes {
+    type Cipher = AesCtr;
+
+    fn to_ctr(self, iv: &[u8]) -> CryptoResult<Self::Cipher> {
+        AesCtr::from_cipher(self, iv)
     }
 }
 
 impl<T> Ctr for T
 where
-    T: BlockCipher + CtrMarker + 'static,
+    T: BlockCipher + CtrMarker + Send + Sync + 'static,
 {
-    fn to_ctr(self, iv: &[u8]) -> CryptoResult<impl StreamCipher + 'static> {
-        if iv.len() != self.block_size() {
+    type Cipher = CtrCipher<T>;
+
+    fn to_ctr(self, iv: &[u8]) -> CryptoResult<Self::Cipher> {
+        CtrCipher::new(self, iv)
+    }
+}
+
+/// Generic CTR stream cipher over any [`BlockCipher`].
+pub struct CtrCipher<B: BlockCipher> {
+    b: B,
+    ctr: Vec<u8>,
+    out: Vec<u8>,
+    out_used: usize,
+}
+
+impl<B: BlockCipher> CtrCipher<B> {
+    /// Creates a new CTR stream cipher wrapping `cipher` with the given `iv`.
+    ///
+    /// Returns [`CryptoError::InvalidIvSize`] if `iv.len() != cipher.block_size()`.
+    pub fn new(cipher: B, iv: &[u8]) -> CryptoResult<Self> {
+        let block_size = cipher.block_size();
+        if block_size == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
+        if iv.len() != block_size {
             return Err(CryptoError::InvalidIvSize(iv.len()));
         }
 
-        let buf_size = STREAM_BUFFER_SIZE.max(self.block_size());
+        let buf_size = STREAM_BUFFER_SIZE.max(block_size);
 
-        Ok(CtrImpl {
-            b: self,
+        Ok(Self {
+            b: cipher,
             ctr: iv.to_vec(),
             out: Vec::with_capacity(buf_size),
             out_used: 0,
@@ -49,14 +104,7 @@ where
     }
 }
 
-struct CtrImpl<B: BlockCipher> {
-    b: B,
-    ctr: Vec<u8>,
-    out: Vec<u8>,
-    out_used: usize,
-}
-
-impl<B: BlockCipher> Zeroize for CtrImpl<B> {
+impl<B: BlockCipher> Zeroize for CtrCipher<B> {
     fn zeroize(&mut self) {
         self.ctr.as_mut_slice().zeroize();
         let cap = self.out.capacity();
@@ -66,24 +114,14 @@ impl<B: BlockCipher> Zeroize for CtrImpl<B> {
     }
 }
 
-impl<B: BlockCipher> Drop for CtrImpl<B> {
+impl<B: BlockCipher> Drop for CtrCipher<B> {
     fn drop(&mut self) {
         self.zeroize();
     }
 }
 
-struct AesCtrWrapper {
-    c: aes::ctr::Ctr,
-}
-
-impl StreamCipher for AesCtrWrapper {
-    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-        self.c.apply_keystream(inout)
-    }
-}
-
-impl<B: BlockCipher> CtrImpl<B> {
-    fn refill(&mut self) {
+impl<B: BlockCipher> CtrCipher<B> {
+    fn refill(&mut self) -> CryptoResult<()> {
         let remain = self.out.len() - self.out_used;
 
         // Move remaining data to the beginning
@@ -95,7 +133,12 @@ impl<B: BlockCipher> CtrImpl<B> {
 
         while remain <= self.out.len() - bs {
             self.out[remain..remain + bs].copy_from_slice(&self.ctr);
-            self.b.encrypt_block(&mut self.out[remain..remain + bs]);
+            if let Err(err) = self.b.encrypt_block(&mut self.out[remain..remain + bs]) {
+                self.out[remain..].zeroize();
+                self.out.truncate(remain);
+                self.out_used = 0;
+                return Err(err);
+            }
             remain += bs;
 
             // Increment counter
@@ -110,14 +153,15 @@ impl<B: BlockCipher> CtrImpl<B> {
         self.out[remain..].zeroize();
         self.out.truncate(remain);
         self.out_used = 0;
+        Ok(())
     }
 }
 
-impl<B: BlockCipher> StreamCipher for CtrImpl<B> {
+impl<B: BlockCipher> StreamCipher for CtrCipher<B> {
     fn apply_keystream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
         while !inout.is_empty() {
             if self.out_used >= self.out.len().saturating_sub(self.b.block_size()) {
-                self.refill();
+                self.refill()?;
             }
 
             let n = xor_bytes(inout, &self.out[self.out_used..]);
@@ -139,13 +183,7 @@ mod zeroize_tests {
         let key = [0x42u8; 16];
         let iv = [0x99u8; 16];
         let cipher = Sm4::new(&key).unwrap();
-        let buf_size = STREAM_BUFFER_SIZE.max(cipher.block_size());
-        let mut ctr = CtrImpl {
-            b: cipher,
-            ctr: iv.to_vec(),
-            out: Vec::with_capacity(buf_size),
-            out_used: 0,
-        };
+        let mut ctr = CtrCipher::new(cipher, &iv).unwrap();
 
         let mut probe = [0x55u8; 1];
         ctr.apply_keystream(&mut probe).unwrap();

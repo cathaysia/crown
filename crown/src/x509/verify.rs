@@ -448,9 +448,7 @@ fn build_chain(
             }
         }
         if current.subject() == current.issuer()
-            && current
-                .verify_signature(current.public_key())
-                .unwrap_or(false)
+            && current.verify_signature(current.public_key()).is_ok()
         {
             return Err(if chain.len() == 1 {
                 VerifyError::DepthZeroSelfSignedCertificate
@@ -534,11 +532,11 @@ fn find_issuer(
             }
         }
     }
-    if let Some(verified) = candidates.iter().copied().find(|candidate| {
-        current
-            .verify_signature(candidate.public_key())
-            .unwrap_or(false)
-    }) {
+    if let Some(verified) = candidates
+        .iter()
+        .copied()
+        .find(|candidate| current.verify_signature(candidate.public_key()).is_ok())
+    {
         return Some(verified.clone());
     }
     let has_aki_selector = authority
@@ -568,11 +566,12 @@ fn check_chain(
         }
         if index < anchor_index {
             let issuer = &chain[index + 1];
-            if !certificate
-                .verify_signature(issuer.public_key())
-                .map_err(VerifyError::Other)?
-            {
-                return Err(VerifyError::CertificateSignatureFailure);
+            match certificate.verify_signature(issuer.public_key()) {
+                Ok(()) => {}
+                Err(CryptoError::AuthenticationFailed) => {
+                    return Err(VerifyError::CertificateSignatureFailure);
+                }
+                Err(err) => return Err(VerifyError::Other(err)),
             }
         }
     }
@@ -1169,11 +1168,12 @@ fn check_certificate_revocation(
             continue;
         }
         check_crl_critical_extensions(crl)?;
-        if !crl
-            .verify_signature(issuer.public_key())
-            .map_err(VerifyError::Other)?
-        {
-            return Err(VerifyError::CrlSignatureFailure);
+        match crl.verify_signature(issuer.public_key()) {
+            Ok(()) => {}
+            Err(CryptoError::AuthenticationFailed) => {
+                return Err(VerifyError::CrlSignatureFailure);
+            }
+            Err(err) => return Err(VerifyError::Other(err)),
         }
         check_crl_time(crl, now)?;
         if crl_entry_status(certificate, crl)? {
@@ -1191,11 +1191,12 @@ fn check_certificate_revocation(
                     continue;
                 }
                 check_crl_critical_extensions(delta)?;
-                if !delta
-                    .verify_signature(issuer.public_key())
-                    .map_err(VerifyError::Other)?
-                {
-                    return Err(VerifyError::CrlSignatureFailure);
+                match delta.verify_signature(issuer.public_key()) {
+                    Ok(()) => {}
+                    Err(CryptoError::AuthenticationFailed) => {
+                        return Err(VerifyError::CrlSignatureFailure);
+                    }
+                    Err(err) => return Err(VerifyError::Other(err)),
                 }
                 check_crl_time(delta, now)?;
                 if crl_entry_status(certificate, delta)? {

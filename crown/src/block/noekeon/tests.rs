@@ -11,11 +11,11 @@ fn test_noekeon() {
     let mut block = pt.clone();
 
     // Test encryption
-    cipher.encrypt_block(&mut block);
+    cipher.encrypt_block(&mut block).unwrap();
     assert_eq!(block, ct_expected);
 
     // Test decryption
-    cipher.decrypt_block(&mut block);
+    cipher.decrypt_block(&mut block).unwrap();
     assert_eq!(block, pt);
 }
 
@@ -47,14 +47,14 @@ fn test_noekeon_vectors() {
         let cipher = Noekeon::new(&key).unwrap();
         let mut block = pt.clone();
 
-        cipher.encrypt_block(&mut block);
+        cipher.encrypt_block(&mut block).unwrap();
         assert_eq!(
             block, ct_expected,
             "Encryption failed for vector with key {}",
             k_hex
         );
 
-        cipher.decrypt_block(&mut block);
+        cipher.decrypt_block(&mut block).unwrap();
         assert_eq!(block, pt, "Decryption failed for vector with key {}", k_hex);
     }
 }

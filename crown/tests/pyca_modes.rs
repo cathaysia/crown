@@ -125,16 +125,16 @@ fn test_pyca_ecb() {
     #[cfg(feature = "legacy")]
     use crown::modes::ecb::Ecb;
     #[cfg(feature = "legacy")]
-    use crown::modes::BlockMode;
+    use crown::modes::{BlockDecryptor, BlockEncryptor};
 
     fn block_ecb(cipher: &impl BlockCipher, input: &[u8], encrypt: bool) -> Vec<u8> {
         let bs = cipher.block_size();
         let mut out = input.to_vec();
         for block in out.chunks_mut(bs) {
             if encrypt {
-                cipher.encrypt_block(block);
+                cipher.encrypt_block(block).unwrap();
             } else {
-                cipher.decrypt_block(block);
+                cipher.decrypt_block(block).unwrap();
             }
         }
         out
@@ -197,9 +197,9 @@ fn test_pyca_ecb() {
                     let cipher = TripleDes::new(&key).unwrap();
                     let mut mode = cipher.to_ecb().unwrap();
                     let mut enc = pt.to_vec();
-                    mode.encrypt(&mut enc);
+                    mode.encrypt(&mut enc).unwrap();
                     let mut dec = ct.to_vec();
-                    mode.decrypt(&mut dec);
+                    mode.decrypt(&mut dec).unwrap();
                     (enc, dec)
                 }
                 #[cfg(not(feature = "legacy"))]
@@ -210,9 +210,9 @@ fn test_pyca_ecb() {
                 {
                     let mut mode = cipher.to_ecb().unwrap();
                     let mut enc = pt.to_vec();
-                    mode.encrypt(&mut enc);
+                    mode.encrypt(&mut enc).unwrap();
                     let mut dec = ct.to_vec();
-                    mode.decrypt(&mut dec);
+                    mode.decrypt(&mut dec).unwrap();
                     (enc, dec)
                 }
                 #[cfg(not(feature = "legacy"))]

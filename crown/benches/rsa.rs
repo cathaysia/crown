@@ -3,9 +3,10 @@ use std::hint::black_box;
 
 struct BenchRng;
 
-impl crown::rsa::Rng for BenchRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crown::rng::CryptoRng for BenchRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
         rand::fill(out);
+        Ok(())
     }
 }
 

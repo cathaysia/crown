@@ -371,8 +371,8 @@ fn extension_round_trips() {
 /// A deterministic RNG for the in-memory issuance test.
 struct TestRng(u64);
 
-impl crown::rng::Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crown::rng::CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -380,12 +380,13 @@ impl crown::rng::Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
 #[test]
 fn issuance_and_crl_round_trip() {
-    use crown::ec::CurveId;
+    use crown::ecdsa::CurveId;
     use crown::x509::extensions::{
         authority_key_identifier, basic_constraints, crl_number, key_usage, subject_key_identifier,
     };
@@ -446,7 +447,7 @@ fn issuance_and_crl_round_trip() {
         &mut rng,
     )
     .expect("csr");
-    assert!(request.verify_signature().unwrap(), "proof of possession");
+    assert!(request.verify_signature().is_ok(), "proof of possession");
     let intermediate_key_id = request
         .info()
         .subject_public_key_info

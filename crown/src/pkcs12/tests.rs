@@ -14,6 +14,7 @@ use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use crate::asn1::pem;
+use crate::error::CryptoError;
 use crate::pkcs12::{Bag, Pfx, SafeBag};
 use crate::x509::cert::Certificate;
 use crate::x509::keys::PrivateKeyInfo;
@@ -29,8 +30,8 @@ const PASSWORD: &[u8] = b"crown-test";
 
 struct TestRng(u64);
 
-impl crate::rng::Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crate::rng::CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crate::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -38,6 +39,7 @@ impl crate::rng::Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
@@ -64,7 +66,10 @@ fn modern_pfx_parses_and_decodes() {
     assert_eq!(pfx.version, 3);
     assert!(pfx.mac.is_some());
     pfx.verify_mac(PASSWORD).unwrap();
-    assert!(pfx.verify_mac(b"wrong").is_err());
+    assert_eq!(
+        pfx.verify_mac(b"wrong"),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     let (certificates, key) = decode(&pfx, PASSWORD);
     assert_eq!(certificates.len(), 2);
@@ -97,7 +102,10 @@ fn legacy_pfx_parses_and_decodes() {
     let pfx = Pfx::parse(PFX_LEGACY).unwrap();
     assert_eq!(pfx.version, 3);
     pfx.verify_mac(PASSWORD).unwrap();
-    assert!(pfx.verify_mac(b"wrong").is_err());
+    assert_eq!(
+        pfx.verify_mac(b"wrong"),
+        Err(CryptoError::AuthenticationFailed)
+    );
     let (certificates, key) = decode(&pfx, PASSWORD);
     assert_eq!(certificates.len(), 2);
     let key = key.unwrap();
@@ -127,7 +135,7 @@ fn tampered_pfx_mac_fails() {
     der[position] ^= 0x01;
     let pfx = Pfx::parse(&der).unwrap();
     let result = pfx.verify_mac(PASSWORD);
-    assert!(result.is_err());
+    assert_eq!(result, Err(CryptoError::AuthenticationFailed));
 }
 
 #[test]
@@ -161,7 +169,10 @@ fn built_pfx_roundtrips() {
     .unwrap();
 
     pfx.verify_mac(PASSWORD).unwrap();
-    assert!(pfx.verify_mac(b"other").is_err());
+    assert_eq!(
+        pfx.verify_mac(b"other"),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     let reparsed = Pfx::parse(&pfx.encode()).unwrap();
     reparsed.verify_mac(PASSWORD).unwrap();

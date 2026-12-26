@@ -11,10 +11,9 @@
 //! openssl crl2pkcs7 -nocrl -certfile leaf.pem -certfile ca.pem # p7c_certs.der
 //! ```
 
-use alloc::vec::Vec;
-
 use crate::asn1::pem;
 use crate::asn1::time::Asn1Time;
+use crate::error::CryptoError;
 use crate::pkcs7::{ContentInfo, Pkcs7, SignedData, SignedDataBuilder, SignerIdentifier};
 use crate::x509::algorithm::{Hash, SignatureAlgorithm};
 use crate::x509::cert::Certificate;
@@ -31,8 +30,8 @@ const LEAF_KEY_PEM: &str = include_str!("../../tests/data/pki/rsa_pkcs8.pem");
 
 struct TestRng(u64);
 
-impl crate::rng::Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crate::rng::CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crate::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -40,6 +39,7 @@ impl crate::rng::Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
@@ -93,7 +93,10 @@ fn attached_signed_data_verifies() {
     let Pkcs7::SignedData(tampered) = tampered else {
         panic!("not signed data");
     };
-    assert!(tampered.verify(None).is_err());
+    assert_eq!(
+        tampered.verify(None),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -102,9 +105,15 @@ fn detached_signed_data_verifies() {
         panic!("not signed data");
     };
     assert!(signed_data.encap_content_info.content.is_none());
-    assert!(signed_data.verify(None).is_err());
+    assert_eq!(
+        signed_data.verify(None),
+        Err(CryptoError::StrError("pkcs7: detached content missing"))
+    );
     signed_data.verify(Some(PAYLOAD)).unwrap();
-    assert!(signed_data.verify(Some(b"wrong payload")).is_err());
+    assert_eq!(
+        signed_data.verify(Some(b"wrong payload")),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -177,7 +186,10 @@ fn built_signed_data_roundtrips_and_verifies() {
     // replacing the content must fail.
     let mut modified = reparsed.clone();
     modified.encap_content_info.content = Some(b"replaced".to_vec());
-    assert!(modified.verify(None).is_err());
+    assert_eq!(
+        modified.verify(None),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Detached variant.
     let detached = SignedDataBuilder::detached(PAYLOAD.to_vec())
@@ -191,7 +203,14 @@ fn built_signed_data_roundtrips_and_verifies() {
         )
         .unwrap();
     detached.verify(Some(PAYLOAD)).unwrap();
-    assert!(detached.verify(Some(b"other")).is_err());
+    assert_eq!(
+        detached.verify(None),
+        Err(CryptoError::StrError("pkcs7: detached content missing"))
+    );
+    assert_eq!(
+        detached.verify(Some(b"other")),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -225,7 +244,10 @@ fn tampered_signature_is_rejected() {
     };
     let last = signed_data.signer_infos[0].signature.len() - 1;
     signed_data.signer_infos[0].signature[last] ^= 0x01;
-    assert!(signed_data.verify(None).is_err());
+    assert_eq!(
+        signed_data.verify(None),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]

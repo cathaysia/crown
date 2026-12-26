@@ -106,7 +106,10 @@ impl BlockCipher for Cast5 {
         Self::BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let mut l = u32::from_be_bytes([inout[0], inout[1], inout[2], inout[3]]);
         let mut r = u32::from_be_bytes([inout[4], inout[5], inout[6], inout[7]]);
 
@@ -138,9 +141,13 @@ impl BlockCipher for Cast5 {
         inout[5] = (l >> 16) as u8;
         inout[6] = (l >> 8) as u8;
         inout[7] = l as u8;
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
         let mut l = u32::from_be_bytes([inout[0], inout[1], inout[2], inout[3]]);
         let mut r = u32::from_be_bytes([inout[4], inout[5], inout[6], inout[7]]);
 
@@ -172,6 +179,7 @@ impl BlockCipher for Cast5 {
         inout[5] = (l >> 16) as u8;
         inout[6] = (l >> 8) as u8;
         inout[7] = l as u8;
+        Ok(())
     }
 }
 

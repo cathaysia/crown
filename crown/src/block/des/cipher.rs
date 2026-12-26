@@ -18,20 +18,22 @@ impl BlockCipher for Des {
         Des::BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < Des::BLOCK_SIZE {
-            panic!("crypto/des: inout not full block");
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Des::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         crypt_block(&self.subkeys, inout, false);
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < Des::BLOCK_SIZE {
-            panic!("crypto/des: output not full block");
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Des::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         crypt_block(&self.subkeys, inout, true);
+        Ok(())
     }
 }
 
@@ -107,9 +109,9 @@ impl BlockCipher for TripleDes {
         Des::BLOCK_SIZE
     }
 
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < Des::BLOCK_SIZE {
-            panic!("crypto/des: output not full block");
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Des::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         let b = u64::from_be_bytes(inout[..8].try_into().unwrap());
@@ -159,11 +161,12 @@ impl BlockCipher for TripleDes {
         let pre_output = ((right as u64) << 32) | (left as u64);
         let result = permute_final_block(pre_output);
         inout[..8].copy_from_slice(&result.to_be_bytes());
+        Ok(())
     }
 
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        if inout.len() < Des::BLOCK_SIZE {
-            panic!("crypto/des: output not full block");
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Des::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
         let b = u64::from_be_bytes(inout[..8].try_into().unwrap());
@@ -213,5 +216,6 @@ impl BlockCipher for TripleDes {
         let pre_output = ((right as u64) << 32) | (left as u64);
         let result = permute_final_block(pre_output);
         inout[..8].copy_from_slice(&result.to_be_bytes());
+        Ok(())
     }
 }

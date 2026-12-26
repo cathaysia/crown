@@ -1,61 +1,44 @@
 use crate::{
-    block::{BlockCipher, BlockCipherMarker},
-    modes::BlockMode,
+    block::BlockCipher,
+    error::{CryptoError, CryptoResult},
+    modes::{BlockEncryptor, BlockModeUser},
     utils::subtle::xor::xor_bytes,
 };
 use zeroize::{Zeroize, Zeroizing};
 
 use super::CbcImpl;
 
-/// Trait for ciphers that have optimized CBC encryption implementation
-pub trait CbcEncryptor<B> {
-    /// Creates a new CBC encryptor
+/// Generic CBC encryptor over any [`BlockCipher`].
+pub struct CbcEncryptor<B: BlockCipher>(pub(super) CbcImpl<B>);
+
+impl<B: BlockCipher> CbcEncryptor<B> {
+    /// Creates a new CBC encryptor wrapping `cipher` with the given `iv`.
     ///
-    /// # Panics
-    ///
-    /// Panics if the IV length doesn't match the block size
-    fn to_cbc_enc(self, iv: &[u8]) -> impl BlockMode + 'static;
+    /// Returns [`CryptoError::InvalidIvSize`] if `iv.len() != cipher.block_size()`.
+    pub fn new(cipher: B, iv: &[u8]) -> CryptoResult<Self> {
+        Ok(Self(CbcImpl::new(cipher, iv)?))
+    }
 }
 
-pub trait CbcEncryptorMarker {}
-impl<T: BlockCipherMarker> CbcEncryptorMarker for T {}
-
-/// CBC encryptor
-pub(super) struct CbcEncryptorImpl<B: BlockCipher>(pub(super) CbcImpl<B>);
-
-impl<B: BlockCipher> Zeroize for CbcEncryptorImpl<B> {
+impl<B: BlockCipher> Zeroize for CbcEncryptor<B> {
     fn zeroize(&mut self) {
         self.0.zeroize();
     }
 }
 
-impl CbcEncryptor<crate::block::aes::Aes> for crate::block::aes::Aes {
-    fn to_cbc_enc(self, iv: &[u8]) -> impl BlockMode + 'static {
-        crate::block::aes::cbc::CBCEncryptor::new(self, iv.try_into().unwrap())
-    }
-}
-
-impl<B: BlockCipher + CbcEncryptorMarker + 'static> CbcEncryptor<B> for B {
-    fn to_cbc_enc(self, iv: &[u8]) -> impl BlockMode + 'static {
-        if iv.len() != self.block_size() {
-            panic!(
-                "cipher.NewCBCEncrypter: IV length must equal block size: {}",
-                self.block_size()
-            );
-        }
-
-        CbcEncryptorImpl(CbcImpl::new(self, iv))
-    }
-}
-
-impl<B: BlockCipher> BlockMode for CbcEncryptorImpl<B> {
+impl<B: BlockCipher> BlockModeUser for CbcEncryptor<B> {
     fn block_size(&self) -> usize {
         self.0.block_size
     }
+}
 
-    fn encrypt(&mut self, inout: &mut [u8]) {
+impl<B: BlockCipher> BlockEncryptor for CbcEncryptor<B> {
+    fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         if !inout.len().is_multiple_of(self.0.block_size) {
-            panic!("crypto/cipher: input not full blocks");
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+        if inout.is_empty() {
+            return Ok(());
         }
 
         let mut iv = Zeroizing::new(self.0.iv.clone());
@@ -64,18 +47,14 @@ impl<B: BlockCipher> BlockMode for CbcEncryptorImpl<B> {
         for dst_block in dst_chunks {
             // Write the xor to dst, then encrypt in place
             xor_bytes(dst_block, &iv);
-            self.0.b.encrypt_block(dst_block);
+            self.0.b.encrypt_block(dst_block)?;
 
             // Move to the next block with this block as the next iv
             iv.copy_from_slice(dst_block);
         }
 
-        // Save the iv for the next CryptBlocks call
+        // Save the iv for the next encrypt call
         self.0.iv.copy_from_slice(&iv);
-    }
-    fn decrypt(&mut self, _inout: &mut [u8]) {
-        unimplemented!(
-            "CbcEncryptorImpl only supports encryption; use CbcDecryptorImpl for decryption"
-        )
+        Ok(())
     }
 }

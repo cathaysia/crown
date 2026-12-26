@@ -14,11 +14,11 @@
 //! constant-time Montgomery multiplication.
 //!
 //! Field elements are 4 little-endian `u64` limbs in Montgomery form, the
-//! same layout as [`crate::bn::Bn`] and the assembly; Jacobian points are
+//! same layout as [`crate::internal::bn::Bn`] and the assembly; Jacobian points are
 //! three contiguous field elements (12 limbs).
 
-use crate::bn::Bn;
-use crate::ec::{Curve, Point};
+use crate::internal::bn::Bn;
+use crate::internal::ec::{Curve, Point};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::asm;

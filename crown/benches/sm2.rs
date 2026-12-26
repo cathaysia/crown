@@ -5,9 +5,10 @@ use crown::sm2::Sm2PrivateKey;
 
 struct BenchRng;
 
-impl crown::rng::Rng for BenchRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crown::rng::CryptoRng for BenchRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
         rand::fill(out);
+        Ok(())
     }
 }
 

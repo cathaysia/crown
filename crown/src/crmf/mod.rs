@@ -48,7 +48,7 @@ use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::ObjectIdentifier;
 use crate::asn1::time::Asn1Time;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::x509::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
 use crate::x509::extensions::{Extension, GeneralName};
 use crate::x509::keys::{PrivateKey, PublicKey, SubjectPublicKeyInfo};
@@ -694,7 +694,7 @@ impl CertReqMsg {
         &mut self,
         key: &PrivateKey,
         algorithm: SignatureAlgorithm,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<()> {
         let signed_data = self.cert_req.encode();
         self.popo = Some(ProofOfPossession::Signature(PopoSigningKey::sign(
@@ -708,8 +708,10 @@ impl CertReqMsg {
 
     /// Verify a signature POP over the DER of the contained `CertRequest`.
     ///
-    /// Returns `Ok(None)` when the POP is absent or is not a signature POP.
-    pub fn verify_popo(&self) -> CryptoResult<Option<bool>> {
+    /// Returns `Ok(None)` when the POP is absent or is not a signature POP,
+    /// `Ok(Some(()))` when the signature POP verifies, and
+    /// `Err(CryptoError::AuthenticationFailed)` when the signature is invalid.
+    pub fn verify_popo(&self) -> CryptoResult<Option<()>> {
         let Some(popo) = &self.popo else {
             return Ok(None);
         };
@@ -720,17 +722,15 @@ impl CertReqMsg {
         // when present, otherwise the whole CertRequest.
         if let Some(input) = &key.poposk_input {
             let signed_data = input.encode();
-            return Ok(Some(
-                popo.verify_signature(&signed_data, &input.public_key.public_key)?,
-            ));
+            popo.verify_signature(&signed_data, &input.public_key.public_key)?;
+            return Ok(Some(()));
         }
         let Some(public_key) = &self.cert_req.cert_template.public_key else {
             return Err(CryptoError::StrError("crmf: template has no public key"));
         };
         let signed_data = self.cert_req.encode();
-        Ok(Some(
-            popo.verify_signature(&signed_data, &public_key.public_key)?,
-        ))
+        popo.verify_signature(&signed_data, &public_key.public_key)?;
+        Ok(Some(()))
     }
 }
 
@@ -844,15 +844,12 @@ impl ProofOfPossession {
     ///
     /// `signed_data` is the DER of the `POPOSigningKeyInput` when the
     /// signature covers it, or the DER of the `CertRequest` when it does not
-    /// (the usual OpenSSL case). Returns `Ok(false)` for non-signature POPs.
-    pub fn verify_signature(
-        &self,
-        signed_data: &[u8],
-        public_key: &PublicKey,
-    ) -> CryptoResult<bool> {
+    /// (the usual OpenSSL case). Returns `Err(CryptoError::AuthenticationFailed)`
+    /// for non-signature POPs or when the signature does not verify.
+    pub fn verify_signature(&self, signed_data: &[u8], public_key: &PublicKey) -> CryptoResult<()> {
         match self {
             ProofOfPossession::Signature(key) => key.verify(signed_data, public_key),
-            _ => Ok(false),
+            _ => Err(CryptoError::AuthenticationFailed),
         }
     }
 }
@@ -918,7 +915,7 @@ impl PopoSigningKey {
         signed_data: &[u8],
         key: &PrivateKey,
         algorithm: SignatureAlgorithm,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         // Signing with an algorithm that does not match the key is rejected
         // by PrivateKey::sign; the identifier is built from the algorithm.
@@ -932,7 +929,7 @@ impl PopoSigningKey {
     }
 
     /// Verify the signature over `signed_data` with `public_key`.
-    pub fn verify(&self, signed_data: &[u8], public_key: &PublicKey) -> CryptoResult<bool> {
+    pub fn verify(&self, signed_data: &[u8], public_key: &PublicKey) -> CryptoResult<()> {
         let algorithm = SignatureAlgorithm::from_identifier(&self.algorithm_identifier)?;
         algorithm.verify(public_key, signed_data, &self.signature)
     }

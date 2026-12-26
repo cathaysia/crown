@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use crown::asn1::pem;
 use crown::asn1::time::Asn1Time;
+use crown::error::CryptoError;
 use crown::ocsp::{
     CertId, CertStatus, CrlReason, OcspRequest, OcspResponder, OcspResponse, OcspResponseStatus,
     ResponderId, SingleResponse,
@@ -37,8 +38,8 @@ const RESPONDER_KEY_PEM: &str = include_str!("data/pki/rsa_pkcs8.pem");
 
 struct TestRng(u64);
 
-impl crown::rng::Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crown::rng::CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -46,6 +47,7 @@ impl crown::rng::Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
@@ -260,17 +262,67 @@ fn negative_cases_are_rejected() {
     let leaf = certificate(LEAF_PEM);
     let response = OcspResponse::parse(RESPONSE_GOOD).unwrap();
 
-    // Tampered signature.
+    // Tampered signature: flipping the last byte (`s` LSB) keeps the ECDSA
+    // DER canonical so `EcdsaPublicKey::verify` runs and fails authentication.
     let mut basic = response.basic().unwrap();
-    basic.signature[0] ^= 0x01;
-    assert!(OcspResponse::successful(&basic).verify(&ca).is_err());
+    let last = basic.signature.len() - 1;
+    basic.signature[last] ^= 0x01;
+    assert_eq!(
+        OcspResponse::successful(&basic).verify(&ca),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    // Flipping byte 0 corrupts the ECDSA DER SEQUENCE tag (`0x30`).
+    let mut bad_der = response.basic().unwrap();
+    bad_der.signature[0] ^= 0x01;
+    assert_eq!(
+        OcspResponse::successful(&bad_der).verify(&ca),
+        Err(CryptoError::InvalidParameterStr("der: invalid tag"))
+    );
 
     // Wrong issuer.
-    assert!(response.verify(&leaf).is_err());
+    assert_eq!(
+        response.verify(&leaf),
+        Err(CryptoError::StrError("x509: issuer name mismatch"))
+    );
 
-    // Wrong nonce.
-    assert!(response.check_nonce(Some(b"not-the-nonce")).is_err());
-    assert!(response.check_nonce(None).is_err());
+    // Wrong nonce and unexpected nonce.
+    assert_eq!(
+        response.check_nonce(Some(b"not-the-nonce")),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        response.check_nonce(None),
+        Err(CryptoError::StrError("ocsp: unexpected response nonce"))
+    );
+
+    // Missing nonce when a nonce is expected.
+    let mut rng = TestRng(42);
+    let no_nonce = OcspResponse::successful(
+        &OcspResponder::for_certificate(
+            &ca,
+            private_key(CA_KEY_PEM),
+            SignatureAlgorithm::Ecdsa(Hash::Sha256),
+            false,
+        )
+        .unwrap()
+        .respond(
+            vec![SingleResponse::new(
+                CertId::for_certificate(&leaf, &ca, Hash::Sha1).unwrap(),
+                CertStatus::Good,
+                produced_at(),
+            )],
+            produced_at(),
+            None,
+            None,
+            &mut rng,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        no_nonce.check_nonce(Some(b"expected-nonce")),
+        Err(CryptoError::StrError("ocsp: response has no nonce"))
+    );
 
     // Wrong certificate for the response entry.
     let revoked = certificate(REVOKED_PEM);
@@ -281,7 +333,12 @@ fn negative_cases_are_rejected() {
 
     // A delegated responder without the OCSP signing EKU.
     let bad = OcspResponse::parse(include_bytes!("data/pki/ocsp_response_bad_eku.der")).unwrap();
-    assert!(bad.verify(&ca).is_err());
+    assert_eq!(
+        bad.verify(&ca),
+        Err(CryptoError::StrError(
+            "ocsp: responder certificate is not authorized for OCSP signing"
+        ))
+    );
 }
 
 #[test]
@@ -394,13 +451,14 @@ fn openssl_signed_request_verifies() {
         "signer certificate"
     );
     // With an explicit signer, the signature over the TBSRequest verifies.
-    assert!(request.verify_signature(Some(&signer)).unwrap());
+    request.verify_signature(Some(&signer)).unwrap();
     // Without one, every attached certificate is tried.
-    assert!(request.verify_signature(None).unwrap());
+    request.verify_signature(None).unwrap();
     // A different certificate must not verify the signature.
-    assert!(!request
-        .verify_signature(Some(&certificate(CA_PEM)))
-        .unwrap());
+    assert_eq!(
+        request.verify_signature(Some(&certificate(CA_PEM))),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // The request still carries the queried serial (1234, set with
     // `-serial` when the fixture was generated).
@@ -443,8 +501,8 @@ fn crown_signed_request_roundtrips_and_verifies() {
     let encoded = request.encode();
     let reparsed = OcspRequest::parse(&encoded).expect("signed request round-trips");
     assert_eq!(reparsed.encode(), encoded, "signed re-encode");
-    assert!(reparsed.verify_signature(Some(&ca)).unwrap());
-    assert!(reparsed.verify_signature(None).unwrap());
+    reparsed.verify_signature(Some(&ca)).unwrap();
+    reparsed.verify_signature(None).unwrap();
     assert_eq!(
         reparsed.nonce().unwrap().unwrap(),
         vec![0xde, 0xad, 0xbe, 0xef]
@@ -458,9 +516,23 @@ fn crown_signed_request_roundtrips_and_verifies() {
         let last = signature.signature.len() - 1;
         signature.signature[last] ^= 0x01;
     }
-    assert!(!tampered.verify_signature(Some(&ca)).unwrap());
+    assert_eq!(
+        tampered.verify_signature(Some(&ca)),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
-    // An unsigned request reports no signature rather than an error.
+    // Tampering with the signed request TBS fails verification.
+    let mut tampered_request = reparsed.clone();
+    tampered_request.set_nonce(&[0x00, 0x11, 0x22, 0x33]);
+    assert_eq!(
+        tampered_request.verify_signature(Some(&ca)),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    // An unsigned request fails verification (fail-closed).
     let unsigned = OcspRequest::request_for(&leaf, &ca, Hash::Sha1).unwrap();
-    assert!(!unsigned.verify_signature(None).unwrap());
+    assert_eq!(
+        unsigned.verify_signature(None),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }

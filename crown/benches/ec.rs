@@ -1,16 +1,18 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
-use crown::bn::Bn;
-use crown::ec::CurveId;
 use crown::ecdh::EcdhPrivateKey;
-use crown::ecdsa::{DigestId, EcdsaPrivateKey};
+use crown::ecdsa::{CurveId, DigestId, EcdsaPrivateKey};
+use crown::error::CryptoResult;
+use crown::internal::bn::Bn;
+use crown::internal::ec;
 
 struct BenchRng;
 
-impl crown::rng::Rng for BenchRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crown::rng::CryptoRng for BenchRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         rand::fill(out);
+        Ok(())
     }
 }
 
@@ -24,14 +26,14 @@ fn rand_scalar() -> Bn {
 }
 
 fn bench_p256_mul_base(c: &mut Criterion) {
-    let curve = crown::ec::curve(CurveId::P256);
+    let curve = ec::curve(CurveId::P256);
     let k = rand_scalar();
 
     let mut group = c.benchmark_group("p256");
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_mul_base", |b| {
-        b.iter(|| black_box(crown::ec::mul_base(black_box(&curve), black_box(&k))))
+        b.iter(|| black_box(ec::mul_base(black_box(&curve), black_box(&k))))
     });
     group.bench_function("rustcrypto_public_from_secret", |b| {
         use p256::elliptic_curve::sec1::ToEncodedPoint;

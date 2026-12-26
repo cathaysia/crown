@@ -357,12 +357,12 @@ impl AuthenticatedDataBuilder {
     }
 
     /// Build the structure.
-    pub fn build(self, rng: &mut impl crate::rng::Rng) -> CryptoResult<AuthenticatedData> {
+    pub fn build(self, rng: &mut impl crate::rng::CryptoRng) -> CryptoResult<AuthenticatedData> {
         let hash = hash_for_mac(&self.mac_algorithm).ok_or_else(|| {
             CryptoError::UnsupportedOperation("cms: unsupported MAC algorithm".into())
         })?;
         let mut mac_key = alloc::vec![0u8; hash.output_len()];
-        rng.fill_bytes(&mut mac_key);
+        rng.try_fill_bytes(&mut mac_key)?;
 
         let mut recipient_infos = Vec::new();
         for recipient in &self.recipients {

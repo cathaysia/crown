@@ -54,34 +54,34 @@ fn ctr32_xor(b: &Aes, inout: &mut [u8], ivlo: u64, ivhi: u64, n: usize) -> bool 
     false
 }
 
-pub fn ctr_blocks_1(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
+pub fn ctr_blocks_1(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) -> CryptoResult<()> {
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     if ctr32_xor(block, inout, iv_low, iv_high, 1) {
-        return;
+        return Ok(());
     }
-    super::ctr_blocks(block, inout, iv_low, iv_high);
+    super::ctr_blocks(block, inout, iv_low, iv_high)
 }
 
-pub fn ctr_blocks_2(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
+pub fn ctr_blocks_2(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) -> CryptoResult<()> {
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     if ctr32_xor(block, inout, iv_low, iv_high, 2) {
-        return;
+        return Ok(());
     }
-    super::ctr_blocks(block, inout, iv_low, iv_high);
+    super::ctr_blocks(block, inout, iv_low, iv_high)
 }
 
-pub fn ctr_blocks_4(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
+pub fn ctr_blocks_4(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) -> CryptoResult<()> {
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     if ctr32_xor(block, inout, iv_low, iv_high, 4) {
-        return;
+        return Ok(());
     }
-    super::ctr_blocks(block, inout, iv_low, iv_high);
+    super::ctr_blocks(block, inout, iv_low, iv_high)
 }
 
-pub fn ctr_blocks_8(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) {
+pub fn ctr_blocks_8(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) -> CryptoResult<()> {
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     if ctr32_xor(block, inout, iv_low, iv_high, 8) {
-        return;
+        return Ok(());
     }
-    super::ctr_blocks(block, inout, iv_low, iv_high);
+    super::ctr_blocks(block, inout, iv_low, iv_high)
 }

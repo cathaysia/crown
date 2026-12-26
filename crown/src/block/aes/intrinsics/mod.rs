@@ -488,13 +488,13 @@ mod tests {
 
             let pt = [0x42u8; 16];
             let mut hw_ct = pt;
-            aes.encrypt_block(&mut hw_ct);
+            aes.encrypt_block(&mut hw_ct).unwrap();
             let mut sw_ct = pt;
             generic::encrypt_block_generic(&sw, &mut sw_ct);
             assert_eq!(hw_ct, sw_ct);
 
             let mut hw_pt = hw_ct;
-            aes.decrypt_block(&mut hw_pt);
+            aes.decrypt_block(&mut hw_pt).unwrap();
             assert_eq!(hw_pt, pt);
         }
 
@@ -503,10 +503,10 @@ mod tests {
         #[cfg(feature = "alloc")]
         {
             use crate::aead::Aead;
-            use crate::block::aes::cbc::{CBCDecrypter, CBCEncryptor};
+            use crate::block::aes::cbc::{AesCbcDecryptor, AesCbcEncryptor};
             use crate::block::aes::ctr::Ctr;
             use crate::block::aes::gcm::Gcm;
-            use crate::modes::BlockMode;
+            use crate::modes::{BlockDecryptor, BlockEncryptor};
             use crate::stream::StreamCipher;
 
             let mut seed = 0x1122_3344_5566_7788_u64;
@@ -523,10 +523,10 @@ mod tests {
                 let mut plain = vec![0u8; 9 * 16];
                 next_bytes(&mut seed, &mut plain);
                 let mut ct = plain.clone();
-                let mut enc = CBCEncryptor::new(Aes::new(&key).unwrap(), iv);
-                enc.encrypt(&mut ct[..16]);
-                enc.encrypt(&mut ct[16..5 * 16]);
-                enc.encrypt(&mut ct[5 * 16..]);
+                let mut enc = AesCbcEncryptor::from_cipher(Aes::new(&key).unwrap(), &iv).unwrap();
+                enc.encrypt(&mut ct[..16]).unwrap();
+                enc.encrypt(&mut ct[16..5 * 16]).unwrap();
+                enc.encrypt(&mut ct[5 * 16..]).unwrap();
 
                 // Verify against software CBC reference
                 let mut sw_ct = plain.clone();
@@ -540,10 +540,10 @@ mod tests {
                 }
                 assert_eq!(ct, sw_ct, "CBC encrypt key_len={key_len}");
 
-                let mut dec = CBCDecrypter::new(Aes::new(&key).unwrap(), iv);
+                let mut dec = AesCbcDecryptor::from_cipher(Aes::new(&key).unwrap(), &iv).unwrap();
                 let mut recovered = ct.clone();
-                dec.encrypt(&mut recovered[..5 * 16]);
-                dec.encrypt(&mut recovered[5 * 16..]);
+                dec.decrypt(&mut recovered[..5 * 16]).unwrap();
+                dec.decrypt(&mut recovered[5 * 16..]).unwrap();
                 assert_eq!(recovered, plain, "CBC decrypt key_len={key_len}");
 
                 // ECB bulk_crypt dispatch vs software reference

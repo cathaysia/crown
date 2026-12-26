@@ -252,15 +252,15 @@ fn anubis_test() {
 
         // Test encryption
         buf[0] = test.pt;
-        skey.encrypt_block(&mut buf[0]);
+        skey.encrypt_block(&mut buf[0]).unwrap();
 
         // Test decryption
-        skey.decrypt_block(&mut buf[0]);
+        skey.decrypt_block(&mut buf[0]).unwrap();
         buf[1] = buf[0];
 
         // Verify encryption result
         buf[0] = test.pt;
-        skey.encrypt_block(&mut buf[0]);
+        skey.encrypt_block(&mut buf[0]).unwrap();
         compare_testvector(&buf[0], &test.ct, "Anubis Encrypt", x);
 
         // Verify decryption result
@@ -268,10 +268,10 @@ fn anubis_test() {
 
         // Performance test: 1000 encryptions followed by 1000 decryptions
         for _ in 0..1000 {
-            skey.encrypt_block(&mut buf[0]);
+            skey.encrypt_block(&mut buf[0]).unwrap();
         }
         for _ in 0..1000 {
-            skey.decrypt_block(&mut buf[0]);
+            skey.decrypt_block(&mut buf[0]).unwrap();
         }
         compare_testvector(&buf[0], &test.ct, "Anubis 1000", 1000);
     }

@@ -22,7 +22,7 @@ use crate::aead::ocb3::Ocb3Marker;
 use crate::block::BlockCipher;
 use crate::block::BlockCipherMarker;
 
-use crate::error::CryptoError;
+use crate::error::{CryptoError, CryptoResult};
 
 /// The TEA key schedule constant.
 const DELTA: u32 = 0x9e3779b9;
@@ -82,13 +82,10 @@ impl BlockCipher for Tea {
     /// Encrypts the 8 byte buffer src using the key and stores the result in dst.
     /// Note that for amounts of data larger than a block, it is not safe to just
     /// call encrypt on successive blocks; instead, use an encryption mode like CBC.
-    fn encrypt_block(&self, inout: &mut [u8]) {
-        assert_eq!(
-            inout.len(),
-            Self::BLOCK_SIZE,
-            "inout buffer must be exactly {} bytes",
-            Self::BLOCK_SIZE
-        );
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
 
         let (mut v0, mut v1) = {
             let mut inout = &*inout;
@@ -118,16 +115,14 @@ impl BlockCipher for Tea {
         let mut inout = inout;
         inout.put_u32(v0);
         inout.put_u32(v1);
+        Ok(())
     }
 
     /// Decrypts the 8 byte buffer src using the key and stores the result in dst.
-    fn decrypt_block(&self, inout: &mut [u8]) {
-        assert_eq!(
-            inout.len(),
-            Self::BLOCK_SIZE,
-            "inout buffer must be exactly {} bytes",
-            Self::BLOCK_SIZE
-        );
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
 
         let (mut v0, mut v1) = {
             let mut inout = &*inout;
@@ -157,5 +152,6 @@ impl BlockCipher for Tea {
         let mut inout = inout;
         inout.put_u32(v0);
         inout.put_u32(v1);
+        Ok(())
     }
 }

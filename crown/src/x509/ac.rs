@@ -12,7 +12,7 @@ use crate::asn1::oid::ObjectIdentifier;
 use crate::asn1::pem;
 use crate::asn1::time::Asn1Time;
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 
 use super::algorithm::{AlgorithmIdentifier, SignatureAlgorithm};
 use super::attribute::Attribute;
@@ -605,7 +605,7 @@ impl AttributeCertificate {
     }
 
     /// Verify the signature with an issuer public key.
-    pub fn verify_signature(&self, issuer: &PublicKey) -> CryptoResult<bool> {
+    pub fn verify_signature(&self, issuer: &PublicKey) -> CryptoResult<()> {
         let algorithm = SignatureAlgorithm::from_identifier(&self.signature_algorithm)?;
         algorithm.verify(issuer, &self.info_raw, &self.signature)
     }
@@ -624,10 +624,7 @@ impl AttributeCertificate {
         if !names.is_empty() && !names.iter().any(|name| *name == issuer.subject()) {
             return Err(CryptoError::StrError("x509: AC issuer name mismatch"));
         }
-        if !self.verify_signature(issuer.public_key())? {
-            return Err(CryptoError::AuthenticationFailed);
-        }
-        Ok(())
+        self.verify_signature(issuer.public_key())
     }
 
     /// Whether the AC holder is `certificate`.
@@ -639,7 +636,7 @@ impl AttributeCertificate {
     pub fn sign(
         info: AttributeCertificateInfo,
         key: &PrivateKey,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         let info_raw = info.encode();
         let signature_algorithm = info.signature.clone();

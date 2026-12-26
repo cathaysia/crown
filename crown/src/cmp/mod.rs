@@ -32,7 +32,7 @@
 //! # let der = der.unwrap_or_default();
 //! let message = PkiMessage::parse(&der)?;
 //! assert_eq!(message.header.pvno, 2);
-//! assert!(message.verify_password(b"test")?);
+//! message.verify_password(b"test")?;
 //! # Ok(())
 //! # }
 //! ```
@@ -50,7 +50,7 @@ use crate::asn1::pem;
 use crate::asn1::time::Asn1Time;
 use crate::crmf::{CertReqMessages, PbmParameter, OID_ID_PASSWORD_BASED_MAC};
 use crate::error::{CryptoError, CryptoResult};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::x509::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
 use crate::x509::cert::Certificate;
 use crate::x509::csr::CertificationRequest;
@@ -1331,17 +1331,21 @@ impl PkiMessage {
         cert: &Certificate,
         key: &PrivateKey,
         algorithm: SignatureAlgorithm,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<()> {
         let identifier = algorithm.to_identifier();
         self.header.protection_alg = Some(identifier.clone());
         self.protection = None;
         let signed = self.protected_part();
         let signature = algorithm.sign(key, &signed, rng)?;
-        if !algorithm.verify(cert.public_key(), &signed, &signature)? {
-            return Err(CryptoError::StrError(
-                "cmp: signer certificate does not match the private key",
-            ));
+        match algorithm.verify(cert.public_key(), &signed, &signature) {
+            Ok(()) => {}
+            Err(CryptoError::AuthenticationFailed) => {
+                return Err(CryptoError::StrError(
+                    "cmp: signer certificate does not match the private key",
+                ));
+            }
+            Err(err) => return Err(err),
         }
         self.protection = Some(ProtectionAlg {
             alg_id: identifier,
@@ -1358,35 +1362,41 @@ impl PkiMessage {
     }
 
     /// Verify a signature-protected message against the certificates in
-    /// `extraCerts`, returning whether any of them verifies the signature.
+    /// `extraCerts`.
     ///
-    /// Returns `Ok(false)` when the message has no signature protection or
-    /// no candidate verifies.
-    pub fn verify_signature(&self) -> CryptoResult<bool> {
+    /// Returns `Ok(())` when any certificate in `extraCerts` verifies the
+    /// signature, or `Err(CryptoError::AuthenticationFailed)` when the message
+    /// has no signature protection, uses a non-signature protection algorithm,
+    /// or no candidate verifies.
+    pub fn verify_signature(&self) -> CryptoResult<()> {
         let Some(protection) = &self.protection else {
-            return Ok(false);
+            return Err(CryptoError::AuthenticationFailed);
         };
         let Ok(algorithm) = SignatureAlgorithm::from_identifier(&protection.alg_id) else {
-            return Ok(false);
+            return Err(CryptoError::AuthenticationFailed);
         };
         let signed = self.protected_part();
         for cert in &self.extra_certs {
-            if matches!(
-                algorithm.verify(cert.public_key(), &signed, &protection.value),
-                Ok(true)
-            ) {
-                return Ok(true);
+            if algorithm
+                .verify(cert.public_key(), &signed, &protection.value)
+                .is_ok()
+            {
+                return Ok(());
             }
         }
-        Ok(false)
+        Err(CryptoError::AuthenticationFailed)
     }
 
     /// Protect the message with a password MAC using `id-PasswordBasedMac`,
     /// a 16-octet random salt, SHA-256 as the OWF, 500 iterations and
     /// HMAC-SHA-256 as the MAC (the defaults of RFC 9481-era implementations).
-    pub fn protect_password(&mut self, password: &[u8], rng: &mut impl Rng) -> CryptoResult<()> {
+    pub fn protect_password(
+        &mut self,
+        password: &[u8],
+        rng: &mut impl CryptoRng,
+    ) -> CryptoResult<()> {
         let mut salt = vec![0u8; 16];
-        rng.fill_bytes(&mut salt);
+        rng.try_fill_bytes(&mut salt)?;
         let parameters = PbmParameter::new(salt, Hash::Sha256, 500, Hash::Sha256);
         self.protect_password_with(password, &parameters)
     }
@@ -1413,14 +1423,15 @@ impl PkiMessage {
 
     /// Verify password-based MAC protection.
     ///
-    /// Returns `Ok(false)` when the message is unprotected or uses a
-    /// different protection algorithm.
-    pub fn verify_password(&self, password: &[u8]) -> CryptoResult<bool> {
+    /// Returns `Err(CryptoError::AuthenticationFailed)` when the message is
+    /// unprotected, uses a different protection algorithm, or the MAC does not
+    /// match.
+    pub fn verify_password(&self, password: &[u8]) -> CryptoResult<()> {
         let Some(protection) = &self.protection else {
-            return Ok(false);
+            return Err(CryptoError::AuthenticationFailed);
         };
         if !protection.alg_id.oid.matches(OID_ID_PASSWORD_BASED_MAC) {
-            return Ok(false);
+            return Err(CryptoError::AuthenticationFailed);
         }
         let parameters_der = protection
             .alg_id
@@ -1430,10 +1441,11 @@ impl PkiMessage {
         let parameters = PbmParameter::parse(parameters_der)?;
         let signed = self.protected_part();
         let expected = parameters.mac(password, &signed)?;
-        Ok(crate::utils::subtle::constant_time_eq(
-            &expected,
-            &protection.value,
-        ))
+        if crate::utils::subtle::constant_time_eq(&expected, &protection.value) {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
     }
 }
 

@@ -231,7 +231,7 @@ impl CertificateList {
     ///
     /// SM2 signatures use the GM/T default identity; see
     /// [`Self::verify_signature_with_sm2_id`] to override it.
-    pub fn verify_signature(&self, issuer: &PublicKey) -> CryptoResult<bool> {
+    pub fn verify_signature(&self, issuer: &PublicKey) -> CryptoResult<()> {
         self.verify_signature_with_sm2_id(issuer, crate::sm2::DEFAULT_ID)
     }
 
@@ -240,9 +240,9 @@ impl CertificateList {
         &self,
         issuer: &PublicKey,
         sm2_id: &[u8],
-    ) -> CryptoResult<bool> {
+    ) -> CryptoResult<()> {
         if self.tbs.signature != self.signature_algorithm {
-            return Ok(false);
+            return Err(CryptoError::AuthenticationFailed);
         }
         let algorithm = SignatureAlgorithm::from_identifier(&self.tbs.signature)?;
         algorithm.verify_with_sm2_id(issuer, &self.tbs_raw, &self.signature, sm2_id)
@@ -266,7 +266,7 @@ impl CertificateList {
         extensions: Vec<Extension>,
         signature_algorithm: SignatureAlgorithm,
         key: &crate::x509::keys::PrivateKey,
-        rng: &mut impl crate::rng::Rng,
+        rng: &mut impl crate::rng::CryptoRng,
     ) -> CryptoResult<Self> {
         let signature = signature_algorithm.to_identifier();
         let tbs = TbsCertList {

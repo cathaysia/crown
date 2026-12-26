@@ -2,25 +2,21 @@ use std::sync::Arc;
 #[cfg(feature = "std")]
 use std::sync::OnceLock;
 
+#[cfg(feature = "std")]
+mod common;
+
 use crown::asn1::der;
 use crown::asn1::oid::{self, ObjectIdentifier};
 use crown::asn1::time::Asn1Time;
-#[cfg(feature = "std")]
-use crown::bn::Bn;
-use crown::ec::CurveId;
-use crown::ecdsa::EcdsaPrivateKey;
+use crown::ecdsa::{CurveId, EcdsaPrivateKey};
 use crown::ed25519::Ed25519PrivateKey;
-use crown::error::CryptoError;
+use crown::error::{CryptoError, CryptoResult};
 use crown::hpke::{self as raw_hpke, AeadId, HpkeSuite as RawHpkeSuite, KdfId, KemId};
 use crown::ocsp::{
     CertId, CertStatus, CrlReason, OcspResponder, OcspResponse, OcspResponseStatus, ResponseBytes,
     SingleResponse,
 };
-use crown::rng::Rng;
-#[cfg(feature = "std")]
-use crown::rsa::der as rsa_der;
-#[cfg(feature = "std")]
-use crown::rsa::RsaPrivateKey;
+use crown::rng::CryptoRng;
 use crown::x509::extensions::{
     authority_key_identifier, encode_general_names, subject_key_identifier, BasicConstraints,
     ExtendedKeyUsage, Extension, GeneralName, KeyUsage,
@@ -67,12 +63,13 @@ impl TestRng {
     }
 }
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
         for chunk in out.chunks_mut(8) {
             let bytes = self.next_u64().to_le_bytes();
             chunk.copy_from_slice(&bytes[..chunk.len()]);
         }
+        Ok(())
     }
 }
 
@@ -158,7 +155,7 @@ impl GeneratedKey {
 }
 
 fn gen_ed25519(rng: &mut TestRng) -> GeneratedKey {
-    let sk = Ed25519PrivateKey::generate(rng);
+    let sk = Ed25519PrivateKey::generate(rng).unwrap();
     let seed = sk.to_bytes();
     let pkcs8 = PrivateKeyInfo {
         algorithm: AlgorithmIdentifier::new(ObjectIdentifier::new(oid::OID_ED25519).unwrap(), None),
@@ -212,54 +209,7 @@ fn gen_ecdsa(curve: CurveId, rng: &mut TestRng) -> GeneratedKey {
 fn shared_rsa2048() -> &'static GeneratedKey {
     static RSA2048: OnceLock<GeneratedKey> = OnceLock::new();
     RSA2048.get_or_init(|| {
-        const E: u64 = 65537;
-        let e_bn = Bn::from_u64(E);
-        let mut rng = TestRng::seeded(0x5253_4149_4e54_4552);
-        let p = generate_prime_1024(E, &mut rng);
-        let q = loop {
-            let cand = generate_prime_1024(E, &mut rng);
-            let (lo, hi) = if p.lt(&cand) {
-                (&p, &cand)
-            } else {
-                (&cand, &p)
-            };
-            if hi.sub(lo).unwrap().bit_len() >= 924 {
-                break cand;
-            }
-        };
-        let (p, q) = if p.lt(&q) { (q, p) } else { (p, q) };
-        let n = p.mul(&q);
-        let p1 = p.sub(&Bn::one()).unwrap();
-        let q1 = q.sub(&Bn::one()).unwrap();
-        let phi = p1.mul(&q1);
-        let d = e_bn.mod_inverse(&phi).unwrap();
-        let dp = d.modulus(&p1);
-        let dq = d.modulus(&q1);
-        let qinv = q.mod_inverse(&p).unwrap();
-
-        let (n_b, e_b, d_b, p_b, q_b, dp_b, dq_b, qinv_b) = (
-            n.to_be_bytes(),
-            e_bn.to_be_bytes(),
-            d.to_be_bytes(),
-            p.to_be_bytes(),
-            q.to_be_bytes(),
-            dp.to_be_bytes(),
-            dq.to_be_bytes(),
-            qinv.to_be_bytes(),
-        );
-        let rsa = RsaPrivateKey::from_components(
-            &n_b,
-            &e_b,
-            &d_b,
-            Some(&p_b),
-            Some(&q_b),
-            Some(&dp_b),
-            Some(&dq_b),
-            Some(&qinv_b),
-        )
-        .unwrap();
-        let pkcs1 =
-            rsa_der::rsa_private_key_der(&n_b, &e_b, &d_b, &p_b, &q_b, &dp_b, &dq_b, &qinv_b);
+        let (rsa, pkcs1) = common::rsa2048_test_key();
         let pkcs8 = PrivateKeyInfo {
             algorithm: AlgorithmIdentifier::with_null(
                 ObjectIdentifier::new(oid::OID_RSA_ENCRYPTION).unwrap(),
@@ -275,68 +225,6 @@ fn shared_rsa2048() -> &'static GeneratedKey {
             sig_alg: SignatureAlgorithm::RsaPkcs1v15(Hash::Sha256),
         }
     })
-}
-
-#[cfg(feature = "std")]
-fn generate_prime_1024(e: u64, rng: &mut impl Rng) -> Bn {
-    const SMALL_PRIMES: &[u64] = &[
-        3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89,
-        97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181,
-        191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251,
-    ];
-    let mut buf = [0u8; 128];
-    loop {
-        rng.fill_bytes(&mut buf);
-        buf[0] |= 0xc0;
-        buf[127] |= 0x01;
-        let cand = Bn::from_be_bytes(&buf);
-        if SMALL_PRIMES.iter().any(|&sp| cand.rem_small(sp) == 0) {
-            continue;
-        }
-        if cand.rem_small(e) == 1 {
-            continue;
-        }
-        if is_miller_rabin_prime(&cand, 16, rng) {
-            return cand;
-        }
-    }
-}
-
-#[cfg(feature = "std")]
-fn is_miller_rabin_prime(n: &Bn, rounds: usize, rng: &mut impl Rng) -> bool {
-    let one = Bn::one();
-    let n_minus_1 = n.sub(&one).unwrap();
-    let mut d = n_minus_1.clone();
-    let mut s = 0usize;
-    while d.is_even() {
-        d.shr1();
-        s += 1;
-    }
-
-    let mut buf = [0u8; 128];
-    for _ in 0..rounds {
-        rng.fill_bytes(&mut buf);
-        let a = Bn::from_be_bytes(&buf).modulus(&n_minus_1);
-        if a.is_zero() || a.is_one() {
-            continue;
-        }
-        let mut x = a.mod_pow(&d, n).unwrap();
-        if x == one || x == n_minus_1 {
-            continue;
-        }
-        let mut composite = true;
-        for _ in 1..s {
-            x = x.modmul(&x, n);
-            if x == n_minus_1 {
-                composite = false;
-                break;
-            }
-        }
-        if composite {
-            return false;
-        }
-    }
-    true
 }
 
 struct TestChain {

@@ -21,18 +21,87 @@ use crate::utils::{copy, subtle::constant_time_eq};
 
 // Constants
 const GCM_BLOCK_SIZE: usize = 16;
-const GCM_STANDARD_NONCE_SIZE: usize = 12;
-const GCM_TAG_SIZE: usize = 16;
+pub const GCM_STANDARD_NONCE_SIZE: usize = 12;
+pub const GCM_TAG_SIZE: usize = 16;
 const GCM_MINIMUM_TAG_SIZE: usize = 12; // NIST SP 800-38D recommends tags with 12 or more bytes.
 /// NIST SP 800-38D §5.2.1.1 maximum plaintext/ciphertext length: (2^32 - 2) * 16 bytes.
 const GCM_MAX_PLAINTEXT_LEN: u64 = ((1u64 << 32) - 2) * GCM_BLOCK_SIZE as u64;
 
-// GcmAble trait for types that can be converted to GCM mode
-pub trait Gcm {
-    fn to_gcm(self) -> CryptoResult<impl Aead<GCM_TAG_SIZE>>;
+/// AES-GCM authenticated encryption cipher.
+///
+/// Defaults to the standard 12-byte nonce and 16-byte authentication tag
+/// (`AesGcm<12, 16>`), allowing zero-turbofish construction via [`AesGcm::new`].
+pub struct AesGcm<const NONCE_SIZE: usize = 12, const TAG_SIZE: usize = 16>(
+    aes_gcm::Gcm<NONCE_SIZE, TAG_SIZE>,
+);
+
+impl AesGcm<GCM_STANDARD_NONCE_SIZE, GCM_TAG_SIZE> {
+    /// Creates a new AES-GCM cipher with standard 12-byte nonces and 16-byte tags.
+    pub fn new(key: &[u8]) -> CryptoResult<Self> {
+        Self::from_key(key)
+    }
+}
+
+impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> AesGcm<NONCE_SIZE, TAG_SIZE> {
+    /// Creates a new AES-GCM cipher from a 16-, 24-, or 32-byte AES key.
+    pub fn from_key(key: &[u8]) -> CryptoResult<Self> {
+        Ok(Self(aes_gcm::Gcm::<NONCE_SIZE, TAG_SIZE>::from_key(key)?))
+    }
+
+    /// Creates a new AES-GCM cipher from an existing [`aes::Aes`] instance.
+    pub fn from_cipher(cipher: aes::Aes) -> CryptoResult<Self> {
+        Ok(Self(aes_gcm::Gcm::<NONCE_SIZE, TAG_SIZE>::new(cipher)?))
+    }
+}
+
+impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> AeadUser for AesGcm<NONCE_SIZE, TAG_SIZE> {
+    fn nonce_size(&self) -> usize {
+        self.0.nonce_size()
+    }
+
+    fn tag_size(&self) -> usize {
+        self.0.tag_size()
+    }
+}
+
+impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SIZE>
+    for AesGcm<NONCE_SIZE, TAG_SIZE>
+{
+    fn seal_in_place_separate_tag(
+        &self,
+        inout: &mut [u8],
+        nonce: &[u8],
+        additional_data: &[u8],
+    ) -> CryptoResult<[u8; TAG_SIZE]> {
+        self.0
+            .seal_in_place_separate_tag(inout, nonce, additional_data)
+    }
+
+    fn open_in_place_separate_tag(
+        &self,
+        inout: &mut [u8],
+        tag: &[u8],
+        nonce: &[u8],
+        additional_data: &[u8],
+    ) -> CryptoResult<()> {
+        self.0
+            .open_in_place_separate_tag(inout, tag, nonce, additional_data)
+    }
+}
+
+/// Trait for block ciphers that can be converted into GCM mode.
+pub trait Gcm: Sized {
+    /// Concrete GCM AEAD type parameterized by nonce and tag sizes.
+    type Cipher<const NONCE_SIZE: usize, const TAG_SIZE: usize>: Aead<TAG_SIZE>
+        + Send
+        + Sync
+        + 'static;
+
+    fn to_gcm(self) -> CryptoResult<Self::Cipher<GCM_STANDARD_NONCE_SIZE, GCM_TAG_SIZE>>;
+
     fn to_gcm_with_params<const NONCE_SIZE: usize, const TAG_SIZE: usize>(
         self,
-    ) -> CryptoResult<impl Aead<TAG_SIZE>>;
+    ) -> CryptoResult<Self::Cipher<NONCE_SIZE, TAG_SIZE>>;
 }
 
 // Marker trait for type system
@@ -41,53 +110,59 @@ impl<T: BlockCipherMarker> GcmMarker for T {}
 
 // AES-specific GCM implementation
 impl Gcm for aes::Aes {
-    fn to_gcm(self) -> CryptoResult<impl Aead<GCM_TAG_SIZE>> {
-        aes_gcm::Gcm::<GCM_STANDARD_NONCE_SIZE, GCM_TAG_SIZE>::new(self)
+    type Cipher<const NONCE_SIZE: usize, const TAG_SIZE: usize> = AesGcm<NONCE_SIZE, TAG_SIZE>;
+
+    fn to_gcm(self) -> CryptoResult<Self::Cipher<GCM_STANDARD_NONCE_SIZE, GCM_TAG_SIZE>> {
+        AesGcm::from_cipher(self)
     }
 
     fn to_gcm_with_params<const NONCE_SIZE: usize, const TAG_SIZE: usize>(
         self,
-    ) -> CryptoResult<impl Aead<TAG_SIZE>> {
-        if !(GCM_MINIMUM_TAG_SIZE..=GCM_BLOCK_SIZE).contains(&TAG_SIZE) {
-            return Err(CryptoError::InvalidTagSize {
-                expected: "12..=16",
-                actual: TAG_SIZE,
-            });
-        }
-
-        aes_gcm::Gcm::<NONCE_SIZE, TAG_SIZE>::new(self)
+    ) -> CryptoResult<Self::Cipher<NONCE_SIZE, TAG_SIZE>> {
+        AesGcm::from_cipher(self)
     }
 }
 
 // Generic GCM implementation for any block cipher
 impl<T> Gcm for T
 where
-    T: BlockCipher + GcmMarker + 'static,
+    T: BlockCipher + GcmMarker + Send + Sync + 'static,
 {
-    fn to_gcm(self) -> CryptoResult<impl Aead<GCM_TAG_SIZE>> {
+    type Cipher<const NONCE_SIZE: usize, const TAG_SIZE: usize> =
+        GcmCipher<T, NONCE_SIZE, TAG_SIZE>;
+
+    fn to_gcm(self) -> CryptoResult<Self::Cipher<GCM_STANDARD_NONCE_SIZE, GCM_TAG_SIZE>> {
         self.to_gcm_with_params::<GCM_STANDARD_NONCE_SIZE, GCM_TAG_SIZE>()
     }
 
     fn to_gcm_with_params<const NONCE_SIZE: usize, const TAG_SIZE: usize>(
         self,
-    ) -> CryptoResult<impl Aead<TAG_SIZE>> {
-        GcmGeneric::<Self, NONCE_SIZE, TAG_SIZE>::new(self)
+    ) -> CryptoResult<Self::Cipher<NONCE_SIZE, TAG_SIZE>> {
+        GcmCipher::new(self)
     }
 }
 
-// Generic GCM implementation for non-AES ciphers
-struct GcmGeneric<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> {
+/// Generic GCM AEAD implementation over any 128-bit [`BlockCipher`].
+pub struct GcmCipher<B: BlockCipher, const NONCE_SIZE: usize = 12, const TAG_SIZE: usize = 16> {
     cipher: B,
 }
 
 impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
-    GcmGeneric<B, NONCE_SIZE, TAG_SIZE>
+    GcmCipher<B, NONCE_SIZE, TAG_SIZE>
 {
     const _NONCE_ASSERT: () = assert!(NONCE_SIZE != 0);
     const _TAG_ASSERT_LOW: () = assert!(TAG_SIZE >= GCM_MINIMUM_TAG_SIZE);
     const _TAG_ASSERT_HIGH: () = assert!(TAG_SIZE <= GCM_BLOCK_SIZE);
 
-    fn new(cipher: B) -> CryptoResult<Self> {
+    /// Creates a new GCM AEAD cipher wrapping `cipher`.
+    pub fn new(cipher: B) -> CryptoResult<Self> {
+        if NONCE_SIZE == 0 {
+            return Err(CryptoError::InvalidNonceSize {
+                expected: ">= 1",
+                actual: 0,
+            });
+        }
+
         if !(GCM_MINIMUM_TAG_SIZE..=GCM_BLOCK_SIZE).contains(&TAG_SIZE) {
             return Err(CryptoError::InvalidTagSize {
                 expected: "12..=16",
@@ -104,7 +179,7 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
 }
 
 impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> AeadUser
-    for GcmGeneric<B, NONCE_SIZE, TAG_SIZE>
+    for GcmCipher<B, NONCE_SIZE, TAG_SIZE>
 {
     fn nonce_size(&self) -> usize {
         NONCE_SIZE
@@ -116,7 +191,7 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> AeadUser
 }
 
 impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SIZE>
-    for GcmGeneric<B, NONCE_SIZE, TAG_SIZE>
+    for GcmCipher<B, NONCE_SIZE, TAG_SIZE>
 {
     fn seal_in_place_separate_tag(
         &self,
@@ -143,17 +218,17 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SI
         let mut tag_mask = [0u8; GCM_BLOCK_SIZE];
 
         // Initialize H
-        self.cipher.encrypt_block(&mut h);
+        self.cipher.encrypt_block(&mut h)?;
 
         // Derive counter
         Self::derive_counter(&h, &mut counter, nonce);
 
         // Generate tag mask
         let tag_mask_copy = tag_mask;
-        self.gcm_counter_crypt_generic(&mut tag_mask, &tag_mask_copy, &mut counter);
+        self.gcm_counter_crypt_generic(&mut tag_mask, &tag_mask_copy, &mut counter)?;
 
         // Encrypt data
-        self.gcm_counter_crypt_inplace(inout, &mut counter);
+        self.gcm_counter_crypt_inplace(inout, &mut counter)?;
 
         // Compute authentication tag
         let mut tag = [0u8; GCM_TAG_SIZE];
@@ -199,14 +274,14 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SI
         let mut tag_mask = [0u8; GCM_BLOCK_SIZE];
 
         // Initialize H
-        self.cipher.encrypt_block(&mut h);
+        self.cipher.encrypt_block(&mut h)?;
 
         // Derive counter
         Self::derive_counter(&h, &mut counter, nonce);
 
         // Generate tag mask
         let tag_mask_copy = tag_mask;
-        self.gcm_counter_crypt_generic(&mut tag_mask, &tag_mask_copy, &mut counter);
+        self.gcm_counter_crypt_generic(&mut tag_mask, &tag_mask_copy, &mut counter)?;
 
         // Compute expected tag
         let mut expected_tag = [0u8; GCM_TAG_SIZE];
@@ -220,14 +295,14 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SI
         }
 
         // Decrypt data
-        self.gcm_counter_crypt_inplace(inout, &mut counter);
+        self.gcm_counter_crypt_inplace(inout, &mut counter)?;
 
         Ok(())
     }
 }
 
 impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
-    GcmGeneric<B, NONCE_SIZE, TAG_SIZE>
+    GcmCipher<B, NONCE_SIZE, TAG_SIZE>
 {
     // Helper functions for GCM operations
     fn derive_counter(h: &[u8; GCM_BLOCK_SIZE], counter: &mut [u8; GCM_BLOCK_SIZE], nonce: &[u8]) {
@@ -248,14 +323,14 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
         out: &mut [u8],
         src: &[u8],
         counter: &mut [u8; GCM_BLOCK_SIZE],
-    ) {
+    ) -> CryptoResult<()> {
         let mut mask = [0u8; GCM_BLOCK_SIZE];
         let mut src_idx = 0;
         let mut out_idx = 0;
 
         while src_idx + GCM_BLOCK_SIZE <= src.len() {
             mask.copy_from_slice(&counter[..]);
-            self.cipher.encrypt_block(&mut mask);
+            self.cipher.encrypt_block(&mut mask)?;
             Self::gcm_inc32(counter);
 
             for i in 0..GCM_BLOCK_SIZE {
@@ -268,23 +343,29 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
 
         if src_idx < src.len() {
             mask.copy_from_slice(&counter[..]);
-            self.cipher.encrypt_block(&mut mask);
+            self.cipher.encrypt_block(&mut mask)?;
             Self::gcm_inc32(counter);
 
             for i in 0..(src.len() - src_idx) {
                 out[out_idx + i] = src[src_idx + i] ^ mask[i];
             }
         }
+
+        Ok(())
     }
 
     /// CTR-mode encryption/decryption with `inout` as both source and
     /// destination (out and src indices always coincide, so the XOR can run
     /// in place without a separate source buffer).
-    fn gcm_counter_crypt_inplace(&self, inout: &mut [u8], counter: &mut [u8; GCM_BLOCK_SIZE]) {
+    fn gcm_counter_crypt_inplace(
+        &self,
+        inout: &mut [u8],
+        counter: &mut [u8; GCM_BLOCK_SIZE],
+    ) -> CryptoResult<()> {
         let mut mask = [0u8; GCM_BLOCK_SIZE];
         for chunk in inout.as_chunks_mut::<GCM_BLOCK_SIZE>().0 {
             mask.copy_from_slice(&counter[..]);
-            self.cipher.encrypt_block(&mut mask);
+            self.cipher.encrypt_block(&mut mask)?;
             Self::gcm_inc32(counter);
 
             for (o, m) in chunk.iter_mut().zip(mask.iter()) {
@@ -296,13 +377,15 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
         if tail != 0 {
             let off = inout.len() - tail;
             mask.copy_from_slice(&counter[..]);
-            self.cipher.encrypt_block(&mut mask);
+            self.cipher.encrypt_block(&mut mask)?;
             Self::gcm_inc32(counter);
 
             for (o, m) in inout[off..].iter_mut().zip(mask.iter()) {
                 *o ^= *m;
             }
         }
+
+        Ok(())
     }
 
     fn gcm_inc32(counter_block: &mut [u8; GCM_BLOCK_SIZE]) {

@@ -23,7 +23,7 @@
 //! # let response = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/ts_response_sha256.der"));
 //! # let tsa_pem = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/ts_tsa.pem"));
 //! let request = TimeStampReq::parse(query)?;
-//! assert!(request.verify_message_imprint(b"crown timestamp test payload\n")?);
+//! request.verify_message_imprint(b"crown timestamp test payload\n")?;
 //! let response = TimeStampResp::parse(response)?;
 //! let tsa = Certificate::from_pem(tsa_pem)?;
 //! let info = response.verify_request(&tsa, &request)?;

@@ -18,6 +18,7 @@ use crate::asn1::der::Reader;
 use crate::asn1::oid;
 use crate::asn1::pem;
 use crate::asn1::time::Asn1Time;
+use crate::error::CryptoError;
 use crate::x509::algorithm::{Hash, SignatureAlgorithm};
 use crate::x509::cert::{Certificate, CertificateBuilder};
 use crate::x509::crl::{CertificateList, RevokedCertificate};
@@ -56,8 +57,8 @@ const PASSWORD: &[u8] = b"crown-test";
 /// A deterministic RNG for signing tests.
 struct TestRng(u64);
 
-impl crate::rng::Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl crate::rng::CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crate::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -65,6 +66,7 @@ impl crate::rng::Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
@@ -104,12 +106,12 @@ fn rsa_chain_parses_and_verifies() {
         "C=CN,O=Crown Test,CN=Crown Test Root CA"
     );
     assert!(ca.is_self_signed());
-    assert!(ca.verify_signature(ca.public_key()).unwrap());
+    ca.verify_signature(ca.public_key()).unwrap();
 
     assert_eq!(leaf.subject().common_name().unwrap(), "leaf.crown.example");
     assert_eq!(leaf.issuer().common_name().unwrap(), "Crown Test Root CA");
     assert!(!leaf.tbs().is_ca());
-    assert!(leaf.verify_signature(ca.public_key()).unwrap());
+    leaf.verify_signature(ca.public_key()).unwrap();
 
     // Extension decoding.
     let san = leaf.tbs().subject_alt_names().unwrap();
@@ -129,9 +131,14 @@ fn rsa_chain_parses_and_verifies() {
 
     // Chain verification with an explicit "now" inside the validity window.
     let now = 1_800_000_000; // 2027-01
-    assert!(leaf.verify(&ca, Some(now)).is_ok());
+    assert_eq!(leaf.verify(&ca, Some(now)), Ok(()));
     // A time before the certificate exists must fail.
-    assert!(leaf.verify(&ca, Some(0)).is_err());
+    assert_eq!(
+        leaf.verify(&ca, Some(0)),
+        Err(CryptoError::StrError(
+            "x509: certificate expired or not yet valid"
+        ))
+    );
 
     // Re-encoding is byte-exact.
     assert_eq!(leaf.encode(), der_of(LEAF_PEM));
@@ -154,7 +161,7 @@ fn self_signed_algorithms_verify() {
         assert!(
             certificate
                 .verify_signature(certificate.public_key())
-                .unwrap(),
+                .is_ok(),
             "{name}: self-signature did not verify"
         );
         assert_eq!(certificate.encode(), der_of(pem_text), "{name}: re-encode");
@@ -167,12 +174,13 @@ fn self_signed_algorithms_verify() {
     // set, so that fixture verifies only through the explicit-ID API; the
     // default (GM/T) identity must not verify it.
     let open_ssl_default = cert(SM2_PEM);
-    assert!(open_ssl_default
+    open_ssl_default
         .verify_signature_with_sm2_id(open_ssl_default.public_key(), b"")
-        .unwrap());
-    assert!(!open_ssl_default
-        .verify_signature(open_ssl_default.public_key())
-        .unwrap());
+        .unwrap();
+    assert_eq!(
+        open_ssl_default.verify_signature(open_ssl_default.public_key()),
+        Err(crate::error::CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -183,7 +191,23 @@ fn tampered_signature_is_rejected() {
     der[last] ^= 0x01;
     let tampered = Certificate::parse(&der).unwrap();
     let result = tampered.verify_signature(ca.public_key());
-    assert!(result.is_err() || !result.unwrap());
+    assert_eq!(result, Err(CryptoError::AuthenticationFailed));
+
+    // A mismatch between the inner TBSCertificate signature algorithm and the
+    // outer Certificate signatureAlgorithm must fail authentication.
+    let leaf = cert(LEAF_PEM);
+    let mut mismatched_content = leaf.tbs_der().to_vec();
+    mismatched_content.extend_from_slice(
+        &SignatureAlgorithm::RsaPkcs1v15(Hash::Sha384)
+            .to_identifier()
+            .encode(),
+    );
+    mismatched_content.extend_from_slice(&crate::asn1::der::bit_string(0, leaf.signature()));
+    let mismatched = Certificate::parse(&crate::asn1::der::sequence(&mismatched_content)).unwrap();
+    assert_eq!(
+        mismatched.verify_signature(ca.public_key()),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -194,8 +218,18 @@ fn csr_parses_verifies_and_builds() {
         csr.info().subject.common_name().unwrap(),
         "leaf.crown.example"
     );
-    assert!(csr.verify_signature().unwrap());
+    csr.verify_signature().unwrap();
     assert_eq!(csr.encode(), der_of(LEAF_CSR_PEM));
+
+    // Tampering with the CSR signature fails authentication.
+    let mut tampered_csr_der = der_of(LEAF_CSR_PEM);
+    let last = tampered_csr_der.len() - 1;
+    tampered_csr_der[last] ^= 0x01;
+    let tampered_csr = CertificationRequest::parse(&tampered_csr_der).unwrap();
+    assert_eq!(
+        tampered_csr.verify_signature(),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Build one with our own key.
     let (key, public) = key_pair(EC_PKCS8_PEM);
@@ -210,9 +244,9 @@ fn csr_parses_verifies_and_builds() {
         &mut rng,
     )
     .unwrap();
-    assert!(built.verify_signature().unwrap());
+    built.verify_signature().unwrap();
     let reparsed = CertificationRequest::parse(&built.encode()).unwrap();
-    assert!(reparsed.verify_signature().unwrap());
+    reparsed.verify_signature().unwrap();
     assert_eq!(
         reparsed.info().subject.common_name().unwrap(),
         "built.crown.example"
@@ -224,7 +258,7 @@ fn crl_parses_and_verifies() {
     let ca = cert(CA_PEM);
     let crl = CertificateList::from_pem(CRL_PEM).unwrap();
     assert_eq!(crl.tbs().issuer, ca.tbs().subject);
-    assert!(crl.verify_signature(ca.public_key()).unwrap());
+    crl.verify_signature(ca.public_key()).unwrap();
     assert_eq!(crl.encode(), der_of(CRL_PEM));
     assert_eq!(crl.to_pem(), CRL_PEM);
     // The freshly generated CRL has no revoked entries.
@@ -250,10 +284,10 @@ fn crl_parses_and_verifies() {
     )
     .unwrap();
     let signer = key.public_key().unwrap();
-    assert!(built.verify_signature(&signer).unwrap());
+    built.verify_signature(&signer).unwrap();
     assert!(built.is_revoked(&[0x2a]).is_some());
     let reparsed = CertificateList::parse(&built.encode()).unwrap();
-    assert!(reparsed.verify_signature(&signer).unwrap());
+    reparsed.verify_signature(&signer).unwrap();
     assert_eq!(reparsed.tbs().revoked_certificates.len(), 1);
 }
 
@@ -305,7 +339,11 @@ fn pkcs8_encrypted_keys_decrypt() {
         );
         // Wrong password must fail (never silently succeed).
         let wrong = crate::x509::pbe::decrypt_private_key(&info, b"wrong");
-        assert!(wrong.is_err(), "{name}: wrong password accepted");
+        assert_eq!(
+            wrong.err(),
+            Some(CryptoError::StrError("pkcs: invalid padding")),
+            "{name}: wrong password accepted"
+        );
     }
 
     // The PBES2-encrypted RSA key must equal the plaintext one.
@@ -334,7 +372,7 @@ fn encrypted_key_roundtrip_through_our_encoder() {
     let PrivateKey::Ec(ec_sk) = &key else {
         unreachable!()
     };
-    let scalar = crate::bn::Bn::from_be_bytes(&ec_sk.to_bytes());
+    let scalar = crate::internal::bn::Bn::from_be_bytes(&ec_sk.to_bytes());
     let point = match key.public_key().unwrap() {
         PublicKey::Ec(ec_pk) => ec_pk.to_sec1_bytes(),
         _ => unreachable!(),
@@ -407,7 +445,7 @@ fn certificate_builder_signs_and_parses() {
     let mut rng = TestRng(3);
     let built = builder.sign(&key, &mut rng).unwrap();
 
-    assert!(built.verify_signature(built.public_key()).unwrap());
+    built.verify_signature(built.public_key()).unwrap();
     assert_eq!(built.serial_number(), &[0x01, 0x00]);
     assert!(built.tbs().is_ca());
     assert_eq!(built.tbs().basic_constraints().unwrap().path_len, Some(0));
@@ -418,7 +456,7 @@ fn certificate_builder_signs_and_parses() {
 
     // The generated DER must parse back into an equivalent structure.
     let reparsed = Certificate::parse(&built.encode()).unwrap();
-    assert!(reparsed.verify_signature(reparsed.public_key()).unwrap());
+    reparsed.verify_signature(reparsed.public_key()).unwrap();
     assert_eq!(
         reparsed.subject().common_name().unwrap(),
         "builder.crown.example"
@@ -463,14 +501,16 @@ fn signing_algorithms_roundtrip() {
         assert!(
             algorithm
                 .verify(&key.public_key().unwrap(), message, &signature)
-                .unwrap(),
+                .is_ok(),
             "{algorithm:?} signature did not verify"
         );
         // A different message must fail.
-        let bad = algorithm
-            .verify(&key.public_key().unwrap(), b"other", &signature)
-            .unwrap();
-        assert!(!bad, "{algorithm:?} verified the wrong message");
+        let bad = algorithm.verify(&key.public_key().unwrap(), b"other", &signature);
+        assert_eq!(
+            bad,
+            Err(crate::error::CryptoError::AuthenticationFailed),
+            "{algorithm:?} verified the wrong message"
+        );
         checked += 1;
     }
     assert!(checked >= 6, "only {checked} signature algorithms verified");
@@ -478,7 +518,7 @@ fn signing_algorithms_roundtrip() {
 
 #[test]
 fn der_signature_helpers() {
-    use crate::bn::Bn;
+    use crate::internal::bn::Bn;
     let r = Bn::from_be_bytes(&[0x80]);
     let s = Bn::from_be_bytes(&[0x7f]);
     let encoded = crate::x509::algorithm::encode_ecdsa_signature(&r, &s);
@@ -571,7 +611,10 @@ fn extension_value_parsing_errors_are_reported() {
         true,
         alloc::vec![0x02, 0x01, 0x00],
     );
-    assert!(extension.parsed().is_err());
+    assert_eq!(
+        extension.parsed(),
+        Err(CryptoError::StrError("asn1: unexpected tag"))
+    );
 }
 
 #[test]

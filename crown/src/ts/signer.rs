@@ -8,7 +8,7 @@ use crate::asn1::oid::ObjectIdentifier;
 use crate::asn1::time::Asn1Time;
 use crate::error::CryptoResult;
 use crate::pkcs7::{EncapsulatedContentInfo, SignedData, SignerIdentifier, SignerInfo};
-use crate::rng::Rng;
+use crate::rng::CryptoRng;
 use crate::x509::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
 use crate::x509::attribute::{self, Attribute};
 use crate::x509::cert::Certificate;
@@ -33,8 +33,11 @@ use super::{oid_of, OID_PKCS9_SIGNING_TIME};
 /// # let cert_pem = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/ts_tsa.pem"));
 /// # let key_pem = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/ts_tsa_key.pem"));
 /// # struct ZeroRng;
-/// # impl crown::rng::Rng for ZeroRng {
-/// #     fn fill_bytes(&mut self, out: &mut [u8]) { out.fill(0); }
+/// # impl crown::rng::CryptoRng for ZeroRng {
+/// #     fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
+/// #         out.fill(0);
+/// #         Ok(())
+/// #     }
 /// # }
 /// let certificate = Certificate::from_pem(cert_pem)?;
 /// let key_der = crown::asn1::pem::parse_first(key_pem)?.data;
@@ -101,7 +104,7 @@ impl TimeStampSigner {
         serial: &[u8],
         gen_time: Asn1Time,
         accuracy: Option<Accuracy>,
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<TimeStampResp> {
         let hash = request.message_imprint.hash()?;
         // CMS carries the digest separately from the signature algorithm: the

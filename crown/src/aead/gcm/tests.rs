@@ -4,8 +4,80 @@ use crate::block::aes::Aes;
 use crate::block::sm4::Sm4;
 use crate::error::CryptoError;
 
-use super::{Aead, Gcm, GCM_MAX_PLAINTEXT_LEN};
+use super::{Aead, AesGcm, Gcm, GcmCipher, GCM_MAX_PLAINTEXT_LEN};
 mod data;
+
+#[test]
+fn named_aes_gcm_and_gcm_cipher_constructors() {
+    let key = [0x11u8; 16];
+    let nonce = [0x22u8; 12];
+    let mut data = *b"direct AesGcm::new without turbofish";
+    let expected = data;
+
+    // Default const generics (12-byte nonce, 16-byte tag), no turbofish needed.
+    let cipher = AesGcm::new(&key).unwrap();
+    let tag = cipher
+        .seal_in_place_separate_tag(&mut data, &nonce, b"aad")
+        .unwrap();
+    assert_ne!(data, expected);
+    assert_ne!(tag, [0u8; 16]);
+    let mut ref_data = expected;
+    let ref_tag = Aes::new(&key)
+        .unwrap()
+        .to_gcm()
+        .unwrap()
+        .seal_in_place_separate_tag(&mut ref_data, &nonce, b"aad")
+        .unwrap();
+    assert_eq!(data, ref_data);
+    assert_eq!(tag, ref_tag);
+    cipher
+        .open_in_place_separate_tag(&mut data, &tag, &nonce, b"aad")
+        .unwrap();
+    assert_eq!(data, expected);
+
+    // Custom nonce/tag params via from_key and from_cipher.
+    let custom = AesGcm::<16, 12>::from_key(&key).unwrap();
+    let nonce16 = [0x33u8; 16];
+    let tag12 = custom
+        .seal_in_place_separate_tag(&mut data, &nonce16, b"aad")
+        .unwrap();
+    assert_ne!(data, expected);
+    assert_ne!(tag12, [0u8; 12]);
+    let mut ref_custom_data = expected;
+    let ref_custom_tag = Aes::new(&key)
+        .unwrap()
+        .to_gcm_with_params::<16, 12>()
+        .unwrap()
+        .seal_in_place_separate_tag(&mut ref_custom_data, &nonce16, b"aad")
+        .unwrap();
+    assert_eq!(data, ref_custom_data);
+    assert_eq!(tag12, ref_custom_tag);
+    custom
+        .open_in_place_separate_tag(&mut data, &tag12, &nonce16, b"aad")
+        .unwrap();
+    assert_eq!(data, expected);
+
+    // Generic GcmCipher concrete constructor.
+    let sm4_gcm: GcmCipher<Sm4> = GcmCipher::new(Sm4::new(&key).unwrap()).unwrap();
+    let sm4_tag = sm4_gcm
+        .seal_in_place_separate_tag(&mut data, &nonce, b"aad")
+        .unwrap();
+    assert_ne!(data, expected);
+    assert_ne!(sm4_tag, [0u8; 16]);
+    let mut ref_sm4_data = expected;
+    let ref_sm4_tag = Sm4::new(&key)
+        .unwrap()
+        .to_gcm()
+        .unwrap()
+        .seal_in_place_separate_tag(&mut ref_sm4_data, &nonce, b"aad")
+        .unwrap();
+    assert_eq!(data, ref_sm4_data);
+    assert_eq!(sm4_tag, ref_sm4_tag);
+    sm4_gcm
+        .open_in_place_separate_tag(&mut data, &sm4_tag, &nonce, b"aad")
+        .unwrap();
+    assert_eq!(data, expected);
+}
 
 #[test]
 fn test_gcm() {
@@ -28,6 +100,9 @@ fn test_gcm() {
             .seal_in_place_append_tag(&mut inout, &nonce, &ad)
             .unwrap();
         assert_eq!(inout, result);
+
+        let recovered = aesgcm.open_in_place(&mut inout, &nonce, &ad).unwrap();
+        assert_eq!(recovered, plaintext.as_slice());
     }
 }
 

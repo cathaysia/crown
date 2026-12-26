@@ -23,7 +23,7 @@
 //! # let pem = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/ca.pem"));
 //! let certificate = Certificate::from_pem(pem)?;
 //! assert!(certificate.is_self_signed());
-//! assert!(certificate.verify_signature(certificate.public_key())?);
+//! certificate.verify_signature(certificate.public_key())?;
 //! # Ok::<(), crown::error::CryptoError>(())
 //! ```
 //!
@@ -66,7 +66,7 @@ pub use extensions::{
     SubjectDirectoryAttributes, SubjectInfoAccess, TlsFeature, UserNotice,
 };
 pub use keys::{
-    EncryptedPrivateKeyInfo, PrivateKey, PrivateKeyInfo, PublicKey, SubjectPublicKeyInfo,
+    CurveId, EncryptedPrivateKeyInfo, PrivateKey, PrivateKeyInfo, PublicKey, SubjectPublicKeyInfo,
 };
 pub use name::{AttributeTypeAndValue, Name, Rdn};
 pub use verify::{

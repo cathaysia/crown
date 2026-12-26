@@ -17,10 +17,10 @@ use crate::block::aes::Aes;
 use crate::block::des::TripleDes;
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
-use crate::modes::cbc::{CbcDecryptor, CbcEncryptor};
+use crate::modes::cbc::Cbc;
 use crate::modes::kw;
-use crate::modes::BlockMode;
-use crate::rng::Rng;
+use crate::modes::{BlockDecryptor, BlockEncryptor};
+use crate::rng::CryptoRng;
 use crate::x509::algorithm::AlgorithmIdentifier;
 
 use super::{
@@ -101,40 +101,40 @@ impl Cipher {
     }
 
     /// Instantiate the cipher with a random IV or nonce.
-    pub fn new_content_cipher(self, rng: &mut impl Rng) -> ContentCipher {
-        match self {
+    pub fn new_content_cipher(self, rng: &mut impl CryptoRng) -> CryptoResult<ContentCipher> {
+        Ok(match self {
             Cipher::Aes128Cbc => ContentCipher::Aes128Cbc {
-                iv: random_bytes(16, rng),
+                iv: random_bytes(16, rng)?,
             },
             Cipher::Aes192Cbc => ContentCipher::Aes192Cbc {
-                iv: random_bytes(16, rng),
+                iv: random_bytes(16, rng)?,
             },
             Cipher::Aes256Cbc => ContentCipher::Aes256Cbc {
-                iv: random_bytes(16, rng),
+                iv: random_bytes(16, rng)?,
             },
             Cipher::Aes128Gcm => ContentCipher::Aes128Gcm {
-                nonce: random_bytes(12, rng),
+                nonce: random_bytes(12, rng)?,
                 tag_len: 16,
             },
             Cipher::Aes192Gcm => ContentCipher::Aes192Gcm {
-                nonce: random_bytes(12, rng),
+                nonce: random_bytes(12, rng)?,
                 tag_len: 16,
             },
             Cipher::Aes256Gcm => ContentCipher::Aes256Gcm {
-                nonce: random_bytes(12, rng),
+                nonce: random_bytes(12, rng)?,
                 tag_len: 16,
             },
             Cipher::DesEde3Cbc => ContentCipher::DesEde3Cbc {
-                iv: random_bytes(8, rng),
+                iv: random_bytes(8, rng)?,
             },
-        }
+        })
     }
 }
 
-fn random_bytes(len: usize, rng: &mut impl Rng) -> Vec<u8> {
+fn random_bytes(len: usize, rng: &mut impl CryptoRng) -> CryptoResult<Vec<u8>> {
     let mut out = vec![0u8; len];
-    rng.fill_bytes(&mut out);
-    out
+    rng.try_fill_bytes(&mut out)?;
+    Ok(out)
 }
 
 /// `EncryptedContentInfo.contentEncryptionAlgorithm`: the cipher plus its
@@ -437,10 +437,10 @@ fn cbc_encrypt(key: &[u8], iv: &[u8], data: &mut [u8], des: bool) -> CryptoResul
     }
     if des {
         let cipher = TripleDes::new(key)?;
-        cipher.to_cbc_enc(iv).encrypt(data);
+        cipher.to_cbc_enc(iv)?.encrypt(data)?;
     } else {
         let cipher = Aes::new(key)?;
-        cipher.to_cbc_enc(iv).encrypt(data);
+        cipher.to_cbc_enc(iv)?.encrypt(data)?;
     }
     Ok(())
 }
@@ -456,10 +456,10 @@ fn cbc_decrypt(key: &[u8], iv: &[u8], data: &mut [u8], des: bool) -> CryptoResul
     }
     if des {
         let cipher = TripleDes::new(key)?;
-        cipher.to_cbc_dec(iv).encrypt(data);
+        cipher.to_cbc_dec(iv)?.decrypt(data)?;
     } else {
         let cipher = Aes::new(key)?;
-        cipher.to_cbc_dec(iv).encrypt(data);
+        cipher.to_cbc_dec(iv)?.decrypt(data)?;
     }
     Ok(())
 }
@@ -670,7 +670,7 @@ impl KekCipher {
         kek: &[u8],
         iv: &[u8],
         cek: &[u8],
-        rng: &mut impl Rng,
+        rng: &mut impl CryptoRng,
     ) -> CryptoResult<Vec<u8>> {
         let block_size = self.block_size();
         if cek.len() < 3 || cek.len() > 0xff {
@@ -686,7 +686,7 @@ impl KekCipher {
             buffer[1 + i] = cek[i] ^ 0xff;
         }
         buffer[4..4 + cek.len()].copy_from_slice(cek);
-        rng.fill_bytes(&mut buffer[4 + cek.len()..]);
+        rng.try_fill_bytes(&mut buffer[4 + cek.len()..])?;
 
         self.crypt(kek, iv, &mut buffer, true)?;
         let last = buffer[len - block_size..].to_vec();
@@ -725,9 +725,9 @@ impl KekCipher {
 
     fn decrypt_block(&self, key: &[u8], block: &mut [u8]) -> CryptoResult<()> {
         if self.des() {
-            TripleDes::new(key)?.decrypt_block(block);
+            TripleDes::new(key)?.decrypt_block(block)?;
         } else {
-            Aes::new(key)?.decrypt_block(block);
+            Aes::new(key)?.decrypt_block(block)?;
         }
         Ok(())
     }
@@ -739,12 +739,13 @@ mod tests {
 
     struct TestRng(u64);
 
-    impl Rng for TestRng {
-        fn fill_bytes(&mut self, out: &mut [u8]) {
+    impl CryptoRng for TestRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
             for byte in out.iter_mut() {
                 self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
                 *byte = (self.0 >> 33) as u8;
             }
+            Ok(())
         }
     }
 
@@ -760,7 +761,7 @@ mod tests {
             Cipher::Aes256Gcm,
             Cipher::DesEde3Cbc,
         ] {
-            let wire = cipher.new_content_cipher(&mut rng);
+            let wire = cipher.new_content_cipher(&mut rng).unwrap();
             let parsed = ContentCipher::parse(&wire.to_algorithm()).unwrap();
             assert_eq!(parsed, wire, "{cipher:?}");
             let key = vec![0x42u8; cipher.key_len()];
@@ -773,7 +774,7 @@ mod tests {
     #[test]
     fn gcm_tag_is_appended() {
         let mut rng = TestRng(11);
-        let wire = Cipher::Aes256Gcm.new_content_cipher(&mut rng);
+        let wire = Cipher::Aes256Gcm.new_content_cipher(&mut rng).unwrap();
         let key = [0u8; 32];
         let ciphertext = wire.encrypt(&key, b"abc").unwrap();
         assert_eq!(ciphertext.len(), 3 + 16);

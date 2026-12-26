@@ -10,7 +10,7 @@ use crown::cms::{
     AuthEnvelopedData, Cipher, ContentInfo, DigestedData, EncryptedData, EnvelopedData,
     EnvelopedDataBuilder,
 };
-use crown::rng::Rng;
+use crown::rng::CryptoRng;
 use crown::x509::algorithm::Hash;
 use crown::x509::cert::Certificate;
 use crown::x509::keys::{PrivateKey, PrivateKeyInfo};
@@ -24,8 +24,8 @@ const OPENSSL_PAYLOAD: &[u8] = b"crown pkcs7 test payload\r\n";
 /// A small deterministic generator so the tests are reproducible.
 struct TestRng(u64);
 
-impl Rng for TestRng {
-    fn fill_bytes(&mut self, out: &mut [u8]) {
+impl CryptoRng for TestRng {
+    fn try_fill_bytes(&mut self, out: &mut [u8]) -> crown::error::CryptoResult<()> {
         for byte in out.iter_mut() {
             self.0 = self
                 .0
@@ -33,6 +33,7 @@ impl Rng for TestRng {
                 .wrapping_add(1442695040888963407);
             *byte = (self.0 >> 33) as u8;
         }
+        Ok(())
     }
 }
 
