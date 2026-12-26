@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.34.0](https://github.com/cathaysia/crown/compare/v0.33.0...v0.34.0) (2026-12-26)
+
+
+### Features
+
+* **crown:** enable bare-metal no_std, Copy CryptoError, typed hashes, and stack EC ([27d1bd6](https://github.com/cathaysia/crown/commit/27d1bd6aaae7e7bd4c2969bd1120fdedc1e4eaa3))
+
 ## [0.33.0](https://github.com/cathaysia/crown/compare/v0.32.0...v0.33.0) (2026-12-26)
 
 
