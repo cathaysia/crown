@@ -1,0 +1,1825 @@
+use std::sync::Arc;
+#[cfg(feature = "std")]
+use std::sync::OnceLock;
+
+use crown::asn1::der;
+use crown::asn1::oid::{self, ObjectIdentifier};
+use crown::asn1::time::Asn1Time;
+#[cfg(feature = "std")]
+use crown::bn::Bn;
+use crown::ec::{self, CurveId};
+use crown::ecdh;
+use crown::error::CryptoError;
+use crown::hpke::{self as raw_hpke, AeadId, HpkeSuite as RawHpkeSuite, KdfId, KemId};
+use crown::ocsp::{
+    CertId, CertStatus, CrlReason, OcspResponder, OcspResponse, OcspResponseStatus, ResponseBytes,
+    SingleResponse,
+};
+use crown::rng::Rng;
+#[cfg(feature = "std")]
+use crown::rsa::der as rsa_der;
+#[cfg(feature = "std")]
+use crown::rsa::RsaPrivateKey;
+use crown::x509::extensions::{
+    authority_key_identifier, encode_general_names, subject_key_identifier, BasicConstraints,
+    ExtendedKeyUsage, Extension, GeneralName, KeyUsage,
+};
+use crown::x509::{
+    AlgorithmIdentifier, Certificate, CertificateBuilder, Hash, Name, PrivateKey, PrivateKeyInfo,
+    SignatureAlgorithm, Store, SubjectPublicKeyInfo,
+};
+#[cfg(feature = "std")]
+use crown_rustls::{cipher_suite, kx_group, Ticketer};
+use crown_rustls::{default_provider, hpke as crown_hpke, CrownServerCertVerifier};
+use rustls::client::danger::ServerCertVerifier;
+use rustls::crypto::hpke::{HpkePrivateKey, HpkePublicKey};
+use rustls::crypto::ring as rustls_ring;
+use rustls::crypto::CryptoProvider;
+#[cfg(feature = "std")]
+use rustls::server::NoServerSessionStorage;
+use rustls::time_provider::TimeProvider;
+use rustls::unbuffered::{ConnectionState, UnbufferedStatus};
+use rustls::{
+    version, CertificateError, ClientConfig, Error, ProtocolVersion, RootCertStore, ServerConfig,
+};
+#[cfg(feature = "std")]
+use rustls::{
+    CipherSuite, ClientConnection, ConnectionCommon, HandshakeKind, NamedGroup, ServerConnection,
+    SideData,
+};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+
+struct TestRng(u64);
+
+impl TestRng {
+    const fn seeded(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+impl Rng for TestRng {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        for chunk in out.chunks_mut(8) {
+            let bytes = self.next_u64().to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+    }
+}
+
+/// Fixed timestamp inside `[2025-01-01, 2035-01-01]`: `2026-06-15T00:00:00Z`.
+const VALID_NOW_UNIX: u64 = 1_781_481_600;
+
+#[derive(Debug)]
+struct FixedTimeProvider(u64);
+
+impl TimeProvider for FixedTimeProvider {
+    fn current_time(&self) -> Option<UnixTime> {
+        Some(UnixTime::since_unix_epoch(core::time::Duration::from_secs(
+            self.0,
+        )))
+    }
+}
+
+fn fixed_time(secs: u64) -> Arc<dyn TimeProvider> {
+    Arc::new(FixedTimeProvider(secs))
+}
+
+fn time_before() -> Asn1Time {
+    Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap()
+}
+
+fn time_after() -> Asn1Time {
+    Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap()
+}
+
+fn ext_basic_constraints(ca: bool, path_len: Option<u32>) -> Extension {
+    Extension::new(
+        ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).unwrap(),
+        true,
+        BasicConstraints { ca, path_len }.encode(),
+    )
+}
+
+fn ext_key_usage(ku: KeyUsage) -> Extension {
+    Extension::new(
+        ObjectIdentifier::new(oid::OID_KEY_USAGE).unwrap(),
+        true,
+        ku.encode(),
+    )
+}
+
+fn ext_eku(oids: &[&[u64]]) -> Extension {
+    Extension::new(
+        ObjectIdentifier::new(oid::OID_EXTENDED_KEY_USAGE).unwrap(),
+        false,
+        ExtendedKeyUsage {
+            purposes: oids
+                .iter()
+                .map(|arcs| ObjectIdentifier::new(arcs).unwrap())
+                .collect(),
+        }
+        .encode(),
+    )
+}
+
+fn ext_san(names: &[GeneralName]) -> Extension {
+    Extension::new(
+        ObjectIdentifier::new(oid::OID_SUBJECT_ALT_NAME).unwrap(),
+        false,
+        encode_general_names(names),
+    )
+}
+
+#[derive(Clone)]
+struct GeneratedKey {
+    private: PrivateKey,
+    pkcs8_der: Vec<u8>,
+    sig_alg: SignatureAlgorithm,
+}
+
+impl GeneratedKey {
+    fn pkcs8(&self) -> PrivateKeyDer<'static> {
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.pkcs8_der.clone()))
+    }
+
+    fn spki(&self) -> SubjectPublicKeyInfo {
+        SubjectPublicKeyInfo::from_public_key(&self.private.public_key().unwrap()).unwrap()
+    }
+}
+
+fn gen_ed25519(rng: &mut TestRng) -> GeneratedKey {
+    let mut seed = [0u8; 32];
+    rng.fill_bytes(&mut seed);
+    let pkcs8 = PrivateKeyInfo {
+        algorithm: AlgorithmIdentifier::new(ObjectIdentifier::new(oid::OID_ED25519).unwrap(), None),
+        private_key: der::octet_string(&seed),
+        attributes: None,
+        public_key: None,
+    }
+    .encode();
+    GeneratedKey {
+        private: PrivateKey::Ed25519(seed),
+        pkcs8_der: pkcs8,
+        sig_alg: SignatureAlgorithm::Ed25519,
+    }
+}
+
+fn gen_ecdsa(curve: CurveId, rng: &mut TestRng) -> GeneratedKey {
+    let (scalar, pub_point) = ecdh::generate(curve, rng).unwrap();
+    let (curve_oid, sig_alg) = match curve {
+        CurveId::P256 => (oid::OID_SECP256R1, SignatureAlgorithm::Ecdsa(Hash::Sha256)),
+        CurveId::P384 => (oid::OID_SECP384R1, SignatureAlgorithm::Ecdsa(Hash::Sha384)),
+        CurveId::P521 => (oid::OID_SECP521R1, SignatureAlgorithm::Ecdsa(Hash::Sha512)),
+    };
+    let pub_bytes = pub_point.to_bytes_with(&ec::curve(curve));
+    let sec1 =
+        crown::x509::keys::encode_ec_private_key(curve_oid, &scalar, Some(&pub_bytes)).unwrap();
+    let pkcs8 = PrivateKeyInfo {
+        algorithm: AlgorithmIdentifier::new(
+            ObjectIdentifier::new(oid::OID_EC_PUBLIC_KEY).unwrap(),
+            Some(der::oid(&ObjectIdentifier::new(curve_oid).unwrap())),
+        ),
+        private_key: sec1,
+        attributes: None,
+        public_key: None,
+    }
+    .encode();
+    GeneratedKey {
+        private: PrivateKey::Ec { curve, scalar },
+        pkcs8_der: pkcs8,
+        sig_alg,
+    }
+}
+
+#[cfg(feature = "std")]
+fn shared_rsa2048() -> &'static GeneratedKey {
+    static RSA2048: OnceLock<GeneratedKey> = OnceLock::new();
+    RSA2048.get_or_init(|| {
+        const E: u64 = 65537;
+        let e_bn = Bn::from_u64(E);
+        let mut rng = TestRng::seeded(0x5253_4149_4e54_4552);
+        let p = generate_prime_1024(E, &mut rng);
+        let q = loop {
+            let cand = generate_prime_1024(E, &mut rng);
+            let (lo, hi) = if p.lt(&cand) {
+                (&p, &cand)
+            } else {
+                (&cand, &p)
+            };
+            if hi.sub(lo).unwrap().bit_len() >= 924 {
+                break cand;
+            }
+        };
+        let (p, q) = if p.lt(&q) { (q, p) } else { (p, q) };
+        let n = p.mul(&q);
+        let p1 = p.sub(&Bn::one()).unwrap();
+        let q1 = q.sub(&Bn::one()).unwrap();
+        let phi = p1.mul(&q1);
+        let d = e_bn.mod_inverse(&phi).unwrap();
+        let dp = d.modulus(&p1);
+        let dq = d.modulus(&q1);
+        let qinv = q.mod_inverse(&p).unwrap();
+
+        let (n_b, e_b, d_b, p_b, q_b, dp_b, dq_b, qinv_b) = (
+            n.to_be_bytes(),
+            e_bn.to_be_bytes(),
+            d.to_be_bytes(),
+            p.to_be_bytes(),
+            q.to_be_bytes(),
+            dp.to_be_bytes(),
+            dq.to_be_bytes(),
+            qinv.to_be_bytes(),
+        );
+        let rsa = RsaPrivateKey::from_components(
+            &n_b,
+            &e_b,
+            &d_b,
+            Some(&p_b),
+            Some(&q_b),
+            Some(&dp_b),
+            Some(&dq_b),
+            Some(&qinv_b),
+        )
+        .unwrap();
+        let pkcs1 =
+            rsa_der::rsa_private_key_der(&n_b, &e_b, &d_b, &p_b, &q_b, &dp_b, &dq_b, &qinv_b);
+        let pkcs8 = PrivateKeyInfo {
+            algorithm: AlgorithmIdentifier::with_null(
+                ObjectIdentifier::new(oid::OID_RSA_ENCRYPTION).unwrap(),
+            ),
+            private_key: pkcs1,
+            attributes: None,
+            public_key: None,
+        }
+        .encode();
+        GeneratedKey {
+            private: PrivateKey::Rsa(rsa),
+            pkcs8_der: pkcs8,
+            sig_alg: SignatureAlgorithm::RsaPkcs1v15(Hash::Sha256),
+        }
+    })
+}
+
+#[cfg(feature = "std")]
+fn generate_prime_1024(e: u64, rng: &mut impl Rng) -> Bn {
+    const SMALL_PRIMES: &[u64] = &[
+        3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89,
+        97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149, 151, 157, 163, 167, 173, 179, 181,
+        191, 193, 197, 199, 211, 223, 227, 229, 233, 239, 241, 251,
+    ];
+    let mut buf = [0u8; 128];
+    loop {
+        rng.fill_bytes(&mut buf);
+        buf[0] |= 0xc0;
+        buf[127] |= 0x01;
+        let cand = Bn::from_be_bytes(&buf);
+        if SMALL_PRIMES.iter().any(|&sp| cand.rem_small(sp) == 0) {
+            continue;
+        }
+        if cand.rem_small(e) == 1 {
+            continue;
+        }
+        if is_miller_rabin_prime(&cand, 16, rng) {
+            return cand;
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+fn is_miller_rabin_prime(n: &Bn, rounds: usize, rng: &mut impl Rng) -> bool {
+    let one = Bn::one();
+    let n_minus_1 = n.sub(&one).unwrap();
+    let mut d = n_minus_1.clone();
+    let mut s = 0usize;
+    while d.is_even() {
+        d.shr1();
+        s += 1;
+    }
+
+    let mut buf = [0u8; 128];
+    for _ in 0..rounds {
+        rng.fill_bytes(&mut buf);
+        let a = Bn::from_be_bytes(&buf).modulus(&n_minus_1);
+        if a.is_zero() || a.is_one() {
+            continue;
+        }
+        let mut x = a.mod_pow(&d, n).unwrap();
+        if x == one || x == n_minus_1 {
+            continue;
+        }
+        let mut composite = true;
+        for _ in 1..s {
+            x = x.modmul(&x, n);
+            if x == n_minus_1 {
+                composite = false;
+                break;
+            }
+        }
+        if composite {
+            return false;
+        }
+    }
+    true
+}
+
+struct TestChain {
+    ca: Certificate,
+    intermediate: Certificate,
+    inter_key: GeneratedKey,
+    leaf: Certificate,
+    leaf_key: GeneratedKey,
+}
+
+impl TestChain {
+    fn build(leaf_key: GeneratedKey, dns_name: &str, rng: &mut TestRng) -> Self {
+        let ca_key = gen_ed25519(rng);
+        let inter_key = gen_ecdsa(CurveId::P256, rng);
+
+        let ca_spki = ca_key.spki();
+        let ca_ski = ca_spki.key_identifier().unwrap();
+        let ca_name = Name::from_common_name("Crown Interop Root CA");
+        let ca = CertificateBuilder::new(ca_name.clone(), ca_spki, ca_key.sig_alg)
+            .serial(vec![0x01])
+            .validity(time_before(), time_after())
+            .issuer(ca_name.clone())
+            .extension(ext_basic_constraints(true, Some(1)))
+            .extension(ext_key_usage(KeyUsage {
+                key_cert_sign: true,
+                crl_sign: true,
+                ..Default::default()
+            }))
+            .extension(subject_key_identifier(&ca_ski))
+            .sign(&ca_key.private, rng)
+            .unwrap();
+
+        let inter_spki = inter_key.spki();
+        let inter_ski = inter_spki.key_identifier().unwrap();
+        let inter_name = Name::from_common_name("Crown Interop Intermediate CA");
+        let intermediate = CertificateBuilder::new(inter_name.clone(), inter_spki, ca_key.sig_alg)
+            .serial(vec![0x02])
+            .validity(time_before(), time_after())
+            .issuer(ca_name)
+            .extension(ext_basic_constraints(true, Some(0)))
+            .extension(ext_key_usage(KeyUsage {
+                key_cert_sign: true,
+                crl_sign: true,
+                ..Default::default()
+            }))
+            .extension(subject_key_identifier(&inter_ski))
+            .extension(authority_key_identifier(&ca_ski))
+            .sign(&ca_key.private, rng)
+            .unwrap();
+
+        let leaf_name = Name::from_common_name(dns_name);
+        let leaf = CertificateBuilder::new(leaf_name, leaf_key.spki(), inter_key.sig_alg)
+            .serial(vec![0x10])
+            .validity(time_before(), time_after())
+            .issuer(inter_name)
+            .extension(ext_basic_constraints(false, None))
+            .extension(ext_key_usage(KeyUsage {
+                digital_signature: true,
+                key_encipherment: true,
+                ..Default::default()
+            }))
+            .extension(authority_key_identifier(&inter_ski))
+            .extension(ext_eku(&[oid::OID_KP_SERVER_AUTH]))
+            .extension(ext_san(&[GeneralName::DnsName(dns_name.into())]))
+            .sign(&inter_key.private, rng)
+            .unwrap();
+
+        Self {
+            ca,
+            intermediate,
+            inter_key,
+            leaf,
+            leaf_key,
+        }
+    }
+
+    fn store(&self) -> Store {
+        let mut store = Store::new();
+        store.add_trusted_certificate(self.ca.clone());
+        store
+    }
+
+    fn root_cert_store(&self) -> RootCertStore {
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from(self.ca.encode())).unwrap();
+        roots
+    }
+
+    fn server_cert_chain(&self) -> Vec<CertificateDer<'static>> {
+        vec![
+            CertificateDer::from(self.leaf.encode()),
+            CertificateDer::from(self.intermediate.encode()),
+        ]
+    }
+}
+
+#[derive(Debug)]
+struct UnbufferedExchange {
+    client_got: Vec<u8>,
+    server_got: Vec<u8>,
+    protocol_version: Option<ProtocolVersion>,
+}
+
+fn drive_unbuffered_handshake(
+    client_config: Arc<ClientConfig>,
+    server_config: Arc<ServerConfig>,
+    dns_name: &str,
+) -> Result<UnbufferedExchange, Error> {
+    let mut client = rustls::client::UnbufferedClientConnection::new(
+        client_config,
+        ServerName::try_from(dns_name.to_owned()).unwrap(),
+    )?;
+    let mut server = rustls::server::UnbufferedServerConnection::new(server_config)?;
+
+    let mut c2s = Vec::new();
+    let mut s2c = Vec::new();
+    let mut client_sent = false;
+    let mut server_sent = false;
+    let mut client_got = Vec::new();
+    let mut server_got = Vec::new();
+    let mut tmp = vec![0u8; 32 * 1024];
+
+    for _ in 0..64 {
+        if !client_got.is_empty() && !server_got.is_empty() {
+            break;
+        }
+
+        let UnbufferedStatus { discard, state } = client.process_tls_records(&mut s2c);
+        match state? {
+            ConnectionState::EncodeTlsData(mut enc) => {
+                let n = enc.encode(&mut tmp).unwrap();
+                c2s.extend_from_slice(&tmp[..n]);
+            }
+            ConnectionState::TransmitTlsData(xmit) => xmit.done(),
+            ConnectionState::BlockedHandshake => {}
+            ConnectionState::ReadTraffic(mut rd) => {
+                while let Some(rec) = rd.next_record() {
+                    client_got.extend_from_slice(rec?.payload);
+                }
+            }
+            ConnectionState::WriteTraffic(mut wr) => {
+                if !client_sent {
+                    let n = wr.encrypt(b"client-hello-data", &mut tmp).unwrap();
+                    c2s.extend_from_slice(&tmp[..n]);
+                    client_sent = true;
+                }
+            }
+            ConnectionState::Closed | ConnectionState::PeerClosed => break,
+            _ => {}
+        }
+        s2c.drain(..discard);
+
+        let UnbufferedStatus { discard, state } = server.process_tls_records(&mut c2s);
+        match state? {
+            ConnectionState::EncodeTlsData(mut enc) => {
+                let n = enc.encode(&mut tmp).unwrap();
+                s2c.extend_from_slice(&tmp[..n]);
+            }
+            ConnectionState::TransmitTlsData(xmit) => xmit.done(),
+            ConnectionState::BlockedHandshake => {}
+            ConnectionState::ReadTraffic(mut rd) => {
+                while let Some(rec) = rd.next_record() {
+                    server_got.extend_from_slice(rec?.payload);
+                }
+            }
+            ConnectionState::WriteTraffic(mut wr) => {
+                if !server_sent && !server_got.is_empty() {
+                    let n = wr.encrypt(b"server-reply-data", &mut tmp).unwrap();
+                    s2c.extend_from_slice(&tmp[..n]);
+                    server_sent = true;
+                }
+            }
+            ConnectionState::Closed | ConnectionState::PeerClosed => break,
+            _ => {}
+        }
+        c2s.drain(..discard);
+    }
+
+    Ok(UnbufferedExchange {
+        client_got,
+        server_got,
+        protocol_version: client.protocol_version(),
+    })
+}
+
+fn assert_hpke_error(err: Error, expected: impl Fn(&CryptoError) -> bool) {
+    match err {
+        Error::Other(other) => {
+            #[cfg(feature = "std")]
+            {
+                let crypto = other
+                    .0
+                    .downcast_ref::<CryptoError>()
+                    .expect("expected wrapped CryptoError");
+                assert!(expected(crypto), "unexpected CryptoError: {crypto:?}");
+            }
+            #[cfg(not(feature = "std"))]
+            let _ = (&other, expected);
+        }
+        other => panic!("expected Error::Other, got {other:?}"),
+    }
+}
+
+#[test]
+fn hpke_all_supported_suites_seal_open_and_stateful() {
+    assert_eq!(crown_hpke::ALL_SUPPORTED_SUITES.len(), 12);
+    let mut seen_suites = Vec::with_capacity(crown_hpke::ALL_SUPPORTED_SUITES.len());
+
+    for suite in crown_hpke::ALL_SUPPORTED_SUITES {
+        let meta = suite.suite();
+        assert!(
+            !seen_suites.contains(&meta),
+            "duplicate suite in ALL_SUPPORTED_SUITES: {meta:?}"
+        );
+        seen_suites.push(meta);
+
+        let raw_suite = RawHpkeSuite::new(
+            KemId::from_u16(u16::from(meta.kem)).expect("supported kem id"),
+            KdfId::from_u16(u16::from(meta.sym.kdf_id)).expect("supported kdf id"),
+            AeadId::from_u16(u16::from(meta.sym.aead_id)).expect("supported aead id"),
+        );
+
+        let (pk, sk) = suite.generate_key_pair().unwrap();
+        let info = b"tls-ech-info";
+        let aad = b"ech-aad";
+        let pt = b"inner client hello payload";
+
+        // Single-shot seal & open + cross-check with crown::hpke using suite wire IDs
+        let (enc, ct) = suite.seal(info, aad, pt, &pk).unwrap();
+        assert_eq!(suite.open(&enc, info, aad, &ct, &sk).unwrap(), pt);
+        assert_eq!(
+            raw_hpke::open(raw_suite, &enc.0, sk.secret_bytes(), info, aad, &ct).unwrap(),
+            pt
+        );
+
+        // Wrong info, wrong AAD, tampered ciphertext, wrong private key all fail with AuthenticationFailed
+        assert_hpke_error(
+            suite.open(&enc, b"wrong-info", aad, &ct, &sk).unwrap_err(),
+            |e| *e == CryptoError::AuthenticationFailed,
+        );
+        assert_hpke_error(
+            suite.open(&enc, info, b"wrong-aad", &ct, &sk).unwrap_err(),
+            |e| *e == CryptoError::AuthenticationFailed,
+        );
+
+        let mut bad_ct = ct.clone();
+        bad_ct[0] ^= 0x01;
+        assert_hpke_error(
+            suite.open(&enc, info, aad, &bad_ct, &sk).unwrap_err(),
+            |e| *e == CryptoError::AuthenticationFailed,
+        );
+
+        let (_pk2, sk2) = suite.generate_key_pair().unwrap();
+        assert_hpke_error(suite.open(&enc, info, aad, &ct, &sk2).unwrap_err(), |e| {
+            *e == CryptoError::AuthenticationFailed
+        });
+
+        // Stateful multi-message sealer & opener (seq 0, 1, 2)
+        let (enc2, mut sealer) = suite.setup_sealer(info, &pk).unwrap();
+        let mut opener = suite.setup_opener(&enc2, info, &sk).unwrap();
+
+        let ct0 = sealer.seal(b"aad-0", b"frame-0").unwrap();
+        let ct1 = sealer.seal(b"aad-1", b"frame-1").unwrap();
+        let ct2 = sealer.seal(b"aad-2", b"frame-2").unwrap();
+
+        // Failed open does not advance opener sequence number
+        assert_hpke_error(opener.open(b"bad-aad", &ct0).unwrap_err(), |e| {
+            *e == CryptoError::AuthenticationFailed
+        });
+        assert_eq!(opener.open(b"aad-0", &ct0).unwrap(), b"frame-0");
+        assert_eq!(opener.open(b"aad-1", &ct1).unwrap(), b"frame-1");
+        assert_eq!(opener.open(b"aad-2", &ct2).unwrap(), b"frame-2");
+
+        // Invalid key material rejected cleanly
+        assert_hpke_error(
+            suite
+                .setup_sealer(info, &HpkePublicKey(vec![0u8; 4]))
+                .unwrap_err(),
+            |e| matches!(e, CryptoError::InvalidParameterStr(_)),
+        );
+        assert_hpke_error(
+            suite
+                .setup_opener(&enc2, info, &HpkePrivateKey::from(vec![0u8; 4]))
+                .unwrap_err(),
+            |e| matches!(e, CryptoError::InvalidKeySize { .. }),
+        );
+    }
+}
+
+struct OcspResponderCertSpec {
+    with_ocsp_eku: bool,
+    not_before: Asn1Time,
+    not_after: Asn1Time,
+}
+
+fn issue_ocsp_responder_cert(
+    issuer: &Certificate,
+    issuer_key: &GeneratedKey,
+    responder_key: &GeneratedKey,
+    spec: OcspResponderCertSpec,
+    rng: &mut TestRng,
+) -> Certificate {
+    let issuer_ski = issuer_key.spki().key_identifier().unwrap();
+    let mut builder = CertificateBuilder::new(
+        Name::from_common_name("Crown Delegated OCSP Responder"),
+        responder_key.spki(),
+        issuer_key.sig_alg,
+    )
+    .serial(vec![0x55])
+    .validity(spec.not_before, spec.not_after)
+    .issuer(issuer.subject().clone())
+    .extension(ext_basic_constraints(false, None))
+    .extension(ext_key_usage(KeyUsage {
+        digital_signature: true,
+        ..Default::default()
+    }))
+    .extension(authority_key_identifier(&issuer_ski));
+    if spec.with_ocsp_eku {
+        builder = builder.extension(ext_eku(&[oid::OID_KP_OCSP_SIGNING]));
+    }
+    builder.sign(&issuer_key.private, rng).unwrap()
+}
+
+struct OcspBuildSpec<'a> {
+    cert: &'a Certificate,
+    issuer: &'a Certificate,
+    hash: Hash,
+    status: CertStatus,
+    this_update: Asn1Time,
+    next_update: Option<Asn1Time>,
+    produced_at: Asn1Time,
+    responder_cert: &'a Certificate,
+    responder_key: &'a GeneratedKey,
+    by_key: bool,
+}
+
+fn build_ocsp_response(spec: OcspBuildSpec<'_>, rng: &mut TestRng) -> Vec<u8> {
+    let cert_id = CertId::for_certificate(spec.cert, spec.issuer, spec.hash).unwrap();
+    let single = SingleResponse::new(cert_id, spec.status, spec.this_update);
+    let responder = OcspResponder::for_certificate(
+        spec.responder_cert,
+        spec.responder_key.private.clone(),
+        spec.responder_key.sig_alg,
+        spec.by_key,
+    )
+    .unwrap();
+    let basic = responder
+        .respond(vec![single], spec.produced_at, spec.next_update, None, rng)
+        .unwrap();
+    OcspResponse::successful(&basic).encode()
+}
+
+#[test]
+fn ocsp_stapling_direct_verifier_matrix() {
+    let mut rng = TestRng::seeded(0x0c59_0001);
+    let leaf_key = gen_ecdsa(CurveId::P256, &mut rng);
+    let chain = TestChain::build(leaf_key, "ocsp.example.com", &mut rng);
+    let verifier = CrownServerCertVerifier::new(chain.store());
+
+    let leaf_der = CertificateDer::from(chain.leaf.encode());
+    let inter_der = [CertificateDer::from(chain.intermediate.encode())];
+    let server_name = ServerName::try_from("ocsp.example.com").unwrap();
+    let now = UnixTime::since_unix_epoch(core::time::Duration::from_secs(VALID_NOW_UNIX));
+
+    let produced = Asn1Time::from_unix(VALID_NOW_UNIX as i64 - 600, false);
+    let this_ok = Asn1Time::from_unix(VALID_NOW_UNIX as i64 - 3600, false);
+    let next_ok = Asn1Time::from_unix(VALID_NOW_UNIX as i64 + 3600, false);
+
+    // Empty OCSP response behaves identically to before.
+    verifier
+        .verify_server_cert(&leaf_der, &inter_der, &server_name, &[], now)
+        .unwrap();
+
+    // Good direct issuer-signed OCSP responses (ByName+SHA-256 and ByKey+SHA-1).
+    let good_direct_sha256 = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &chain.intermediate,
+            responder_key: &chain.inter_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    verifier
+        .verify_server_cert(
+            &leaf_der,
+            &inter_der,
+            &server_name,
+            &good_direct_sha256,
+            now,
+        )
+        .unwrap();
+
+    let good_direct_sha1_bykey = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha1,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: None,
+            produced_at: produced,
+            responder_cert: &chain.intermediate,
+            responder_key: &chain.inter_key,
+            by_key: true,
+        },
+        &mut rng,
+    );
+    verifier
+        .verify_server_cert(
+            &leaf_der,
+            &inter_der,
+            &server_name,
+            &good_direct_sha1_bykey,
+            now,
+        )
+        .unwrap();
+
+    // Good delegated responder with id-kp-OCSPSigning.
+    let del_key = gen_ed25519(&mut rng);
+    let del_cert = issue_ocsp_responder_cert(
+        &chain.intermediate,
+        &chain.inter_key,
+        &del_key,
+        OcspResponderCertSpec {
+            with_ocsp_eku: true,
+            not_before: time_before(),
+            not_after: time_after(),
+        },
+        &mut rng,
+    );
+    let good_delegated = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &del_cert,
+            responder_key: &del_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    verifier
+        .verify_server_cert(&leaf_der, &inter_der, &server_name, &good_delegated, now)
+        .unwrap();
+
+    // Delegated responder WITHOUT id-kp-OCSPSigning EKU is rejected.
+    let bad_eku_key = gen_ed25519(&mut rng);
+    let bad_eku_cert = issue_ocsp_responder_cert(
+        &chain.intermediate,
+        &chain.inter_key,
+        &bad_eku_key,
+        OcspResponderCertSpec {
+            with_ocsp_eku: false,
+            not_before: time_before(),
+            not_after: time_after(),
+        },
+        &mut rng,
+    );
+    let bad_eku_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &bad_eku_cert,
+            responder_key: &bad_eku_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &bad_eku_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::InvalidPurpose)
+    );
+
+    // Expired delegated responder cert -> Expired.
+    let exp_del_key = gen_ed25519(&mut rng);
+    let exp_del_cert = issue_ocsp_responder_cert(
+        &chain.intermediate,
+        &chain.inter_key,
+        &exp_del_key,
+        OcspResponderCertSpec {
+            with_ocsp_eku: true,
+            not_before: time_before(),
+            not_after: Asn1Time::from_unix(VALID_NOW_UNIX as i64 - 10, false),
+        },
+        &mut rng,
+    );
+    let exp_del_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &exp_del_cert,
+            responder_key: &exp_del_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &exp_del_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::Expired)
+    );
+
+    // Not-yet-valid delegated responder cert -> NotValidYet.
+    let future_del_key = gen_ed25519(&mut rng);
+    let future_del_cert = issue_ocsp_responder_cert(
+        &chain.intermediate,
+        &chain.inter_key,
+        &future_del_key,
+        OcspResponderCertSpec {
+            with_ocsp_eku: true,
+            not_before: Asn1Time::from_unix(VALID_NOW_UNIX as i64 + 60, false),
+            not_after: time_after(),
+        },
+        &mut rng,
+    );
+    let future_del_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &future_del_cert,
+            responder_key: &future_del_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &future_del_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::NotValidYet)
+    );
+
+    // Delegated responder signed by an unrelated CA -> BadSignature.
+    let rogue_chain = TestChain::build(gen_ed25519(&mut rng), "rogue.example.com", &mut rng);
+    let rogue_del_key = gen_ed25519(&mut rng);
+    let rogue_del_cert = issue_ocsp_responder_cert(
+        &rogue_chain.intermediate,
+        &rogue_chain.inter_key,
+        &rogue_del_key,
+        OcspResponderCertSpec {
+            with_ocsp_eku: true,
+            not_before: time_before(),
+            not_after: time_after(),
+        },
+        &mut rng,
+    );
+    let rogue_del_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &rogue_del_cert,
+            responder_key: &rogue_del_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &rogue_del_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::BadSignature)
+    );
+
+    // Revoked response -> CertificateError::Revoked.
+    let revoked_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Revoked {
+                revocation_time: this_ok,
+                revocation_reason: Some(CrlReason::KeyCompromise),
+            },
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &chain.intermediate,
+            responder_key: &chain.inter_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &revoked_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::Revoked)
+    );
+
+    // Expired (nextUpdate < now) -> CertificateError::Expired.
+    let expired_next = Asn1Time::from_unix(VALID_NOW_UNIX as i64 - 1, false);
+    let expired_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(expired_next),
+            produced_at: produced,
+            responder_cert: &chain.intermediate,
+            responder_key: &chain.inter_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &expired_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::Expired)
+    );
+
+    // Not yet valid (thisUpdate > now) -> CertificateError::NotValidYet.
+    let future_this = Asn1Time::from_unix(VALID_NOW_UNIX as i64 + 60, false);
+    let future_next = Asn1Time::from_unix(VALID_NOW_UNIX as i64 + 7200, false);
+    let future_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: future_this,
+            next_update: Some(future_next),
+            produced_at: produced,
+            responder_cert: &chain.intermediate,
+            responder_key: &chain.inter_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &future_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::NotValidYet)
+    );
+
+    // Forged signature (signed with wrong key while claiming issuer responder_id) -> BadSignature.
+    let wrong_key = gen_ecdsa(CurveId::P256, &mut rng);
+    let forged_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &chain.intermediate,
+            responder_key: &wrong_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &forged_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::BadSignature)
+    );
+
+    // Wrong serial / mismatched CertId -> CertificateError::Other(_).
+    let mut wrong_cert_id =
+        CertId::for_certificate(&chain.leaf, &chain.intermediate, Hash::Sha256).unwrap();
+    wrong_cert_id.serial_number = vec![0x99];
+    let responder = OcspResponder::for_certificate(
+        &chain.intermediate,
+        chain.inter_key.private.clone(),
+        chain.inter_key.sig_alg,
+        false,
+    )
+    .unwrap();
+    let mismatch_basic = responder
+        .respond(
+            vec![SingleResponse::new(
+                wrong_cert_id,
+                CertStatus::Good,
+                this_ok,
+            )],
+            produced,
+            Some(next_ok),
+            None,
+            &mut rng,
+        )
+        .unwrap();
+    let mismatch_ocsp = OcspResponse::successful(&mismatch_basic).encode();
+    assert!(matches!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &mismatch_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::Other(_))
+    ));
+
+    // CertStatus::Unknown -> CertificateError::UnknownRevocationStatus.
+    let unknown_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Unknown,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &chain.intermediate,
+            responder_key: &chain.inter_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &unknown_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::UnknownRevocationStatus)
+    );
+
+    // Non-successful OCSPResponseStatus -> CertificateError::InvalidOcspResponse.
+    let try_later = OcspResponse {
+        status: OcspResponseStatus::TryLater,
+        response_bytes: None,
+    }
+    .encode();
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &try_later, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::InvalidOcspResponse)
+    );
+
+    // Non-basic responseType OID -> CertificateError::InvalidOcspResponse.
+    let non_basic = OcspResponse {
+        status: OcspResponseStatus::Successful,
+        response_bytes: Some(ResponseBytes {
+            response_type: ObjectIdentifier::new(&[1, 3, 6, 1, 5, 5, 7, 48, 1, 99]).unwrap(),
+            response: vec![0x05, 0x00],
+        }),
+    }
+    .encode();
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &non_basic, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::InvalidOcspResponse)
+    );
+
+    // Malformed DER -> CertificateError::BadEncoding.
+    for malformed in [&[0x30u8, 0x82, 0x00][..], &[0xff, 0x00, 0x01, 0x02]] {
+        assert_eq!(
+            verifier
+                .verify_server_cert(&leaf_der, &inter_der, &server_name, malformed, now)
+                .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadEncoding)
+        );
+    }
+}
+
+#[test]
+fn ocsp_stapling_end_to_end_tls13_handshake() {
+    let mut rng = TestRng::seeded(0x0c59_0002);
+    let leaf_key = gen_ed25519(&mut rng);
+    let chain = TestChain::build(leaf_key, "stapled.example.com", &mut rng);
+    let provider = Arc::new(default_provider());
+    let verifier = Arc::new(CrownServerCertVerifier::new(chain.store()));
+
+    let produced = Asn1Time::from_unix(VALID_NOW_UNIX as i64 - 300, false);
+    let this_ok = Asn1Time::from_unix(VALID_NOW_UNIX as i64 - 1800, false);
+    let next_ok = Asn1Time::from_unix(VALID_NOW_UNIX as i64 + 7200, false);
+
+    let client_config = Arc::new(
+        ClientConfig::builder_with_details(provider.clone(), fixed_time(VALID_NOW_UNIX))
+            .with_protocol_versions(&[&version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth(),
+    );
+
+    // Good direct issuer-signed stapled OCSP succeeds end-to-end.
+    let good_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &chain.intermediate,
+            responder_key: &chain.inter_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    let server_good = Arc::new(
+        ServerConfig::builder_with_details(provider.clone(), fixed_time(VALID_NOW_UNIX))
+            .with_protocol_versions(&[&version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert_with_ocsp(
+                chain.server_cert_chain(),
+                chain.leaf_key.pkcs8(),
+                good_ocsp,
+            )
+            .unwrap(),
+    );
+    let ex = drive_unbuffered_handshake(client_config.clone(), server_good, "stapled.example.com")
+        .unwrap();
+    assert_eq!(ex.server_got, b"client-hello-data");
+    assert_eq!(ex.client_got, b"server-reply-data");
+    assert_eq!(ex.protocol_version, Some(ProtocolVersion::TLSv1_3));
+
+    // Good delegated responder stapled OCSP also succeeds end-to-end.
+    let del_key = gen_ecdsa(CurveId::P256, &mut rng);
+    let del_cert = issue_ocsp_responder_cert(
+        &chain.intermediate,
+        &chain.inter_key,
+        &del_key,
+        OcspResponderCertSpec {
+            with_ocsp_eku: true,
+            not_before: time_before(),
+            not_after: time_after(),
+        },
+        &mut rng,
+    );
+    let good_delegated = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &del_cert,
+            responder_key: &del_key,
+            by_key: true,
+        },
+        &mut rng,
+    );
+    let server_del = Arc::new(
+        ServerConfig::builder_with_details(provider.clone(), fixed_time(VALID_NOW_UNIX))
+            .with_protocol_versions(&[&version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert_with_ocsp(
+                chain.server_cert_chain(),
+                chain.leaf_key.pkcs8(),
+                good_delegated,
+            )
+            .unwrap(),
+    );
+    let ex = drive_unbuffered_handshake(client_config.clone(), server_del, "stapled.example.com")
+        .unwrap();
+    assert_eq!(ex.server_got, b"client-hello-data");
+    assert_eq!(ex.client_got, b"server-reply-data");
+
+    // Revoked stapled OCSP aborts the TLS 1.3 handshake with CertificateError::Revoked.
+    let revoked_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Revoked {
+                revocation_time: this_ok,
+                revocation_reason: Some(CrlReason::CessationOfOperation),
+            },
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &chain.intermediate,
+            responder_key: &chain.inter_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    let server_revoked = Arc::new(
+        ServerConfig::builder_with_details(provider, fixed_time(VALID_NOW_UNIX))
+            .with_protocol_versions(&[&version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert_with_ocsp(
+                chain.server_cert_chain(),
+                chain.leaf_key.pkcs8(),
+                revoked_ocsp,
+            )
+            .unwrap(),
+    );
+    let err = drive_unbuffered_handshake(client_config, server_revoked, "stapled.example.com")
+        .unwrap_err();
+    assert_eq!(err, Error::InvalidCertificate(CertificateError::Revoked));
+}
+
+#[allow(deprecated)]
+fn ring_default_provider() -> CryptoProvider {
+    rustls_ring::default_provider()
+}
+
+#[test]
+fn unbuffered_tls13_interop_crown_and_ring() {
+    let mut rng = TestRng::seeded(0x7269_6e67);
+    let leaf_key = gen_ecdsa(CurveId::P256, &mut rng);
+    let chain = TestChain::build(leaf_key, "interop-unbuf.example.com", &mut rng);
+
+    let crown_provider = Arc::new(default_provider());
+    let ring_provider = Arc::new(ring_default_provider());
+
+    // Direction A: crown-rustls client <-> rustls(ring) server
+    let ring_server = Arc::new(
+        ServerConfig::builder_with_details(ring_provider.clone(), fixed_time(VALID_NOW_UNIX))
+            .with_protocol_versions(&[&version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain.server_cert_chain(), chain.leaf_key.pkcs8())
+            .unwrap(),
+    );
+    let crown_client = Arc::new(
+        ClientConfig::builder_with_details(crown_provider.clone(), fixed_time(VALID_NOW_UNIX))
+            .with_protocol_versions(&[&version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(CrownServerCertVerifier::new(chain.store())))
+            .with_no_client_auth(),
+    );
+    let ex =
+        drive_unbuffered_handshake(crown_client, ring_server, "interop-unbuf.example.com").unwrap();
+    assert_eq!(ex.server_got, b"client-hello-data");
+    assert_eq!(ex.client_got, b"server-reply-data");
+    assert_eq!(ex.protocol_version, Some(ProtocolVersion::TLSv1_3));
+
+    // Direction B: rustls(ring) client <-> crown-rustls server
+    let crown_server = Arc::new(
+        ServerConfig::builder_with_details(crown_provider, fixed_time(VALID_NOW_UNIX))
+            .with_protocol_versions(&[&version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain.server_cert_chain(), chain.leaf_key.pkcs8())
+            .unwrap(),
+    );
+    let ring_client = Arc::new(
+        ClientConfig::builder_with_details(ring_provider, fixed_time(VALID_NOW_UNIX))
+            .with_protocol_versions(&[&version::TLS13])
+            .unwrap()
+            .with_root_certificates(chain.root_cert_store())
+            .with_no_client_auth(),
+    );
+    let ex =
+        drive_unbuffered_handshake(ring_client, crown_server, "interop-unbuf.example.com").unwrap();
+    assert_eq!(ex.server_got, b"client-hello-data");
+    assert_eq!(ex.client_got, b"server-reply-data");
+    assert_eq!(ex.protocol_version, Some(ProtocolVersion::TLSv1_3));
+}
+
+#[cfg(feature = "std")]
+mod std_tests {
+    use std::io::{Read, Write};
+
+    use super::*;
+
+    fn transfer_one_way<A: SideData, B: SideData>(
+        from: &mut ConnectionCommon<A>,
+        to: &mut ConnectionCommon<B>,
+    ) -> Result<usize, Error> {
+        let mut buf = Vec::new();
+        from.write_tls(&mut buf).unwrap();
+        let written = buf.len();
+        if !buf.is_empty() {
+            let mut slice = buf.as_slice();
+            while !slice.is_empty() {
+                let n = to.read_tls(&mut slice).unwrap();
+                if n == 0 {
+                    break;
+                }
+            }
+            to.process_new_packets()?;
+        }
+        Ok(written)
+    }
+
+    fn complete_handshake_and_exchange(
+        client: &mut ClientConnection,
+        server: &mut ServerConnection,
+        c2s_msg: &[u8],
+        s2c_msg: &[u8],
+    ) {
+        // Drive handshake to completion.
+        while client.is_handshaking() || server.is_handshaking() {
+            let a = transfer_one_way(client, server).unwrap();
+            let b = transfer_one_way(server, client).unwrap();
+            assert!(a > 0 || b > 0, "handshake stalled");
+        }
+        // Flush any post-handshake messages (e.g., TLS 1.3 NewSessionTicket).
+        for _ in 0..4 {
+            let a = transfer_one_way(server, client).unwrap();
+            let b = transfer_one_way(client, server).unwrap();
+            if a == 0 && b == 0 {
+                break;
+            }
+        }
+
+        // Client -> Server application data.
+        client.writer().write_all(c2s_msg).unwrap();
+        transfer_one_way(client, server).unwrap();
+        let mut s_buf = vec![0u8; c2s_msg.len()];
+        server.reader().read_exact(&mut s_buf).unwrap();
+        assert_eq!(s_buf, c2s_msg);
+
+        // Server -> Client application data (also delivers any post-handshake tickets).
+        server.writer().write_all(s2c_msg).unwrap();
+        transfer_one_way(server, client).unwrap();
+        let mut c_buf = vec![0u8; s2c_msg.len()];
+        client.reader().read_exact(&mut c_buf).unwrap();
+        assert_eq!(c_buf, s2c_msg);
+    }
+
+    fn build_client_config(
+        provider: Arc<CryptoProvider>,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+        chain: &TestChain,
+        use_crown_verifier: bool,
+    ) -> Arc<ClientConfig> {
+        let builder = ClientConfig::builder_with_details(provider, fixed_time(VALID_NOW_UNIX))
+            .with_protocol_versions(versions)
+            .unwrap();
+        if use_crown_verifier {
+            Arc::new(
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(CrownServerCertVerifier::new(
+                        chain.store(),
+                    )))
+                    .with_no_client_auth(),
+            )
+        } else {
+            Arc::new(
+                builder
+                    .with_root_certificates(chain.root_cert_store())
+                    .with_no_client_auth(),
+            )
+        }
+    }
+
+    fn build_server_config(
+        provider: Arc<CryptoProvider>,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+        chain: &TestChain,
+    ) -> Arc<ServerConfig> {
+        Arc::new(
+            ServerConfig::builder_with_details(provider, fixed_time(VALID_NOW_UNIX))
+                .with_protocol_versions(versions)
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(chain.server_cert_chain(), chain.leaf_key.pkcs8())
+                .unwrap(),
+        )
+    }
+
+    struct InteropCase<'a> {
+        crown_provider: CryptoProvider,
+        ring_provider: CryptoProvider,
+        versions: &'a [&'static rustls::SupportedProtocolVersion],
+        chain: &'a TestChain,
+        dns_name: &'a str,
+        expected_version: ProtocolVersion,
+        expected_suite: Option<CipherSuite>,
+        expected_group: Option<NamedGroup>,
+    }
+
+    fn run_bidirectional_interop(case: InteropCase<'_>) {
+        let crown_provider = Arc::new(case.crown_provider);
+        let ring_provider = Arc::new(case.ring_provider);
+
+        // Direction 1: crown-rustls client <-> rustls(ring) server
+        let c_cfg = build_client_config(crown_provider.clone(), case.versions, case.chain, true);
+        let s_cfg = build_server_config(ring_provider.clone(), case.versions, case.chain);
+        let mut client = ClientConnection::new(
+            c_cfg,
+            ServerName::try_from(case.dns_name.to_owned()).unwrap(),
+        )
+        .unwrap();
+        let mut server = ServerConnection::new(s_cfg).unwrap();
+        complete_handshake_and_exchange(
+            &mut client,
+            &mut server,
+            b"crown-client-to-ring-server",
+            b"ring-server-to-crown-client",
+        );
+        assert_eq!(client.protocol_version(), Some(case.expected_version));
+        assert_eq!(server.protocol_version(), Some(case.expected_version));
+        if let Some(suite) = case.expected_suite {
+            assert_eq!(client.negotiated_cipher_suite().unwrap().suite(), suite);
+            assert_eq!(server.negotiated_cipher_suite().unwrap().suite(), suite);
+        }
+        if let Some(group) = case.expected_group {
+            assert_eq!(
+                client.negotiated_key_exchange_group().unwrap().name(),
+                group
+            );
+            assert_eq!(
+                server.negotiated_key_exchange_group().unwrap().name(),
+                group
+            );
+        }
+
+        // Direction 2: rustls(ring) client <-> crown-rustls server
+        let c_cfg = build_client_config(ring_provider, case.versions, case.chain, false);
+        let s_cfg = build_server_config(crown_provider, case.versions, case.chain);
+        let mut client = ClientConnection::new(
+            c_cfg,
+            ServerName::try_from(case.dns_name.to_owned()).unwrap(),
+        )
+        .unwrap();
+        let mut server = ServerConnection::new(s_cfg).unwrap();
+        complete_handshake_and_exchange(
+            &mut client,
+            &mut server,
+            b"ring-client-to-crown-server",
+            b"crown-server-to-ring-client",
+        );
+        assert_eq!(client.protocol_version(), Some(case.expected_version));
+        assert_eq!(server.protocol_version(), Some(case.expected_version));
+        if let Some(suite) = case.expected_suite {
+            assert_eq!(client.negotiated_cipher_suite().unwrap().suite(), suite);
+            assert_eq!(server.negotiated_cipher_suite().unwrap().suite(), suite);
+        }
+        if let Some(group) = case.expected_group {
+            assert_eq!(
+                client.negotiated_key_exchange_group().unwrap().name(),
+                group
+            );
+            assert_eq!(
+                server.negotiated_key_exchange_group().unwrap().name(),
+                group
+            );
+        }
+    }
+
+    #[test]
+    fn ring_interop_tls13_all_cipher_suites_both_directions() {
+        let mut rng = TestRng::seeded(0x1301_0001);
+        let chain = TestChain::build(gen_ed25519(&mut rng), "tls13.interop.example", &mut rng);
+
+        let suites = [
+            (
+                cipher_suite::TLS13_AES_256_GCM_SHA384,
+                rustls_ring::cipher_suite::TLS13_AES_256_GCM_SHA384,
+                CipherSuite::TLS13_AES_256_GCM_SHA384,
+            ),
+            (
+                cipher_suite::TLS13_AES_128_GCM_SHA256,
+                rustls_ring::cipher_suite::TLS13_AES_128_GCM_SHA256,
+                CipherSuite::TLS13_AES_128_GCM_SHA256,
+            ),
+            (
+                cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+                rustls_ring::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+                CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+            ),
+        ];
+
+        for (crown_cs, ring_cs, expected_cs) in suites {
+            run_bidirectional_interop(InteropCase {
+                crown_provider: CryptoProvider {
+                    cipher_suites: vec![crown_cs],
+                    ..default_provider()
+                },
+                ring_provider: CryptoProvider {
+                    cipher_suites: vec![ring_cs],
+                    ..ring_default_provider()
+                },
+                versions: &[&version::TLS13],
+                chain: &chain,
+                dns_name: "tls13.interop.example",
+                expected_version: ProtocolVersion::TLSv1_3,
+                expected_suite: Some(expected_cs),
+                expected_group: None,
+            });
+        }
+    }
+
+    #[cfg(feature = "tls12")]
+    #[test]
+    fn ring_interop_tls12_all_cipher_suites_both_directions() {
+        let mut rng = TestRng::seeded(0x1201_0001);
+        let ecdsa_chain = TestChain::build(
+            gen_ecdsa(CurveId::P256, &mut rng),
+            "tls12-ecdsa.interop.example",
+            &mut rng,
+        );
+        let rsa_chain = TestChain::build(
+            shared_rsa2048().clone(),
+            "tls12-rsa.interop.example",
+            &mut rng,
+        );
+
+        let ecdsa_suites = [
+            (
+                cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+                rustls_ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+                CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+            ),
+            (
+                cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+                rustls_ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+                CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+            ),
+            (
+                cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+                rustls_ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+                CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+            ),
+        ];
+
+        for (crown_cs, ring_cs, expected_cs) in ecdsa_suites {
+            run_bidirectional_interop(InteropCase {
+                crown_provider: CryptoProvider {
+                    cipher_suites: vec![crown_cs],
+                    ..default_provider()
+                },
+                ring_provider: CryptoProvider {
+                    cipher_suites: vec![ring_cs],
+                    ..ring_default_provider()
+                },
+                versions: &[&version::TLS12],
+                chain: &ecdsa_chain,
+                dns_name: "tls12-ecdsa.interop.example",
+                expected_version: ProtocolVersion::TLSv1_2,
+                expected_suite: Some(expected_cs),
+                expected_group: None,
+            });
+        }
+
+        let rsa_suites = [
+            (
+                cipher_suite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+                rustls_ring::cipher_suite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+                CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+            ),
+            (
+                cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+                rustls_ring::cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+                CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+            ),
+            (
+                cipher_suite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+                rustls_ring::cipher_suite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+                CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+            ),
+        ];
+
+        for (crown_cs, ring_cs, expected_cs) in rsa_suites {
+            run_bidirectional_interop(InteropCase {
+                crown_provider: CryptoProvider {
+                    cipher_suites: vec![crown_cs],
+                    ..default_provider()
+                },
+                ring_provider: CryptoProvider {
+                    cipher_suites: vec![ring_cs],
+                    ..ring_default_provider()
+                },
+                versions: &[&version::TLS12],
+                chain: &rsa_chain,
+                dns_name: "tls12-rsa.interop.example",
+                expected_version: ProtocolVersion::TLSv1_2,
+                expected_suite: Some(expected_cs),
+                expected_group: None,
+            });
+        }
+    }
+
+    #[test]
+    fn ring_interop_classical_kx_groups_both_directions() {
+        let mut rng = TestRng::seeded(0x4b58_0001);
+        let chain = TestChain::build(gen_ed25519(&mut rng), "kx.interop.example", &mut rng);
+
+        let groups = [
+            (
+                kx_group::X25519,
+                rustls_ring::kx_group::X25519,
+                NamedGroup::X25519,
+            ),
+            (
+                kx_group::SECP256R1,
+                rustls_ring::kx_group::SECP256R1,
+                NamedGroup::secp256r1,
+            ),
+            (
+                kx_group::SECP384R1,
+                rustls_ring::kx_group::SECP384R1,
+                NamedGroup::secp384r1,
+            ),
+        ];
+
+        for (crown_kx, ring_kx, expected_group) in groups {
+            run_bidirectional_interop(InteropCase {
+                crown_provider: CryptoProvider {
+                    kx_groups: vec![crown_kx],
+                    ..default_provider()
+                },
+                ring_provider: CryptoProvider {
+                    kx_groups: vec![ring_kx],
+                    ..ring_default_provider()
+                },
+                versions: &[&version::TLS13],
+                chain: &chain,
+                dns_name: "kx.interop.example",
+                expected_version: ProtocolVersion::TLSv1_3,
+                expected_suite: None,
+                expected_group: Some(expected_group),
+            });
+        }
+    }
+
+    #[test]
+    fn ring_interop_key_types_both_directions() {
+        let mut rng = TestRng::seeded(0x4b45_5953);
+        let cases = [
+            ("ed25519.interop.example", gen_ed25519(&mut rng)),
+            ("p256.interop.example", gen_ecdsa(CurveId::P256, &mut rng)),
+            ("p384.interop.example", gen_ecdsa(CurveId::P384, &mut rng)),
+            ("rsa2048.interop.example", shared_rsa2048().clone()),
+        ];
+
+        for (dns_name, key) in cases {
+            let chain = TestChain::build(key, dns_name, &mut rng);
+            run_bidirectional_interop(InteropCase {
+                crown_provider: default_provider(),
+                ring_provider: ring_default_provider(),
+                versions: &[&version::TLS13],
+                chain: &chain,
+                dns_name,
+                expected_version: ProtocolVersion::TLSv1_3,
+                expected_suite: None,
+                expected_group: None,
+            });
+        }
+    }
+
+    #[test]
+    fn ticketer_tls13_session_resumption() {
+        let mut rng = TestRng::seeded(0x71c0_0013);
+        let chain = TestChain::build(gen_ed25519(&mut rng), "resume13.example.com", &mut rng);
+        let provider = Arc::new(default_provider());
+
+        let make_server_cfg = || {
+            let mut cfg =
+                ServerConfig::builder_with_details(provider.clone(), fixed_time(VALID_NOW_UNIX))
+                    .with_protocol_versions(&[&version::TLS13])
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(chain.server_cert_chain(), chain.leaf_key.pkcs8())
+                    .unwrap();
+            cfg.ticketer = Ticketer::new().unwrap();
+            cfg.session_storage = Arc::new(NoServerSessionStorage {});
+            Arc::new(cfg)
+        };
+        let server_config = make_server_cfg();
+        let client_config = build_client_config(provider.clone(), &[&version::TLS13], &chain, true);
+
+        // Connection 1: full handshake + server issues ticket via crown_rustls::Ticketer.
+        let mut c1 = ClientConnection::new(
+            client_config.clone(),
+            ServerName::try_from("resume13.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut s1 = ServerConnection::new(server_config.clone()).unwrap();
+        complete_handshake_and_exchange(&mut c1, &mut s1, b"conn1-req", b"conn1-resp");
+        assert_eq!(c1.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+        assert_eq!(c1.handshake_kind(), Some(HandshakeKind::Full));
+        assert_eq!(s1.handshake_kind(), Some(HandshakeKind::Full));
+
+        // Connection 2: resumed via crown_rustls::Ticketer.
+        let mut c2 = ClientConnection::new(
+            client_config.clone(),
+            ServerName::try_from("resume13.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut s2 = ServerConnection::new(server_config).unwrap();
+        complete_handshake_and_exchange(&mut c2, &mut s2, b"conn2-req", b"conn2-resp");
+        assert_eq!(c2.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+        assert_eq!(c2.handshake_kind(), Some(HandshakeKind::Resumed));
+        assert_eq!(s2.handshake_kind(), Some(HandshakeKind::Resumed));
+
+        // Connection 3: fresh server ticketer key rejects old ticket and falls back to Full cleanly.
+        let rotated_server = make_server_cfg();
+        let mut c3 = ClientConnection::new(
+            client_config,
+            ServerName::try_from("resume13.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut s3 = ServerConnection::new(rotated_server).unwrap();
+        complete_handshake_and_exchange(&mut c3, &mut s3, b"conn3-req", b"conn3-resp");
+        assert_eq!(c3.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+        assert_eq!(c3.handshake_kind(), Some(HandshakeKind::Full));
+        assert_eq!(s3.handshake_kind(), Some(HandshakeKind::Full));
+    }
+
+    #[cfg(feature = "tls12")]
+    #[test]
+    fn ticketer_tls12_session_resumption() {
+        let mut rng = TestRng::seeded(0x71c0_0012);
+        let chain = TestChain::build(
+            gen_ecdsa(CurveId::P256, &mut rng),
+            "resume12.example.com",
+            &mut rng,
+        );
+        let provider = Arc::new(default_provider());
+
+        let make_server_cfg = || {
+            let mut cfg =
+                ServerConfig::builder_with_details(provider.clone(), fixed_time(VALID_NOW_UNIX))
+                    .with_protocol_versions(&[&version::TLS12])
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(chain.server_cert_chain(), chain.leaf_key.pkcs8())
+                    .unwrap();
+            cfg.ticketer = Ticketer::new().unwrap();
+            cfg.session_storage = Arc::new(NoServerSessionStorage {});
+            Arc::new(cfg)
+        };
+        let server_config = make_server_cfg();
+        let client_config = build_client_config(provider.clone(), &[&version::TLS12], &chain, true);
+
+        // Connection 1: full TLS 1.2 handshake with NewSessionTicket from crown_rustls::Ticketer.
+        let mut c1 = ClientConnection::new(
+            client_config.clone(),
+            ServerName::try_from("resume12.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut s1 = ServerConnection::new(server_config.clone()).unwrap();
+        complete_handshake_and_exchange(&mut c1, &mut s1, b"tls12-c1", b"tls12-s1");
+        assert_eq!(c1.protocol_version(), Some(ProtocolVersion::TLSv1_2));
+        assert_eq!(c1.handshake_kind(), Some(HandshakeKind::Full));
+        assert_eq!(s1.handshake_kind(), Some(HandshakeKind::Full));
+
+        // Connection 2: resumed via TLS 1.2 session ticket decrypted by crown_rustls::Ticketer.
+        let mut c2 = ClientConnection::new(
+            client_config.clone(),
+            ServerName::try_from("resume12.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut s2 = ServerConnection::new(server_config).unwrap();
+        complete_handshake_and_exchange(&mut c2, &mut s2, b"tls12-c2", b"tls12-s2");
+        assert_eq!(c2.protocol_version(), Some(ProtocolVersion::TLSv1_2));
+        assert_eq!(c2.handshake_kind(), Some(HandshakeKind::Resumed));
+        assert_eq!(s2.handshake_kind(), Some(HandshakeKind::Resumed));
+
+        // Connection 3: fresh server ticketer key rejects old ticket and falls back to Full cleanly.
+        let rotated_server = make_server_cfg();
+        let mut c3 = ClientConnection::new(
+            client_config,
+            ServerName::try_from("resume12.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut s3 = ServerConnection::new(rotated_server).unwrap();
+        complete_handshake_and_exchange(&mut c3, &mut s3, b"tls12-c3", b"tls12-s3");
+        assert_eq!(c3.protocol_version(), Some(ProtocolVersion::TLSv1_2));
+        assert_eq!(c3.handshake_kind(), Some(HandshakeKind::Full));
+        assert_eq!(s3.handshake_kind(), Some(HandshakeKind::Full));
+    }
+}

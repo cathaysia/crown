@@ -35,8 +35,13 @@
 - **Authentication & verification**:
   - Ed25519, ECDSA (P-256 / P-384 / P-521), RSA (PSS & PKCS#1 v1.5, 2048–8192 bits), and ML-DSA (44 / 65 / 87)
   - Private key formats: PKCS#8, SEC1, PKCS#1
+- **HPKE / ECH (`hpke`)**:
+  - RFC 9180 Base-mode `rustls::crypto::hpke::Hpke` implementation backed by `crown::hpke`
+  - `hpke::ALL_SUPPORTED_SUITES`: DHKEM(P-256 / P-384 / P-521 / X25519) with AES-128-GCM, AES-256-GCM, and ChaCha20-Poly1305
+- **Session resumption tickets (`Ticketer`)** *(feature `std`)*:
+  - `Ticketer::new()` backed by `crown` ChaCha20-Poly1305 AEAD and `rustls::ticketer::TicketRotator` (12-hour lifetime, 6-hour key rotation)
 - **Certificate verifiers**:
-  - `CrownServerCertVerifier`: RFC 5280 chain validation (`Purpose::SslServer`) + strict RFC 6125 / WebPKI DNS & IP SAN verification (no CN fallback) + CRL revocation checking
+  - `CrownServerCertVerifier`: RFC 5280 chain validation (`Purpose::SslServer`) + strict RFC 6125 / WebPKI DNS & IP SAN verification (no CN fallback) + CRL revocation checking + RFC 6960 OCSP stapling verification (direct issuer and delegated `id-kp-OCSPSigning` responders)
   - `CrownClientCertVerifier`: required or optional (`allow_unauthenticated`) mutual TLS client verification (`Purpose::SslClient`)
 
 ## Quick Start

@@ -13,8 +13,12 @@
 //!   `MLKEM768`, and `MLKEM1024`.
 //! - **Signing & verification**: Ed25519, ECDSA (P-256/P-384/P-521), RSA (PSS & PKCS#1 v1.5,
 //!   2048–8192 bits), and ML-DSA (44/65/87) from PKCS#8, SEC1, and PKCS#1 DER keys.
-//! - **X.509 certificate verifiers**: [`CrownServerCertVerifier`] and
-//!   [`CrownClientCertVerifier`] backed by [`crown::x509::verify`].
+//! - **HPKE (RFC 9180 / ECH)**: [`hpke`] module implementing `rustls::crypto::hpke::Hpke`
+//!   over DHKEM(P-256/P-384/P-521/X25519) with AES-128-GCM, AES-256-GCM, and ChaCha20-Poly1305.
+//! - **Session resumption tickets** *(feature `std`)*: [`Ticketer`] backed by `crown` AEAD
+//!   and `rustls::ticketer::TicketRotator`.
+//! - **X.509 certificate verifiers**: [`CrownServerCertVerifier`] (including OCSP stapling
+//!   verification) and [`CrownClientCertVerifier`] backed by [`crown::x509::verify`].
 
 extern crate alloc;
 
@@ -31,16 +35,21 @@ use zeroize::Zeroizing;
 
 mod hash;
 mod hmac;
+pub mod hpke;
 mod kx;
 mod pq;
 mod quic;
 pub mod sign;
+#[cfg(feature = "std")]
+mod ticketer;
 #[cfg(feature = "tls12")]
 mod tls12;
 mod tls13;
 pub mod verifier;
 mod verify_alg;
 
+#[cfg(feature = "std")]
+pub use ticketer::Ticketer;
 pub use verifier::{CrownClientCertVerifier, CrownServerCertVerifier};
 pub use verify_alg::SUPPORTED_SIG_ALGS;
 
