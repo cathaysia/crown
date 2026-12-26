@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![cfg_attr(not(feature = "asm"), forbid(unsafe_code))]
 //! ML-KEM (FIPS 203) module-lattice key encapsulation mechanism.
 //!
 //! Ported from OpenSSL 3.5.8 `crypto/ml_kem/ml_kem.c`. Pure software Rust,
@@ -23,6 +23,8 @@
 //! ```
 
 mod ntt;
+#[cfg(all(feature = "asm", any(target_arch = "aarch64", target_arch = "x86_64")))]
+mod ntt_intrinsics;
 #[cfg(test)]
 mod tests;
 
