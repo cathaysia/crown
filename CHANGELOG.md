@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.33.0](https://github.com/cathaysia/crown/compare/v0.32.0...v0.33.0) (2026-12-26)
+
+
+### Features
+
+* **asm:** add core::arch SIMD intrinsics for ChaCha20, SHA-512, ML-KEM NTT, and Poly1305 ([53ff375](https://github.com/cathaysia/crown/commit/53ff375d77d5010eeddb4d34d48c5951a949bd01))
+* **asm:** add cross-OS core::arch AES, GHASH, and SHA-256 intrinsics ([c1e61e6](https://github.com/cathaysia/crown/commit/c1e61e630503ea2710e445c52d9ca24b4020ef80))
+* **crown-rustls:** add RFC 9180 HPKE, session Ticketer, OCSP stapling, and ring interop ([50e10e7](https://github.com/cathaysia/crown/commit/50e10e74880c1936c1ec70abfea5162281fd4ff2))
+* **crown-rustls:** implement rustls CryptoProvider and x509 cert verifiers ([df9d7c7](https://github.com/cathaysia/crown/commit/df9d7c7f535d2290197bef2d1d0eae0e1391118b))
+* **ecdsa:** add constant-time scalar math and RFC 6979 deterministic signing ([8fefebc](https://github.com/cathaysia/crown/commit/8fefebc9a0f51aff9742d43d9ac4f0971a2b7ce1))
+* **ed25519:** add verify_strict, verify_batch, and update README ([a93580c](https://github.com/cathaysia/crown/commit/a93580c08a8360026c3698807352c5496e9168f3))
+* **eddsa:** add Ed25519ctx/ph, Ed448 strict/batch verify, and CT timing harness ([e3ae2b1](https://github.com/cathaysia/crown/commit/e3ae2b173f5e2306e28d2663ef3a37f6835c169c))
+
+
+### Bug Fixes
+
+* **crypto:** finish constant-time scalar ops in RSA, nistz256, SM2 KAP, and DSA ([c7ddd8a](https://github.com/cathaysia/crown/commit/c7ddd8ac585d9ec1cf848e4ced62a007d3a0a5c0))
+* **crypto:** harden EC scalar masking, verify_batch weights, and test suites ([265626a](https://github.com/cathaysia/crown/commit/265626a80f24d58f3f54e0998e6576e4b54494e0))
+* **review:** harden x509 signature errors, crown-rustls ed25519 strict verify, and test assertions ([6209f30](https://github.com/cathaysia/crown/commit/6209f30e3eda51314952fba6e66f195f06068a1c))
+* **security:** update anyhow for RUSTSEC-2026-0190 and refine deny.toml ([2725874](https://github.com/cathaysia/crown/commit/27258746bf9abb8d9a11c7665a24817345c0985c))
+* **zeroize:** zeroize kdf, modes, and password_hash secret state ([ce3b8ee](https://github.com/cathaysia/crown/commit/ce3b8ee41f2bc4e68da19bbfc2cb4df84af6f3df))
+
 ## [0.32.0](https://github.com/cathaysia/crown/compare/v0.31.1...v0.32.0) (2026-12-25)
 
 
