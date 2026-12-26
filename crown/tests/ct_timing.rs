@@ -32,7 +32,7 @@ use crown::block::aes::Aes;
 use crown::block::BlockCipher;
 use crown::bn::Bn;
 use crown::ec::{curve, mul_base, CurveId};
-use crown::ecdsa::{self, DigestId};
+use crown::ecdsa;
 use crown::ed25519;
 use crown::error::CryptoError;
 use crown::mac::gmac::Gmac;
@@ -45,12 +45,12 @@ use crown::sm2;
 const T_THRESHOLD: f64 = 4.5;
 
 /// Upper-tail percentile thresholds used for dudect outlier cropping.
-/// Keeping the fastest 95%, 90%, 80%, and 70% of pooled timings discards OS
-/// preemption / interrupt spikes while preserving genuine branch/cache leaks.
-const CROP_PERCENTILES: [f64; 4] = [0.95, 0.90, 0.80, 0.70];
+/// Keeping the fastest 99%, 95%, 90%, 80%, and 70% of pooled timings discards OS
+/// preemption / interrupt spikes while preserving tail-only branch/cache leaks.
+const CROP_PERCENTILES: [f64; 5] = [0.99, 0.95, 0.90, 0.80, 0.70];
 
-/// Minimum retained samples per class required for a cropped percentile
-/// accumulator to contribute to `max_cropped_abs_t`.
+/// Minimum retained samples per class required for an accumulator to
+/// contribute to `max_abs_t`.
 const MIN_SAMPLES_PER_CLASS: u64 = 30;
 
 #[derive(Clone)]
@@ -171,17 +171,16 @@ struct DudectReport {
 }
 
 impl DudectReport {
-    /// Largest `|t|` across all cropped percentile thresholds that retained at
-    /// least `MIN_SAMPLES_PER_CLASS` samples in both classes.
-    fn max_cropped_abs_t(&self) -> f64 {
-        self.cropped
-            .iter()
-            .filter(|(_, s)| {
-                s.count(0) >= MIN_SAMPLES_PER_CLASS && s.count(1) >= MIN_SAMPLES_PER_CLASS
-            })
-            .map(|(_, s)| s.abs_t())
+    /// Largest `|t|` across the uncropped accumulator and all cropped percentile
+    /// thresholds that retained at least `MIN_SAMPLES_PER_CLASS` samples in both
+    /// classes (matching dudect's `max_t` over uncropped + cropped accumulators).
+    fn max_abs_t(&self) -> f64 {
+        core::iter::once(&self.uncropped)
+            .chain(self.cropped.iter().map(|(_, s)| s))
+            .filter(|s| s.count(0) >= MIN_SAMPLES_PER_CLASS && s.count(1) >= MIN_SAMPLES_PER_CLASS)
+            .map(WelchStats::abs_t)
             .reduce(f64::max)
-            .expect("no cropped percentile retained MIN_SAMPLES_PER_CLASS in both classes")
+            .expect("no accumulator retained MIN_SAMPLES_PER_CLASS in both classes")
     }
 
     fn print_summary(&self, name: &str) {
@@ -245,51 +244,40 @@ fn evaluate_samples(samples: &[(u8, f64)], percentiles: &[f64]) -> DudectReport 
 
 /// Measure `pairs` randomized `(class 0, class 1)` pairs after `warmup_pairs`
 /// untimed warmup pairs. Each pair randomly chooses `(0 then 1)` or `(1 then 0)`
-/// to cancel monotonic thermal/frequency drift while maintaining exact balance.
-fn collect_paired_timings<F0, F1>(
+/// through a single shared closure `run(class, pair_idx)` so both classes
+/// execute identical instructions at identical alignment while canceling
+/// monotonic thermal/frequency drift.
+fn collect_paired_timings<F>(
     warmup_pairs: usize,
     pairs: usize,
     seed: u64,
-    mut run_class0: F0,
-    mut run_class1: F1,
+    mut run: F,
 ) -> DudectReport
 where
-    F0: FnMut(usize),
-    F1: FnMut(usize),
+    F: FnMut(usize, usize),
 {
     for i in 0..warmup_pairs {
-        run_class0(i);
-        run_class1(i);
+        run(0, i);
+        run(1, i);
     }
 
     let mut rng = SplitMix64::new(seed);
     let mut samples = Vec::with_capacity(pairs * 2);
 
     for i in 0..pairs {
-        let flip = (rng.next_u64() & 1) == 1;
-        if !flip {
-            let t0 = Instant::now();
-            run_class0(i);
-            let d0 = t0.elapsed().as_nanos() as f64;
+        let first = (rng.next_u64() & 1) as usize;
+        let second = first ^ 1;
 
-            let t1 = Instant::now();
-            run_class1(i);
-            let d1 = t1.elapsed().as_nanos() as f64;
+        let t0 = Instant::now();
+        run(first, i);
+        let d0 = t0.elapsed().as_nanos() as f64;
 
-            samples.push((0, d0));
-            samples.push((1, d1));
-        } else {
-            let t1 = Instant::now();
-            run_class1(i);
-            let d1 = t1.elapsed().as_nanos() as f64;
+        let t1 = Instant::now();
+        run(second, i);
+        let d1 = t1.elapsed().as_nanos() as f64;
 
-            let t0 = Instant::now();
-            run_class0(i);
-            let d0 = t0.elapsed().as_nanos() as f64;
-
-            samples.push((1, d1));
-            samples.push((0, d0));
-        }
+        samples.push((first as u8, d0));
+        samples.push((second as u8, d1));
     }
 
     evaluate_samples(&samples, &CROP_PERCENTILES)
@@ -435,13 +423,81 @@ impl GhashFixture {
     }
 }
 
-struct Rsa2048CrtFixture {
-    key: RsaPrivateKey,
-    classes: [Vec<Vec<u8>>; 2],
-    blind_rng: SplitMix64,
+struct Rsa1024CrtExpCase {
+    base: Bn,
+    exp: Bn,
 }
 
-impl Rsa2048CrtFixture {
+/// Directly exercises the 1024-bit CRT half exponentiation `base^exp mod p`
+/// (`Bn::mod_pow_odd_consttime`), contrasting an extreme low-Hamming-weight
+/// secret exponent (`2^1023 + 1`, 2 set bits) against random 1024-bit exponents.
+struct Rsa1024CrtExpFixture {
+    p: Bn,
+    classes: [Vec<Rsa1024CrtExpCase>; 2],
+}
+
+impl Rsa1024CrtExpFixture {
+    fn new(pool: usize) -> Self {
+        let der_bytes = include_bytes!("data/rsa2048_new_digests_pkcs8.der");
+        let (_, _, _, p_bytes, _, _, _, _) = der::parse_pkcs8_rsa_private_key(der_bytes).unwrap();
+        let p = Bn::from_be_bytes(&p_bytes);
+        assert_eq!(p.bit_len(), 1024, "expected 1024-bit RSA-2048 CRT prime");
+
+        let mut low_hw_exp = [0u8; 128];
+        low_hw_exp[0] = 0x80;
+        low_hw_exp[127] = 0x01;
+        let exp0 = Bn::from_be_bytes(&low_hw_exp);
+
+        let mut rng = SplitMix64::new(0x0204_8003);
+        let mut c0 = Vec::with_capacity(pool);
+        let mut c1 = Vec::with_capacity(pool);
+        for _ in 0..pool {
+            let mut base_bytes = [0u8; 128];
+            rng.fill_bytes(&mut base_bytes);
+            base_bytes[0] &= 0x3f; // strictly < p
+            let base = Bn::from_be_bytes(&base_bytes);
+
+            let mut exp1_bytes = [0u8; 128];
+            rng.fill_bytes(&mut exp1_bytes);
+            exp1_bytes[0] = (exp1_bytes[0] & 0x3f) | 0x40; // < p, full 16 limbs
+            exp1_bytes[127] |= 1;
+
+            c0.push(Rsa1024CrtExpCase {
+                base: base.clone(),
+                exp: exp0.clone(),
+            });
+            c1.push(Rsa1024CrtExpCase {
+                base,
+                exp: Bn::from_be_bytes(&exp1_bytes),
+            });
+        }
+
+        Self {
+            p,
+            classes: [c0, c1],
+        }
+    }
+
+    fn exec_once(&self, class: usize, idx: usize) -> Bn {
+        let pool = &self.classes[class];
+        let case = &pool[idx % pool.len()];
+        black_box(
+            black_box(&case.base)
+                .mod_pow_odd_consttime(black_box(&case.exp), &self.p)
+                .unwrap(),
+        )
+    }
+}
+
+/// Exercises RSA-2048 CRT PKCS#1 v1.5 decryption across two invalid-padding
+/// classes (wrong `00 02` header vs valid `00 02` header with short PS < 8)
+/// sharing one key and identical error return path (Marvin / Bleichenbacher).
+struct Rsa2048Pkcs1OracleFixture {
+    key: RsaPrivateKey,
+    classes: [Vec<Vec<u8>>; 2],
+}
+
+impl Rsa2048Pkcs1OracleFixture {
     fn new(pool: usize) -> Self {
         let der_bytes = include_bytes!("data/rsa2048_new_digests_pkcs8.der");
         let (n, e, d, p, q, dp, dq, qinv) = der::parse_pkcs8_rsa_private_key(der_bytes).unwrap();
@@ -458,37 +514,44 @@ impl Rsa2048CrtFixture {
         .unwrap();
         assert_eq!(key.public().size(), 256, "expected RSA-2048 key");
 
-        // Class 0: fixed low-value plaintext encrypted under the public key.
-        let mut pt_fixed = vec![0u8; 256];
-        pt_fixed[255] = 0x02;
-        let ct_fixed = key.public().encrypt_raw(&pt_fixed).unwrap();
-
-        // Class 1: pool of random valid ciphertexts (< n).
-        let mut rng = SplitMix64::new(0x0204_8003);
+        let mut rng = SplitMix64::new(0x0204_8099);
         let mut c0 = Vec::with_capacity(pool);
         let mut c1 = Vec::with_capacity(pool);
         for _ in 0..pool {
-            c0.push(ct_fixed.clone());
-            let mut pt = vec![0u8; 256];
-            rng.fill_bytes(&mut pt);
-            pt[0] &= 0x3f; // strictly < n
-            c1.push(key.public().encrypt_raw(&pt).unwrap());
+            // Class 0: invalid header (0x01 0x02 ...), strictly < n.
+            let mut em0 = vec![0u8; 256];
+            rng.fill_bytes(&mut em0);
+            em0[0] = 0x01;
+            em0[1] = 0x02;
+            c0.push(key.public().encrypt_raw(&em0).unwrap());
+
+            // Class 1: valid 0x00 0x02 header, but 0x00 separator too early (idx 5 < 10).
+            let mut em1 = vec![0u8; 256];
+            rng.fill_bytes(&mut em1);
+            em1[0] = 0x00;
+            em1[1] = 0x02;
+            for b in &mut em1[2..5] {
+                if *b == 0 {
+                    *b = 0xff;
+                }
+            }
+            em1[5] = 0x00;
+            c1.push(key.public().encrypt_raw(&em1).unwrap());
         }
 
         Self {
             key,
             classes: [c0, c1],
-            blind_rng: SplitMix64::new(0x0b11_d004),
         }
     }
 
-    fn exec_once(&mut self, class: usize, idx: usize) -> Vec<u8> {
+    fn exec_once(&self, class: usize, idx: usize, rng: &mut impl Rng) -> bool {
         let pool = &self.classes[class];
         let ct = pool[idx % pool.len()].as_slice();
         black_box(
             self.key
-                .decrypt_raw_blinded(black_box(ct), &mut self.blind_rng)
-                .unwrap(),
+                .decrypt_pkcs1v15_blinded(black_box(ct), rng)
+                .is_err(),
         )
     }
 }
@@ -505,6 +568,7 @@ fn random_scalar_bytes(rng: &mut SplitMix64) -> [u8; 32] {
 
 struct EcdsaP256Case {
     d: Bn,
+    k: [u8; 32],
     digest: [u8; 32],
 }
 
@@ -515,24 +579,27 @@ struct EcdsaP256Fixture {
 impl EcdsaP256Fixture {
     fn new(pool: usize) -> Self {
         let mut rng = SplitMix64::new(0xec25_6005);
-        // Fixed low-Hamming-weight 256-bit key (full 4 limbs) vs random keys,
-        // exercising RFC 6979 deterministic ECDSA signing.
-        let mut d_fixed_bytes = [0u8; 32];
-        d_fixed_bytes[0] = 0x40;
-        d_fixed_bytes[31] = 0x01;
+        // Class 0: extreme short / low-Hamming-weight d = 1 and k = 1
+        // (255 leading zeros, 63 zero nibbles) to maximize sensitivity to
+        // Minerva bit-length and zero-window scalar multiplication leaks.
+        let mut tiny = [0u8; 32];
+        tiny[31] = 0x01;
 
         let mut c0 = Vec::with_capacity(pool);
         let mut c1 = Vec::with_capacity(pool);
         for _ in 0..pool {
             c0.push(EcdsaP256Case {
-                d: Bn::from_be_bytes(&d_fixed_bytes),
+                d: Bn::from_be_bytes(&tiny),
+                k: tiny,
                 digest: [0x5au8; 32],
             });
             let d_bytes = random_scalar_bytes(&mut rng);
+            let k_bytes = random_scalar_bytes(&mut rng);
             let mut dig = [0u8; 32];
             rng.fill_bytes(&mut dig);
             c1.push(EcdsaP256Case {
                 d: Bn::from_be_bytes(&d_bytes),
+                k: k_bytes,
                 digest: dig,
             });
         }
@@ -543,12 +610,13 @@ impl EcdsaP256Fixture {
     fn exec_once(&self, class: usize, idx: usize) -> (Bn, Bn) {
         let pool = &self.classes[class];
         let case = &pool[idx % pool.len()];
+        let mut nonce_rng = FixedBytesRng::new(case.k);
         black_box(
-            ecdsa::sign_digest_deterministic(
+            ecdsa::sign_digest(
                 CurveId::P256,
-                DigestId::Sha256,
                 black_box(&case.d),
                 black_box(&case.digest),
+                &mut nonce_rng,
             )
             .unwrap(),
         )
@@ -568,8 +636,12 @@ struct Sm2Fixture {
 impl Sm2Fixture {
     fn new(pool: usize) -> Self {
         let mut rng = SplitMix64::new(0x5a02_0006);
-        let d_fixed_bytes = random_scalar_bytes(&mut rng);
-        let k_fixed = random_scalar_bytes(&mut rng);
+        // Class 0: extreme short / low-Hamming-weight d = 1 and k = 1
+        // (255 leading zeros, 63 zero nibbles) vs random 255-bit scalars.
+        let mut d_fixed_bytes = [0u8; 32];
+        d_fixed_bytes[31] = 0x01;
+        let mut k_fixed = [0u8; 32];
+        k_fixed[31] = 0x01;
 
         let mut c0 = Vec::with_capacity(pool);
         let mut c1 = Vec::with_capacity(pool);
@@ -750,8 +822,8 @@ fn welch_stats_math_and_cropping_accuracy() {
     assert_eq!(spiked_report.cropped[0].1.count(0), 196);
     assert!(spiked_report.cropped[0].1.mean(0) < 1025.0);
     assert!(
-        spiked_report.max_cropped_abs_t() < T_THRESHOLD,
-        "cropping should suppress top-2% outliers: {:?}",
+        spiked_report.max_abs_t() < T_THRESHOLD,
+        "cropping should suppress top-2% outliers without false positive: {:?}",
         spiked_report
     );
 
@@ -763,46 +835,49 @@ fn welch_stats_math_and_cropping_accuracy() {
     }
     let masked_report = evaluate_samples(&masked_leak, &CROP_PERCENTILES);
     assert!(masked_report.uncropped.abs_t() < T_THRESHOLD);
-    assert!(masked_report.max_cropped_abs_t() > 10.0);
+    assert!(masked_report.max_abs_t() > 10.0);
 
-    // 3. Real wall-clock detection: intentionally leaky branch MUST produce |t| > 10,
-    // and balanced identical workload through a single shared function stays below threshold.
-    let (mut c0_calls, mut c1_calls) = (0usize, 0usize);
-    let leaky_report = collect_paired_timings(
-        20,
-        250,
-        0x1ea4_0001,
-        |i| {
-            c0_calls += 1;
-            lcg_work(i as u64, 64);
-        },
-        |i| {
-            c1_calls += 1;
-            lcg_work(i as u64, 1024);
-        },
-    );
-    assert_eq!((c0_calls, c1_calls), (270, 270));
-    assert!(
-        leaky_report.max_cropped_abs_t() > 10.0,
-        "expected leaky branch |t| > 10.0, got {:.3}",
-        leaky_report.max_cropped_abs_t()
-    );
+    // Tail-only leak affecting 8% of class 1 (4% of pooled samples): p95 drops
+    // all leaking samples, so `max_abs_t()` (uncropped + p99) MUST catch it.
+    let mut tail_leak = Vec::with_capacity(2_000);
+    for i in 0..1_000 {
+        tail_leak.push((0u8, 1000.0 + (i % 10) as f64));
+        let extra = if i < 80 { 5_000.0 } else { 0.0 };
+        tail_leak.push((1u8, 1000.0 + (i % 10) as f64 + extra));
+    }
+    let tail_report = evaluate_samples(&tail_leak, &CROP_PERCENTILES);
+    assert!(tail_report.uncropped.abs_t() > T_THRESHOLD);
+    assert!(tail_report.max_abs_t() > T_THRESHOLD);
 
-    let balanced_report = collect_paired_timings(
-        20,
-        250,
-        0xba1a_0002,
-        |i| {
-            lcg_work(i as u64 ^ 0x55aa, 256);
-        },
-        |i| {
-            lcg_work(i as u64 ^ 0xaa55, 256);
-        },
+    // 3. Deterministic pairing/interleaving check for `collect_paired_timings`:
+    // verify exact warmup + measured counts and that both (0,1) and (1,0)
+    // execution orders occur under randomized pairing (no wall-clock threshold
+    // in default unoptimized CI runs).
+    let mut seq = Vec::with_capacity(540);
+    let pairing_report = collect_paired_timings(20, 250, 0x1ea4_0001, |class, _| {
+        seq.push(class as u8);
+    });
+    assert_eq!(seq.len(), 540);
+    assert_eq!(
+        (
+            pairing_report.uncropped.count(0),
+            pairing_report.uncropped.count(1)
+        ),
+        (250, 250)
     );
+    let measured_pairs = &seq[40..];
+    let mut zero_first = 0usize;
+    let mut one_first = 0usize;
+    for pair in measured_pairs.as_chunks::<2>().0 {
+        match *pair {
+            [0, 1] => zero_first += 1,
+            [1, 0] => one_first += 1,
+            other => panic!("unexpected pair order: {other:?}"),
+        }
+    }
     assert!(
-        balanced_report.max_cropped_abs_t() < T_THRESHOLD,
-        "expected balanced identical workload |t| < {T_THRESHOLD}, got {:.3}",
-        balanced_report.max_cropped_abs_t()
+        zero_first > 80 && one_first > 80,
+        "imbalanced randomized pair order: {zero_first}/{one_first}"
     );
 }
 
@@ -825,17 +900,25 @@ fn smoke_test_all_ct_fixtures() {
     let tag1 = ghash.exec_once(1, 0);
     assert_ne!(tag0, tag1);
 
-    // 3. RSA-2048 CRT decrypt
-    let mut rsa = Rsa2048CrtFixture::new(2);
-    let pt0 = rsa.exec_once(0, 0);
-    let mut expected_pt0 = vec![0u8; 256];
-    expected_pt0[255] = 0x02;
-    assert_eq!(pt0, expected_pt0);
-    let pt1 = rsa.exec_once(1, 0);
-    assert_eq!(
-        rsa.key.public().encrypt_raw(&pt1).unwrap(),
-        rsa.classes[1][0]
-    );
+    // 3. RSA-1024 CRT exponentiation + RSA-2048 PKCS#1 v1.5 oracle fixtures
+    let rsa_exp = Rsa1024CrtExpFixture::new(2);
+    let res0 = rsa_exp.exec_once(0, 0);
+    let ref0 = rsa_exp.classes[0][0]
+        .base
+        .mod_pow(&rsa_exp.classes[0][0].exp, &rsa_exp.p)
+        .unwrap();
+    assert_eq!(res0, ref0);
+    let res1 = rsa_exp.exec_once(1, 0);
+    let ref1 = rsa_exp.classes[1][0]
+        .base
+        .mod_pow(&rsa_exp.classes[1][0].exp, &rsa_exp.p)
+        .unwrap();
+    assert_eq!(res1, ref1);
+
+    let rsa_oracle = Rsa2048Pkcs1OracleFixture::new(2);
+    let mut blind_rng = SplitMix64::new(0x0b11_d004);
+    assert!(rsa_oracle.exec_once(0, 0, &mut blind_rng));
+    assert!(rsa_oracle.exec_once(1, 0, &mut blind_rng));
 
     // 4. ECDSA P-256 sign (and verify both classes)
     let ecdsa_fix = EcdsaP256Fixture::new(2);
@@ -898,33 +981,80 @@ fn smoke_test_all_ct_fixtures() {
 
 #[test]
 #[ignore = "statistical timing test: run with `cargo test --release -p crown --test ct_timing -- --ignored --nocapture`"]
+fn ct_dudect_harness_calibration() {
+    let leaky_rounds = [512usize, 4_096usize];
+    let leaky_report = collect_paired_timings(50, 1_000, 0x1ea4_0001, |class, i| {
+        lcg_work(i as u64, leaky_rounds[class]);
+    });
+    leaky_report.print_summary("calibration_leaky");
+    assert!(
+        leaky_report.max_abs_t() > 10.0,
+        "expected leaky branch |t| > 10.0, got {:.3}",
+        leaky_report.max_abs_t()
+    );
+
+    let masks = [0x55aa_u64, 0xaa55_u64];
+    let balanced_report = collect_paired_timings(50, 1_000, 0xba1a_0002, |class, i| {
+        lcg_work(i as u64 ^ masks[class], 2_048);
+    });
+    balanced_report.print_summary("calibration_balanced");
+    assert!(
+        balanced_report.max_abs_t() < T_THRESHOLD,
+        "expected balanced identical workload |t| < {T_THRESHOLD}, got {:.3}",
+        balanced_report.max_abs_t()
+    );
+}
+
+#[test]
+#[ignore = "statistical timing test: run with `cargo test --release -p crown --test ct_timing -- --ignored --nocapture`"]
 fn ct_dudect_aes_gcm() {
     let fixture = AesGcmFixture::new(64, 1024);
-    let mut buf0 = vec![0u8; 1024];
-    let mut ct_copy0 = vec![0u8; 1024];
-    let mut buf1 = vec![0u8; 1024];
-    let mut ct_copy1 = vec![0u8; 1024];
+    let mut buf = vec![0u8; 1024];
+    let mut ct_copy = vec![0u8; 1024];
 
-    let report = collect_paired_timings(
-        50,
-        1_000,
-        0xd0de_0001,
-        |i| {
-            for r in 0..4 {
-                fixture.exec_once(0, i * 4 + r, &mut buf0, &mut ct_copy0);
-            }
-        },
-        |i| {
-            for r in 0..4 {
-                fixture.exec_once(1, i * 4 + r, &mut buf1, &mut ct_copy1);
-            }
-        },
-    );
+    let report = collect_paired_timings(50, 1_000, 0xd0de_0001, |class, i| {
+        for r in 0..4 {
+            fixture.exec_once(class, i * 4 + r, &mut buf, &mut ct_copy);
+        }
+    });
     report.print_summary("aes_gcm");
     assert!(
-        report.max_cropped_abs_t() < T_THRESHOLD,
-        "AES-GCM timing leak suspected: max cropped |t| = {:.3} >= {T_THRESHOLD}",
-        report.max_cropped_abs_t()
+        report.max_abs_t() < T_THRESHOLD,
+        "AES-GCM timing leak suspected: max |t| = {:.3} >= {T_THRESHOLD}",
+        report.max_abs_t()
+    );
+}
+
+#[test]
+#[ignore = "statistical timing test: run with `cargo test --release -p crown --test ct_timing -- --ignored --nocapture`"]
+fn ct_dudect_aes_gcm_tag_verify() {
+    let key = [0x42u8; 16];
+    let nonce = [0x24u8; 12];
+    let gcm = Aes::new(&key).unwrap().to_gcm().unwrap();
+    let mut empty = [0u8; 0];
+    let valid_tag = gcm
+        .seal_in_place_separate_tag(&mut empty, &nonce, &[])
+        .unwrap();
+
+    let mut bad_tag_first = valid_tag;
+    bad_tag_first[0] ^= 0x01;
+    let mut bad_tag_last = valid_tag;
+    bad_tag_last[15] ^= 0x01;
+    let tags = [bad_tag_first, bad_tag_last];
+
+    let report = collect_paired_timings(100, 2_000, 0xd0de_0101, |class, _| {
+        let tag = &tags[class];
+        for _ in 0..32 {
+            let mut buf = [0u8; 0];
+            let err = gcm.open_in_place_separate_tag(&mut buf, black_box(tag), &nonce, &[]);
+            let _ = black_box(err.is_err());
+        }
+    });
+    report.print_summary("aes_gcm_tag_verify");
+    assert!(
+        report.max_abs_t() < T_THRESHOLD,
+        "AES-GCM tag verify timing leak suspected: max |t| = {:.3} >= {T_THRESHOLD}",
+        report.max_abs_t()
     );
 }
 
@@ -933,52 +1063,43 @@ fn ct_dudect_aes_gcm() {
 fn ct_dudect_ghash() {
     let fixture = GhashFixture::new(32, 4096);
 
-    let report = collect_paired_timings(
-        50,
-        1_000,
-        0xd0de_0002,
-        |i| {
-            for r in 0..4 {
-                fixture.exec_once(0, i * 4 + r);
-            }
-        },
-        |i| {
-            for r in 0..4 {
-                fixture.exec_once(1, i * 4 + r);
-            }
-        },
-    );
+    let report = collect_paired_timings(50, 1_000, 0xd0de_0002, |class, i| {
+        for r in 0..4 {
+            fixture.exec_once(class, i * 4 + r);
+        }
+    });
     report.print_summary("ghash");
     assert!(
-        report.max_cropped_abs_t() < T_THRESHOLD,
-        "GHASH timing leak suspected: max cropped |t| = {:.3} >= {T_THRESHOLD}",
-        report.max_cropped_abs_t()
+        report.max_abs_t() < T_THRESHOLD,
+        "GHASH timing leak suspected: max |t| = {:.3} >= {T_THRESHOLD}",
+        report.max_abs_t()
     );
 }
 
 #[test]
 #[ignore = "statistical timing test: run with `cargo test --release -p crown --test ct_timing -- --ignored --nocapture`"]
 fn ct_dudect_rsa_crt_decrypt() {
-    let mut fixture0 = Rsa2048CrtFixture::new(64);
-    let mut fixture1 = Rsa2048CrtFixture::new(64);
-    fixture1.blind_rng = SplitMix64::new(0x0b11_d999);
-
-    let report = collect_paired_timings(
-        10,
-        200,
-        0xd0de_0003,
-        |i| {
-            fixture0.exec_once(0, i);
-        },
-        |i| {
-            fixture1.exec_once(1, i);
-        },
-    );
-    report.print_summary("rsa_2048_crt_decrypt");
+    let exp_fixture = Rsa1024CrtExpFixture::new(64);
+    let exp_report = collect_paired_timings(20, 500, 0xd0de_0003, |class, i| {
+        exp_fixture.exec_once(class, i);
+    });
+    exp_report.print_summary("rsa_1024_crt_mod_pow");
     assert!(
-        report.max_cropped_abs_t() < T_THRESHOLD,
-        "RSA-2048 CRT decrypt timing leak suspected: max cropped |t| = {:.3} >= {T_THRESHOLD}",
-        report.max_cropped_abs_t()
+        exp_report.max_abs_t() < T_THRESHOLD,
+        "RSA-1024 CRT mod_pow_odd_consttime timing leak suspected: max |t| = {:.3} >= {T_THRESHOLD}",
+        exp_report.max_abs_t()
+    );
+
+    let oracle_fixture = Rsa2048Pkcs1OracleFixture::new(64);
+    let mut rngs = [SplitMix64::new(0x0b11_d004), SplitMix64::new(0x0b11_d999)];
+    let oracle_report = collect_paired_timings(10, 300, 0xd0de_0103, |class, i| {
+        oracle_fixture.exec_once(class, i, &mut rngs[class]);
+    });
+    oracle_report.print_summary("rsa_2048_pkcs1v15_oracle");
+    assert!(
+        oracle_report.max_abs_t() < T_THRESHOLD,
+        "RSA-2048 PKCS#1 v1.5 timing leak suspected: max |t| = {:.3} >= {T_THRESHOLD}",
+        oracle_report.max_abs_t()
     );
 }
 
@@ -987,22 +1108,14 @@ fn ct_dudect_rsa_crt_decrypt() {
 fn ct_dudect_ecdsa_p256_sign() {
     let fixture = EcdsaP256Fixture::new(128);
 
-    let report = collect_paired_timings(
-        15,
-        300,
-        0xd0de_0004,
-        |i| {
-            fixture.exec_once(0, i);
-        },
-        |i| {
-            fixture.exec_once(1, i);
-        },
-    );
+    let report = collect_paired_timings(15, 300, 0xd0de_0004, |class, i| {
+        fixture.exec_once(class, i);
+    });
     report.print_summary("ecdsa_p256_sign");
     assert!(
-        report.max_cropped_abs_t() < T_THRESHOLD,
-        "ECDSA P-256 sign timing leak suspected: max cropped |t| = {:.3} >= {T_THRESHOLD}",
-        report.max_cropped_abs_t()
+        report.max_abs_t() < T_THRESHOLD,
+        "ECDSA P-256 sign timing leak suspected: max |t| = {:.3} >= {T_THRESHOLD}",
+        report.max_abs_t()
     );
 }
 
@@ -1011,22 +1124,14 @@ fn ct_dudect_ecdsa_p256_sign() {
 fn ct_dudect_sm2_sign() {
     let fixture = Sm2Fixture::new(128);
 
-    let report = collect_paired_timings(
-        15,
-        300,
-        0xd0de_0005,
-        |i| {
-            fixture.exec_once(0, i);
-        },
-        |i| {
-            fixture.exec_once(1, i);
-        },
-    );
+    let report = collect_paired_timings(15, 300, 0xd0de_0005, |class, i| {
+        fixture.exec_once(class, i);
+    });
     report.print_summary("sm2_sign");
     assert!(
-        report.max_cropped_abs_t() < T_THRESHOLD,
-        "SM2 sign timing leak suspected: max cropped |t| = {:.3} >= {T_THRESHOLD}",
-        report.max_cropped_abs_t()
+        report.max_abs_t() < T_THRESHOLD,
+        "SM2 sign timing leak suspected: max |t| = {:.3} >= {T_THRESHOLD}",
+        report.max_abs_t()
     );
 }
 
@@ -1035,26 +1140,16 @@ fn ct_dudect_sm2_sign() {
 fn ct_dudect_ed25519_sign() {
     let fixture = Ed25519Fixture::new(128);
 
-    let report = collect_paired_timings(
-        50,
-        1_000,
-        0xd0de_0006,
-        |i| {
-            for r in 0..4 {
-                fixture.exec_once(0, i * 4 + r);
-            }
-        },
-        |i| {
-            for r in 0..4 {
-                fixture.exec_once(1, i * 4 + r);
-            }
-        },
-    );
+    let report = collect_paired_timings(50, 1_000, 0xd0de_0006, |class, i| {
+        for r in 0..4 {
+            fixture.exec_once(class, i * 4 + r);
+        }
+    });
     report.print_summary("ed25519_sign");
     assert!(
-        report.max_cropped_abs_t() < T_THRESHOLD,
-        "Ed25519 sign timing leak suspected: max cropped |t| = {:.3} >= {T_THRESHOLD}",
-        report.max_cropped_abs_t()
+        report.max_abs_t() < T_THRESHOLD,
+        "Ed25519 sign timing leak suspected: max |t| = {:.3} >= {T_THRESHOLD}",
+        report.max_abs_t()
     );
 }
 
@@ -1063,21 +1158,13 @@ fn ct_dudect_ed25519_sign() {
 fn ct_dudect_ml_kem_768_decapsulate() {
     let fixture = MlKem768Fixture::new(128);
 
-    let report = collect_paired_timings(
-        50,
-        1_000,
-        0xd0de_0007,
-        |i| {
-            fixture.exec_once(0, i);
-        },
-        |i| {
-            fixture.exec_once(1, i);
-        },
-    );
+    let report = collect_paired_timings(50, 1_000, 0xd0de_0007, |class, i| {
+        fixture.exec_once(class, i);
+    });
     report.print_summary("ml_kem_768_decapsulate");
     assert!(
-        report.max_cropped_abs_t() < T_THRESHOLD,
-        "ML-KEM-768 decapsulate timing leak suspected: max cropped |t| = {:.3} >= {T_THRESHOLD}",
-        report.max_cropped_abs_t()
+        report.max_abs_t() < T_THRESHOLD,
+        "ML-KEM-768 decapsulate timing leak suspected: max |t| = {:.3} >= {T_THRESHOLD}",
+        report.max_abs_t()
     );
 }

@@ -32,9 +32,10 @@ use crown::x509::{
 use crown_rustls::{cipher_suite, kx_group, Ticketer};
 use crown_rustls::{default_provider, hpke as crown_hpke, CrownServerCertVerifier};
 use rustls::client::danger::ServerCertVerifier;
-use rustls::crypto::hpke::{HpkePrivateKey, HpkePublicKey};
+use rustls::crypto::hpke::{EncapsulatedSecret, HpkePrivateKey, HpkePublicKey};
 use rustls::crypto::ring as rustls_ring;
 use rustls::crypto::CryptoProvider;
+use rustls::internal::msgs::enums::HpkeKem;
 #[cfg(feature = "std")]
 use rustls::server::NoServerSessionStorage;
 use rustls::time_provider::TimeProvider;
@@ -585,7 +586,8 @@ fn hpke_all_supported_suites_seal_open_and_stateful() {
             *e == CryptoError::AuthenticationFailed
         });
 
-        // Stateful multi-message sealer & opener (seq 0, 1, 2)
+        // Stateful multi-message sealer & opener (seq 0, 1, 2): verify nonce progression,
+        // out-of-order rejection, replay rejection, and seq preservation on failure.
         let (enc2, mut sealer) = suite.setup_sealer(info, &pk).unwrap();
         let mut opener = suite.setup_opener(&enc2, info, &sk).unwrap();
 
@@ -593,26 +595,68 @@ fn hpke_all_supported_suites_seal_open_and_stateful() {
         let ct1 = sealer.seal(b"aad-1", b"frame-1").unwrap();
         let ct2 = sealer.seal(b"aad-2", b"frame-2").unwrap();
 
-        // Failed open does not advance opener sequence number
+        // At seq 0: wrong AAD and out-of-order ct1 fail without advancing seq.
         assert_hpke_error(opener.open(b"bad-aad", &ct0).unwrap_err(), |e| {
             *e == CryptoError::AuthenticationFailed
         });
+        assert_hpke_error(opener.open(b"aad-1", &ct1).unwrap_err(), |e| {
+            *e == CryptoError::AuthenticationFailed
+        });
         assert_eq!(opener.open(b"aad-0", &ct0).unwrap(), b"frame-0");
+
+        // At seq 1: replaying ct0 fails (proving seq advanced) without advancing past seq 1.
+        assert_hpke_error(opener.open(b"aad-0", &ct0).unwrap_err(), |e| {
+            *e == CryptoError::AuthenticationFailed
+        });
         assert_eq!(opener.open(b"aad-1", &ct1).unwrap(), b"frame-1");
         assert_eq!(opener.open(b"aad-2", &ct2).unwrap(), b"frame-2");
 
-        // Invalid key material rejected cleanly
+        // Invalid key material and EncapsulatedSecret fail with exact validation errors.
+        let (expected_pk_err, expected_sk_kind, bad_enc, expected_bad_enc_err) =
+            if suite.suite().kem == HpkeKem::DHKEM_X25519_HKDF_SHA256 {
+                (
+                    CryptoError::InvalidParameterStr("hpke: invalid X25519 public key length"),
+                    "32",
+                    EncapsulatedSecret(vec![0u8; 32]),
+                    CryptoError::InvalidParameterStr("hpke: low-order X25519 public key"),
+                )
+            } else {
+                let mut off_curve = enc2.0.clone();
+                *off_curve.last_mut().unwrap() ^= 0x01;
+                (
+                    CryptoError::InvalidParameterStr(
+                        "hpke: invalid uncompressed EC public key encoding",
+                    ),
+                    "curve scalar size",
+                    EncapsulatedSecret(off_curve),
+                    CryptoError::InvalidParameterStr("hpke: EC public key is not on curve"),
+                )
+            };
         assert_hpke_error(
             suite
                 .setup_sealer(info, &HpkePublicKey(vec![0u8; 4]))
                 .unwrap_err(),
-            |e| matches!(e, CryptoError::InvalidParameterStr(_)),
+            |e| *e == expected_pk_err,
         );
+        assert_hpke_error(
+            suite
+                .setup_opener(&EncapsulatedSecret(vec![0u8; 4]), info, &sk)
+                .unwrap_err(),
+            |e| *e == expected_pk_err,
+        );
+        assert_hpke_error(suite.setup_opener(&bad_enc, info, &sk).unwrap_err(), |e| {
+            *e == expected_bad_enc_err
+        });
         assert_hpke_error(
             suite
                 .setup_opener(&enc2, info, &HpkePrivateKey::from(vec![0u8; 4]))
                 .unwrap_err(),
-            |e| matches!(e, CryptoError::InvalidKeySize { .. }),
+            |e| {
+                *e == CryptoError::InvalidKeySize {
+                    expected: expected_sk_kind,
+                    actual: 4,
+                }
+            },
         );
     }
 }
@@ -1049,12 +1093,228 @@ fn ocsp_stapling_direct_verifier_matrix() {
         )
         .unwrap();
     let mismatch_ocsp = OcspResponse::successful(&mismatch_basic).encode();
-    assert!(matches!(
+    match verifier
+        .verify_server_cert(&leaf_der, &inter_der, &server_name, &mismatch_ocsp, now)
+        .unwrap_err()
+    {
+        Error::InvalidCertificate(CertificateError::Other(other)) => {
+            #[cfg(feature = "std")]
+            assert_eq!(
+                other.0.to_string(),
+                "ocsp response does not match server certificate"
+            );
+            #[cfg(not(feature = "std"))]
+            let _ = other;
+        }
+        other => panic!("expected CertificateError::Other, got {other:?}"),
+    }
+
+    // Multi-entry SingleResponse smuggling: [Good(leaf), Revoked(leaf)] MUST reject as Revoked.
+    let leaf_cid = CertId::for_certificate(&chain.leaf, &chain.intermediate, Hash::Sha256).unwrap();
+    let multi_smuggled = OcspResponse::successful(
+        &responder
+            .respond(
+                vec![
+                    SingleResponse::new(leaf_cid.clone(), CertStatus::Good, this_ok),
+                    SingleResponse::new(
+                        leaf_cid.clone(),
+                        CertStatus::Revoked {
+                            revocation_time: this_ok,
+                            revocation_reason: None,
+                        },
+                        this_ok,
+                    ),
+                ],
+                produced,
+                Some(next_ok),
+                None,
+                &mut rng,
+            )
+            .unwrap(),
+    )
+    .encode();
+    assert_eq!(
         verifier
-            .verify_server_cert(&leaf_der, &inter_der, &server_name, &mismatch_ocsp, now)
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &multi_smuggled, now)
             .unwrap_err(),
-        Error::InvalidCertificate(CertificateError::Other(_))
-    ));
+        Error::InvalidCertificate(CertificateError::Revoked)
+    );
+
+    // Delegated responder carrying non-OCSP EKU (id-kp-serverAuth) -> InvalidPurpose.
+    let wrong_eku_key = gen_ed25519(&mut rng);
+    let issuer_ski = chain.inter_key.spki().key_identifier().unwrap();
+    let wrong_eku_cert = CertificateBuilder::new(
+        Name::from_common_name("Wrong EKU OCSP Responder"),
+        wrong_eku_key.spki(),
+        chain.inter_key.sig_alg,
+    )
+    .serial(vec![0x56])
+    .validity(time_before(), time_after())
+    .issuer(chain.intermediate.subject().clone())
+    .extension(ext_basic_constraints(false, None))
+    .extension(ext_key_usage(KeyUsage {
+        digital_signature: true,
+        ..Default::default()
+    }))
+    .extension(authority_key_identifier(&issuer_ski))
+    .extension(ext_eku(&[oid::OID_KP_SERVER_AUTH]))
+    .sign(&chain.inter_key.private, &mut rng)
+    .unwrap();
+    let wrong_eku_ocsp = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: produced,
+            responder_cert: &wrong_eku_cert,
+            responder_key: &wrong_eku_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &wrong_eku_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::InvalidPurpose)
+    );
+
+    // Delegated responder valid at `now` but NOT valid at `produced_at` (exercises map_ocsp_verify_error).
+    let narrow_key = gen_ed25519(&mut rng);
+    let narrow_cert = issue_ocsp_responder_cert(
+        &chain.intermediate,
+        &chain.inter_key,
+        &narrow_key,
+        OcspResponderCertSpec {
+            with_ocsp_eku: true,
+            not_before: Asn1Time::from_unix(VALID_NOW_UNIX as i64 - 100, false),
+            not_after: Asn1Time::from_unix(VALID_NOW_UNIX as i64 + 100, false),
+        },
+        &mut rng,
+    );
+    let produced_too_early = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: Asn1Time::from_unix(VALID_NOW_UNIX as i64 - 600, false),
+            responder_cert: &narrow_cert,
+            responder_key: &narrow_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(
+                &leaf_der,
+                &inter_der,
+                &server_name,
+                &produced_too_early,
+                now
+            )
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::NotValidYet)
+    );
+    let produced_too_late = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: this_ok,
+            next_update: Some(next_ok),
+            produced_at: Asn1Time::from_unix(VALID_NOW_UNIX as i64 + 600, false),
+            responder_cert: &narrow_cert,
+            responder_key: &narrow_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &produced_too_late, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::Expired)
+    );
+
+    // Successful with missing responseBytes, corrupted BasicOCSPResponse, and missing embedded responder.
+    let missing_bytes = OcspResponse {
+        status: OcspResponseStatus::Successful,
+        response_bytes: None,
+    }
+    .encode();
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &missing_bytes, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::BadEncoding)
+    );
+    let corrupt_basic = OcspResponse {
+        status: OcspResponseStatus::Successful,
+        response_bytes: Some(ResponseBytes {
+            response_type: ObjectIdentifier::new(crown::ocsp::OID_ID_PKIX_OCSP_BASIC).unwrap(),
+            response: vec![0x30, 0x82, 0x00],
+        }),
+    }
+    .encode();
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &corrupt_basic, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::BadEncoding)
+    );
+    let unembedded_responder = OcspResponder::new(
+        crown::ocsp::ResponderId::for_certificate(&del_cert, false).unwrap(),
+        vec![],
+        del_key.private.clone(),
+        del_key.sig_alg,
+    );
+    let unembedded_ocsp = OcspResponse::successful(
+        &unembedded_responder
+            .respond(
+                vec![SingleResponse::new(leaf_cid, CertStatus::Good, this_ok)],
+                produced,
+                Some(next_ok),
+                None,
+                &mut rng,
+            )
+            .unwrap(),
+    )
+    .encode();
+    assert_eq!(
+        verifier
+            .verify_server_cert(&leaf_der, &inter_der, &server_name, &unembedded_ocsp, now)
+            .unwrap_err(),
+        Error::InvalidCertificate(CertificateError::BadSignature)
+    );
+
+    // Exact timestamp boundaries: thisUpdate == now and nextUpdate == now succeed.
+    let exact_now = Asn1Time::from_unix(VALID_NOW_UNIX as i64, false);
+    let exact_boundary_ok = build_ocsp_response(
+        OcspBuildSpec {
+            cert: &chain.leaf,
+            issuer: &chain.intermediate,
+            hash: Hash::Sha256,
+            status: CertStatus::Good,
+            this_update: exact_now,
+            next_update: Some(exact_now),
+            produced_at: produced,
+            responder_cert: &chain.intermediate,
+            responder_key: &chain.inter_key,
+            by_key: false,
+        },
+        &mut rng,
+    );
+    verifier
+        .verify_server_cert(&leaf_der, &inter_der, &server_name, &exact_boundary_ok, now)
+        .unwrap();
 
     // CertStatus::Unknown -> CertificateError::UnknownRevocationStatus.
     let unknown_ocsp = build_ocsp_response(
@@ -1745,18 +2005,83 @@ mod std_tests {
         assert_eq!(c2.handshake_kind(), Some(HandshakeKind::Resumed));
         assert_eq!(s2.handshake_kind(), Some(HandshakeKind::Resumed));
 
-        // Connection 3: fresh server ticketer key rejects old ticket and falls back to Full cleanly.
-        let rotated_server = make_server_cfg();
+        #[derive(Debug)]
+        struct CountingTicketer {
+            inner: Arc<dyn rustls::server::ProducesTickets>,
+            decrypt_calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl rustls::server::ProducesTickets for CountingTicketer {
+            fn enabled(&self) -> bool {
+                self.inner.enabled()
+            }
+            fn lifetime(&self) -> u32 {
+                self.inner.lifetime()
+            }
+            fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
+                self.inner.encrypt(plain)
+            }
+            fn decrypt(&self, cipher: &[u8]) -> Option<Vec<u8>> {
+                self.decrypt_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.inner.decrypt(cipher)
+            }
+        }
+
+        // Warm up rotated_server with a fresh client so its ticketer issues a real ticket
+        // (raising maximum_ciphertext_len past zero) before c3 presents the old ticket.
+        let decrypt_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rotated_server = {
+            let mut cfg =
+                ServerConfig::builder_with_details(provider.clone(), fixed_time(VALID_NOW_UNIX))
+                    .with_protocol_versions(&[&version::TLS13])
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(chain.server_cert_chain(), chain.leaf_key.pkcs8())
+                    .unwrap();
+            cfg.ticketer = Arc::new(CountingTicketer {
+                inner: Ticketer::new().unwrap(),
+                decrypt_calls: decrypt_calls.clone(),
+            });
+            cfg.session_storage = Arc::new(NoServerSessionStorage {});
+            Arc::new(cfg)
+        };
+        let warmup_client_cfg =
+            build_client_config(provider.clone(), &[&version::TLS13], &chain, true);
+        let mut cw = ClientConnection::new(
+            warmup_client_cfg,
+            ServerName::try_from("resume13.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut sw = ServerConnection::new(rotated_server.clone()).unwrap();
+        complete_handshake_and_exchange(&mut cw, &mut sw, b"warm-req", b"warm-resp");
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Connection 3: c3 presents server_config's ticket to warmed rotated_server;
+        // decrypt() is invoked past maximum_ciphertext_len, rejects the foreign key, and falls back to Full.
         let mut c3 = ClientConnection::new(
+            client_config.clone(),
+            ServerName::try_from("resume13.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut s3 = ServerConnection::new(rotated_server.clone()).unwrap();
+        complete_handshake_and_exchange(&mut c3, &mut s3, b"conn3-req", b"conn3-resp");
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(c3.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+        assert_eq!(c3.handshake_kind(), Some(HandshakeKind::Full));
+        assert_eq!(s3.handshake_kind(), Some(HandshakeKind::Full));
+
+        // Connection 4: client_config now holds rotated_server's ticket and resumes cleanly.
+        let mut c4 = ClientConnection::new(
             client_config,
             ServerName::try_from("resume13.example.com").unwrap(),
         )
         .unwrap();
-        let mut s3 = ServerConnection::new(rotated_server).unwrap();
-        complete_handshake_and_exchange(&mut c3, &mut s3, b"conn3-req", b"conn3-resp");
-        assert_eq!(c3.protocol_version(), Some(ProtocolVersion::TLSv1_3));
-        assert_eq!(c3.handshake_kind(), Some(HandshakeKind::Full));
-        assert_eq!(s3.handshake_kind(), Some(HandshakeKind::Full));
+        let mut s4 = ServerConnection::new(rotated_server).unwrap();
+        complete_handshake_and_exchange(&mut c4, &mut s4, b"conn4-req", b"conn4-resp");
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(c4.handshake_kind(), Some(HandshakeKind::Resumed));
+        assert_eq!(s4.handshake_kind(), Some(HandshakeKind::Resumed));
     }
 
     #[cfg(feature = "tls12")]
@@ -1809,17 +2134,80 @@ mod std_tests {
         assert_eq!(c2.handshake_kind(), Some(HandshakeKind::Resumed));
         assert_eq!(s2.handshake_kind(), Some(HandshakeKind::Resumed));
 
-        // Connection 3: fresh server ticketer key rejects old ticket and falls back to Full cleanly.
-        let rotated_server = make_server_cfg();
+        #[derive(Debug)]
+        struct CountingTicketer12 {
+            inner: Arc<dyn rustls::server::ProducesTickets>,
+            decrypt_calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl rustls::server::ProducesTickets for CountingTicketer12 {
+            fn enabled(&self) -> bool {
+                self.inner.enabled()
+            }
+            fn lifetime(&self) -> u32 {
+                self.inner.lifetime()
+            }
+            fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
+                self.inner.encrypt(plain)
+            }
+            fn decrypt(&self, cipher: &[u8]) -> Option<Vec<u8>> {
+                self.decrypt_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.inner.decrypt(cipher)
+            }
+        }
+
+        // Warm up rotated_server so maximum_ciphertext_len > 0 before c3 presents the old ticket.
+        let decrypt_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rotated_server = {
+            let mut cfg =
+                ServerConfig::builder_with_details(provider.clone(), fixed_time(VALID_NOW_UNIX))
+                    .with_protocol_versions(&[&version::TLS12])
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(chain.server_cert_chain(), chain.leaf_key.pkcs8())
+                    .unwrap();
+            cfg.ticketer = Arc::new(CountingTicketer12 {
+                inner: Ticketer::new().unwrap(),
+                decrypt_calls: decrypt_calls.clone(),
+            });
+            cfg.session_storage = Arc::new(NoServerSessionStorage {});
+            Arc::new(cfg)
+        };
+        let warmup_client_cfg =
+            build_client_config(provider.clone(), &[&version::TLS12], &chain, true);
+        let mut cw = ClientConnection::new(
+            warmup_client_cfg,
+            ServerName::try_from("resume12.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut sw = ServerConnection::new(rotated_server.clone()).unwrap();
+        complete_handshake_and_exchange(&mut cw, &mut sw, b"tls12-w1", b"tls12-w2");
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Connection 3: warmed rotated_server decrypts foreign ticket, rejects key, falls back to Full.
         let mut c3 = ClientConnection::new(
+            client_config.clone(),
+            ServerName::try_from("resume12.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut s3 = ServerConnection::new(rotated_server.clone()).unwrap();
+        complete_handshake_and_exchange(&mut c3, &mut s3, b"tls12-c3", b"tls12-s3");
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(c3.protocol_version(), Some(ProtocolVersion::TLSv1_2));
+        assert_eq!(c3.handshake_kind(), Some(HandshakeKind::Full));
+        assert_eq!(s3.handshake_kind(), Some(HandshakeKind::Full));
+
+        // Connection 4: client_config now holds rotated_server's ticket and resumes cleanly.
+        let mut c4 = ClientConnection::new(
             client_config,
             ServerName::try_from("resume12.example.com").unwrap(),
         )
         .unwrap();
-        let mut s3 = ServerConnection::new(rotated_server).unwrap();
-        complete_handshake_and_exchange(&mut c3, &mut s3, b"tls12-c3", b"tls12-s3");
-        assert_eq!(c3.protocol_version(), Some(ProtocolVersion::TLSv1_2));
-        assert_eq!(c3.handshake_kind(), Some(HandshakeKind::Full));
-        assert_eq!(s3.handshake_kind(), Some(HandshakeKind::Full));
+        let mut s4 = ServerConnection::new(rotated_server).unwrap();
+        complete_handshake_and_exchange(&mut c4, &mut s4, b"tls12-c4", b"tls12-s4");
+        assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(c4.handshake_kind(), Some(HandshakeKind::Resumed));
+        assert_eq!(s4.handshake_kind(), Some(HandshakeKind::Resumed));
     }
 }

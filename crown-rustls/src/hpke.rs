@@ -428,7 +428,8 @@ mod tests {
                 |e| *e == CryptoError::AuthenticationFailed,
             );
 
-            // Multi-message sealer/opener (seq 0, 1, 2) + failed open preserves seq
+            // Multi-message sealer/opener (seq 0, 1, 2): verify nonce progression,
+            // out-of-order rejection, replay rejection, and seq preservation on failure.
             let (enc2, mut sealer) = suite.setup_sealer(info, &pk).unwrap();
             let mut opener = suite.setup_opener(&enc2, info, &sk).unwrap();
             assert_eq!(format!("{sealer:?}"), "CrownHpkeSealer { .. }");
@@ -438,25 +439,69 @@ mod tests {
             let ct1 = sealer.seal(b"aad1", b"msg1").unwrap();
             let ct2 = sealer.seal(b"aad2", b"msg2").unwrap();
 
+            // At seq 0: wrong AAD and out-of-order ct1 fail without advancing seq.
             assert_hpke_error(opener.open(b"wrong", &ct0).unwrap_err(), |e| {
                 *e == CryptoError::AuthenticationFailed
             });
+            assert_hpke_error(opener.open(b"aad1", &ct1).unwrap_err(), |e| {
+                *e == CryptoError::AuthenticationFailed
+            });
             assert_eq!(opener.open(b"aad0", &ct0).unwrap(), b"msg0");
+
+            // At seq 1: replaying ct0 fails (proving seq advanced) without advancing past seq 1.
+            assert_hpke_error(opener.open(b"aad0", &ct0).unwrap_err(), |e| {
+                *e == CryptoError::AuthenticationFailed
+            });
             assert_eq!(opener.open(b"aad1", &ct1).unwrap(), b"msg1");
             assert_eq!(opener.open(b"aad2", &ct2).unwrap(), b"msg2");
 
-            // Invalid public/private keys fail cleanly with validation errors
+            // Invalid public/private keys and EncapsulatedSecret fail with exact validation errors.
+            let (expected_pk_err, expected_sk_kind, bad_enc, expected_bad_enc_err) =
+                if suite.suite().kem == HpkeKem::DHKEM_X25519_HKDF_SHA256 {
+                    (
+                        CryptoError::InvalidParameterStr("hpke: invalid X25519 public key length"),
+                        "32",
+                        EncapsulatedSecret(vec![0u8; 32]),
+                        CryptoError::InvalidParameterStr("hpke: low-order X25519 public key"),
+                    )
+                } else {
+                    let mut off_curve = enc2.0.clone();
+                    *off_curve.last_mut().unwrap() ^= 0x01;
+                    (
+                        CryptoError::InvalidParameterStr(
+                            "hpke: invalid uncompressed EC public key encoding",
+                        ),
+                        "curve scalar size",
+                        EncapsulatedSecret(off_curve),
+                        CryptoError::InvalidParameterStr("hpke: EC public key is not on curve"),
+                    )
+                };
+
             assert_hpke_error(
                 suite
                     .setup_sealer(info, &HpkePublicKey(vec![]))
                     .unwrap_err(),
-                |e| matches!(e, CryptoError::InvalidParameterStr(_)),
+                |e| *e == expected_pk_err,
             );
+            assert_hpke_error(
+                suite
+                    .setup_opener(&EncapsulatedSecret(vec![]), info, &sk)
+                    .unwrap_err(),
+                |e| *e == expected_pk_err,
+            );
+            assert_hpke_error(suite.setup_opener(&bad_enc, info, &sk).unwrap_err(), |e| {
+                *e == expected_bad_enc_err
+            });
             assert_hpke_error(
                 suite
                     .setup_opener(&enc2, info, &HpkePrivateKey::from(vec![]))
                     .unwrap_err(),
-                |e| matches!(e, CryptoError::InvalidKeySize { .. }),
+                |e| {
+                    *e == CryptoError::InvalidKeySize {
+                        expected: expected_sk_kind,
+                        actual: 0,
+                    }
+                },
             );
         }
     }

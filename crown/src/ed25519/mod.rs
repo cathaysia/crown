@@ -372,10 +372,11 @@ pub fn verify_batch(
             return false;
         };
 
+        // Force z_i odd (coprime to cofactor 8) so z_i != 0 and [z_i]T != O
+        // for every non-trivial torsion point T, preserving 127 bits of
+        // entropy while preventing even weights from masking mixed-order R.
         rng.fill_bytes(&mut *z_bytes);
-        if z_bytes.iter().all(|&b| b == 0) {
-            z_bytes[0] = 1;
-        }
+        z_bytes[0] |= 1;
         z_scalar[..16].copy_from_slice(&*z_bytes);
 
         let h = sha512(&[r_enc, pk, msg]);

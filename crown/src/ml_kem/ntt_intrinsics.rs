@@ -943,14 +943,15 @@ mod tests {
     }
 
     fn edge_and_prng_polys() -> alloc::vec::Vec<Poly> {
-        let mut polys = alloc::vec::Vec::new();
-        polys.push([0u16; N]);
-        polys.push([Q - 1; N]);
-        polys.push([1u16; N]);
-        polys.push([Q / 2; N]);
-        // Hits +/-1664 after INTT offset=8 Barrett reduction -> +/-26624 before final scaling.
-        polys.push([208u16; N]);
-        polys.push([Q - 208; N]);
+        let mut polys = alloc::vec![
+            [0u16; N],
+            [Q - 1; N],
+            [1u16; N],
+            [Q / 2; N],
+            // Hits +/-1664 after INTT offset=8 Barrett reduction -> +/-26624 before final scaling.
+            [208u16; N],
+            [Q - 208; N],
+        ];
 
         // Alternating extremes [0, Q-1, 0, Q-1, ...] and [Q-1, 0, ...]
         let mut alt1 = [0u16; N];

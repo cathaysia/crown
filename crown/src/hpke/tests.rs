@@ -45,7 +45,7 @@ fn decode_hex(s: &str) -> Vec<u8> {
         _ => panic!("invalid hex byte"),
     };
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         out.push((nibble(pair[0]) << 4) | nibble(pair[1]));
     }
     out
@@ -417,6 +417,7 @@ fn roundtrip_all_kems_kdfs_and_aeads() {
 
     for kem in kems {
         let (sk_r, pk_r) = generate_key_pair(kem, &mut rng).unwrap();
+        let (sk_wrong, _) = generate_key_pair(kem, &mut rng).unwrap();
         assert_eq!(sk_r.as_bytes().len(), kem.n_sk());
         assert_eq!(pk_r.as_bytes().len(), kem.n_pk());
 
@@ -454,7 +455,8 @@ fn roundtrip_all_kems_kdfs_and_aeads() {
                         .is_empty()
                 );
 
-                // Tampered ciphertext/tag, short ciphertext (< TAG_LEN), wrong info, and wrong sk fail.
+                // Tampered ciphertext body, tampered tag, wrong AAD, wrong info, wrong sk,
+                // tampered empty-plaintext tag, and short ciphertexts (< TAG_LEN) all fail.
                 let mut tampered = ct.clone();
                 tampered[0] ^= 0x80;
                 assert_eq!(
@@ -469,6 +471,32 @@ fn roundtrip_all_kems_kdfs_and_aeads() {
                     .unwrap_err(),
                     CryptoError::AuthenticationFailed
                 );
+                let mut tampered_tag = ct.clone();
+                *tampered_tag.last_mut().unwrap() ^= 0x01;
+                assert_eq!(
+                    open(
+                        suite,
+                        &enc,
+                        sk_r.as_bytes(),
+                        b"suite-info",
+                        b"suite-aad",
+                        &tampered_tag,
+                    )
+                    .unwrap_err(),
+                    CryptoError::AuthenticationFailed
+                );
+                assert_eq!(
+                    open(
+                        suite,
+                        &enc,
+                        sk_r.as_bytes(),
+                        b"suite-info",
+                        b"wrong-aad",
+                        &ct,
+                    )
+                    .unwrap_err(),
+                    CryptoError::AuthenticationFailed
+                );
                 assert_eq!(
                     open(
                         suite,
@@ -477,6 +505,32 @@ fn roundtrip_all_kems_kdfs_and_aeads() {
                         b"wrong-info",
                         b"suite-aad",
                         &ct,
+                    )
+                    .unwrap_err(),
+                    CryptoError::AuthenticationFailed
+                );
+                assert_eq!(
+                    open(
+                        suite,
+                        &enc,
+                        sk_wrong.as_bytes(),
+                        b"suite-info",
+                        b"suite-aad",
+                        &ct,
+                    )
+                    .unwrap_err(),
+                    CryptoError::AuthenticationFailed
+                );
+                let mut tampered_empty = ct_empty.clone();
+                tampered_empty[0] ^= 0x01;
+                assert_eq!(
+                    open(
+                        suite,
+                        &enc_empty,
+                        sk_r.as_bytes(),
+                        b"",
+                        b"",
+                        &tampered_empty
                     )
                     .unwrap_err(),
                     CryptoError::AuthenticationFailed
@@ -675,22 +729,30 @@ fn export_length_bounds_and_redacted_debug() {
         AeadId::Aes128Gcm,
     );
     let (sk, pk) = generate_key_pair(suite.kem, &mut rng).unwrap();
-    let (shared, enc) = encap(suite.kem, pk.as_bytes(), &mut rng).unwrap();
+    let (shared, _) = encap(suite.kem, pk.as_bytes(), &mut rng).unwrap();
+
+    // Export boundary checks across all three KDFs: 0 succeeds, 255*Nh matches
+    // sender/receiver and depends on context, 255*Nh+1 fails.
+    for kdf in [KdfId::HkdfSha256, KdfId::HkdfSha384, KdfId::HkdfSha512] {
+        let s = HpkeSuite::new(KemId::DhkemP256HkdfSha256, kdf, AeadId::Aes128Gcm);
+        let (enc_k, sender_k) = setup_base_sender(s, pk.as_bytes(), b"info", &mut rng).unwrap();
+        let receiver_k = setup_base_receiver(s, &enc_k, sk.as_bytes(), b"info").unwrap();
+
+        let max_len = 255 * kdf.n_h();
+        assert!(sender_k.export(b"ctx", 0).unwrap().is_empty());
+        let s_max = sender_k.export(b"ctx", max_len).unwrap();
+        let r_max = receiver_k.export(b"ctx", max_len).unwrap();
+        assert_eq!(s_max.len(), max_len);
+        assert_eq!(s_max, r_max);
+        assert_ne!(s_max, sender_k.export(b"other-ctx", max_len).unwrap());
+        assert_eq!(
+            sender_k.export(b"ctx", max_len + 1).unwrap_err(),
+            CryptoError::InvalidLength
+        );
+    }
+
     let (enc2, sender) = setup_base_sender(suite, pk.as_bytes(), b"info", &mut rng).unwrap();
     let receiver = setup_base_receiver(suite, &enc2, sk.as_bytes(), b"info").unwrap();
-
-    // Export boundary checks: 0 succeeds, 255*Nh succeeds, 255*Nh+1 fails.
-    assert!(sender.export(b"ctx", 0).unwrap().is_empty());
-    assert_eq!(
-        sender.export(b"ctx", 255 * suite.kdf.n_h()).unwrap().len(),
-        255 * suite.kdf.n_h()
-    );
-    assert_eq!(
-        sender
-            .export(b"ctx", 255 * suite.kdf.n_h() + 1)
-            .unwrap_err(),
-        CryptoError::InvalidLength
-    );
 
     // Enforce exact redacted Debug representations so secret bytes cannot leak.
     assert_eq!(
@@ -709,36 +771,51 @@ fn export_length_bounds_and_redacted_debug() {
         format!("{receiver:?}"),
         format!("ReceiverContext {{ suite: {suite:?}, seq: 0, .. }}")
     );
-
-    // Sanity check unused enc variable.
-    assert_eq!(enc.len(), KemId::DhkemP256HkdfSha256.n_enc());
 }
 
 #[test]
 fn algorithm_id_roundtrips() {
-    for kem in [
-        KemId::DhkemP256HkdfSha256,
-        KemId::DhkemP384HkdfSha384,
-        KemId::DhkemP521HkdfSha512,
-        KemId::DhkemX25519HkdfSha256,
+    // RFC 9180 Section 7.1 KEM wire IDs
+    for (wire_id, kem) in [
+        (0x0010, KemId::DhkemP256HkdfSha256),
+        (0x0011, KemId::DhkemP384HkdfSha384),
+        (0x0012, KemId::DhkemP521HkdfSha512),
+        (0x0020, KemId::DhkemX25519HkdfSha256),
     ] {
-        assert_eq!(KemId::from_u16(kem.id()), Some(kem));
+        assert_eq!(kem.id(), wire_id);
+        assert_eq!(KemId::from_u16(wire_id), Some(kem));
     }
-    assert_eq!(KemId::from_u16(0x0000), None);
-
-    for kdf in [KdfId::HkdfSha256, KdfId::HkdfSha384, KdfId::HkdfSha512] {
-        assert_eq!(KdfId::from_u16(kdf.id()), Some(kdf));
+    for unsupported in [0x0000, 0x0021, 0xffff] {
+        assert_eq!(KemId::from_u16(unsupported), None);
     }
-    assert_eq!(KdfId::from_u16(0x0000), None);
 
-    for aead in [
-        AeadId::Aes128Gcm,
-        AeadId::Aes256Gcm,
-        AeadId::ChaCha20Poly1305,
+    // RFC 9180 Section 7.2 KDF wire IDs and Nh
+    for (wire_id, kdf, nh) in [
+        (0x0001, KdfId::HkdfSha256, 32),
+        (0x0002, KdfId::HkdfSha384, 48),
+        (0x0003, KdfId::HkdfSha512, 64),
     ] {
-        assert_eq!(AeadId::from_u16(aead.id()), Some(aead));
+        assert_eq!(kdf.id(), wire_id);
+        assert_eq!(KdfId::from_u16(wire_id), Some(kdf));
+        assert_eq!(kdf.n_h(), nh);
+    }
+    for unsupported in [0x0000, 0x0004, 0xffff] {
+        assert_eq!(KdfId::from_u16(unsupported), None);
+    }
+
+    // RFC 9180 Section 7.3 AEAD wire IDs and (Nk, Nn, Nt)
+    for (wire_id, aead, nk) in [
+        (0x0001, AeadId::Aes128Gcm, 16),
+        (0x0002, AeadId::Aes256Gcm, 32),
+        (0x0003, AeadId::ChaCha20Poly1305, 32),
+    ] {
+        assert_eq!(aead.id(), wire_id);
+        assert_eq!(AeadId::from_u16(wire_id), Some(aead));
+        assert_eq!(aead.n_k(), nk);
         assert_eq!(aead.n_n(), 12);
         assert_eq!(aead.n_t(), 16);
     }
-    assert_eq!(AeadId::from_u16(0x0000), None);
+    for unsupported in [0x0000, 0x0004, 0xffff] {
+        assert_eq!(AeadId::from_u16(unsupported), None);
+    }
 }
