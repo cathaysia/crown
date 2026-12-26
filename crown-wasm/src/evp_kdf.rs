@@ -20,11 +20,8 @@ pub fn pbkdf2(
 /// HKDF-Extract + Expand with SHA-256. `info` may be empty.
 #[wasm_bindgen]
 pub fn hkdf(ikm: &[u8], salt: &[u8], info: &[u8], length: usize) -> Result<Vec<u8>, JsValue> {
-    use crown::core::CoreRead;
-    let prk = crown::kdf::hkdf::extract(crown::hash::sha256::new256, ikm, salt);
-    let mut exp = crown::kdf::hkdf::expand(crown::hash::sha256::new256, &prk, info);
     let mut out = vec![0u8; length];
-    exp.read_exact(&mut out)
+    crown::kdf::hkdf::derive(crown::hash::sha256::new256, ikm, salt, info, &mut out)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
     Ok(out)
 }

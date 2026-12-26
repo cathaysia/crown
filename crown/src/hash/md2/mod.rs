@@ -14,9 +14,10 @@ use bytes::BufMut;
 #[cfg(feature = "marshal")]
 use crown_derive::Marshal;
 
+#[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
 use crate::{
-    core::CoreWrite,
-    error::CryptoResult,
+    core::Update,
     hash::{Hash, HashUser},
 };
 
@@ -114,7 +115,7 @@ impl Md2 {
         });
     }
 
-    fn finalize(&mut self) -> [u8; Self::SIZE] {
+    fn finalize_state(&mut self) -> [u8; Self::SIZE] {
         // Padding - fill remaining bytes with padding value
         let v = Self::BLOCK_SIZE - self.num;
         for i in self.num..Self::BLOCK_SIZE {
@@ -134,12 +135,10 @@ impl Md2 {
     }
 }
 
-impl CoreWrite for Md2 {
-    fn write(&mut self, mut p: &[u8]) -> CryptoResult<usize> {
-        let nn = p.len();
-
-        if nn == 0 {
-            return Ok(0);
+impl Update for Md2 {
+    fn update(&mut self, mut p: &[u8]) {
+        if p.is_empty() {
+            return;
         }
 
         // Handle partial block in buffer
@@ -156,7 +155,7 @@ impl CoreWrite for Md2 {
                 // Just store the data
                 self.data[self.num..self.num + p.len()].copy_from_slice(p);
                 self.num += p.len();
-                return Ok(nn);
+                return;
             }
         }
 
@@ -171,12 +170,6 @@ impl CoreWrite for Md2 {
             self.data[..p.len()].copy_from_slice(p);
             self.num = p.len();
         }
-
-        Ok(nn)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -200,7 +193,11 @@ impl HashUser for Md2 {
 impl Hash<16> for Md2 {
     fn sum(&mut self) -> [u8; 16] {
         let mut d0 = self.clone();
-        d0.finalize()
+        d0.finalize_state()
+    }
+
+    fn finalize(mut self) -> [u8; 16] {
+        self.finalize_state()
     }
 }
 
@@ -212,6 +209,6 @@ pub fn new_md2() -> Md2 {
 /// Compute the MD2 checksum of the input.
 pub fn sum_md2(data: &[u8]) -> [u8; Md2::SIZE] {
     let mut d = new_md2();
-    d.write_all(data).unwrap();
-    d.sum()
+    d.update(data);
+    d.finalize()
 }

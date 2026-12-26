@@ -13,7 +13,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::HashUser;
 use crate::kdf::HmacFactory;
@@ -78,7 +78,7 @@ pub fn seedkey_gen(
     nonce.extend_from_slice(nr);
 
     let mut h = hmac(&nonce)?;
-    h.write(&secret)?;
+    h.update(&secret);
     Ok(h.sum())
 }
 
@@ -105,9 +105,9 @@ pub fn seedkey_rekey(
     }
 
     let mut h = hmac(sk_d)?;
-    h.write(&secret)?;
-    h.write(ni)?;
-    h.write(nr)?;
+    h.update(&secret);
+    h.update(ni);
+    h.update(nr);
     Ok(h.sum())
 }
 
@@ -196,16 +196,16 @@ fn dkm_chain(
         let mut h = hmac(key)?;
         if !prev_block.is_empty() {
             // K(i-1): the previous full HMAC block.
-            h.write(&prev_block)?;
+            h.update(&prev_block);
         }
-        h.write(secret)?;
-        h.write(ni)?;
-        h.write(nr)?;
+        h.update(secret);
+        h.update(ni);
+        h.update(nr);
         if let Some((spi_i, spi_r)) = spis {
-            h.write(spi_i)?;
-            h.write(spi_r)?;
+            h.update(spi_i);
+            h.update(spi_r);
         }
-        h.write(&[counter])?;
+        h.update(&[counter]);
         let block = Zeroizing::new(h.sum());
         let take = core::cmp::min(chunk.len(), block.len());
         chunk[..take].copy_from_slice(&block[..take]);

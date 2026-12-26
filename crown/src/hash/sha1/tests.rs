@@ -5,8 +5,8 @@ use super::*;
 #[test]
 fn test_example() {
     let mut h = super::new();
-    h.write_all(b"His money is twice tainted:").unwrap();
-    h.write_all(b" 'taint yours and 'taint mine.").unwrap();
+    h.update(b"His money is twice tainted:");
+    h.update(b" 'taint yours and 'taint mine.");
     assert_eq!(
         h.sum(),
         [

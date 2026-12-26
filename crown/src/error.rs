@@ -36,7 +36,6 @@ pub enum CryptoError {
     StrError(&'static str),
 
     Utf8Error(core::str::Utf8Error),
-    IoEof,
 
     MismatchedHashAndPassword,
     HashTooShort,
@@ -90,7 +89,6 @@ impl core::fmt::Display for CryptoError {
             CryptoError::InvalidHashIdentifier => write!(f, "invalid hash identifier"),
             CryptoError::StrError(message) => write!(f, "{}", message),
             CryptoError::Utf8Error(_) => write!(f, "invalid UTF-8 sequence"),
-            CryptoError::IoEof => write!(f, "io eof"),
             CryptoError::MismatchedHashAndPassword => write!(f, "mismatched hash and password"),
             CryptoError::HashTooShort => write!(f, "hash too short"),
             CryptoError::HashVersionTooNew(v) => write!(f, "hash version too new: {}", v),

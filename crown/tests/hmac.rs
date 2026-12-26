@@ -1,4 +1,4 @@
-use crown::{core::CoreWrite, envelope::EvpHash, error::CryptoResult, hash::HashUser, mac::hmac};
+use crown::{core::Update, envelope::EvpHash, error::CryptoResult, hash::HashUser, mac::hmac};
 
 use crate::wycheproof::mac::{MacTestFile, MacTestGroup, MacTestVector};
 
@@ -57,7 +57,7 @@ fn test_wycheproof_hmac_test() {
                     continue;
                 }
 
-                h.write_all(&hex::decode(msg.unwrap()).unwrap()).unwrap();
+                h.update(&hex::decode(msg.unwrap()).unwrap());
 
                 let sum = h.sum();
                 let expected = hex::decode(tag.unwrap()).unwrap();
@@ -136,7 +136,7 @@ fn test_pyca_hmac_vectors() {
 
                 if let (Some(key), Some(msg), Some(expected_md)) = (key, msg, expected_md) {
                     let mut hmac = hmac_constructor(&key).unwrap();
-                    hmac.write_all(&msg).unwrap();
+                    hmac.update(&msg);
                     let result = hmac.sum();
 
                     assert_eq!(

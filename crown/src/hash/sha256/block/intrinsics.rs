@@ -232,7 +232,7 @@ mod x86_64_shani {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::CoreWrite;
+    use crate::core::Update;
     use crate::hash::sha256::{generic, new224, new256, sum224, sum256};
     use crate::hash::Hash;
     use alloc::vec::Vec;
@@ -301,7 +301,7 @@ mod tests {
             // Streaming SHA-256 in irregular chunks
             let mut h256 = new256();
             for chunk in msg.chunks(19) {
-                h256.write_all(chunk).unwrap();
+                h256.update(chunk);
             }
             assert_eq!(h256.sum(), got256, "SHA-256 streaming len={len}");
 
@@ -313,7 +313,7 @@ mod tests {
             // Streaming SHA-224 in irregular chunks
             let mut h224 = new224();
             for chunk in msg.chunks(23) {
-                h224.write_all(chunk).unwrap();
+                h224.update(chunk);
             }
             assert_eq!(h224.sum(), got224, "SHA-224 streaming len={len}");
         }

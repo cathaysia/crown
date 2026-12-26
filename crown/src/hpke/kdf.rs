@@ -6,11 +6,10 @@ use alloc::vec::Vec;
 
 use zeroize::Zeroizing;
 
-use crate::core::CoreRead;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha256::new256;
 use crate::hash::sha512::{new384, new512};
-use crate::kdf::hkdf;
+use crate::kdf::hkdf::{self, Hkdf};
 
 /// RFC 9180 version label prepended to all labeled KDF inputs.
 const HPKE_VERSION_LABEL: &[u8] = b"HPKE-v1";
@@ -68,25 +67,18 @@ pub(crate) fn labeled_extract(
     label: &[u8],
     ikm: &[u8],
 ) -> Zeroizing<Vec<u8>> {
-    let mut labeled_ikm = Zeroizing::new(Vec::with_capacity(
-        HPKE_VERSION_LABEL.len() + suite_id.len() + label.len() + ikm.len(),
-    ));
-    labeled_ikm.extend_from_slice(HPKE_VERSION_LABEL);
-    labeled_ikm.extend_from_slice(suite_id);
-    labeled_ikm.extend_from_slice(label);
-    labeled_ikm.extend_from_slice(ikm);
-
+    let parts = [HPKE_VERSION_LABEL, suite_id, label, ikm];
     match kdf {
         KdfId::HkdfSha256 => {
-            let prk = Zeroizing::new(hkdf::extract(new256, &labeled_ikm, salt));
+            let prk = Zeroizing::new(hkdf::extract_multi(new256, &parts, salt));
             Zeroizing::new(prk.to_vec())
         }
         KdfId::HkdfSha384 => {
-            let prk = Zeroizing::new(hkdf::extract(new384, &labeled_ikm, salt));
+            let prk = Zeroizing::new(hkdf::extract_multi(new384, &parts, salt));
             Zeroizing::new(prk.to_vec())
         }
         KdfId::HkdfSha512 => {
-            let prk = Zeroizing::new(hkdf::extract(new512, &labeled_ikm, salt));
+            let prk = Zeroizing::new(hkdf::extract_multi(new512, &parts, salt));
             Zeroizing::new(prk.to_vec())
         }
     }
@@ -106,34 +98,25 @@ pub(crate) fn labeled_expand(
     if len > kdf.max_expand_len() {
         return Err(CryptoError::InvalidLength);
     }
-    let len_u16 = u16::try_from(len).map_err(|_| CryptoError::InvalidLength)?;
-
-    let mut labeled_info = Zeroizing::new(Vec::with_capacity(
-        2 + HPKE_VERSION_LABEL.len() + suite_id.len() + label.len() + info.len(),
-    ));
-    labeled_info.extend_from_slice(&len_u16.to_be_bytes());
-    labeled_info.extend_from_slice(HPKE_VERSION_LABEL);
-    labeled_info.extend_from_slice(suite_id);
-    labeled_info.extend_from_slice(label);
-    labeled_info.extend_from_slice(info);
+    let len_be = u16::try_from(len)
+        .map_err(|_| CryptoError::InvalidLength)?
+        .to_be_bytes();
 
     let mut out = Zeroizing::new(vec![0u8; len]);
     if len == 0 {
         return Ok(out);
     }
 
+    let info_parts = [&len_be[..], HPKE_VERSION_LABEL, suite_id, label, info];
     match kdf {
         KdfId::HkdfSha256 => {
-            let mut reader = hkdf::expand(new256, prk, &labeled_info);
-            reader.read_exact(&mut out)?;
+            Hkdf::from_prk(new256, prk).expand_multi_info(&info_parts, &mut out)?;
         }
         KdfId::HkdfSha384 => {
-            let mut reader = hkdf::expand(new384, prk, &labeled_info);
-            reader.read_exact(&mut out)?;
+            Hkdf::from_prk(new384, prk).expand_multi_info(&info_parts, &mut out)?;
         }
         KdfId::HkdfSha512 => {
-            let mut reader = hkdf::expand(new512, prk, &labeled_info);
-            reader.read_exact(&mut out)?;
+            Hkdf::from_prk(new512, prk).expand_multi_info(&info_parts, &mut out)?;
         }
     }
 

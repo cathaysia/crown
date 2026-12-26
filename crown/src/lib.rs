@@ -13,11 +13,11 @@
 //!
 //! ```rust
 //! use crown::envelope::*;
-//! use crown::core::CoreWrite;
+//! use crown::core::Update;
 //!
 //! // Hash operations
 //! let mut hasher = EvpHash::new_sha256()?;
-//! hasher.write(b"hello world")?;
+//! hasher.update(b"hello world");
 //! let digest = hasher.sum();
 //!
 //! // AEAD encryption

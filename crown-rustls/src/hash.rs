@@ -53,22 +53,19 @@ where
     H: CrownHash<N> + Clone + Send + Sync + 'static,
 {
     fn fork_finish(&self) -> hash::Output {
-        let mut cloned = self.0.clone();
-        hash::Output::new(&cloned.sum())
+        hash::Output::new(&self.0.clone().finalize())
     }
 
     fn fork(&self) -> Box<dyn hash::Context> {
         Box::new(Self(self.0.clone()))
     }
 
-    fn finish(mut self: Box<Self>) -> hash::Output {
-        hash::Output::new(&self.0.sum())
+    fn finish(self: Box<Self>) -> hash::Output {
+        hash::Output::new(&self.0.finalize())
     }
 
     fn update(&mut self, data: &[u8]) {
-        self.0
-            .write_all(data)
-            .expect("in-memory hash write cannot fail");
+        self.0.update(data);
     }
 }
 

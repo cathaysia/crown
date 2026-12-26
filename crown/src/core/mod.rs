@@ -1,55 +1,125 @@
-use crate::error::{CryptoError, CryptoResult};
+//! Core streaming primitives for cryptographic absorption and XOF squeezing.
+//!
+//! - [`Update`] — infallible streaming input shared by hashes, MACs, and XOFs.
+//! - [`IoWriter`] *(feature `std`)* — zero-cost [`std::io::Write`] adapter for
+//!   bridging any [`Update`] implementor with `std::io::copy`.
+//! - [`ExtendableOutput`] and [`XofReader`] — two-phase sponge / XOF traits
+//!   whose ownership transition (`finalize_xof(self) -> Self::Reader`) makes
+//!   write-after-squeeze impossible at compile time.
 
-pub trait CoreWrite {
-    fn write(&mut self, buf: &[u8]) -> CryptoResult<usize>;
+/// Infallible streaming input interface shared by hash functions, MACs, and
+/// extendable-output functions (XOFs).
+pub trait Update {
+    /// Absorb `data` into the running cryptographic state.
+    fn update(&mut self, data: &[u8]);
 
-    fn flush(&mut self) -> CryptoResult<()>;
+    /// Absorb `data` and return `self` for fluent chaining.
+    fn chain(mut self, data: &[u8]) -> Self
+    where
+        Self: Sized,
+    {
+        self.update(data);
+        self
+    }
 
-    fn write_all(&mut self, mut buf: &[u8]) -> CryptoResult<()> {
-        while !buf.is_empty() {
-            match self.write(buf) {
-                Ok(0) => {
-                    return Err(CryptoError::IoEof);
-                }
-                Ok(n) => buf = &buf[n..],
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
+    /// Borrow `self` as a [`std::io::Write`] adapter (for example, to stream a
+    /// file via `std::io::copy`).
+    #[cfg(feature = "std")]
+    fn as_io_writer(&mut self) -> IoWriter<'_, Self>
+    where
+        Self: Sized,
+    {
+        IoWriter(self)
     }
 }
 
+/// Zero-cost [`std::io::Write`] adapter around any [`Update`] implementor.
 #[cfg(feature = "std")]
-impl std::io::Write for dyn CoreWrite {
+pub struct IoWriter<'a, T: Update + ?Sized>(pub &'a mut T);
+
+#[cfg(feature = "std")]
+impl<T: Update + ?Sized> std::io::Write for IoWriter<'_, T> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.write(buf).map_err(std::io::Error::other)
+        self.0.update(buf);
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.flush().map_err(std::io::Error::other)
-    }
-}
-
-pub trait CoreRead {
-    fn read(&mut self, buf: &mut [u8]) -> CryptoResult<usize>;
-
-    fn read_exact(&mut self, mut buf: &mut [u8]) -> CryptoResult<()> {
-        while !buf.is_empty() {
-            match self.read(buf) {
-                Ok(0) => {
-                    return Err(CryptoError::IoEof);
-                }
-                Ok(n) => buf = &mut buf[n..],
-                Err(e) => return Err(e),
-            }
-        }
         Ok(())
     }
 }
 
-#[cfg(feature = "std")]
-impl std::io::Read for dyn CoreRead {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.read(buf).map_err(std::io::Error::other)
+/// Infinite, infallible squeezing reader produced by an [`ExtendableOutput`]
+/// function (such as SHAKE128/256, cSHAKE, or KMAC-XOF).
+pub trait XofReader {
+    /// Fill `out` completely with squeezed output bytes.
+    fn squeeze(&mut self, out: &mut [u8]);
+
+    /// Squeeze a fixed-size `[u8; N]` array.
+    fn squeeze_array<const N: usize>(&mut self) -> [u8; N]
+    where
+        Self: Sized,
+    {
+        let mut out = [0u8; N];
+        self.squeeze(&mut out);
+        out
+    }
+}
+
+/// Extendable-output function (XOF) in its absorbing phase.
+///
+/// Consuming `self` via [`ExtendableOutput::finalize_xof`] transitions
+/// permanently into the squeezing phase, preventing write-after-squeeze errors
+/// at compile time.
+pub trait ExtendableOutput: Update + Sized {
+    /// Reader type representing the squeezing phase.
+    type Reader: XofReader;
+
+    /// Finalize absorption and transition to the squeezing reader.
+    fn finalize_xof(self) -> Self::Reader;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hash::sha256::{new256, sum256};
+    use crate::hash::Hash;
+
+    #[test]
+    fn update_chain_matches_incremental_updates() {
+        let chained = new256()
+            .chain(b"")
+            .chain(b"hello ")
+            .chain(b"")
+            .chain(b"world")
+            .finalize();
+        assert_eq!(chained, sum256(b"hello world"));
+        assert_eq!(new256().chain(b"").finalize(), sum256(b""));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn io_writer_bridges_std_io_copy_multi_chunk_and_empty() {
+        use std::io::{Cursor, Write};
+
+        // > 8 KiB forces multiple `IoWriter::write` calls inside `std::io::copy`.
+        let payload: std::vec::Vec<u8> = (0..20_000usize).map(|i| (i * 31) as u8).collect();
+        let mut hasher = new256();
+        let mut writer = hasher.as_io_writer();
+        let copied = std::io::copy(&mut Cursor::new(&payload), &mut writer).unwrap();
+        writer.flush().unwrap();
+        assert_eq!(copied as usize, payload.len());
+        assert_eq!(hasher.finalize(), sum256(&payload));
+
+        // Empty input and unsized `dyn Update` target.
+        let mut empty_hasher = new256();
+        let dyn_ref: &mut dyn Update = &mut empty_hasher;
+        let mut dyn_writer = IoWriter(dyn_ref);
+        assert_eq!(
+            std::io::copy(&mut Cursor::new(b""), &mut dyn_writer).unwrap(),
+            0
+        );
+        dyn_writer.flush().unwrap();
+        assert_eq!(empty_hasher.finalize(), sum256(b""));
     }
 }

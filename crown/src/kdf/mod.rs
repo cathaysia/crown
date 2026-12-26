@@ -24,7 +24,6 @@
 //! .unwrap();
 //! ```
 
-#[cfg(feature = "alloc")]
 pub mod hkdf;
 
 #[cfg(feature = "alloc")]

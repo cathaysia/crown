@@ -28,7 +28,7 @@ mod ntt_intrinsics;
 #[cfg(test)]
 mod tests;
 
-use crate::core::{CoreRead, CoreWrite};
+use crate::core::{ExtendableOutput, Update, XofReader};
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha3;
 use crate::utils::subtle::constant_time_eq;
@@ -234,8 +234,8 @@ fn sha3_512(data: &[u8]) -> [u8; 64] {
 /// SHAKE-256 with arbitrary output length (FIPS 203 PRF / J).
 fn shake256(data: &[u8], out: &mut [u8]) {
     let mut h = sha3::new_shake256();
-    h.write_all(data).expect("shake write");
-    h.read_exact(out).expect("shake read");
+    h.update(data);
+    h.finalize_xof().squeeze(out);
 }
 
 // ---------------------------------------------------------------------------
@@ -321,10 +321,11 @@ fn sample_ntt(rho: &[u8; 32], i: u8, j: u8) -> Poly {
     let mut f = zero();
     let mut n = 0usize;
     let mut h = sha3::new_shake128();
-    h.write_all(&input).expect("shake write");
+    h.update(&input);
+    let mut reader = h.finalize_xof();
     while n < N {
         let mut buf = [0u8; 168]; // one SHAKE-128 block; 168 % 3 == 0
-        h.read_exact(&mut buf).expect("shake read");
+        reader.squeeze(&mut buf);
         let mut idx = 0usize;
         while idx + 3 <= buf.len() && n < N {
             let d1 = buf[idx] as u16 | ((buf[idx + 1] as u16 & 0x0f) << 8);

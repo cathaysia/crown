@@ -17,7 +17,7 @@
 mod tests;
 
 use crate::block::BlockCipher;
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::HashUser;
 use crate::kdf::HmacFactory;
@@ -92,17 +92,17 @@ pub fn derive_hmac(
     while out.len() < out_len {
         let mut mac = hmac(ki)?;
         if mode == Mode::Feedback {
-            mac.write(&k_i)?;
+            mac.update(&k_i);
         }
         let (be, n) = counter_slice(counter, fi.r);
-        mac.write(&be[4 - n..])?;
-        mac.write(fi.label)?;
+        mac.update(&be[4 - n..]);
+        mac.update(fi.label);
         if fi.use_separator {
-            mac.write(&[0u8])?;
+            mac.update(&[0u8]);
         }
-        mac.write(fi.context)?;
+        mac.update(fi.context);
         if fi.use_l {
-            mac.write(&(8 * out_len as u32).to_be_bytes())?;
+            mac.update(&(8 * out_len as u32).to_be_bytes());
         }
         k_i = Zeroizing::new(mac.sum());
 

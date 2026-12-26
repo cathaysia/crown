@@ -15,7 +15,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 #[cfg(feature = "legacy")]
 use crate::envelope::EvpHash;
 use crate::error::{CryptoError, CryptoResult};
@@ -68,13 +68,13 @@ fn p_hash(hmac: HmacFactory, secret: &[u8], seed: &[u8], key_len: usize) -> Cryp
 
     // A(1) = HMAC(secret, A(0) = seed)
     let mut h = hmac(secret)?;
-    h.write(seed)?;
+    h.update(seed);
     let mut a = Zeroizing::new(h.sum());
 
     while out.len() < key_len {
         let mut h = hmac(secret)?;
-        h.write(&a)?;
-        h.write(seed)?;
+        h.update(&a);
+        h.update(seed);
         let block = Zeroizing::new(h.sum());
 
         let remaining = key_len - out.len();
@@ -82,7 +82,7 @@ fn p_hash(hmac: HmacFactory, secret: &[u8], seed: &[u8], key_len: usize) -> Cryp
 
         if out.len() < key_len {
             let mut h = hmac(secret)?;
-            h.write(&a)?;
+            h.update(&a);
             a = Zeroizing::new(h.sum());
         }
     }

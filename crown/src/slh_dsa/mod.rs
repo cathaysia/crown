@@ -293,26 +293,20 @@ fn prehash_id(p: &Params) -> PrehashId {
 
 /// PH(M) for the prehash encoding: 32 bytes for category 1, 64 for 3 and 5.
 fn prehash_digest(p: &Params, msg: &[u8]) -> Vec<u8> {
-    use crate::core::CoreWrite;
+    use crate::core::{ExtendableOutput, Update, XofReader};
     use crate::hash::{sha256, sha512};
     match prehash_id(p) {
         PrehashId::Sha256 => sha256::sum256(msg).to_vec(),
         PrehashId::Sha512 => sha512::sum512(msg).to_vec(),
         PrehashId::Shake128 => {
             let mut x = crate::hash::sha3::new_shake128();
-            x.write_all(msg).expect("shake write");
-            let mut out = [0u8; 32];
-            use crate::core::CoreRead;
-            x.read(&mut out).expect("shake read");
-            out.to_vec()
+            x.update(msg);
+            x.finalize_xof().squeeze_array::<32>().to_vec()
         }
         PrehashId::Shake256 => {
             let mut x = crate::hash::sha3::new_shake256();
-            x.write_all(msg).expect("shake write");
-            let mut out = [0u8; 64];
-            use crate::core::CoreRead;
-            x.read(&mut out).expect("shake read");
-            out.to_vec()
+            x.update(msg);
+            x.finalize_xof().squeeze_array::<64>().to_vec()
         }
     }
 }

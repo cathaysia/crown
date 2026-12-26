@@ -30,7 +30,7 @@ use bytes::BufMut;
 
 use crate::{
     block::{des::Des, BlockCipher},
-    core::CoreWrite,
+    core::Update,
     error::CryptoResult,
     hash::{Hash, HashUser},
 };
@@ -125,11 +125,8 @@ impl Mdc2 {
     }
 }
 
-impl CoreWrite for Mdc2 {
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        let nn = p.len();
-        let mut p = p;
-
+impl Update for Mdc2 {
+    fn update(&mut self, mut p: &[u8]) {
         if self.num > 0 {
             let n = core::cmp::min(p.len(), CHUNK - self.num);
             self.data[self.num..self.num + n].copy_from_slice(&p[..n]);
@@ -154,12 +151,6 @@ impl CoreWrite for Mdc2 {
             self.data[..p.len()].copy_from_slice(p);
             self.num = p.len();
         }
-
-        Ok(nn)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -180,25 +171,33 @@ impl HashUser for Mdc2 {
     }
 }
 
-impl Hash<16> for Mdc2 {
-    fn sum(&mut self) -> [u8; 16] {
-        // Make a copy of self, so that caller can keep writing and summing.
-        let mut d = self.clone();
-
-        if d.num > 0 || d.pad_type == PAD_2 {
-            if d.pad_type == PAD_2 {
-                d.data[d.num] = 0x80;
-                d.num += 1;
+impl Mdc2 {
+    fn check_sum(&mut self) -> [u8; 16] {
+        if self.num > 0 || self.pad_type == PAD_2 {
+            if self.pad_type == PAD_2 {
+                self.data[self.num] = 0x80;
+                self.num += 1;
             }
-            d.data[d.num..].fill(0);
-            let block = d.data;
-            d.body(&block);
+            self.data[self.num..].fill(0);
+            let block = self.data;
+            self.body(&block);
         }
 
         let mut out = [0u8; 16];
-        out[..CHUNK].copy_from_slice(&d.h);
-        out[CHUNK..].copy_from_slice(&d.hh);
+        out[..CHUNK].copy_from_slice(&self.h);
+        out[CHUNK..].copy_from_slice(&self.hh);
         out
+    }
+}
+
+impl Hash<16> for Mdc2 {
+    fn sum(&mut self) -> [u8; 16] {
+        let mut d = self.clone();
+        d.check_sum()
+    }
+
+    fn finalize(mut self) -> [u8; 16] {
+        self.check_sum()
     }
 }
 
@@ -211,6 +210,6 @@ pub fn new_mdc2() -> Mdc2 {
 /// Compute the MDC-2 checksum of the input (default padding).
 pub fn sum_mdc2(input: &[u8]) -> [u8; 16] {
     let mut h = new_mdc2();
-    h.write_all(input).unwrap();
-    h.sum()
+    h.update(input);
+    h.finalize()
 }

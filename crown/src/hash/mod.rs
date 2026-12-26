@@ -3,8 +3,10 @@
 //! This module provides implementations of various cryptographic hash functions,
 //! including both fixed-length and variable-length output algorithms.
 //!
-//! Fixed-length hash functions produce a digest of predetermined size, while
-//! variable-length functions like SHAKE can produce outputs of arbitrary length.
+//! Fixed-length hash functions implement [`Hash`] and return `[u8; N]`, dynamic
+//! or variable-length digest functions implement [`DynHash`], and extendable-output
+//! functions (SHAKE, cSHAKE, KECCAK-KMAC) implement
+//! [`ExtendableOutput`](crate::core::ExtendableOutput).
 
 pub mod blake2b;
 pub mod blake2s;
@@ -27,54 +29,61 @@ pub mod sm3;
 #[cfg(feature = "legacy")]
 pub mod whirlpool;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
+use crate::error::CryptoResult;
 
-/// Common interface for all hash algorithms.
+/// Common metadata and reset interface for all hash algorithms.
 pub trait HashUser {
-    /// Reset resets the Hash to its initial state.
+    /// Reset the hash state to its initial value.
     fn reset(&mut self);
-    /// Size returns the number of bytes Sum will return.
+
+    /// Return the digest output length in bytes.
     fn size(&self) -> usize;
-    /// BlockSize returns the hash's underlying block size.
-    /// The Write method must be able to accept any amount
-    /// of data, but it may operate more efficiently if all writes
-    /// are a multiple of the block size.
+
+    /// Return the hash's underlying block size in bytes.
     fn block_size(&self) -> usize;
 }
 
-/// A trait for hash algorithms with fixed-length output.
-pub trait Hash<const N: usize>: CoreWrite + HashUser {
-    /// Computes the hash value and returns it as a fixed-size array.
-    ///
-    /// # Returns
-    /// An array of `N` bytes containing the computed hash value.
+/// A trait for hash algorithms with compile-time fixed output length `N`.
+pub trait Hash<const N: usize>: Update + HashUser {
+    /// Compute the digest of the data absorbed so far without destroying the
+    /// running state (subsequent [`Update::update`] calls continue from the
+    /// same absorbed prefix).
     fn sum(&mut self) -> [u8; N];
+
+    /// Consume the hasher and return the final digest.
+    fn finalize(mut self) -> [u8; N]
+    where
+        Self: Sized,
+    {
+        self.sum()
+    }
+
+    /// Compute the digest and reset the hasher for reuse without reallocation.
+    fn finalize_reset(&mut self) -> [u8; N] {
+        let out = self.sum();
+        self.reset();
+        out
+    }
 }
 
-/// A trait for hash algorithms with variable-length output.
-pub trait HashVariable: CoreWrite + HashUser {
-    /// Computes the hash value and stores it in the provided buffer.
+/// Object-safe trait for hash algorithms whose output length is known at
+/// runtime (such as variable-length BLAKE2 and [`EvpHash`](crate::envelope::EvpHash)).
+pub trait DynHash: Update + HashUser {
+    /// Compute the digest into `out`, returning the number of bytes written.
     ///
-    /// # Parameters
-    /// - `sum`: A mutable byte slice where the computed hash will be stored.
-    ///
-    /// # Returns
-    /// The number of bytes written to the buffer.
-    fn sum(&mut self, sum: &mut [u8]) -> usize;
+    /// Returns [`CryptoError::BufferTooSmall`](crate::error::CryptoError::BufferTooSmall)
+    /// when `out.len() < self.size()`.
+    fn finalize_into(&mut self, out: &mut [u8]) -> CryptoResult<usize>;
 
-    /// Computes the hash value and returns it as a vector.
-    ///
-    /// This method allocates a vector with capacity equal to the hash size,
-    /// computes the hash, and returns the result.
-    ///
-    /// # Returns
-    /// A vector containing the computed hash value.
+    /// Compute the digest and return it in a freshly allocated `Vec<u8>`.
     #[cfg(feature = "alloc")]
-    fn sum_vec(&mut self) -> alloc::vec::Vec<u8> {
-        use alloc::vec;
-        let mut ret = vec![0u8; self.size()];
-        let len = self.sum(&mut ret);
-        ret.reserve(len);
+    fn finalize_vec(&mut self) -> alloc::vec::Vec<u8> {
+        let mut ret = alloc::vec![0u8; self.size()];
+        let len = self
+            .finalize_into(&mut ret)
+            .expect("output buffer sized to self.size()");
+        ret.truncate(len);
         ret
     }
 }

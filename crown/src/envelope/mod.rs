@@ -7,6 +7,7 @@
 //! ## Modules
 //!
 //! - [`EvpHash`] - Unified hash function interface supporting MD5, SHA-1, SHA-2, SHA-3, BLAKE2, and HMAC variants
+//! - [`EvpXof`] / [`EvpXofReader`] - Type-erased extendable-output functions (SHAKE, cSHAKE, KMAC-XOF)
 //! - [`EvpAeadCipher`] - Authenticated encryption with associated data (AEAD) for secure encryption
 //! - [`EvpStreamCipher`] - Stream cipher interface for continuous encryption/decryption
 //! - [`EvpBlockCipher`] - Block cipher interface with padding support for fixed-size data blocks
@@ -15,6 +16,9 @@
 
 mod evp_hash;
 pub use evp_hash::*;
+
+mod evp_xof;
+pub use evp_xof::*;
 
 mod evp_aead;
 pub use evp_aead::*;
@@ -44,6 +48,8 @@ mod send_sync_tests {
     fn envelope_types_are_send_and_sync() {
         assert_send_sync::<EvpAeadCipher>();
         assert_send_sync::<EvpHash>();
+        assert_send_sync::<EvpXof>();
+        assert_send_sync::<EvpXofReader>();
         assert_send_sync::<EvpMac>();
         assert_send_sync::<EvpStreamCipher>();
         assert_send_sync::<EvpBlockCipher>();
@@ -54,7 +60,7 @@ mod send_sync_tests {
     #[cfg(feature = "std")]
     #[test]
     fn concurrent_envelope_usage_across_threads() {
-        use crate::core::CoreWrite;
+        use crate::core::Update;
         use crate::error::CryptoError;
         use std::sync::{Arc, Barrier};
         use std::thread;
@@ -158,17 +164,46 @@ mod send_sync_tests {
         let full = [prefix, suffix].concat();
 
         let mut ref_hash = EvpHash::new_sha256().unwrap();
-        ref_hash.write_all(&full).unwrap();
+        ref_hash.update(&full);
         let expected_hash = ref_hash.sum();
         let mut hash = EvpHash::new_sha256().unwrap();
-        hash.write_all(prefix).unwrap();
+        hash.update(prefix);
         let hash_out = thread::spawn(move || {
-            hash.write_all(suffix).unwrap();
+            hash.update(suffix);
             hash.sum()
         })
         .join()
         .unwrap();
         assert_eq!(hash_out, expected_hash);
+
+        use crate::core::{ExtendableOutput, XofReader};
+
+        let mut ref_xof = EvpXof::new_shake256();
+        ref_xof.update(&full);
+        let expected_xof: [u8; 200] = ref_xof.finalize_xof().squeeze_array();
+
+        let mut xof = EvpXof::new_shake256();
+        xof.update(prefix);
+        let (xof_head, mut reader) = thread::spawn(move || {
+            xof.update(suffix);
+            let mut reader = xof.finalize_xof();
+            let mut head = [0u8; 75];
+            reader.squeeze(&mut head);
+            (head, reader)
+        })
+        .join()
+        .unwrap();
+        let xof_tail = thread::spawn(move || {
+            let mut tail = [0u8; 125];
+            reader.squeeze(&mut tail);
+            tail
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            [xof_head.as_slice(), xof_tail.as_slice()].concat(),
+            expected_xof
+        );
 
         let mut ref_mac = EvpMac::new_cmac_aes(&[0x44u8; 16]).unwrap();
         ref_mac.write(&full);

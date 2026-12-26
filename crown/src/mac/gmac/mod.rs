@@ -15,7 +15,9 @@
 mod tests;
 
 use crate::block::aes::ghash::GhashTable;
-use crate::{block::BlockCipher, error::CryptoResult, utils::subtle::constant_time_eq};
+use crate::{
+    block::BlockCipher, core::Update, error::CryptoResult, utils::subtle::constant_time_eq,
+};
 
 const BLOCK: usize = 16;
 const IV_SIZE: usize = 12;
@@ -150,6 +152,12 @@ impl<B: BlockCipher> Gmac<B> {
     pub fn verify(&mut self, expected: &[u8]) -> bool {
         let tag = self.sum();
         constant_time_eq(&tag, expected)
+    }
+}
+
+impl<B: BlockCipher> Update for Gmac<B> {
+    fn update(&mut self, data: &[u8]) {
+        self.write(data);
     }
 }
 

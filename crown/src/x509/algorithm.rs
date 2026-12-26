@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier};
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::ecdsa::DigestId;
 use crate::envelope::EvpHash;
 use crate::error::{CryptoError, CryptoResult};
@@ -201,7 +201,7 @@ impl Hash {
     /// One-shot digest of `msg`.
     pub fn digest(self, msg: &[u8]) -> CryptoResult<Vec<u8>> {
         let mut hasher = (self.factory())()?;
-        hasher.write_all(msg)?;
+        hasher.update(msg);
         Ok(hasher.sum())
     }
 
@@ -248,7 +248,7 @@ impl Hash {
             Hash::Sm3 => EvpHash::new_sm3_hmac(key),
             Hash::Ripemd160 => EvpHash::new_ripemd160_hmac(key),
         }?;
-        mac.write_all(msg)?;
+        mac.update(msg);
         Ok(mac.sum())
     }
 }

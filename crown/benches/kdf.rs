@@ -1,5 +1,4 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use crown::core::CoreRead;
 use std::hint::black_box;
 
 fn bench_hkdf(c: &mut Criterion) {
@@ -11,11 +10,10 @@ fn bench_hkdf(c: &mut Criterion) {
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_32", |b| {
+        let mut hk = crown::kdf::hkdf::Hkdf::new(crown::hash::sha256::new256, &ikm, &salt);
+        let mut out = [0u8; 32];
         b.iter(|| {
-            let mut okm =
-                crown::kdf::hkdf::new::<32, _, _>(crown::hash::sha256::new256, &ikm, &salt, &info);
-            let mut out = [0u8; 32];
-            let _ = okm.read(&mut out).unwrap();
+            hk.expand(black_box(&info), &mut out).unwrap();
             black_box(out)
         })
     });

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! HOTP (RFC 4226) and TOTP (RFC 6238).
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::hash::sha1::new as new_sha1;
 use crate::hash::Hash;
 use crate::mac::hmac::HMAC;
@@ -9,8 +9,8 @@ use crate::mac::hmac::HMAC;
 /// HMAC-SHA1 helper used by HOTP (RFC 4226 mandates HMAC-SHA-1).
 fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     let mut mac = HMAC::new(new_sha1, key);
-    mac.write_all(data).expect("HMAC write should not fail");
-    mac.sum()
+    mac.update(data);
+    mac.finalize()
 }
 
 /// HOTP: HMAC-based One-Time Password with dynamic truncation (RFC 4226 §5).

@@ -2,8 +2,7 @@ use tinyvec::ArrayVec;
 use zeroize::Zeroize;
 
 use crate::{
-    core::CoreWrite,
-    error::CryptoResult,
+    core::Update,
     hash::{Hash, HashUser},
     utils::subtle::constant_time_eq,
 };
@@ -75,7 +74,7 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> HMAC<N, H> {
         // If key is longer than block size, hash it first; copy straight into
         // the pads to avoid an intermediate key buffer.
         if key.len() > block_size {
-            outer.write_all(key).expect("Hash write should not fail");
+            outer.update(key);
             let mut hash = outer.sum();
             ipad[..hash.len()].copy_from_slice(&hash);
             opad[..hash.len()].copy_from_slice(&hash);
@@ -95,7 +94,7 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> HMAC<N, H> {
         }
 
         // Initialize inner hash with ipad
-        inner.write_all(&ipad).expect("Hash write should not fail");
+        inner.update(&ipad);
 
         HMAC {
             opad,
@@ -108,13 +107,9 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> HMAC<N, H> {
     }
 }
 
-impl<const N: usize, H: Hash<N> + MaybeMarshalable> CoreWrite for HMAC<N, H> {
-    fn write(&mut self, buf: &[u8]) -> CryptoResult<usize> {
-        self.inner.write(buf)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        self.inner.flush()
+impl<const N: usize, H: Hash<N> + MaybeMarshalable> Update for HMAC<N, H> {
+    fn update(&mut self, buf: &[u8]) {
+        self.inner.update(buf);
     }
 }
 
@@ -129,9 +124,7 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> HashUser for HMAC<N, H> {
 
         // Reset inner hash and write ipad
         self.inner.reset();
-        self.inner
-            .write_all(&self.ipad)
-            .expect("Hash write should not fail");
+        self.inner.update(&self.ipad);
 
         #[cfg(feature = "marshal")]
         {
@@ -142,9 +135,7 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> HashUser for HMAC<N, H> {
             };
 
             self.outer.reset();
-            self.outer
-                .write_all(&self.opad)
-                .expect("Hash write should not fail");
+            self.outer.update(&self.opad);
             let mut omarshal: ArrayVec<[u8; MAX_MARSHAL_SIZE]> = ArrayVec::new();
             omarshal.resize(self.inner.marshal_size(), 0);
             let Ok(_) = self.outer.marshal_into(&mut omarshal) else {
@@ -181,25 +172,19 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> Hash<N> for HMAC<N, H> {
         } else {
             // Reset outer hash and write opad
             self.outer.reset();
-            self.outer
-                .write_all(&self.opad)
-                .expect("Hash write should not fail");
+            self.outer.update(&self.opad);
         }
 
         #[cfg(not(feature = "marshal"))]
         {
             // Reset outer hash and write opad
             self.outer.reset();
-            self.outer
-                .write_all(&self.opad)
-                .expect("Hash write should not fail");
+            self.outer.update(&self.opad);
         }
 
         // Write the inner hash result to outer hash
         let mut inner_sum = self.inner.sum();
-        self.outer
-            .write_all(&inner_sum)
-            .expect("Hash write should not fail");
+        self.outer.update(&inner_sum);
         inner_sum.zeroize();
 
         self.outer.sum()
@@ -232,7 +217,7 @@ mod zeroize_tests {
         let empty_hash = new256().sum();
 
         let mut mac = HMAC::new(new256, b"top-secret-hmac-key");
-        mac.write_all(b"secret payload").unwrap();
+        mac.update(b"secret payload");
         let _ = mac.sum();
         assert!(!mac.ipad.is_empty());
         assert!(!mac.opad.is_empty());

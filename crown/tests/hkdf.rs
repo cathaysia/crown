@@ -1,41 +1,28 @@
 mod wycheproof;
 
-use crown::core::CoreRead;
-
+use crown::error::{CryptoError, CryptoResult};
 use wycheproof::hkdf::*;
+
+fn derive_for_alg(
+    alg: &str,
+    secret: &[u8],
+    salt: &[u8],
+    info: &[u8],
+    out: &mut [u8],
+) -> Option<CryptoResult<()>> {
+    Some(match alg {
+        "SHA-1" => crown::kdf::hkdf::derive(crown::hash::sha1::new, secret, salt, info, out),
+        "SHA-256" => crown::kdf::hkdf::derive(crown::hash::sha256::new256, secret, salt, info, out),
+        "SHA-384" => crown::kdf::hkdf::derive(crown::hash::sha512::new384, secret, salt, info, out),
+        "SHA-512" => crown::kdf::hkdf::derive(crown::hash::sha512::new512, secret, salt, info, out),
+        _ => return None,
+    })
+}
 
 #[test]
 fn test_hkdf() {
-    let builder =
-        |alg: &str, secret: &[u8], salt: &[u8], info: &[u8]| -> Option<Box<dyn CoreRead>> {
-            Some(match alg {
-                "SHA-1" => Box::new(crown::kdf::hkdf::new(
-                    crown::hash::sha1::new,
-                    secret,
-                    salt,
-                    info,
-                )),
-                "SHA-256" => Box::new(crown::kdf::hkdf::new(
-                    crown::hash::sha256::new256,
-                    secret,
-                    salt,
-                    info,
-                )),
-                "SHA-384" => Box::new(crown::kdf::hkdf::new(
-                    crown::hash::sha512::new384,
-                    secret,
-                    salt,
-                    info,
-                )),
-                "SHA-512" => Box::new(crown::kdf::hkdf::new(
-                    crown::hash::sha512::new512,
-                    secret,
-                    salt,
-                    info,
-                )),
-                _ => return None,
-            })
-        };
+    let mut valid_checked = 0usize;
+    let mut invalid_checked = 0usize;
 
     for file in HMAC_TESTS {
         let test = get_hkdf_test(file);
@@ -43,32 +30,61 @@ fn test_hkdf() {
 
         for g in test.test_groups {
             for t in g.tests {
-                let mut h = builder(
+                let tc_id = t.tc_id.unwrap_or_default();
+                let size = t.size.unwrap() as usize;
+                let expected_okm = hex::decode(t.okm.unwrap()).unwrap();
+                let mut key = vec![0xAAu8; size];
+
+                let res = derive_for_alg(
                     &algorithm,
                     &hex::decode(t.ikm.unwrap()).unwrap(),
                     &hex::decode(t.salt.unwrap()).unwrap(),
                     &hex::decode(t.info.unwrap()).unwrap(),
+                    &mut key,
                 )
                 .unwrap();
 
-                let mut key = vec![0; t.size.unwrap() as usize];
-
-                if h.read_exact(&mut key).is_err() {
-                    continue;
-                }
-
-                let res = key == hex::decode(t.okm.unwrap()).unwrap();
-
                 match t.result.unwrap() {
                     HkdfTestVectorResult::Valid => {
-                        assert!(res);
+                        res.unwrap_or_else(|err| {
+                            panic!("{file} tc {tc_id}: valid HKDF vector failed: {err}")
+                        });
+                        assert_eq!(key, expected_okm, "{file} tc {tc_id}: HKDF OKM mismatch");
+                        valid_checked += 1;
                     }
                     HkdfTestVectorResult::Invalid => {
-                        assert!(!res);
+                        if t.flags.iter().any(|f| f == "SizeTooLarge") {
+                            assert_eq!(
+                                res,
+                                Err(CryptoError::StrError("hkdf: entropy limit reached")),
+                                "{file} tc {tc_id}: oversized OKM (size={size}) must fail with entropy limit error"
+                            );
+                            assert!(
+                                key.iter().all(|&b| b == 0xAA),
+                                "{file} tc {tc_id}: failed derive must not modify output buffer"
+                            );
+                        } else {
+                            assert!(
+                                res.is_err() || key != expected_okm,
+                                "{file} tc {tc_id}: invalid vector unexpectedly matched OKM"
+                            );
+                        }
+                        invalid_checked += 1;
                     }
-                    HkdfTestVectorResult::Acceptable => todo!(),
+                    HkdfTestVectorResult::Acceptable => {
+                        panic!("{file} tc {tc_id}: unexpected Acceptable HKDF vector");
+                    }
                 }
             }
         }
     }
+
+    assert!(
+        valid_checked > 0,
+        "no valid Wycheproof HKDF vectors checked"
+    );
+    assert!(
+        invalid_checked > 0,
+        "no invalid Wycheproof HKDF vectors checked"
+    );
 }

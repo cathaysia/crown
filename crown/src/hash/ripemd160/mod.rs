@@ -22,9 +22,10 @@ use bytes::BufMut;
 #[cfg(feature = "marshal")]
 use crown_derive::Marshal;
 
+#[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
 use crate::{
-    core::CoreWrite,
-    error::CryptoResult,
+    core::Update,
     hash::{Hash, HashUser},
 };
 
@@ -52,11 +53,9 @@ impl Ripemd160 {
     const SIZE: usize = 20;
 }
 
-impl CoreWrite for Ripemd160 {
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        let nn = p.len();
-        self.len += nn as u64;
-        let mut p = p;
+impl Update for Ripemd160 {
+    fn update(&mut self, mut p: &[u8]) {
+        self.len += p.len() as u64;
 
         if self.nx > 0 {
             let n = core::cmp::min(p.len(), CHUNK - self.nx);
@@ -77,12 +76,6 @@ impl CoreWrite for Ripemd160 {
             self.nx = p.len();
             self.x[..self.nx].copy_from_slice(p);
         }
-
-        Ok(nn)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -106,20 +99,17 @@ impl HashUser for Ripemd160 {
     }
 }
 
-impl Hash<20> for Ripemd160 {
-    fn sum(&mut self) -> [u8; 20] {
-        // Make a copy of self, so that caller can keep writing and summing.
-        let mut d = self.clone();
-
+impl Ripemd160 {
+    fn check_sum(&mut self) -> [u8; 20] {
         // Padding. Add a 1 bit and 0 bits until 56 bytes mod 64.
-        let len = d.len;
+        let len = self.len;
         let mut tmp = [0u8; 64];
         tmp[0] = 0x80;
 
         if len % 64 < 56 {
-            let _ = d.write(&tmp[0..(56 - (len % 64) as usize)]);
+            self.update(&tmp[0..(56 - (len % 64) as usize)]);
         } else {
-            let _ = d.write(&tmp[0..(64 + 56 - (len % 64) as usize)]);
+            self.update(&tmp[0..(64 + 56 - (len % 64) as usize)]);
         }
 
         // Length in bits.
@@ -127,22 +117,33 @@ impl Hash<20> for Ripemd160 {
         (0..8).for_each(|i| {
             tmp[i] = (len_bits >> (8 * i)) as u8;
         });
-        let _ = d.write(&tmp[0..8]);
+        self.update(&tmp[0..8]);
 
-        if d.nx != 0 {
+        if self.nx != 0 {
             panic!("d.nx != 0");
         }
 
         let mut result = [0u8; 20];
         {
             let mut result = result.as_mut_slice();
-            result.put_u32_le(d.s[0]);
-            result.put_u32_le(d.s[1]);
-            result.put_u32_le(d.s[2]);
-            result.put_u32_le(d.s[3]);
-            result.put_u32_le(d.s[4]);
+            result.put_u32_le(self.s[0]);
+            result.put_u32_le(self.s[1]);
+            result.put_u32_le(self.s[2]);
+            result.put_u32_le(self.s[3]);
+            result.put_u32_le(self.s[4]);
         }
         result
+    }
+}
+
+impl Hash<20> for Ripemd160 {
+    fn sum(&mut self) -> [u8; 20] {
+        let mut d = self.clone();
+        d.check_sum()
+    }
+
+    fn finalize(mut self) -> [u8; 20] {
+        self.check_sum()
     }
 }
 
@@ -161,6 +162,6 @@ pub fn new_ripemd160() -> Ripemd160 {
 /// Compute the RIPEMD-160 checksum of the input.
 pub fn sum_ripemd160(input: &[u8]) -> [u8; 20] {
     let mut h = new_ripemd160();
-    h.write_all(input).unwrap();
-    h.sum()
+    h.update(input);
+    h.finalize()
 }

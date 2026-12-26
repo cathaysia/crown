@@ -20,9 +20,10 @@ use bytes::BufMut;
 #[cfg(feature = "marshal")]
 use crown_derive::Marshal;
 
+#[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
 use crate::{
-    core::CoreWrite,
-    error::CryptoResult,
+    core::Update,
     hash::{Hash, HashUser},
 };
 
@@ -49,11 +50,9 @@ impl Md4 {
     const SIZE: usize = 16;
 }
 
-impl CoreWrite for Md4 {
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        let nn = p.len();
-        self.len += nn as u64;
-        let mut p = p;
+impl Update for Md4 {
+    fn update(&mut self, mut p: &[u8]) {
+        self.len += p.len() as u64;
 
         if self.nx > 0 {
             let n = core::cmp::min(p.len(), CHUNK - self.nx);
@@ -74,12 +73,6 @@ impl CoreWrite for Md4 {
             self.nx = p.len();
             self.x[..self.nx].copy_from_slice(p);
         }
-
-        Ok(nn)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -102,20 +95,17 @@ impl HashUser for Md4 {
     }
 }
 
-impl Hash<16> for Md4 {
-    fn sum(&mut self) -> [u8; 16] {
-        // Make a copy of self, so that caller can keep writing and summing.
-        let mut d = self.clone();
-
+impl Md4 {
+    fn check_sum(&mut self) -> [u8; 16] {
         // Padding. Add a 1 bit and 0 bits until 56 bytes mod 64.
-        let len = d.len;
+        let len = self.len;
         let mut tmp = [0u8; 64];
         tmp[0] = 0x80;
 
         if len % 64 < 56 {
-            let _ = d.write(&tmp[0..(56 - (len % 64) as usize)]);
+            self.update(&tmp[0..(56 - (len % 64) as usize)]);
         } else {
-            let _ = d.write(&tmp[0..(64 + 56 - (len % 64) as usize)]);
+            self.update(&tmp[0..(64 + 56 - (len % 64) as usize)]);
         }
 
         // Length in bits.
@@ -123,21 +113,32 @@ impl Hash<16> for Md4 {
         (0..8).for_each(|i| {
             tmp[i] = (len_bits >> (8 * i)) as u8;
         });
-        let _ = d.write(&tmp[0..8]);
+        self.update(&tmp[0..8]);
 
-        if d.nx != 0 {
+        if self.nx != 0 {
             panic!("d.nx != 0");
         }
 
         let mut result = [0u8; 16];
         {
             let mut result = result.as_mut_slice();
-            result.put_u32_le(d.s[0]);
-            result.put_u32_le(d.s[1]);
-            result.put_u32_le(d.s[2]);
-            result.put_u32_le(d.s[3]);
+            result.put_u32_le(self.s[0]);
+            result.put_u32_le(self.s[1]);
+            result.put_u32_le(self.s[2]);
+            result.put_u32_le(self.s[3]);
         }
         result
+    }
+}
+
+impl Hash<16> for Md4 {
+    fn sum(&mut self) -> [u8; 16] {
+        let mut d = self.clone();
+        d.check_sum()
+    }
+
+    fn finalize(mut self) -> [u8; 16] {
+        self.check_sum()
     }
 }
 
@@ -159,6 +160,6 @@ pub fn new_md4() -> Md4 {
 /// Compute the Md4 checksum of the input.
 pub fn sum_md4(input: &[u8]) -> [u8; 16] {
     let mut h = new_md4();
-    h.write_all(input).unwrap();
-    h.sum()
+    h.update(input);
+    h.finalize()
 }

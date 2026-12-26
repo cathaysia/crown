@@ -129,7 +129,7 @@ mod aarch64_sha512 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::CoreWrite;
+    use crate::core::Update;
     use crate::hash::sha512::block::block_portable;
     use crate::hash::sha512::{
         new384, new512, new512_224, new512_256, sum384, sum512, sum512_224, sum512_256,
@@ -214,7 +214,7 @@ mod tests {
             assert_eq!(&got512[..], &ref512[..], "SHA-512 len={len}");
             let mut h512 = new512();
             for chunk in msg.chunks(37) {
-                h512.write_all(chunk).unwrap();
+                h512.update(chunk);
             }
             assert_eq!(h512.sum(), got512, "SHA-512 streaming len={len}");
 
@@ -224,7 +224,7 @@ mod tests {
             assert_eq!(&got384[..], &ref384[..], "SHA-384 len={len}");
             let mut h384 = new384();
             for chunk in msg.chunks(41) {
-                h384.write_all(chunk).unwrap();
+                h384.update(chunk);
             }
             assert_eq!(h384.sum(), got384, "SHA-384 streaming len={len}");
 
@@ -234,7 +234,7 @@ mod tests {
             assert_eq!(&got224[..], &ref224[..], "SHA-512/224 len={len}");
             let mut h224 = new512_224();
             for chunk in msg.chunks(29) {
-                h224.write_all(chunk).unwrap();
+                h224.update(chunk);
             }
             assert_eq!(h224.sum(), got224, "SHA-512/224 streaming len={len}");
 
@@ -244,7 +244,7 @@ mod tests {
             assert_eq!(&got256[..], &ref256[..], "SHA-512/256 len={len}");
             let mut h256 = new512_256();
             for chunk in msg.chunks(53) {
-                h256.write_all(chunk).unwrap();
+                h256.update(chunk);
             }
             assert_eq!(h256.sum(), got256, "SHA-512/256 streaming len={len}");
         }

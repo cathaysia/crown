@@ -3,7 +3,6 @@
 
 mod utils;
 
-use crown::core::CoreRead;
 use crown::envelope::EvpHash;
 use crown::error::CryptoResult;
 use crown::kdf;
@@ -61,9 +60,10 @@ where
 
     // The extract step, where the file provides the PRK.
     if let Some(prk) = v.field(&["prk"]) {
+        assert_eq!(prk.len(), N, "{file}: unexpected PRK length");
         let computed = kdf::hkdf::extract::<N, H, F>(hash_fn, ikm, salt);
         assert_eq!(
-            hex::encode(&computed[..prk.len()]),
+            hex::encode(computed),
             hex::encode(prk),
             "{file}: PRK for IKM {}",
             hex::encode(ikm)
@@ -74,9 +74,7 @@ where
     let okm = v.field(&["okm"])?;
     assert_eq!(okm.len(), len);
     let mut out = vec![0u8; len];
-    kdf::hkdf::new::<N, F, H>(hash_fn, ikm, salt, info)
-        .read_exact(&mut out)
-        .unwrap();
+    kdf::hkdf::derive::<N, H, F>(hash_fn, ikm, salt, info, &mut out).unwrap();
     assert_eq!(
         hex::encode(&out),
         hex::encode(okm),
@@ -90,12 +88,12 @@ where
 fn test_pyca_hkdf() {
     use crown::hash::{sha1, sha256, sha512};
 
-    let mut checked = 0usize;
-    for file in [
-        "KDF/rfc-5869-HKDF-SHA1.txt",
-        "KDF/rfc-5869-HKDF-SHA256.txt",
-        "KDF/hkdf-generated.txt",
+    for (file, min_cases) in [
+        ("KDF/rfc-5869-HKDF-SHA1.txt", 2usize),
+        ("KDF/rfc-5869-HKDF-SHA256.txt", 2usize),
+        ("KDF/hkdf-generated.txt", 1usize),
     ] {
+        let mut file_checked = 0usize;
         for v in parse_vectors(&read_pyca(file)) {
             let Some(name) = v.raw_field(&["hash"]) else {
                 continue;
@@ -107,11 +105,13 @@ fn test_pyca_hkdf() {
                 "SHA-512" => hkdf_case::<64, _, _>(sha512::new512, &v, file),
                 other => panic!("unexpected digest {other}"),
             };
-            checked += done.is_some() as usize;
+            file_checked += done.is_some() as usize;
         }
+        assert!(
+            file_checked >= min_cases,
+            "{file}: only {file_checked} HKDF vectors were verified (expected >= {min_cases})"
+        );
     }
-
-    assert!(checked >= 8, "only {checked} HKDF vectors were verified");
 }
 
 /// Maximum PBKDF2 iteration count run in default (debug / coverage) tests.

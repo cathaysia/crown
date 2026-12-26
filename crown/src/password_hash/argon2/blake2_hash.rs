@@ -1,7 +1,7 @@
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::CryptoResult;
 use crate::hash::blake2b::{Blake2bVariable, SIZE as BLAKE2B_SIZE};
-use crate::hash::{HashUser, HashVariable};
+use crate::hash::{DynHash, HashUser};
 use crate::utils::copy;
 use zeroize::Zeroizing;
 
@@ -22,23 +22,16 @@ pub fn blake2b_hash(mut out: &mut [u8], input: &[u8]) -> CryptoResult<()> {
     buffer[..4].copy_from_slice(&out_len_bytes);
 
     // Hash the length prefix and input
-    hasher
-        .0
-        .write_all(&buffer[..4])
-        .map_err(|_| crate::error::CryptoError::InvalidParameterStr("write failed"))?;
-    hasher
-        .0
-        .write_all(input)
-        .map_err(|_| crate::error::CryptoError::InvalidParameterStr("write failed"))?;
+    hasher.0.update(&buffer[..4]);
+    hasher.0.update(input);
 
-    // If output fits in one blake2b hash, we're done
+    // If output fits in one blake2b hash, write straight into `out` (zero alloc).
     if out_len <= BLAKE2B_SIZE {
-        let hash = Zeroizing::new(hasher.0.sum_vec());
-        out.copy_from_slice(&hash[..out_len]);
+        hasher.0.finalize_into(out)?;
         return Ok(());
     }
 
-    hasher.0.sum(&mut *buffer);
+    hasher.0.finalize_into(&mut *buffer)?;
     hasher.0.reset();
     copy(out, &buffer[..32]);
 
@@ -46,11 +39,8 @@ pub fn blake2b_hash(mut out: &mut [u8], input: &[u8]) -> CryptoResult<()> {
 
     // Continue hashing for remaining output
     while out.len() > BLAKE2B_SIZE {
-        hasher
-            .0
-            .write_all(&*buffer)
-            .map_err(|_| crate::error::CryptoError::InvalidParameterStr("write failed"))?;
-        hasher.0.sum(&mut *buffer);
+        hasher.0.update(&*buffer);
+        hasher.0.finalize_into(&mut *buffer)?;
         copy(out, &buffer[..32]);
         out = &mut out[32..];
         hasher.0.reset();
@@ -63,11 +53,8 @@ pub fn blake2b_hash(mut out: &mut [u8], input: &[u8]) -> CryptoResult<()> {
         hasher = ResetOnDrop(Blake2bVariable::new(None, final_size)?);
     }
 
-    hasher
-        .0
-        .write_all(&*buffer)
-        .map_err(|_| crate::error::CryptoError::InvalidParameterStr("write failed"))?;
-    hasher.0.sum(out);
+    hasher.0.update(&*buffer);
+    hasher.0.finalize_into(out)?;
 
     Ok(())
 }

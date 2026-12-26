@@ -5,7 +5,7 @@ use super::*;
 fn openssl_pad1() {
     let input = b"Now is the time for all ";
     let mut h = new_mdc2();
-    h.write_all(input).unwrap();
+    h.update(input);
     assert_eq!(
         h.sum(),
         [
@@ -19,7 +19,7 @@ fn openssl_pad1() {
 fn openssl_pad2() {
     let input = b"Now is the time for all ";
     let mut h = Mdc2::new_with_pad(PAD_2).unwrap();
-    h.write_all(input).unwrap();
+    h.update(input);
     assert_eq!(
         h.sum(),
         [
@@ -48,28 +48,28 @@ fn streaming_matches_oneshot() {
     let expected = sum_mdc2(&data);
 
     let mut h = new_mdc2();
-    h.write_all(&data[..5]).unwrap();
-    h.write_all(&data[5..19]).unwrap();
-    h.write_all(&data[19..]).unwrap();
+    h.update(&data[..5]);
+    h.update(&data[5..19]);
+    h.update(&data[19..]);
     assert_eq!(h.sum(), expected);
 
     // Same for the alternate padding.
     let mut h2 = Mdc2::new_with_pad(PAD_2).unwrap();
-    h2.write_all(&data[..7]).unwrap();
-    h2.write_all(&data[7..]).unwrap();
+    h2.update(&data[..7]);
+    h2.update(&data[7..]);
     let mut expected2 = Mdc2::new_with_pad(PAD_2).unwrap();
-    expected2.write_all(&data).unwrap();
+    expected2.update(&data);
     assert_eq!(h2.sum(), expected2.sum());
 }
 
 #[test]
 fn reset_reuses_state() {
     let mut h = new_mdc2();
-    h.write_all(b"Now is the time for all ").unwrap();
+    h.update(b"Now is the time for all ");
     let first = h.sum();
 
     h.reset();
-    h.write_all(b"Now is the time for all ").unwrap();
+    h.update(b"Now is the time for all ");
     assert_eq!(h.sum(), first);
 }
 

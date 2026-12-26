@@ -37,7 +37,7 @@ mod fe;
 mod ge;
 mod sc;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::hash::sha512::new512;
 use crate::hash::Hash;
 use crate::rng::Rng;
@@ -67,14 +67,14 @@ fn sha512_dom2(dom2: Option<(u8, &[u8])>, parts: &[&[u8]]) -> [u8; 64] {
     if let Some((phflag, context)) = dom2 {
         debug_assert!(context.len() <= MAX_CONTEXT_SIZE);
         let dom_len = [phflag, context.len() as u8];
-        h.write_all(DOM2_PREFIX).expect("hash write cannot fail");
-        h.write_all(&dom_len).expect("hash write cannot fail");
-        h.write_all(context).expect("hash write cannot fail");
+        h.update(DOM2_PREFIX);
+        h.update(&dom_len);
+        h.update(context);
     }
     for part in parts {
-        h.write_all(part).expect("hash write cannot fail");
+        h.update(part);
     }
-    h.sum()
+    h.finalize()
 }
 
 /// Clamp the first half of the SHA-512 of the secret key into the scalar.

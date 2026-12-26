@@ -13,8 +13,7 @@
 //! The SHA2 parameter sets use SHA-256/SHA-512 with a compressed 22-byte
 //! address and zero padding (Sections 11.2.1 and 11.2.2).
 
-use crate::core::{CoreRead, CoreWrite};
-use crate::error::CryptoResult;
+use crate::core::{ExtendableOutput, Update, XofReader};
 use crate::hash::sha3::new_shake256;
 use crate::hash::{sha256, sha512, Hash};
 use crate::mac::hmac::HMAC;
@@ -30,9 +29,9 @@ const MAX_ZERO_PAD: usize = 128;
 fn shake256_xof(parts: &[&[u8]], out: &mut [u8]) {
     let mut x = new_shake256();
     for p in parts {
-        x.write_all(p).expect("shakewrite");
+        x.update(p);
     }
-    x.read(out).expect("shake read");
+    x.finalize_xof().squeeze(out);
 }
 
 /// `Trunc_n(H(PK.seed || toByte(0, b - n) || ADRS_c || M))` (FIPS 205 §11.2).
@@ -43,18 +42,18 @@ fn sha2_hash_padded(p: &Params, pk_seed: &[u8], adrs: &Adrs, m: &[u8], b: usize,
     if p.big_hash && b == p.ht_bound {
         // H() and T() of categories 3 and 5 use SHA-512 with C = 128.
         let mut h = sha512::new512();
-        h.write_all(pk_seed).expect("sha512 write");
-        h.write_all(&zeros[..b - n]).expect("sha512 write");
-        h.write_all(adrs.as_bytes()).expect("sha512 write");
-        h.write_all(m).expect("sha512 write");
-        out[..n].copy_from_slice(&h.sum()[..n]);
+        h.update(pk_seed);
+        h.update(&zeros[..b - n]);
+        h.update(adrs.as_bytes());
+        h.update(m);
+        out[..n].copy_from_slice(&h.finalize()[..n]);
     } else {
         let mut h = sha256::new256();
-        h.write_all(pk_seed).expect("sha256 write");
-        h.write_all(&zeros[..b - n]).expect("sha256 write");
-        h.write_all(adrs.as_bytes()).expect("sha256 write");
-        h.write_all(m).expect("sha256 write");
-        out[..n].copy_from_slice(&h.sum()[..n]);
+        h.update(pk_seed);
+        h.update(&zeros[..b - n]);
+        h.update(adrs.as_bytes());
+        h.update(m);
+        out[..n].copy_from_slice(&h.finalize()[..n]);
     }
 }
 
@@ -65,17 +64,17 @@ fn mgf1(p: &Params, seed: &[u8], out: &mut [u8]) {
     while produced < out.len() {
         let take = if p.big_hash {
             let mut h = sha512::new512();
-            h.write_all(seed).expect("mgf1 write");
-            h.write_all(&counter.to_be_bytes()).expect("mgf1 write");
-            let d = h.sum();
+            h.update(seed);
+            h.update(&counter.to_be_bytes());
+            let d = h.finalize();
             let take = core::cmp::min(d.len(), out.len() - produced);
             out[produced..produced + take].copy_from_slice(&d[..take]);
             take
         } else {
             let mut h = sha256::new256();
-            h.write_all(seed).expect("mgf1 write");
-            h.write_all(&counter.to_be_bytes()).expect("mgf1 write");
-            let d = h.sum();
+            h.update(seed);
+            h.update(&counter.to_be_bytes());
+            let d = h.finalize();
             let take = core::cmp::min(d.len(), out.len() - produced);
             out[produced..produced + take].copy_from_slice(&d[..take]);
             take
@@ -142,14 +141,14 @@ pub(crate) fn prf_msg(p: &Params, sk_prf: &[u8], opt_rand: &[u8], msg: &[u8], ou
         shake256_xof(&[sk_prf, opt_rand, msg], &mut out[..n]);
     } else if p.big_hash {
         let mut mac = HMAC::new(sha512::new512, sk_prf);
-        mac.write_all(opt_rand).expect("hmac write");
-        mac.write_all(msg).expect("hmac write");
-        out[..n].copy_from_slice(&mac.sum()[..n]);
+        mac.update(opt_rand);
+        mac.update(msg);
+        out[..n].copy_from_slice(&mac.finalize()[..n]);
     } else {
         let mut mac = HMAC::new(sha256::new256, sk_prf);
-        mac.write_all(opt_rand).expect("hmac write");
-        mac.write_all(msg).expect("hmac write");
-        out[..n].copy_from_slice(&mac.sum()[..n]);
+        mac.update(opt_rand);
+        mac.update(msg);
+        out[..n].copy_from_slice(&mac.finalize()[..n]);
     }
 }
 
@@ -176,10 +175,10 @@ pub(crate) fn h_msg(
         } else {
             EitherHash::Small(sha256::new256())
         };
-        h.write_all(r).expect("hmsg write");
-        h.write_all(pk_seed).expect("hmsg write");
-        h.write_all(pk_root).expect("hmsg write");
-        h.write_all(msg).expect("hmsg write");
+        h.update(r);
+        h.update(pk_seed);
+        h.update(pk_root);
+        h.update(msg);
         let digest_len = h.size();
         {
             let d = h.sum();
@@ -205,21 +204,18 @@ impl EitherHash {
     fn sum(self) -> [u8; MAX_DIGEST] {
         let mut out = [0u8; MAX_DIGEST];
         match self {
-            EitherHash::Small(mut h) => out[..32].copy_from_slice(&h.sum()),
-            EitherHash::Big(mut h) => out[..64].copy_from_slice(&h.sum()),
+            EitherHash::Small(h) => out[..32].copy_from_slice(&h.finalize()),
+            EitherHash::Big(h) => out[..64].copy_from_slice(&h.finalize()),
         }
         out
     }
 }
 
-impl CoreWrite for EitherHash {
-    fn write(&mut self, buf: &[u8]) -> CryptoResult<usize> {
+impl Update for EitherHash {
+    fn update(&mut self, buf: &[u8]) {
         match self {
-            EitherHash::Small(h) => h.write(buf),
-            EitherHash::Big(h) => h.write(buf),
+            EitherHash::Small(h) => h.update(buf),
+            EitherHash::Big(h) => h.update(buf),
         }
-    }
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }

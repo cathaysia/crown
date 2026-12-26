@@ -1,4 +1,4 @@
-use crate::core::{CoreRead, CoreWrite};
+use crate::core::{ExtendableOutput, Update, XofReader};
 use crate::hash::Hash;
 use sha3::Digest;
 
@@ -13,50 +13,85 @@ fn long_message() -> Vec<u8> {
 
 #[test]
 fn rustcrypto_sha3_interop() {
-    for _ in 0..1000 {
-        let s: usize = rand::random_range(100..1000);
+    use rand::{rngs::StdRng, Rng, RngCore, SeedableRng};
+
+    let mut rng = StdRng::seed_from_u64(0x5EED_5A30);
+    let boundary_lens = [0usize, 1, 71, 72, 73, 103, 104, 105, 135, 136, 137, 272];
+    for &len in &boundary_lens {
+        let mut buf = vec![0u8; len];
+        rng.fill_bytes(&mut buf);
+        assert_eq!(super::sum256(&buf), &sha3::Sha3_256::digest(&buf)[..]);
+        assert_eq!(super::sum384(&buf), &sha3::Sha3_384::digest(&buf)[..]);
+        assert_eq!(super::sum512(&buf), &sha3::Sha3_512::digest(&buf)[..]);
+    }
+
+    for iter in 0..256 {
+        let s: usize = rng.random_range(0..1000);
         let mut buf = vec![0u8; s];
-        rand::fill(buf.as_mut_slice());
-        let k256 = super::sum256(&buf);
-        let k384 = super::sum384(&buf);
-        let k512 = super::sum512(&buf);
-
-        let r256 = sha3::Sha3_256::digest(&buf).to_vec();
-        let r384 = sha3::Sha3_384::digest(&buf).to_vec();
-        let r512 = sha3::Sha3_512::digest(&buf).to_vec();
-
-        assert_eq!(k256, r256.as_slice());
-        assert_eq!(k384, r384.as_slice());
-        assert_eq!(k512, r512.as_slice());
+        rng.fill_bytes(&mut buf);
+        assert_eq!(
+            super::sum256(&buf),
+            &sha3::Sha3_256::digest(&buf)[..],
+            "sha3-256 iter={iter} len={s}"
+        );
+        assert_eq!(
+            super::sum384(&buf),
+            &sha3::Sha3_384::digest(&buf)[..],
+            "sha3-384 iter={iter} len={s}"
+        );
+        assert_eq!(
+            super::sum512(&buf),
+            &sha3::Sha3_512::digest(&buf)[..],
+            "sha3-512 iter={iter} len={s}"
+        );
     }
 }
 
 #[test]
 fn rustcrypto_legacy_keccak_interop() {
-    for _ in 0..1000 {
-        let s: usize = rand::random_range(100..1000);
+    use rand::{rngs::StdRng, Rng, RngCore, SeedableRng};
+
+    let mut rng = StdRng::seed_from_u64(0x5EED_5A31);
+    for iter in 0..256 {
+        let s: usize = if iter < 12 {
+            [0, 1, 71, 72, 73, 103, 104, 105, 135, 136, 137, 144][iter]
+        } else {
+            rng.random_range(0..1000)
+        };
         let mut buf = vec![0u8; s];
-        rand::fill(buf.as_mut_slice());
+        rng.fill_bytes(&mut buf);
 
         let mut h = super::new_legacy_keccak224();
-        h.write_all(&buf).unwrap();
-        let r = sha3::Keccak224::digest(&buf).to_vec();
-        assert_eq!(h.sum().as_slice(), r.as_slice());
+        h.update(&buf);
+        assert_eq!(
+            h.sum().as_slice(),
+            &sha3::Keccak224::digest(&buf)[..],
+            "keccak224 iter={iter} len={s}"
+        );
 
         let mut h = super::new_legacy_keccak256();
-        h.write_all(&buf).unwrap();
-        let r = sha3::Keccak256::digest(&buf).to_vec();
-        assert_eq!(h.sum().as_slice(), r.as_slice());
+        h.update(&buf);
+        assert_eq!(
+            h.sum().as_slice(),
+            &sha3::Keccak256::digest(&buf)[..],
+            "keccak256 iter={iter} len={s}"
+        );
 
         let mut h = super::new_legacy_keccak384();
-        h.write_all(&buf).unwrap();
-        let r = sha3::Keccak384::digest(&buf).to_vec();
-        assert_eq!(h.sum().as_slice(), r.as_slice());
+        h.update(&buf);
+        assert_eq!(
+            h.sum().as_slice(),
+            &sha3::Keccak384::digest(&buf)[..],
+            "keccak384 iter={iter} len={s}"
+        );
 
         let mut h = super::new_legacy_keccak512();
-        h.write_all(&buf).unwrap();
-        let r = sha3::Keccak512::digest(&buf).to_vec();
-        assert_eq!(h.sum().as_slice(), r.as_slice());
+        h.update(&buf);
+        assert_eq!(
+            h.sum().as_slice(),
+            &sha3::Keccak512::digest(&buf)[..],
+            "keccak512 iter={iter} len={s}"
+        );
     }
 }
 
@@ -91,19 +126,19 @@ fn openssl_legacy_keccak_kat() {
 
     for (msg, k224, k256, k384, k512) in &cases {
         let mut h = super::new_legacy_keccak224();
-        h.write_all(msg).unwrap();
+        h.update(msg);
         assert_eq!(hex::encode(h.sum()), *k224);
 
         let mut h = super::new_legacy_keccak256();
-        h.write_all(msg).unwrap();
+        h.update(msg);
         assert_eq!(hex::encode(h.sum()), *k256);
 
         let mut h = super::new_legacy_keccak384();
-        h.write_all(msg).unwrap();
+        h.update(msg);
         assert_eq!(hex::encode(h.sum()), *k384);
 
         let mut h = super::new_legacy_keccak512();
-        h.write_all(msg).unwrap();
+        h.update(msg);
         assert_eq!(hex::encode(h.sum()), *k512);
     }
 }
@@ -132,11 +167,11 @@ fn openssl_keccak_kmac_kat() {
 
     for (msg, k128, k256) in &cases {
         let mut h = super::new_keccak_kmac128();
-        h.write_all(msg).unwrap();
+        h.update(msg);
         assert_eq!(hex::encode(h.sum()), *k128);
 
         let mut h = super::new_keccak_kmac256();
-        h.write_all(msg).unwrap();
+        h.update(msg);
         assert_eq!(hex::encode(h.sum()), *k256);
     }
 }
@@ -146,9 +181,9 @@ fn openssl_keccak_kmac_kat() {
 #[test]
 fn openssl_keccak_kmac_xof_kat() {
     let mut h = super::new_keccak_kmac128();
-    h.write_all(b"").unwrap();
+    h.update(b"");
     let mut out = [0u8; 64];
-    h.read(&mut out).unwrap();
+    h.finalize_xof().squeeze(&mut out);
     assert_eq!(
         hex::encode(out),
         "83aa04c211dc19d16912571ed0a75130d36aebd58562dd080c1ea84a8c7d73f7\
@@ -156,9 +191,9 @@ fn openssl_keccak_kmac_xof_kat() {
     );
 
     let mut h = super::new_keccak_kmac128();
-    h.write_all(b"abc").unwrap();
+    h.update(b"abc");
     let mut out = [0u8; 64];
-    h.read(&mut out).unwrap();
+    h.finalize_xof().squeeze(&mut out);
     assert_eq!(
         hex::encode(out),
         "3bcfe6e0471a2168f61c444843e32aea0a09ec15bd9155f169189147f98c11fc\
@@ -166,8 +201,26 @@ fn openssl_keccak_kmac_xof_kat() {
     );
 
     let mut h = super::new_keccak_kmac256();
-    h.write_all(b"abc").unwrap();
+    h.update(b"abc");
     let mut out = [0u8; 16];
-    h.read(&mut out).unwrap();
+    h.finalize_xof().squeeze(&mut out);
     assert_eq!(hex::encode(out), "f4e4a2d747910716f38c8ec58a5a50f6");
+}
+
+#[test]
+fn cshake_reset_and_sum_preserve_domain_state() {
+    use crate::hash::HashUser;
+
+    let mut h = super::new_cshake128(b"fn", b"custom");
+    h.update(b"prefix");
+    let prefix_sum = h.sum();
+    h.update(b"-suffix");
+    let full_sum = h.sum();
+
+    // Reset must restore the bytepad(N || S) prefix, not a blank sponge.
+    h.reset();
+    h.update(b"prefix");
+    assert_eq!(h.sum(), prefix_sum);
+    h.update(b"-suffix");
+    assert_eq!(h.sum(), full_sum);
 }

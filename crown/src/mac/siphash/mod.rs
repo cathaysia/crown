@@ -12,7 +12,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::{error::CryptoResult, utils::subtle::constant_time_eq};
+use crate::{core::Update, error::CryptoResult, utils::subtle::constant_time_eq};
 
 const BLOCK_SIZE: usize = 8;
 const C_ROUNDS: u32 = 2;
@@ -177,6 +177,12 @@ impl SipHash {
         let full = self.sum();
         let tag = &full[..self.hash_size];
         constant_time_eq(tag, expected)
+    }
+}
+
+impl Update for SipHash {
+    fn update(&mut self, data: &[u8]) {
+        self.write(data);
     }
 }
 

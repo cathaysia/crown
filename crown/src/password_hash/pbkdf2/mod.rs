@@ -15,7 +15,7 @@
 mod tests;
 
 use crate::{
-    core::CoreWrite,
+    core::Update,
     hash::{Hash, HashUser},
     mac::hmac::HMAC,
 };
@@ -64,7 +64,7 @@ where
         // for each block T_i = U_1 ^ U_2 ^ ... ^ U_iter
         // U_1 = PRF(password, salt || uint(i))
         prf.reset();
-        prf.write_all(salt).expect("HMAC write should not fail");
+        prf.update(salt);
 
         // Convert block number to big-endian bytes
         buf[0] = (block >> 24) as u8;
@@ -72,7 +72,7 @@ where
         buf[2] = (block >> 8) as u8;
         buf[3] = block as u8;
 
-        prf.write_all(&buf).expect("HMAC write should not fail");
+        prf.update(&buf);
         let sum = Zeroizing::new(prf.sum());
         dk.extend_from_slice(&*sum);
 
@@ -84,7 +84,7 @@ where
         // U_n = PRF(password, U_(n-1))
         for _ in 2..=iter {
             prf.reset();
-            prf.write_all(&u).expect("HMAC write should not fail");
+            prf.update(&u);
             let sum = Zeroizing::new(prf.sum());
             u.copy_from_slice(&*sum);
 

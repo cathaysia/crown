@@ -8,7 +8,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::HashUser;
 use crate::kdf::HashFactory;
@@ -40,14 +40,14 @@ pub fn derive(
         ));
     }
 
-    h.write(pass)?;
-    h.write(salt)?;
+    h.update(pass);
+    h.update(salt);
     let mut t = Zeroizing::new(h.sum());
     h.reset();
 
     for _ in 1..iter {
         let mut h = hash()?;
-        h.write(&t)?;
+        h.update(&t);
         t = Zeroizing::new(h.sum());
         h.reset();
     }
