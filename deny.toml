@@ -10,6 +10,7 @@ yanked = "warn"
 ignore = [
   { id = "RUSTSEC-2023-0071", reason = "rsa crate is only used in crown dev-dependencies for test oracle comparison, never shipped in library code" },
   { id = "RUSTSEC-2024-0436", reason = "paste is an unmaintained compile-time proc-macro with no security vulnerability; replacement is tracked separately" },
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 is only pulled via crown dev-dependencies (p256/p384/p521 test oracles via elliptic-curve 0.13), never shipped in library code" },
   { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.x is only pulled via crown dev-dependencies (ed25519-dalek / x25519-dalek test oracles), never shipped in library code" },
 ]
 
@@ -24,6 +25,7 @@ allow = ["MPL-2.0"]
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+allow-wildcard-paths = true
 highlight = "all"
 
 [sources]
