@@ -191,10 +191,8 @@ mod tests {
 
     #[test]
     fn ticketer_rejects_wrong_key_name_tampering_truncation_and_overlength() {
-        let mut key = [0u8; ChaCha20Poly1305::KEY_SIZE];
-        fill_os_random(&mut key).unwrap();
-        let mut key_name = [0u8; KEY_NAME_LEN];
-        fill_os_random(&mut key_name).unwrap();
+        let key = [0x42u8; ChaCha20Poly1305::KEY_SIZE];
+        let key_name = [0x24u8; KEY_NAME_LEN];
 
         let t = AeadTicketer {
             aead: ChaCha20Poly1305::new(&key).unwrap(),
@@ -262,14 +260,33 @@ mod tests {
             assert_eq!(t.decrypt(&cipher[..len]), None);
         }
 
-        // Over-length ticket
-        let mut overlong = cipher.clone();
-        overlong.push(0);
-        assert_eq!(t.decrypt(&overlong), None);
+        // Cryptographically valid ticket 1 byte longer than t's maximum_ciphertext_len
+        // must be rejected solely by the length cap, then accepted once t's cap grows.
+        let peer_same_key = AeadTicketer {
+            aead: ChaCha20Poly1305::new(&key).unwrap(),
+            key_name,
+            lifetime: TICKET_LIFETIME_SECS,
+            maximum_ciphertext_len: AtomicUsize::new(0),
+        };
+        let valid_overlong = peer_same_key.encrypt(b"hello world!").unwrap();
+        assert_eq!(valid_overlong.len(), cipher.len() + 1);
+        assert_eq!(t.decrypt(&valid_overlong), None);
+        let _ = t.encrypt(b"hello world!").unwrap();
+        assert_eq!(t.decrypt(&valid_overlong).unwrap(), b"hello world!");
 
-        // Different ticketer instance cannot decrypt
+        // Different AEAD key with the SAME key_name must still fail AEAD authentication
+        // (cannot rely only on key_name prefix rejection).
+        let wrong_key_same_name = AeadTicketer {
+            aead: ChaCha20Poly1305::new(&[0x99u8; ChaCha20Poly1305::KEY_SIZE]).unwrap(),
+            key_name,
+            lifetime: TICKET_LIFETIME_SECS,
+            maximum_ciphertext_len: AtomicUsize::new(cipher.len()),
+        };
+        assert_eq!(wrong_key_same_name.decrypt(&cipher), None);
+
+        // Distinct generated ticketer instance cannot decrypt
         let other = make_ticket_generator().unwrap();
-        let _ = other.encrypt(b"hello world").unwrap();
+        let _ = other.encrypt(b"hello world!").unwrap();
         assert_eq!(other.decrypt(&cipher), None);
     }
 }

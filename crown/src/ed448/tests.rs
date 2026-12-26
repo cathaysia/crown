@@ -766,6 +766,7 @@ fn verify_strict_rejects_non_canonical_encodings_and_off_curve() {
         let mut bad_r_sig = [0u8; SIGNATURE_SIZE];
         bad_r_sig[..57].copy_from_slice(&bad_enc);
         bad_r_sig[57..].copy_from_slice(&s_r);
+        assert!(!verify(&valid_pk, &bad_r_sig, msg, b""));
         assert!(!verify_strict(&valid_pk, &bad_r_sig, msg, b""));
 
         let k_r_ph = sc::reduce_wide(&shake256(&[
@@ -780,6 +781,7 @@ fn verify_strict_rejects_non_canonical_encodings_and_off_curve() {
         let mut bad_r_ph_sig = [0u8; SIGNATURE_SIZE];
         bad_r_ph_sig[..57].copy_from_slice(&bad_enc);
         bad_r_ph_sig[57..].copy_from_slice(&s_r_ph);
+        assert!(!verify_ph(&valid_pk, &bad_r_ph_sig, &ph, b""));
         assert!(!verify_ph_strict(&valid_pk, &bad_r_ph_sig, &ph, b""));
 
         assert!(!verify_batch(
@@ -790,6 +792,65 @@ fn verify_strict_rejects_non_canonical_encodings_and_off_curve() {
             &[valid_item, (&valid_pk, &bad_r_sig, msg.as_slice(), b"")],
             &mut rng
         ));
+    }
+
+    // Isolate non-zero byte-56 padding rejection on non-small-order A and R
+    // with equation-satisfying signatures ([S]B == R + [k]A if padding bits were ignored).
+    let mut r_pad = [0u8; 57];
+    r_pad[0] = 5;
+    let r_pad_base = ge::to_bytes(&ge::scalarmult_base(&r_pad));
+    for pad in [0x01u8, 0x40, 0x7f, 0x81, 0xff] {
+        let mut padded_pk = valid_pk;
+        padded_pk[56] = (valid_pk[56] & 0x80) | (pad & 0x7f);
+        if (padded_pk[56] & 0x7f) != 0 {
+            let k_a = sc::reduce_wide(&shake256(&[
+                b"SigEd448",
+                &dom0,
+                b"",
+                &r_pad_base,
+                &padded_pk,
+                msg,
+            ]));
+            let s_a = sc::muladd(&k_a, &a_scalar, &r_pad);
+            let mut sig_for_padded_pk = [0u8; SIGNATURE_SIZE];
+            sig_for_padded_pk[..57].copy_from_slice(&r_pad_base);
+            sig_for_padded_pk[57..].copy_from_slice(&s_a);
+            assert!(!verify(&padded_pk, &sig_for_padded_pk, msg, b""));
+            assert!(!verify_strict(&padded_pk, &sig_for_padded_pk, msg, b""));
+            assert!(!verify_batch(
+                &[
+                    valid_item,
+                    (&padded_pk, &sig_for_padded_pk, msg.as_slice(), b"")
+                ],
+                &mut rng
+            ));
+        }
+
+        let mut padded_r = r_pad_base;
+        padded_r[56] = (r_pad_base[56] & 0x80) | (pad & 0x7f);
+        if (padded_r[56] & 0x7f) != 0 {
+            let k_r = sc::reduce_wide(&shake256(&[
+                b"SigEd448",
+                &dom0,
+                b"",
+                &padded_r,
+                &valid_pk,
+                msg,
+            ]));
+            let s_r = sc::muladd(&k_r, &a_scalar, &r_pad);
+            let mut sig_with_padded_r = [0u8; SIGNATURE_SIZE];
+            sig_with_padded_r[..57].copy_from_slice(&padded_r);
+            sig_with_padded_r[57..].copy_from_slice(&s_r);
+            assert!(!verify(&valid_pk, &sig_with_padded_r, msg, b""));
+            assert!(!verify_strict(&valid_pk, &sig_with_padded_r, msg, b""));
+            assert!(!verify_batch(
+                &[
+                    valid_item,
+                    (&valid_pk, &sig_with_padded_r, msg.as_slice(), b"")
+                ],
+                &mut rng
+            ));
+        }
     }
 
     // 5. Non-canonical S >= L (S == L, S + L, and S[56] = 0xff) rejected by both
@@ -857,15 +918,48 @@ fn verify_strict_rejects_non_canonical_encodings_and_off_curve() {
         ));
     }
 
-    // 7. Oversized context (256 bytes) rejected by strict and batch variants.
+    // 7. Oversized context (256 bytes): craft equation-satisfying signatures
+    // under the truncated length byte (`256 as u8 == 0`) with canonical
+    // non-small-order A and R so rejection proves the explicit length guard ran.
     let big_ctx = alloc::vec![0u8; MAX_CONTEXT_SIZE + 1];
-    assert!(!verify_strict(&valid_pk, &valid_sig, msg, &big_ctx));
-    assert!(!verify_ph_strict(&valid_pk, &valid_ph_sig, &ph, &big_ctx));
+    let mut r_big = [0u8; 57];
+    r_big[0] = 9;
+    let r_big_bytes = ge::to_bytes(&ge::scalarmult_base(&r_big));
+
+    let dom0_wrapped = dom4_len_byte(0, &big_ctx);
+    let k_big = sc::reduce_wide(&shake256(&[
+        b"SigEd448",
+        &dom0_wrapped,
+        &big_ctx,
+        &r_big_bytes,
+        &valid_pk,
+        msg,
+    ]));
+    let s_big = sc::muladd(&k_big, &a_scalar, &r_big);
+    let mut sig_big = [0u8; SIGNATURE_SIZE];
+    sig_big[..57].copy_from_slice(&r_big_bytes);
+    sig_big[57..].copy_from_slice(&s_big);
+
+    let dom1_wrapped = dom4_len_byte(1, &big_ctx);
+    let k_big_ph = sc::reduce_wide(&shake256(&[
+        b"SigEd448",
+        &dom1_wrapped,
+        &big_ctx,
+        &r_big_bytes,
+        &valid_pk,
+        &ph,
+    ]));
+    let s_big_ph = sc::muladd(&k_big_ph, &a_scalar, &r_big);
+    let mut sig_big_ph = [0u8; SIGNATURE_SIZE];
+    sig_big_ph[..57].copy_from_slice(&r_big_bytes);
+    sig_big_ph[57..].copy_from_slice(&s_big_ph);
+
+    assert!(!verify(&valid_pk, &sig_big, msg, &big_ctx));
+    assert!(!verify_strict(&valid_pk, &sig_big, msg, &big_ctx));
+    assert!(!verify_ph(&valid_pk, &sig_big_ph, &ph, &big_ctx));
+    assert!(!verify_ph_strict(&valid_pk, &sig_big_ph, &ph, &big_ctx));
     assert!(!verify_batch(
-        &[
-            valid_item,
-            (&valid_pk, &valid_sig, msg.as_slice(), &big_ctx)
-        ],
+        &[valid_item, (&valid_pk, &sig_big, msg.as_slice(), &big_ctx)],
         &mut rng
     ));
 }
@@ -923,8 +1017,13 @@ fn verify_batch_multi_item_mixed_contexts_and_forgeries() {
         assert!(verify_strict(&pks[i], &sigs[i], &msgs[i], contexts[i]));
     }
 
-    let items: alloc::vec::Vec<(&[u8; PUBLIC_KEY_SIZE], &[u8; SIGNATURE_SIZE], &[u8], &[u8])> = (0
-        ..N)
+    type BatchItem<'a> = (
+        &'a [u8; PUBLIC_KEY_SIZE],
+        &'a [u8; SIGNATURE_SIZE],
+        &'a [u8],
+        &'a [u8],
+    );
+    let items: alloc::vec::Vec<BatchItem<'_>> = (0..N)
         .map(|i| (&pks[i], &sigs[i], msgs[i].as_slice(), contexts[i]))
         .collect();
 

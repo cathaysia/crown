@@ -567,16 +567,60 @@ impl Point {
     pub(crate) fn mul_with_soft(&self, c: &Curve, k: &Bn) -> Point {
         let bits = c.n.bit_len();
         assert!(
-            bits <= FE_LIMBS * 64,
+            bits > 0 && bits < FE_LIMBS * 64,
             "ec: curve order exceeds fixed scalar width"
         );
 
-        let mut kmod = k.modulus(&c.n);
+        let mut kmod = if c.n.is_odd() {
+            k.mod_mul_odd_consttime(&Bn::one(), &c.n)
+                .expect("curve order is odd")
+        } else {
+            k.modulus(&c.n)
+        };
         let mut k_limbs = [0u64; FE_LIMBS];
         for (dst, &src) in k_limbs.iter_mut().zip(kmod.limbs.iter()) {
             *dst = src;
         }
         kmod.zeroize();
+
+        // Constant-time fixed-bit-length scalar masking (Brumley-Tuveri):
+        // choose k_eff in {kmod + n, kmod + 2*n} so that bit `bits` is always 1.
+        // Because 2^(bits - 1) <= n < 2^bits and 0 <= kmod < n, exactly one of
+        // kmod + n and kmod + 2*n lies in [2^bits, 2^(bits + 1)). This ensures
+        // the leading window is always non-zero (never looping over infinity
+        // intermediates on leading-zero scalars, closing the Minerva timing
+        // channel even on CPUs without DIT enabled) while preserving
+        // k_eff * self == (k mod n) * self.
+        let mut n_limbs = [0u64; FE_LIMBS];
+        for (dst, &src) in n_limbs.iter_mut().zip(c.n.limbs.iter()) {
+            *dst = src;
+        }
+
+        let mut k1 = [0u64; FE_LIMBS];
+        let mut carry = 0u64;
+        for j in 0..FE_LIMBS {
+            let (s1, c1) = k_limbs[j].overflowing_add(n_limbs[j]);
+            let (s2, c2) = s1.overflowing_add(carry);
+            k1[j] = s2;
+            carry = (c1 as u64) | (c2 as u64);
+        }
+
+        let mut k2 = [0u64; FE_LIMBS];
+        carry = 0;
+        for j in 0..FE_LIMBS {
+            let (s1, c1) = k1[j].overflowing_add(n_limbs[j]);
+            let (s2, c2) = s1.overflowing_add(carry);
+            k2[j] = s2;
+            carry = (c1 as u64) | (c2 as u64);
+        }
+
+        let k1_has_top = (((k1[bits / 64] >> (bits % 64)) & 1) as u8).ct_eq(&1u8);
+        for j in 0..FE_LIMBS {
+            k_limbs[j] = u64::conditional_select(&k2[j], &k1[j], k1_has_top);
+        }
+        k1.zeroize();
+        k2.zeroize();
+        n_limbs.zeroize();
 
         let mut self_jac = self.to_jac(c);
         let inf = jac_infinity(c);
@@ -589,9 +633,20 @@ impl Point {
 
         let mut acc = inf;
         let mut selected = inf;
-        let mut i = bits;
+        // Consume any partial top window first (`1..=4` bits) so every
+        // subsequent window — including the final window — is a full 4-bit
+        // window. Because `n` is odd and `2^bits <= k_eff < 2^(bits + 1)`,
+        // no intermediate prefix or pre-addition multiple `(k_eff & !15)` can
+        // equal `0 mod n`, so `acc` never hits infinity or resets `Z` to `1`
+        // for any non-zero scalar (including `k = 1`).
+        let total_bits = bits + 1;
+        let first_w = match total_bits % 4 {
+            0 => 4,
+            r => r,
+        };
+        let mut i = total_bits;
         while i > 0 {
-            let w = 4usize.min(i);
+            let w = if i == total_bits { first_w } else { 4 };
             for _ in 0..w {
                 acc = jac_dbl_ct(&acc, c);
             }

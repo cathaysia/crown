@@ -1046,22 +1046,47 @@ fn ed25519_domain_separation_and_context_limits() {
         &max_ctx_flipped
     ));
 
-    // Oversized context (256 bytes) is rejected cleanly with `false`.
+    // Oversized context (256 bytes): craft equation-satisfying signatures under
+    // the truncated length byte (`256 as u8 == 0`) with canonical non-small-order
+    // A and R so rejection proves the explicit `context.len() > MAX_CONTEXT_SIZE`
+    // guard ran even in release builds (where `debug_assert!` is stripped).
     let oversized_ctx = [0x42u8; MAX_CONTEXT_SIZE + 1];
-    assert!(!verify_ctx(&public, &sig_ctx_empty, msg, &oversized_ctx));
+    let a_scalar = clamped_scalar_from_secret(&secret);
+    let mut r_big = [0u8; 32];
+    r_big[0] = 9;
+    let r_big_bytes = ge::to_bytes(&ge::scalarmult_base(&r_big));
+    let wrapped_hash = |phflag: u8, payload: &[u8]| -> [u8; 64] {
+        let mut h = new512();
+        h.write_all(DOM2_PREFIX).unwrap();
+        h.write_all(&[phflag, oversized_ctx.len() as u8]).unwrap();
+        h.write_all(&oversized_ctx).unwrap();
+        h.write_all(&r_big_bytes).unwrap();
+        h.write_all(&public).unwrap();
+        h.write_all(payload).unwrap();
+        h.sum()
+    };
+
+    let k_big_ctx = sc::reduce_wide(&wrapped_hash(0, msg));
+    let s_big_ctx = sc::muladd(&k_big_ctx, &a_scalar, &r_big);
+    let mut sig_big_ctx = [0u8; SIGNATURE_SIZE];
+    sig_big_ctx[..32].copy_from_slice(&r_big_bytes);
+    sig_big_ctx[32..].copy_from_slice(&s_big_ctx);
+
+    let k_big_ph = sc::reduce_wide(&wrapped_hash(1, &ph));
+    let s_big_ph = sc::muladd(&k_big_ph, &a_scalar, &r_big);
+    let mut sig_big_ph = [0u8; SIGNATURE_SIZE];
+    sig_big_ph[..32].copy_from_slice(&r_big_bytes);
+    sig_big_ph[32..].copy_from_slice(&s_big_ph);
+
+    assert!(!verify_ctx(&public, &sig_big_ctx, msg, &oversized_ctx));
     assert!(!verify_ctx_strict(
         &public,
-        &sig_ctx_empty,
+        &sig_big_ctx,
         msg,
         &oversized_ctx
     ));
-    assert!(!verify_ph(&public, &sig_ph_empty, &ph, &oversized_ctx));
-    assert!(!verify_ph_strict(
-        &public,
-        &sig_ph_empty,
-        &ph,
-        &oversized_ctx
-    ));
+    assert!(!verify_ph(&public, &sig_big_ph, &ph, &oversized_ctx));
+    assert!(!verify_ph_strict(&public, &sig_big_ph, &ph, &oversized_ctx));
 }
 
 #[test]
