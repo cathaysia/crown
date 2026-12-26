@@ -206,13 +206,13 @@ mod send_sync_tests {
         );
 
         let mut ref_mac = EvpMac::new_cmac_aes(&[0x44u8; 16]).unwrap();
-        ref_mac.write(&full);
-        let expected_mac = ref_mac.sum();
+        ref_mac.update(&full);
+        let expected_mac = ref_mac.finalize();
         let mut mac = EvpMac::new_cmac_aes(&[0x44u8; 16]).unwrap();
-        mac.write(prefix);
+        mac.update(prefix);
         let mac_out = thread::spawn(move || {
-            mac.write(suffix);
-            mac.sum()
+            mac.update(suffix);
+            mac.finalize()
         })
         .join()
         .unwrap();

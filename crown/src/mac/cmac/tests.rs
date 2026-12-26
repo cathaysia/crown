@@ -2,6 +2,9 @@ use super::*;
 use crate::block::aes::Aes;
 #[cfg(feature = "legacy")]
 use crate::block::des::TripleDes;
+use crate::core::Update;
+use crate::error::CryptoError;
+use crate::mac::Mac;
 
 // RFC 4493 / NIST SP 800-38B AES-128 CMAC test vectors.
 const RFC4493_KEY: [u8; 16] = [
@@ -65,9 +68,14 @@ fn rfc4493_aes128() {
         let mut mac = Cmac::<Aes, 16>::new(Aes::new(&RFC4493_KEY).unwrap()).unwrap();
         // Feed in odd-sized chunks to exercise the buffering paths.
         for chunk in msg.chunks(7) {
-            mac.write(chunk);
+            mac.update(chunk);
         }
-        assert!(mac.verify(expected), "streaming CMAC len={}", msg.len());
+        assert_eq!(
+            mac.verify(expected),
+            Ok(()),
+            "streaming CMAC len={}",
+            msg.len()
+        );
     }
 }
 
@@ -94,18 +102,53 @@ fn triple_des_cmac() {
 #[test]
 fn block_size_mismatch_rejected() {
     // Aes has a 16-byte block; an 8-byte CMAC must refuse it.
-    assert!(Cmac::<Aes, 8>::new(Aes::new(&[0u8; 16]).unwrap()).is_err());
+    assert_eq!(
+        Cmac::<Aes, 8>::new(Aes::new(&[0u8; 16]).unwrap()).err(),
+        Some(CryptoError::InvalidLength)
+    );
     #[cfg(feature = "legacy")]
     // TripleDes has an 8-byte block; a 16-byte CMAC must refuse it.
-    assert!(Cmac::<TripleDes, 16>::new(TripleDes::new(&[0u8; 24]).unwrap()).is_err());
+    assert_eq!(
+        Cmac::<TripleDes, 16>::new(TripleDes::new(&[0u8; 24]).unwrap()).err(),
+        Some(CryptoError::InvalidLength)
+    );
 }
 
 #[test]
-fn write_after_sum_panics() {
+fn finalize_reset_reuses_key_across_messages() {
     let mut mac = Cmac::<Aes, 16>::new(Aes::new(&RFC4493_KEY).unwrap()).unwrap();
-    let _ = mac.sum();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        mac.write(b"more");
-    }));
-    assert!(result.is_err());
+    let msgs: [&[u8]; 5] = [b"", &M16, &M40, &M64, b""];
+    for msg in msgs {
+        for chunk in msg.chunks(5) {
+            mac.update(chunk);
+        }
+        let tag = mac.finalize_reset();
+        let expected = sum(Aes::new(&RFC4493_KEY).unwrap(), msg).unwrap();
+        assert_eq!(tag, expected, "finalize_reset len={}", msg.len());
+    }
+}
+
+#[test]
+fn verify_returns_ok_or_authentication_failed() {
+    let expected: [u8; 16] = sum(Aes::new(&RFC4493_KEY).unwrap(), &M40).unwrap();
+
+    let mut ok_mac = Cmac::<Aes, 16>::new(Aes::new(&RFC4493_KEY).unwrap()).unwrap();
+    ok_mac.update(&M40);
+    assert_eq!(ok_mac.verify(&expected), Ok(()));
+
+    let mut flipped = expected;
+    flipped[0] ^= 0x01;
+    let mut bad_mac = Cmac::<Aes, 16>::new(Aes::new(&RFC4493_KEY).unwrap()).unwrap();
+    bad_mac.update(&M40);
+    assert_eq!(
+        bad_mac.verify(&flipped),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    let mut short_mac = Cmac::<Aes, 16>::new(Aes::new(&RFC4493_KEY).unwrap()).unwrap();
+    short_mac.update(&M40);
+    assert_eq!(
+        short_mac.verify(&expected[..15]),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }

@@ -203,14 +203,21 @@ pub unsafe extern "C" fn crown_dh_key_pair(
     if p.is_null() || g.is_null() || out_private.is_null() || out_public.is_null() {
         return -1;
     }
+    let p_bytes = unsafe { (*p).0.to_be_bytes() };
+    let g_bytes = unsafe { (*g).0.to_be_bytes() };
+    let Ok(params) = dh::DhParams::from_components(&p_bytes, &g_bytes) else {
+        return -1;
+    };
     let mut rng = OsRng::new();
-    let (x, y) = match dh::generate(unsafe { &(*p).0 }, unsafe { &(*g).0 }, &mut rng) {
-        Ok(v) => v,
-        Err(_) => return -1,
+    let Ok(sk) = dh::DhPrivateKey::generate(params, &mut rng) else {
+        return -1;
     };
     if rng.failed {
         return -1;
     }
+    let pk = sk.public_key();
+    let x = Bn::from_be_bytes(&sk.to_bytes());
+    let y = Bn::from_be_bytes(&pk.to_bytes());
     unsafe {
         *out_private = Box::into_raw(Box::new(BnHandle(x)));
         *out_public = Box::into_raw(Box::new(BnHandle(y)));
@@ -230,13 +237,23 @@ pub unsafe extern "C" fn crown_dh_secret(
     if private.is_null() || peer.is_null() || p.is_null() || out_secret.is_null() {
         return -1;
     }
-    let shared = match dh::agree(unsafe { &(*p).0 }, unsafe { &(*private).0 }, unsafe {
-        &(*peer).0
-    }) {
-        Ok(v) => v,
-        Err(_) => return -1,
+    let p_bytes = unsafe { (*p).0.to_be_bytes() };
+    let Ok(params) = dh::DhParams::from_components(&p_bytes, &[2]) else {
+        return -1;
     };
-    unsafe { *out_secret = Box::into_raw(Box::new(BnHandle(shared))) };
+    let priv_bytes = unsafe { (*private).0.to_be_bytes() };
+    let Ok(sk) = dh::DhPrivateKey::from_bytes(params.clone(), &priv_bytes) else {
+        return -1;
+    };
+    let peer_bytes = unsafe { (*peer).0.to_be_bytes() };
+    let Ok(peer_pk) = dh::DhPublicKey::from_bytes(params, &peer_bytes) else {
+        return -1;
+    };
+    let Ok(shared) = sk.diffie_hellman(&peer_pk) else {
+        return -1;
+    };
+    let bn = Bn::from_be_bytes(shared.as_bytes());
+    unsafe { *out_secret = Box::into_raw(Box::new(BnHandle(bn))) };
     0
 }
 

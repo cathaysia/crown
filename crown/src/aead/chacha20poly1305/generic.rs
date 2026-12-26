@@ -1,8 +1,9 @@
 use super::ChaCha20Poly1305;
 use crate::{
+    core::Update,
     error::{CryptoError, CryptoResult},
+    mac::Mac,
     stream::StreamCipher,
-    utils::subtle::constant_time_eq,
 };
 
 type ChaCha20 = crate::stream::chacha20::Chacha20;
@@ -12,18 +13,18 @@ const POLY1305_TAG_SIZE: usize = 16;
 
 impl ChaCha20Poly1305 {
     fn write_with_padding(poly: &mut Poly1305, data: &[u8]) {
-        poly.write(data);
+        poly.update(data);
         let rem = data.len() % 16;
         if rem != 0 {
             let pad_len = 16 - rem;
             let padding = [0u8; 16];
-            poly.write(&padding[..pad_len]);
+            poly.update(&padding[..pad_len]);
         }
     }
 
     fn write_uint64(poly: &mut Poly1305, n: usize) {
         let bytes = (n as u64).to_le_bytes();
-        poly.write(&bytes);
+        poly.update(&bytes);
     }
 
     pub(crate) fn seal_generic(
@@ -35,11 +36,11 @@ impl ChaCha20Poly1305 {
         // Generate poly1305 key using ChaCha20
         let mut poly_key = [0u8; 32];
         let mut cipher = ChaCha20::new(&self.key, nonce)?;
-        cipher.xor_key_stream(&mut poly_key)?;
+        cipher.apply_keystream(&mut poly_key)?;
 
         // Set counter to 1, skipping first 32 bytes
         cipher.set_counter(1);
-        cipher.xor_key_stream(inout)?;
+        cipher.apply_keystream(inout)?;
 
         // Authenticate with Poly1305
         let mut poly = Poly1305::new(&poly_key);
@@ -48,7 +49,7 @@ impl ChaCha20Poly1305 {
         Self::write_uint64(&mut poly, additional_data.len());
         Self::write_uint64(&mut poly, inout.len());
 
-        Ok(poly.sum())
+        Ok(poly.finalize())
     }
 
     pub(crate) fn open_generic(
@@ -68,7 +69,7 @@ impl ChaCha20Poly1305 {
         // Generate poly1305 key using ChaCha20
         let mut poly_key = [0u8; 32];
         let mut cipher = ChaCha20::new(&self.key, nonce)?;
-        cipher.xor_key_stream(&mut poly_key)?;
+        cipher.apply_keystream(&mut poly_key)?;
 
         // Set counter to 1, skipping first 32 bytes
         cipher.set_counter(1);
@@ -80,12 +81,9 @@ impl ChaCha20Poly1305 {
         Self::write_uint64(&mut poly, additional_data.len());
         Self::write_uint64(&mut poly, inout.len());
 
-        let computed_tag = poly.sum();
-        if !constant_time_eq(&computed_tag, tag) {
-            return Err(CryptoError::AuthenticationFailed);
-        }
+        poly.verify(tag)?;
 
-        cipher.xor_key_stream(inout)?;
+        cipher.apply_keystream(inout)?;
 
         Ok(())
     }

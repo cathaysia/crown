@@ -1,38 +1,36 @@
+use crown::ed25519::{Ed25519PrivateKey, Ed25519PublicKey, Ed25519Signature};
 use wasm_bindgen::prelude::*;
+
+struct WasmRng;
+
+impl crown::rng::Rng for WasmRng {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        let _ = getrandom::fill(out);
+    }
+}
 
 #[wasm_bindgen]
 pub fn ed25519_keygen() -> Result<Vec<u8>, JsValue> {
-    let mut seed = [0u8; 32];
-    getrandom_fill(&mut seed);
-    let public = crown::ed25519::public_from_secret(&seed);
+    let sk = Ed25519PrivateKey::generate(&mut WasmRng);
+    let pk = sk.public_key();
     let mut out = Vec::with_capacity(64);
-    out.extend_from_slice(&seed);
-    out.extend_from_slice(&public);
+    out.extend_from_slice(sk.to_bytes().as_slice());
+    out.extend_from_slice(pk.as_bytes());
     Ok(out)
 }
 
 #[wasm_bindgen]
 pub fn ed25519_sign(secret: &[u8], msg: &[u8]) -> Result<Vec<u8>, JsValue> {
-    if secret.len() != 32 {
-        return Err(JsValue::from_str("secret must be 32 bytes"));
-    }
-    let mut sk = [0u8; 32];
-    sk.copy_from_slice(secret);
-    Ok(crown::ed25519::sign(&sk, msg).to_vec())
+    let sk = Ed25519PrivateKey::from_slice(secret)
+        .map_err(|_| JsValue::from_str("secret must be 32 bytes"))?;
+    Ok(sk.sign(msg).to_bytes().to_vec())
 }
 
 #[wasm_bindgen]
 pub fn ed25519_verify(public: &[u8], msg: &[u8], sig: &[u8]) -> Result<bool, JsValue> {
-    if public.len() != 32 || sig.len() != 64 {
-        return Err(JsValue::from_str("bad key/signature length"));
-    }
-    let mut pk = [0u8; 32];
-    let mut sg = [0u8; 64];
-    pk.copy_from_slice(public);
-    sg.copy_from_slice(sig);
-    Ok(crown::ed25519::verify(&pk, &sg, msg))
-}
-
-fn getrandom_fill(buf: &mut [u8]) {
-    let _ = getrandom::fill(buf);
+    let pk = Ed25519PublicKey::from_slice(public)
+        .map_err(|_| JsValue::from_str("bad key/signature length"))?;
+    let sg = Ed25519Signature::from_slice(sig)
+        .map_err(|_| JsValue::from_str("bad key/signature length"))?;
+    Ok(pk.verify(msg, &sg).is_ok())
 }

@@ -1,5 +1,8 @@
 use super::*;
 use crate::block::aes::Aes;
+use crate::core::Update;
+use crate::error::CryptoError;
+use crate::mac::Mac;
 
 // Reference values produced by OpenSSL 3.5.8 `openssl mac GMAC`
 // (GMAC == GCM with empty plaintext, message as AAD). The empty-message
@@ -85,16 +88,101 @@ fn multi_block_streaming() {
     // Streaming in odd-sized chunks must match the one-shot result.
     let mut mac = Gmac::new(Aes::new(&ZERO_KEY).unwrap(), &ZERO_IV).unwrap();
     for chunk in msg.chunks(9) {
-        mac.write(chunk);
+        mac.update(chunk);
     }
-    assert!(mac.verify(&expected));
+    assert_eq!(mac.finalize(), expected);
+
+    let mut mac_verify = Gmac::new(Aes::new(&ZERO_KEY).unwrap(), &ZERO_IV).unwrap();
+    for chunk in msg.chunks(9) {
+        mac_verify.update(chunk);
+    }
+    assert_eq!(mac_verify.verify(&expected), Ok(()));
+}
+
+#[test]
+fn large_multi_block_streaming() {
+    let key = [
+        0xfe, 0xff, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c, 0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83,
+        0x08,
+    ];
+    let iv = [
+        0xca, 0xfe, 0xba, 0xbe, 0xfa, 0xce, 0xdb, 0xad, 0xde, 0xca, 0xf8, 0x88,
+    ];
+    // 1037 bytes (> 1 KiB, non-block-aligned); reference tag from OpenSSL `openssl mac GMAC`.
+    let msg: [u8; 1037] = core::array::from_fn(|i| i.wrapping_mul(37).wrapping_add(13) as u8);
+    let expected = [
+        0xff, 0xa8, 0xe5, 0x81, 0x94, 0x93, 0x66, 0xf8, 0x76, 0xa8, 0x8a, 0x32, 0x92, 0xa8, 0xbc,
+        0x31,
+    ];
+
+    assert_eq!(sum(Aes::new(&key).unwrap(), &iv, &msg), Ok(expected));
+
+    let mut mac = Gmac::new(Aes::new(&key).unwrap(), &iv).unwrap();
+    for chunk in msg.chunks(53) {
+        mac.update(chunk);
+    }
+    assert_eq!(mac.finalize(), expected);
+
+    let mut mac_verify = Gmac::new(Aes::new(&key).unwrap(), &iv).unwrap();
+    for chunk in msg.chunks(31) {
+        mac_verify.update(chunk);
+    }
+    assert_eq!(mac_verify.verify(&expected), Ok(()));
+}
+
+#[test]
+fn non_16_byte_block_cipher_rejected() {
+    struct Dummy8BlockCipher;
+    impl crate::block::BlockCipher for Dummy8BlockCipher {
+        fn block_size(&self) -> usize {
+            8
+        }
+
+        fn encrypt_block(&self, _inout: &mut [u8]) {}
+
+        fn decrypt_block(&self, _inout: &mut [u8]) {}
+    }
+
+    assert_eq!(
+        Gmac::new(Dummy8BlockCipher, &ZERO_IV).err(),
+        Some(CryptoError::InvalidLength)
+    );
+    assert_eq!(
+        sum(Dummy8BlockCipher, &ZERO_IV, b"abc"),
+        Err(CryptoError::InvalidLength)
+    );
 }
 
 #[test]
 fn wrong_tag_fails() {
+    let expected = sum(Aes::new(&ZERO_KEY).unwrap(), &ZERO_IV, b"abc").unwrap();
+
     let mut mac = Gmac::new(Aes::new(&ZERO_KEY).unwrap(), &ZERO_IV).unwrap();
-    mac.write(b"abc");
-    let mut bad = sum(Aes::new(&ZERO_KEY).unwrap(), &ZERO_IV, b"abc").unwrap();
+    mac.update(b"abc");
+    let mut bad = expected;
     bad[0] ^= 1;
-    assert!(!mac.verify(&bad));
+    assert_eq!(mac.verify(&bad), Err(CryptoError::AuthenticationFailed));
+
+    let mut short_mac = Gmac::new(Aes::new(&ZERO_KEY).unwrap(), &ZERO_IV).unwrap();
+    short_mac.update(b"abc");
+    assert_eq!(
+        short_mac.verify(&expected[..15]),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    let mut empty_mac = Gmac::new(Aes::new(&ZERO_KEY).unwrap(), &ZERO_IV).unwrap();
+    empty_mac.update(b"abc");
+    assert_eq!(
+        empty_mac.verify(&[]),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    let mut overlong = [0u8; 17];
+    overlong[..16].copy_from_slice(&expected);
+    let mut long_mac = Gmac::new(Aes::new(&ZERO_KEY).unwrap(), &ZERO_IV).unwrap();
+    long_mac.update(b"abc");
+    assert_eq!(
+        long_mac.verify(&overlong),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }

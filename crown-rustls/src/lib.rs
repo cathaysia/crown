@@ -149,6 +149,35 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 #[derive(Debug)]
 struct Crown;
 
+/// RNG adapter that records OS RNG failures instead of panicking inside
+/// `crown::rng::Rng::fill_bytes`.
+pub(crate) struct CheckedOsRng {
+    failed: bool,
+}
+
+impl CheckedOsRng {
+    pub(crate) const fn new() -> Self {
+        Self { failed: false }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        if self.failed {
+            Err(GetRandomFailed.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl crown::rng::Rng for CheckedOsRng {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        if self.failed || fill_os_random(out).is_err() {
+            self.failed = true;
+            out.fill(0);
+        }
+    }
+}
+
 impl SecureRandom for Crown {
     fn fill(&self, buf: &mut [u8]) -> Result<(), GetRandomFailed> {
         fill_os_random(buf).map_err(|_| GetRandomFailed)

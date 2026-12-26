@@ -1,6 +1,9 @@
 use super::*;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 
-fn hex_to_bytes(s: &str) -> alloc::vec::Vec<u8> {
+fn hex_to_bytes(s: &str) -> Vec<u8> {
     (0..s.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
@@ -14,63 +17,83 @@ fn to32(s: &str) -> [u8; 32] {
     out
 }
 
+fn hex_str(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 // RFC 8032 section 7.1 TEST 1: empty message.
 #[test]
 fn rfc8032_test_1() {
-    let secret = to32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-    let public = to32("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    ));
+    let public = Ed25519PublicKey::from_bytes(to32(
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    ));
     let msg: [u8; 0] = [];
     let expected = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
 
-    let derived = public_from_secret(&secret);
+    let derived = secret.public_key();
     assert_eq!(derived, public);
 
-    let sig = sign(&secret, &msg);
-    assert_eq!(sig[..], hex_to_bytes(expected)[..]);
-    assert!(verify(&public, &sig, &msg));
-    assert!(verify_strict(&public, &sig, &msg));
+    let sig = secret.sign(&msg);
+    assert_eq!(sig.as_bytes()[..], hex_to_bytes(expected)[..]);
+    assert_eq!(public.verify(&msg, &sig), Ok(()));
+    assert_eq!(public.verify_strict(&msg, &sig), Ok(()));
 }
 
 // RFC 8032 section 7.1 TEST 2: 1-byte message.
 #[test]
 fn rfc8032_test_2() {
-    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    let public = to32("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let public = Ed25519PublicKey::from_bytes(to32(
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+    ));
     let msg = hex_to_bytes("72");
 
-    assert_eq!(public_from_secret(&secret), public);
-    let sig = sign(&secret, &msg);
+    assert_eq!(secret.public_key(), public);
+    let sig = secret.sign(&msg);
     assert_eq!(
-        sig[..],
+        sig.as_bytes()[..],
         hex_to_bytes("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")[..]
     );
-    assert!(verify(&public, &sig, &msg));
-    assert!(verify_strict(&public, &sig, &msg));
+    assert_eq!(public.verify(&msg, &sig), Ok(()));
+    assert_eq!(public.verify_strict(&msg, &sig), Ok(()));
 }
 
 // RFC 8032 section 7.1 TEST 3: 2-byte message.
 #[test]
 fn rfc8032_test_3() {
-    let secret = to32("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7");
-    let public = to32("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025");
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+    ));
+    let public = Ed25519PublicKey::from_bytes(to32(
+        "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+    ));
     let msg = hex_to_bytes("af82");
 
-    assert_eq!(public_from_secret(&secret), public);
-    let sig = sign(&secret, &msg);
+    assert_eq!(secret.public_key(), public);
+    let sig = secret.sign(&msg);
     assert_eq!(
-        sig[..],
+        sig.as_bytes()[..],
         hex_to_bytes("6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a")[..]
     );
-    assert!(verify(&public, &sig, &msg));
-    assert!(verify_strict(&public, &sig, &msg));
+    assert_eq!(public.verify(&msg, &sig), Ok(()));
+    assert_eq!(public.verify_strict(&msg, &sig), Ok(()));
 }
 
 // RFC 8032 section 7.1 TEST 1024: 1023-byte message (message hex taken
 // from the RFC; signature cross-checked with the OpenSSL 3.5.8 CLI).
 #[test]
 fn rfc8032_test_1024() {
-    let secret = to32("f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5");
-    let public = to32("278117fc144c72340f67d0f2316e8386ceffbf2b2428c9c51fef7c597f1d426e");
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5",
+    ));
+    let public = Ed25519PublicKey::from_bytes(to32(
+        "278117fc144c72340f67d0f2316e8386ceffbf2b2428c9c51fef7c597f1d426e",
+    ));
     let msg = hex_to_bytes(concat!(
         "08b8b2b733424243760fe426a4b54908632110a66c2f6591eabd3345e3e4eb98",
         "fa6e264bf09efe12ee50f8f54e9f77b1e355f6c50544e23fb1433ddf73be84d8",
@@ -106,92 +129,133 @@ fn rfc8032_test_1024() {
         "0618983f8741c5ef68d3a101e8a3b8cac60c905c15fc910840b94c00a0b9d0"
     ));
 
-    assert_eq!(public_from_secret(&secret), public);
-    let sig = sign(&secret, &msg);
+    assert_eq!(secret.public_key(), public);
+    let sig = secret.sign(&msg);
     assert_eq!(
-        sig[..],
+        sig.as_bytes()[..],
         hex_to_bytes("0aab4c900501b3e24d7cdf4663326a3a87df5e4843b2cbdb67cbf6e460fec350aa5371b1508f9f4528ecea23c436d94b5e8fcd4f681e30a6ac00a9704a188a03")[..]
     );
-    assert!(verify(&public, &sig, &msg));
-    assert!(verify_strict(&public, &sig, &msg));
+    assert_eq!(public.verify(&msg, &sig), Ok(()));
+    assert_eq!(public.verify_strict(&msg, &sig), Ok(()));
 }
 
 // RFC 8032 section 7.1 TEST SHA(abc): the message is SHA-512("abc").
 #[test]
 fn rfc8032_sha_abc() {
-    let secret = to32("833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42");
-    let public = to32("ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf");
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42",
+    ));
+    let public = Ed25519PublicKey::from_bytes(to32(
+        "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+    ));
     let msg = hex_to_bytes(
         "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
          2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
     );
 
-    assert_eq!(public_from_secret(&secret), public);
-    let sig = sign(&secret, &msg);
+    assert_eq!(secret.public_key(), public);
+    let sig = secret.sign(&msg);
     assert_eq!(
-        sig[..],
+        sig.as_bytes()[..],
         hex_to_bytes("dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b58909351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704")[..]
     );
-    assert!(verify(&public, &sig, &msg));
-    assert!(verify_strict(&public, &sig, &msg));
+    assert_eq!(public.verify(&msg, &sig), Ok(()));
+    assert_eq!(public.verify_strict(&msg, &sig), Ok(()));
 }
 
 #[test]
 fn rejects_tampering() {
-    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    let public = public_from_secret(&secret);
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let public = secret.public_key();
     let msg = hex_to_bytes("72");
-    let sig = sign(&secret, &msg);
+    let sig = secret.sign(&msg);
 
     // Flipping any message byte breaks verification.
     let mut bad_msg = msg.clone();
     bad_msg[0] ^= 1;
-    assert!(!verify(&public, &sig, &bad_msg));
+    assert_eq!(
+        public.verify(&bad_msg, &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // A tampered signature fails.
-    let mut bad_sig = sig;
-    bad_sig[63] ^= 1;
-    assert!(!verify(&public, &bad_sig, &msg));
-    let mut bad_sig_r = sig;
-    bad_sig_r[0] ^= 1;
-    assert!(!verify(&public, &bad_sig_r, &msg));
+    let mut bad_sig_bytes = sig.to_bytes();
+    bad_sig_bytes[63] ^= 1;
+    let bad_sig = Ed25519Signature::from_bytes(bad_sig_bytes);
+    assert_eq!(
+        public.verify(&msg, &bad_sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    let mut bad_sig_r_bytes = sig.to_bytes();
+    bad_sig_r_bytes[0] ^= 1;
+    let bad_sig_r = Ed25519Signature::from_bytes(bad_sig_r_bytes);
+    assert_eq!(
+        public.verify(&msg, &bad_sig_r),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Wrong public key fails.
-    let other_secret = to32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-    let other_public = public_from_secret(&other_secret);
-    assert!(!verify(&other_public, &sig, &msg));
+    let other_secret = Ed25519PrivateKey::from_bytes(to32(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    ));
+    let other_public = other_secret.public_key();
+    assert_eq!(
+        other_public.verify(&msg, &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 // Non-canonical S (>= L) is rejected outright, matching OpenSSL.
 #[test]
 fn rejects_non_canonical_s() {
-    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    let public = public_from_secret(&secret);
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let public = secret.public_key();
     let msg = hex_to_bytes("72");
-    let sig = sign(&secret, &msg);
+    let sig = secret.sign(&msg);
 
-    let mut bad = sig;
-    bad[63] = 0xff; // s[31] = 0xff > 0x10
-    assert!(!verify(&public, &bad, &msg));
-    assert!(!verify_strict(&public, &bad, &msg));
+    let mut bad_bytes = sig.to_bytes();
+    bad_bytes[63] = 0xff; // s[31] = 0xff > 0x10
+    let bad = Ed25519Signature::from_bytes(bad_bytes);
+    assert_eq!(
+        public.verify(&msg, &bad),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_strict(&msg, &bad),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // s == L exactly is also rejected.
-    let mut bad = sig;
-    bad[32..].copy_from_slice(&crate::ed25519::sc::L);
-    assert!(!verify(&public, &bad, &msg));
-    assert!(!verify_strict(&public, &bad, &msg));
+    let mut bad_bytes = sig.to_bytes();
+    bad_bytes[32..].copy_from_slice(&crate::ed25519::sc::L);
+    let bad = Ed25519Signature::from_bytes(bad_bytes);
+    assert_eq!(
+        public.verify(&msg, &bad),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_strict(&msg, &bad),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 // An invalid (undecodable) public key or R fails verification.
 #[test]
 fn rejects_invalid_public_key() {
-    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    let valid_public = public_from_secret(&secret);
-    assert!(ge::from_bytes(&valid_public).is_some());
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let valid_public = secret.public_key();
+    assert!(ge::from_bytes(valid_public.as_bytes()).is_some());
 
     // Find a canonical y < p where (y^2 - 1)/(d*y^2 + 1) is a quadratic non-residue,
     // exercising the curve-decoding failure path directly.
-    let bad_public = (2u8..=255)
+    let bad_public_bytes = (2u8..=255)
         .map(|y0| {
             let mut enc = [0u8; 32];
             enc[0] = y0;
@@ -199,27 +263,41 @@ fn rejects_invalid_public_key() {
         })
         .find(|enc| ge::from_bytes(enc).is_none())
         .expect("canonical off-curve y < p must exist");
-    assert!(ge::from_bytes_canonical(&bad_public).is_none());
+    assert!(ge::from_bytes_canonical(&bad_public_bytes).is_none());
+    let bad_public = Ed25519PublicKey::from_bytes(bad_public_bytes);
 
     let msg = hex_to_bytes("72");
-    let sig = sign(&secret, &msg);
-    assert!(!verify(&bad_public, &sig, &msg));
-    assert!(!verify_strict(&bad_public, &sig, &msg));
+    let sig = secret.sign(&msg);
+    assert_eq!(
+        bad_public.verify(&msg, &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        bad_public.verify_strict(&msg, &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
-    let mut bad_r_sig = sig;
-    bad_r_sig[..32].copy_from_slice(&bad_public);
-    assert!(!verify_strict(&valid_public, &bad_r_sig, &msg));
+    let mut bad_r_sig_bytes = sig.to_bytes();
+    bad_r_sig_bytes[..32].copy_from_slice(&bad_public_bytes);
+    let bad_r_sig = Ed25519Signature::from_bytes(bad_r_sig_bytes);
+    assert_eq!(
+        valid_public.verify_strict(&msg, &bad_r_sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     let mut rng = TestRng::new(0xbad_cafe);
     let valid_item = (&valid_public, &sig, msg.as_slice());
-    assert!(!verify_batch(
-        &[valid_item, (&bad_public, &sig, msg.as_slice())],
-        &mut rng
-    ));
-    assert!(!verify_batch(
-        &[valid_item, (&valid_public, &bad_r_sig, msg.as_slice())],
-        &mut rng
-    ));
+    assert_eq!(
+        verify_batch(&[valid_item, (&bad_public, &sig, msg.as_slice())], &mut rng),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        verify_batch(
+            &[valid_item, (&valid_public, &bad_r_sig, msg.as_slice())],
+            &mut rng
+        ),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 /// Canonical encodings of all 8 edwards25519 small-order torsion points:
@@ -309,8 +387,8 @@ fn add_le_256(a: &[u8; 32], b: &[u8; 32]) -> ([u8; 32], bool) {
     (out, carry != 0)
 }
 
-fn clamped_scalar_from_secret(secret: &[u8; SECRET_KEY_SIZE]) -> [u8; 32] {
-    let hash = sha512(&[secret]);
+fn clamped_scalar_from_secret(secret: &Ed25519PrivateKey) -> [u8; 32] {
+    let hash = sha512(&[&secret.0]);
     let mut a = [0u8; 32];
     a.copy_from_slice(&hash[..32]);
     clamp_az(&mut a);
@@ -320,7 +398,7 @@ fn clamped_scalar_from_secret(secret: &[u8; SECRET_KEY_SIZE]) -> [u8; 32] {
 /// Craft `(sig, msg)` for a small-order public key `A` where `R = [1]B` is
 /// prime-order, `S = 1` is canonical, and `k = H(R || A || msg) mod L` has
 /// `k % 8 == 0` so `[S]B - [k]A == R` holds exactly (passes `verify`).
-fn craft_forged_small_order_pk_sig(small_pk: &[u8; 32]) -> ([u8; SIGNATURE_SIZE], [u8; 4]) {
+fn craft_forged_small_order_pk_sig(small_pk: &Ed25519PublicKey) -> (Ed25519Signature, [u8; 4]) {
     let mut s = [0u8; 32];
     s[0] = 1;
     let r_bytes = ge::BASE_COMPRESSED;
@@ -330,9 +408,9 @@ fn craft_forged_small_order_pk_sig(small_pk: &[u8; 32]) -> ([u8; SIGNATURE_SIZE]
 
     for ctr in 0u32..1024 {
         let msg = ctr.to_le_bytes();
-        let k = sc::reduce_wide(&sha512(&[&r_bytes, small_pk, &msg]));
+        let k = sc::reduce_wide(&sha512(&[&r_bytes, small_pk.as_bytes(), &msg]));
         if k[0] & 7 == 0 {
-            return (sig, msg);
+            return (Ed25519Signature::from_bytes(sig), msg);
         }
     }
     panic!("failed to find k divisible by 8");
@@ -343,15 +421,18 @@ fn craft_forged_small_order_pk_sig(small_pk: &[u8; 32]) -> ([u8; SIGNATURE_SIZE]
 /// `[S]B - [k]A == R_tor` holds exactly (passes `verify`).
 fn craft_forged_small_order_r_sig(
     small_r: &[u8; 32],
-) -> ([u8; PUBLIC_KEY_SIZE], [u8; SIGNATURE_SIZE], [u8; 4]) {
-    let secret = to32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+) -> (Ed25519PublicKey, Ed25519Signature, [u8; 4]) {
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    ));
     let a_scalar = clamped_scalar_from_secret(&secret);
     let t_gen = ge::from_bytes_canonical(&to32(SMALL_ORDER_POINTS[4].0)).unwrap();
 
     // A = [a]B + T has order 8*L, so [8]A = [8a]B != O (NOT small-order).
     let mixed_a = ge::add(&ge::scalarmult_base(&a_scalar), &t_gen);
     assert!(!mixed_a.is_small_order());
-    let mixed_pk = ge::to_bytes(&mixed_a);
+    let mixed_pk_bytes = ge::to_bytes(&mixed_a);
+    let mixed_pk = Ed25519PublicKey::from_bytes(mixed_pk_bytes);
 
     // Find m in 0..8 such that [m]T == R_tor.
     let mut m_match = None;
@@ -368,14 +449,14 @@ fn craft_forged_small_order_r_sig(
 
     for ctr in 0u32..1024 {
         let msg = ctr.to_le_bytes();
-        let k = sc::reduce_wide(&sha512(&[small_r, &mixed_pk, &msg]));
+        let k = sc::reduce_wide(&sha512(&[small_r, &mixed_pk_bytes, &msg]));
         if k[0] % 8 == target_k_mod_8 {
             // S = k * a mod L => [S]B - [k]([a]B + T) = [-k]T = [m]T = R_tor.
             let s = sc::muladd(&k, &a_scalar, &[0u8; 32]);
             let mut sig = [0u8; SIGNATURE_SIZE];
             sig[..32].copy_from_slice(small_r);
             sig[32..].copy_from_slice(&s);
-            return (mixed_pk, sig, msg);
+            return (mixed_pk, Ed25519Signature::from_bytes(sig), msg);
         }
     }
     panic!("failed to find matching challenge k mod 8");
@@ -383,14 +464,16 @@ fn craft_forged_small_order_r_sig(
 
 #[test]
 fn verify_strict_rejects_all_eight_small_order_public_keys() {
-    let mut seen = alloc::vec::Vec::new();
+    let mut seen = Vec::new();
     for &(hex, expected_order) in &SMALL_ORDER_POINTS {
-        let pk = to32(hex);
+        let pk_bytes = to32(hex);
+        let pk = Ed25519PublicKey::from_bytes(pk_bytes);
         assert!(!seen.contains(&pk), "duplicate torsion point {hex}");
         seen.push(pk);
 
-        let pt = ge::from_bytes_canonical(&pk).expect("torsion point must decode canonically");
-        assert_eq!(ge::to_bytes(&pt), pk);
+        let pt =
+            ge::from_bytes_canonical(&pk_bytes).expect("torsion point must decode canonically");
+        assert_eq!(ge::to_bytes(&pt), pk_bytes);
         assert!(pt.is_small_order(), "expected small order for {hex}");
 
         // Confirm exact subgroup order (1, 2, 4, or 8).
@@ -407,39 +490,47 @@ fn verify_strict_rejects_all_eight_small_order_public_keys() {
 
         // Crafted signature passes non-strict verify but MUST fail verify_strict.
         let (forged_sig, msg) = craft_forged_small_order_pk_sig(&pk);
-        assert!(
-            verify(&pk, &forged_sig, &msg),
+        assert_eq!(
+            pk.verify(&msg, &forged_sig),
+            Ok(()),
             "expected non-strict verify to accept crafted small-order A={hex}"
         );
-        assert!(
-            !verify_strict(&pk, &forged_sig, &msg),
+        assert_eq!(
+            pk.verify_strict(&msg, &forged_sig),
+            Err(CryptoError::AuthenticationFailed),
             "verify_strict MUST reject small-order public key {hex}"
         );
 
         // Cross-check against ed25519-dalek's verify_strict.
-        let dalek_vk = ed25519_dalek::VerifyingKey::from_bytes(&pk).unwrap();
-        let dalek_sig = ed25519_dalek::Signature::from_bytes(&forged_sig);
+        let dalek_vk = ed25519_dalek::VerifyingKey::from_bytes(pk.as_bytes()).unwrap();
+        let dalek_sig = ed25519_dalek::Signature::from_bytes(forged_sig.as_bytes());
         assert!(dalek_vk.verify_strict(&msg, &dalek_sig).is_err());
     }
 }
 
 #[test]
 fn verify_strict_rejects_all_eight_small_order_r() {
-    let honest_secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    let honest_pk = public_from_secret(&honest_secret);
+    let honest_secret = Ed25519PrivateKey::from_bytes(to32(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let honest_pk = honest_secret.public_key();
     let honest_a = clamped_scalar_from_secret(&honest_secret);
-    let honest_sig = sign(&honest_secret, b"hello");
+    let honest_sig = honest_secret.sign(b"hello");
 
     // R = identity with an honest prime-order key satisfies [S]B == O + [k]A
     // when S = k * a mod L, so non-strict verify accepts it.
     let id_r = to32(SMALL_ORDER_POINTS[0].0);
-    let k = sc::reduce_wide(&sha512(&[&id_r, &honest_pk, b"id-r"]));
+    let k = sc::reduce_wide(&sha512(&[&id_r, honest_pk.as_bytes(), b"id-r"]));
     let s = sc::muladd(&k, &honest_a, &[0u8; 32]);
-    let mut id_sig = [0u8; SIGNATURE_SIZE];
-    id_sig[..32].copy_from_slice(&id_r);
-    id_sig[32..].copy_from_slice(&s);
-    assert!(verify(&honest_pk, &id_sig, b"id-r"));
-    assert!(!verify_strict(&honest_pk, &id_sig, b"id-r"));
+    let mut id_sig_bytes = [0u8; SIGNATURE_SIZE];
+    id_sig_bytes[..32].copy_from_slice(&id_r);
+    id_sig_bytes[32..].copy_from_slice(&s);
+    let id_sig = Ed25519Signature::from_bytes(id_sig_bytes);
+    assert_eq!(honest_pk.verify(b"id-r", &id_sig), Ok(()));
+    assert_eq!(
+        honest_pk.verify_strict(b"id-r", &id_sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     for &(hex, _) in &SMALL_ORDER_POINTS {
         let small_r = to32(hex);
@@ -447,32 +538,40 @@ fn verify_strict_rejects_all_eight_small_order_r() {
         // Crafted signature with non-small-order mixed A passes non-strict
         // verify, so rejection proves the explicit small-order R check works.
         let (mixed_pk, forged_sig, msg) = craft_forged_small_order_r_sig(&small_r);
-        assert!(
-            verify(&mixed_pk, &forged_sig, &msg),
+        assert_eq!(
+            mixed_pk.verify(&msg, &forged_sig),
+            Ok(()),
             "expected non-strict verify to accept crafted small-order R={hex}"
         );
-        assert!(
-            !verify_strict(&mixed_pk, &forged_sig, &msg),
+        assert_eq!(
+            mixed_pk.verify_strict(&msg, &forged_sig),
+            Err(CryptoError::AuthenticationFailed),
             "verify_strict MUST reject small-order R={hex}"
         );
 
-        let dalek_vk = ed25519_dalek::VerifyingKey::from_bytes(&mixed_pk).unwrap();
-        let dalek_sig = ed25519_dalek::Signature::from_bytes(&forged_sig);
+        let dalek_vk = ed25519_dalek::VerifyingKey::from_bytes(mixed_pk.as_bytes()).unwrap();
+        let dalek_sig = ed25519_dalek::Signature::from_bytes(forged_sig.as_bytes());
         assert!(dalek_vk.verify_strict(&msg, &dalek_sig).is_err());
 
         // Also rejected when paired with an honest public key.
-        let mut swapped_sig = honest_sig;
-        swapped_sig[..32].copy_from_slice(&small_r);
-        assert!(!verify_strict(&honest_pk, &swapped_sig, b"hello"));
+        let mut swapped_sig_bytes = honest_sig.to_bytes();
+        swapped_sig_bytes[..32].copy_from_slice(&small_r);
+        let swapped_sig = Ed25519Signature::from_bytes(swapped_sig_bytes);
+        assert_eq!(
+            honest_pk.verify_strict(b"hello", &swapped_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 }
 
 #[test]
 fn verify_strict_rejects_non_canonical_y_ge_p() {
-    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    let valid_pk = public_from_secret(&secret);
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let valid_pk = secret.public_key();
     let msg = b"canonical y check";
-    let valid_sig = sign(&secret, msg);
+    let valid_sig = secret.sign(msg);
 
     let mut non_small_order_y_ge_p_seen = false;
 
@@ -498,17 +597,21 @@ fn verify_strict_rejects_non_canonical_y_ge_p() {
                 }
             }
 
+            let bad_pk = Ed25519PublicKey::from_bytes(enc);
             // Reject as public key.
-            assert!(
-                !verify_strict(&enc, &valid_sig, msg),
+            assert_eq!(
+                bad_pk.verify_strict(msg, &valid_sig),
+                Err(CryptoError::AuthenticationFailed),
                 "verify_strict accepted non-canonical pk y = p + {offset}, sign={sign_bit:#x}"
             );
 
             // Reject as R.
-            let mut bad_r_sig = valid_sig;
-            bad_r_sig[..32].copy_from_slice(&enc);
-            assert!(
-                !verify_strict(&valid_pk, &bad_r_sig, msg),
+            let mut bad_r_sig_bytes = valid_sig.to_bytes();
+            bad_r_sig_bytes[..32].copy_from_slice(&enc);
+            let bad_r_sig = Ed25519Signature::from_bytes(bad_r_sig_bytes);
+            assert_eq!(
+                valid_pk.verify_strict(msg, &bad_r_sig),
+                Err(CryptoError::AuthenticationFailed),
                 "verify_strict accepted non-canonical R y = p + {offset}, sign={sign_bit:#x}"
             );
         }
@@ -519,21 +622,27 @@ fn verify_strict_rejects_non_canonical_y_ge_p() {
     // (identity (0, 1)) satisfy non-strict `verify` with crafted signatures,
     // yet MUST fail `verify_strict`.
     for (offset, sign_bit) in [(0u8, 0u8), (0u8, 0x80u8), (1u8, 0u8)] {
-        let mut noncanon_pk = [0xffu8; 32];
-        noncanon_pk[0] = 0xed + offset;
-        noncanon_pk[31] = 0x7f | sign_bit;
+        let mut noncanon_bytes = [0xffu8; 32];
+        noncanon_bytes[0] = 0xed + offset;
+        noncanon_bytes[31] = 0x7f | sign_bit;
+        let noncanon_pk = Ed25519PublicKey::from_bytes(noncanon_bytes);
         let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&noncanon_pk);
-        assert!(verify(&noncanon_pk, &forged_sig, &forged_msg));
-        assert!(!verify_strict(&noncanon_pk, &forged_sig, &forged_msg));
+        assert_eq!(noncanon_pk.verify(&forged_msg, &forged_sig), Ok(()));
+        assert_eq!(
+            noncanon_pk.verify_strict(&forged_msg, &forged_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 }
 
 #[test]
 fn verify_strict_rejects_neg_zero_encoding() {
-    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    let valid_pk = public_from_secret(&secret);
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let valid_pk = secret.public_key();
     let msg = b"neg-zero check";
-    let valid_sig = sign(&secret, msg);
+    let valid_sig = secret.sign(msg);
 
     // y = 1, x = 0 with sign bit = 1
     let mut neg_zero_1 = [0u8; 32];
@@ -549,45 +658,66 @@ fn verify_strict_rejects_neg_zero_encoding() {
         assert!(ge::from_bytes(&bad_enc).is_some());
         assert!(ge::from_bytes_canonical(&bad_enc).is_none());
 
+        let bad_pk = Ed25519PublicKey::from_bytes(bad_enc);
         // Craft a signature accepted by non-strict verify so rejection proves
         // strict decoding rejects -0 rather than failing on a mismatched S.
-        let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&bad_enc);
-        assert!(verify(&bad_enc, &forged_sig, &forged_msg));
-        assert!(!verify_strict(&bad_enc, &forged_sig, &forged_msg));
+        let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&bad_pk);
+        assert_eq!(bad_pk.verify(&forged_msg, &forged_sig), Ok(()));
+        assert_eq!(
+            bad_pk.verify_strict(&forged_msg, &forged_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
 
         // Also rejected when placed in R.
-        let mut bad_r_sig = valid_sig;
-        bad_r_sig[..32].copy_from_slice(&bad_enc);
-        assert!(!verify_strict(&valid_pk, &bad_r_sig, msg));
+        let mut bad_r_sig_bytes = valid_sig.to_bytes();
+        bad_r_sig_bytes[..32].copy_from_slice(&bad_enc);
+        let bad_r_sig = Ed25519Signature::from_bytes(bad_r_sig_bytes);
+        assert_eq!(
+            valid_pk.verify_strict(msg, &bad_r_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 }
 
 #[test]
 fn verify_strict_rejects_malleable_signatures() {
-    let secret = to32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-    let public = public_from_secret(&secret);
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    ));
+    let public = secret.public_key();
     let a_scalar = clamped_scalar_from_secret(&secret);
     let msg = b"malleability test";
-    let sig = sign(&secret, msg);
-    assert!(verify_strict(&public, &sig, msg));
+    let sig = secret.sign(msg);
+    assert_eq!(public.verify_strict(msg, &sig), Ok(()));
 
     // 1. S + L malleability.
-    let s_orig: [u8; 32] = sig[32..].try_into().unwrap();
+    let s_orig: [u8; 32] = sig.as_bytes()[32..].try_into().unwrap();
     let (s_plus_l, overflow) = add_le_256(&s_orig, &sc::L);
     assert!(!overflow);
-    let mut sig_s_plus_l = sig;
-    sig_s_plus_l[32..].copy_from_slice(&s_plus_l);
-    assert!(!verify(&public, &sig_s_plus_l, msg));
-    assert!(!verify_strict(&public, &sig_s_plus_l, msg));
+    let mut sig_s_plus_l_bytes = sig.to_bytes();
+    sig_s_plus_l_bytes[32..].copy_from_slice(&s_plus_l);
+    let sig_s_plus_l = Ed25519Signature::from_bytes(sig_s_plus_l_bytes);
+    assert_eq!(
+        public.verify(msg, &sig_s_plus_l),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_strict(msg, &sig_s_plus_l),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // 2. R + T (mutating R by each non-identity torsion point T).
-    let r_orig = ge::from_bytes_canonical(sig[..32].try_into().unwrap()).unwrap();
+    let r_orig = ge::from_bytes_canonical(sig.as_bytes()[..32].try_into().unwrap()).unwrap();
     for &(hex, _) in &SMALL_ORDER_POINTS[1..] {
         let t = ge::from_bytes_canonical(&to32(hex)).unwrap();
         let r_shifted = ge::to_bytes(&ge::add(&r_orig, &t));
-        let mut bad_sig = sig;
-        bad_sig[..32].copy_from_slice(&r_shifted);
-        assert!(!verify_strict(&public, &bad_sig, msg));
+        let mut bad_sig_bytes = sig.to_bytes();
+        bad_sig_bytes[..32].copy_from_slice(&r_shifted);
+        let bad_sig = Ed25519Signature::from_bytes(bad_sig_bytes);
+        assert_eq!(
+            public.verify_strict(msg, &bad_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
 
         // 3. Cofactored-valid malleable signature: R = [r]B + T (mixed-order,
         // NOT small-order), k = H(R || A || msg) mod L, S = (r + k*a) mod L.
@@ -597,15 +727,16 @@ fn verify_strict_rejects_malleable_signatures() {
         let r_mixed_pt = ge::add(&ge::scalarmult_base(&r_scalar), &t);
         assert!(!r_mixed_pt.is_small_order());
         let r_mixed = ge::to_bytes(&r_mixed_pt);
-        let k = sc::reduce_wide(&sha512(&[&r_mixed, &public, msg]));
+        let k = sc::reduce_wide(&sha512(&[&r_mixed, public.as_bytes(), msg]));
         let s_mal = sc::muladd(&k, &a_scalar, &r_scalar);
-        let mut mal_sig = [0u8; SIGNATURE_SIZE];
-        mal_sig[..32].copy_from_slice(&r_mixed);
-        mal_sig[32..].copy_from_slice(&s_mal);
+        let mut mal_sig_bytes = [0u8; SIGNATURE_SIZE];
+        mal_sig_bytes[..32].copy_from_slice(&r_mixed);
+        mal_sig_bytes[32..].copy_from_slice(&s_mal);
+        let mal_sig = Ed25519Signature::from_bytes(mal_sig_bytes);
 
         // Confirm [8]([S]B - [k]A - R) == O (cofactored equation holds),
         // while strict cofactorless verification rejects.
-        let a_pt = ge::from_bytes_canonical(&public).unwrap();
+        let a_pt = ge::from_bytes_canonical(public.as_bytes()).unwrap();
         let neg_a = ge::P3 {
             x: fe::neg(&a_pt.x),
             y: a_pt.y,
@@ -624,42 +755,54 @@ fn verify_strict_rejects_malleable_signatures() {
         );
         assert!(!diff.is_identity());
         assert!(diff.mul_by_cofactor().is_identity());
-        assert!(!verify_strict(&public, &mal_sig, msg));
+        assert_eq!(
+            public.verify_strict(msg, &mal_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 
     // 4. R + small-order point crafted against a small-order key (order 2).
-    let ord2_pk = to32(SMALL_ORDER_POINTS[1].0);
+    let ord2_pk = Ed25519PublicKey::from_bytes(to32(SMALL_ORDER_POINTS[1].0));
     let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&ord2_pk);
-    assert!(verify(&ord2_pk, &forged_sig, &forged_msg));
-    assert!(!verify_strict(&ord2_pk, &forged_sig, &forged_msg));
+    assert_eq!(ord2_pk.verify(&forged_msg, &forged_sig), Ok(()));
+    assert_eq!(
+        ord2_pk.verify_strict(&forged_msg, &forged_sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
 fn verify_batch_empty_and_single() {
     let mut rng = TestRng::new(0x1234_5678);
-    assert!(verify_batch(&[], &mut rng));
-    assert!(verify_batch(&[], &mut ZeroRng));
+    assert_eq!(verify_batch(&[], &mut rng), Ok(()));
+    assert_eq!(verify_batch(&[], &mut ZeroRng), Ok(()));
 
-    let secret = to32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-    let public = public_from_secret(&secret);
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    ));
+    let public = secret.public_key();
     let msg = b"single item batch";
-    let sig = sign(&secret, msg);
+    let sig = secret.sign(msg);
 
-    assert!(verify_batch(&[(&public, &sig, msg.as_slice())], &mut rng));
+    assert_eq!(
+        verify_batch(&[(&public, &sig, msg.as_slice())], &mut rng),
+        Ok(())
+    );
 
-    let mut bad_sig = sig;
-    bad_sig[63] ^= 1;
-    assert!(!verify_batch(
-        &[(&public, &bad_sig, msg.as_slice())],
-        &mut rng
-    ));
+    let mut bad_sig_bytes = sig.to_bytes();
+    bad_sig_bytes[63] ^= 1;
+    let bad_sig = Ed25519Signature::from_bytes(bad_sig_bytes);
+    assert_eq!(
+        verify_batch(&[(&public, &bad_sig, msg.as_slice())], &mut rng),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
-    let small_pk = to32(SMALL_ORDER_POINTS[0].0);
+    let small_pk = Ed25519PublicKey::from_bytes(to32(SMALL_ORDER_POINTS[0].0));
     let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&small_pk);
-    assert!(!verify_batch(
-        &[(&small_pk, &forged_sig, forged_msg.as_slice())],
-        &mut rng
-    ));
+    assert_eq!(
+        verify_batch(&[(&small_pk, &forged_sig, forged_msg.as_slice())], &mut rng),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -667,27 +810,26 @@ fn verify_batch_sixteen_valid_and_single_bit_flips() {
     const N: usize = 16;
     let mut keygen_rng = TestRng::new(0xfeed_face_cafe_babe);
 
-    let mut pks = [[0u8; PUBLIC_KEY_SIZE]; N];
-    let mut sigs = [[0u8; SIGNATURE_SIZE]; N];
+    let mut pks = [Ed25519PublicKey::from_bytes([0u8; PUBLIC_KEY_SIZE]); N];
+    let mut sigs = [Ed25519Signature::from_bytes([0u8; SIGNATURE_SIZE]); N];
     let mut msgs = [[0u8; 24]; N];
 
     for i in 0..N {
-        let mut secret = [0u8; SECRET_KEY_SIZE];
-        keygen_rng.fill_bytes(&mut secret);
+        let secret = Ed25519PrivateKey::generate(&mut keygen_rng);
         keygen_rng.fill_bytes(&mut msgs[i]);
-        pks[i] = public_from_secret(&secret);
-        sigs[i] = sign(&secret, &msgs[i]);
-        assert!(verify_strict(&pks[i], &sigs[i], &msgs[i]));
+        pks[i] = secret.public_key();
+        sigs[i] = secret.sign(&msgs[i]);
+        assert_eq!(pks[i].verify_strict(&msgs[i], &sigs[i]), Ok(()));
     }
 
-    let items: alloc::vec::Vec<(&[u8; PUBLIC_KEY_SIZE], &[u8; SIGNATURE_SIZE], &[u8])> = (0..N)
+    let items: Vec<(&Ed25519PublicKey, &Ed25519Signature, &[u8])> = (0..N)
         .map(|i| (&pks[i], &sigs[i], msgs[i].as_slice()))
         .collect();
 
     let mut batch_rng = TestRng::new(0x0102_0304_0506_0708);
-    assert!(verify_batch(&items, &mut batch_rng));
+    assert_eq!(verify_batch(&items, &mut batch_rng), Ok(()));
     // All-zero RNG exercises the non-zero weight guard (z_i = 1).
-    assert!(verify_batch(&items, &mut ZeroRng));
+    assert_eq!(verify_batch(&items, &mut ZeroRng), Ok(()));
 
     // Flip 1 bit in msg, R, S, or pk at first, middle, and last positions.
     for target in [0usize, 7, 15] {
@@ -696,43 +838,51 @@ fn verify_batch_sixteen_valid_and_single_bit_flips() {
         bad_msg[target % bad_msg.len()] ^= 0x01;
         let mut bad_items = items.clone();
         bad_items[target] = (&pks[target], &sigs[target], bad_msg.as_slice());
-        assert!(
-            !verify_batch(&bad_items, &mut batch_rng),
+        assert_eq!(
+            verify_batch(&bad_items, &mut batch_rng),
+            Err(CryptoError::AuthenticationFailed),
             "batch accepted flipped msg at {target}"
         );
-        assert!(
-            !verify_batch(&bad_items, &mut ZeroRng),
+        assert_eq!(
+            verify_batch(&bad_items, &mut ZeroRng),
+            Err(CryptoError::AuthenticationFailed),
             "batch with ZeroRng accepted flipped msg at {target}"
         );
 
         // 1-bit flip in R
-        let mut bad_sig_r = sigs[target];
-        bad_sig_r[target % 32] ^= 0x04;
+        let mut bad_sig_r_bytes = sigs[target].to_bytes();
+        bad_sig_r_bytes[target % 32] ^= 0x04;
+        let bad_sig_r = Ed25519Signature::from_bytes(bad_sig_r_bytes);
         let mut bad_items = items.clone();
         bad_items[target] = (&pks[target], &bad_sig_r, msgs[target].as_slice());
-        assert!(
-            !verify_batch(&bad_items, &mut batch_rng),
+        assert_eq!(
+            verify_batch(&bad_items, &mut batch_rng),
+            Err(CryptoError::AuthenticationFailed),
             "batch accepted flipped R at {target}"
         );
 
         // 1-bit flip in S (including top byte 63 on target == 15)
-        let mut bad_sig_s = sigs[target];
+        let mut bad_sig_s_bytes = sigs[target].to_bytes();
         let s_idx = if target == 15 { 63 } else { 32 + target };
-        bad_sig_s[s_idx] ^= 0x08;
+        bad_sig_s_bytes[s_idx] ^= 0x08;
+        let bad_sig_s = Ed25519Signature::from_bytes(bad_sig_s_bytes);
         let mut bad_items = items.clone();
         bad_items[target] = (&pks[target], &bad_sig_s, msgs[target].as_slice());
-        assert!(
-            !verify_batch(&bad_items, &mut batch_rng),
+        assert_eq!(
+            verify_batch(&bad_items, &mut batch_rng),
+            Err(CryptoError::AuthenticationFailed),
             "batch accepted flipped S at {target}"
         );
 
         // 1-bit flip in public key
-        let mut bad_pk = pks[target];
-        bad_pk[target % 32] ^= 0x02;
+        let mut bad_pk_bytes = pks[target].to_bytes();
+        bad_pk_bytes[target % 32] ^= 0x02;
+        let bad_pk = Ed25519PublicKey::from_bytes(bad_pk_bytes);
         let mut bad_items = items.clone();
         bad_items[target] = (&bad_pk, &sigs[target], msgs[target].as_slice());
-        assert!(
-            !verify_batch(&bad_items, &mut batch_rng),
+        assert_eq!(
+            verify_batch(&bad_items, &mut batch_rng),
+            Err(CryptoError::AuthenticationFailed),
             "batch accepted flipped pk at {target}"
         );
     }
@@ -741,7 +891,10 @@ fn verify_batch_sixteen_valid_and_single_bit_flips() {
     // and are non-small-order, exercising the randomized batch equation itself.
     let mut swapped = items.clone();
     swapped[3] = (&pks[4], &sigs[3], msgs[3].as_slice());
-    assert!(!verify_batch(&swapped, &mut batch_rng));
+    assert_eq!(
+        verify_batch(&swapped, &mut batch_rng),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Mutually cancelling forged scalars: S_0' = S_0 + 1 (mod L),
     // S_1' = S_1 - 1 (mod L). Under constant weights (ZeroRng -> z_i = 1),
@@ -752,46 +905,61 @@ fn verify_batch_sixteen_valid_and_single_bit_flips() {
     let mut l_minus_1 = sc::L;
     l_minus_1[0] -= 1;
 
-    let mut sig0_plus = sigs[0];
-    let s0: [u8; 32] = sig0_plus[32..].try_into().unwrap();
-    sig0_plus[32..].copy_from_slice(&sc::muladd(&one, &s0, &one));
+    let mut sig0_plus_bytes = sigs[0].to_bytes();
+    let s0: [u8; 32] = sig0_plus_bytes[32..].try_into().unwrap();
+    sig0_plus_bytes[32..].copy_from_slice(&sc::muladd(&one, &s0, &one));
+    let sig0_plus = Ed25519Signature::from_bytes(sig0_plus_bytes);
 
-    let mut sig1_minus = sigs[1];
-    let s1: [u8; 32] = sig1_minus[32..].try_into().unwrap();
-    sig1_minus[32..].copy_from_slice(&sc::muladd(&one, &s1, &l_minus_1));
+    let mut sig1_minus_bytes = sigs[1].to_bytes();
+    let s1: [u8; 32] = sig1_minus_bytes[32..].try_into().unwrap();
+    sig1_minus_bytes[32..].copy_from_slice(&sc::muladd(&one, &s1, &l_minus_1));
+    let sig1_minus = Ed25519Signature::from_bytes(sig1_minus_bytes);
 
     let forged_pair = [
         (&pks[0], &sig0_plus, msgs[0].as_slice()),
         (&pks[1], &sig1_minus, msgs[1].as_slice()),
     ];
-    assert!(!verify_strict(&pks[0], &sig0_plus, &msgs[0]));
-    assert!(!verify_strict(&pks[1], &sig1_minus, &msgs[1]));
-    assert!(verify_batch(&forged_pair, &mut ZeroRng));
-    assert!(!verify_batch(&forged_pair, &mut batch_rng));
+    assert_eq!(
+        pks[0].verify_strict(&msgs[0], &sig0_plus),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        pks[1].verify_strict(&msgs[1], &sig1_minus),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(verify_batch(&forged_pair, &mut ZeroRng), Ok(()));
+    assert_eq!(
+        verify_batch(&forged_pair, &mut batch_rng),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
 fn verify_batch_rejects_small_order_and_non_canonical_items() {
-    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    let valid_pk = public_from_secret(&secret);
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let valid_pk = secret.public_key();
     let valid_msg = b"valid batch item";
-    let valid_sig = sign(&secret, valid_msg);
+    let valid_sig = secret.sign(valid_msg);
     let valid_item = (&valid_pk, &valid_sig, valid_msg.as_slice());
     let mut rng = TestRng::new(0xdead_beef);
 
     // Every small-order public key (crafted to pass non-strict verify) must be
     // rejected inside a batch, both as leading and trailing items.
     for &(hex, _) in &SMALL_ORDER_POINTS {
-        let small_pk = to32(hex);
+        let small_pk = Ed25519PublicKey::from_bytes(to32(hex));
         let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&small_pk);
-        assert!(verify(&small_pk, &forged_sig, &forged_msg));
+        assert_eq!(small_pk.verify(&forged_msg, &forged_sig), Ok(()));
         let bad_item = (&small_pk, &forged_sig, forged_msg.as_slice());
-        assert!(
-            !verify_batch(&[valid_item, bad_item], &mut rng),
+        assert_eq!(
+            verify_batch(&[valid_item, bad_item], &mut rng),
+            Err(CryptoError::AuthenticationFailed),
             "verify_batch accepted trailing small-order pk {hex}"
         );
-        assert!(
-            !verify_batch(&[bad_item, valid_item, valid_item], &mut rng),
+        assert_eq!(
+            verify_batch(&[bad_item, valid_item, valid_item], &mut rng),
+            Err(CryptoError::AuthenticationFailed),
             "verify_batch accepted leading small-order pk {hex}"
         );
     }
@@ -801,34 +969,44 @@ fn verify_batch_rejects_small_order_and_non_canonical_items() {
     for &(hex, _) in &SMALL_ORDER_POINTS {
         let small_r = to32(hex);
         let (mixed_pk, forged_sig, forged_msg) = craft_forged_small_order_r_sig(&small_r);
-        assert!(verify(&mixed_pk, &forged_sig, &forged_msg));
+        assert_eq!(mixed_pk.verify(&forged_msg, &forged_sig), Ok(()));
         let bad_item = (&mixed_pk, &forged_sig, forged_msg.as_slice());
-        assert!(
-            !verify_batch(&[valid_item, bad_item], &mut rng),
+        assert_eq!(
+            verify_batch(&[valid_item, bad_item], &mut rng),
+            Err(CryptoError::AuthenticationFailed),
             "verify_batch accepted small-order R {hex}"
         );
-        assert!(
-            !verify_batch(&[bad_item, valid_item], &mut rng),
+        assert_eq!(
+            verify_batch(&[bad_item, valid_item], &mut rng),
+            Err(CryptoError::AuthenticationFailed),
             "verify_batch accepted leading small-order R {hex}"
         );
     }
 
     // Non-canonical S == L and S + L inside a batch are rejected.
-    let mut exact_l_sig = valid_sig;
-    exact_l_sig[32..].copy_from_slice(&sc::L);
-    assert!(!verify_batch(
-        &[valid_item, (&valid_pk, &exact_l_sig, valid_msg.as_slice())],
-        &mut rng
-    ));
+    let mut exact_l_sig_bytes = valid_sig.to_bytes();
+    exact_l_sig_bytes[32..].copy_from_slice(&sc::L);
+    let exact_l_sig = Ed25519Signature::from_bytes(exact_l_sig_bytes);
+    assert_eq!(
+        verify_batch(
+            &[valid_item, (&valid_pk, &exact_l_sig, valid_msg.as_slice())],
+            &mut rng
+        ),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
-    let s_orig: [u8; 32] = valid_sig[32..].try_into().unwrap();
+    let s_orig: [u8; 32] = valid_sig.as_bytes()[32..].try_into().unwrap();
     let (s_plus_l, _) = add_le_256(&s_orig, &sc::L);
-    let mut bad_s_sig = valid_sig;
-    bad_s_sig[32..].copy_from_slice(&s_plus_l);
-    assert!(!verify_batch(
-        &[valid_item, (&valid_pk, &bad_s_sig, valid_msg.as_slice())],
-        &mut rng
-    ));
+    let mut bad_s_sig_bytes = valid_sig.to_bytes();
+    bad_s_sig_bytes[32..].copy_from_slice(&s_plus_l);
+    let bad_s_sig = Ed25519Signature::from_bytes(bad_s_sig_bytes);
+    assert_eq!(
+        verify_batch(
+            &[valid_item, (&valid_pk, &bad_s_sig, valid_msg.as_slice())],
+            &mut rng
+        ),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Non-canonical y >= p and -0 in both pk and R positions are rejected even when
     // paired with signatures that algebraically satisfy the non-strict equation.
@@ -843,25 +1021,33 @@ fn verify_batch_rejects_small_order_and_non_canonical_items() {
     let a_scalar = clamped_scalar_from_secret(&secret);
 
     for bad_enc in [noncanon_id, neg_zero_id] {
+        let bad_pk = Ed25519PublicKey::from_bytes(bad_enc);
         // Invalid pk paired with a forged signature passing non-strict verify.
-        let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&bad_enc);
-        assert!(verify(&bad_enc, &forged_sig, &forged_msg));
-        assert!(!verify_batch(
-            &[valid_item, (&bad_enc, &forged_sig, forged_msg.as_slice())],
-            &mut rng
-        ));
+        let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&bad_pk);
+        assert_eq!(bad_pk.verify(&forged_msg, &forged_sig), Ok(()));
+        assert_eq!(
+            verify_batch(
+                &[valid_item, (&bad_pk, &forged_sig, forged_msg.as_slice())],
+                &mut rng
+            ),
+            Err(CryptoError::AuthenticationFailed)
+        );
 
         // Invalid R with S = k * a mod L so [S]B == O + [k]A holds algebraically
         // under non-canonical decoding (both encodings decode to identity O).
-        let k = sc::reduce_wide(&sha512(&[&bad_enc, &valid_pk, valid_msg]));
+        let k = sc::reduce_wide(&sha512(&[&bad_enc, valid_pk.as_bytes(), valid_msg]));
         let s = sc::muladd(&k, &a_scalar, &[0u8; 32]);
-        let mut bad_r_sig = [0u8; SIGNATURE_SIZE];
-        bad_r_sig[..32].copy_from_slice(&bad_enc);
-        bad_r_sig[32..].copy_from_slice(&s);
-        assert!(!verify_batch(
-            &[valid_item, (&valid_pk, &bad_r_sig, valid_msg.as_slice())],
-            &mut rng
-        ));
+        let mut bad_r_sig_bytes = [0u8; SIGNATURE_SIZE];
+        bad_r_sig_bytes[..32].copy_from_slice(&bad_enc);
+        bad_r_sig_bytes[32..].copy_from_slice(&s);
+        let bad_r_sig = Ed25519Signature::from_bytes(bad_r_sig_bytes);
+        assert_eq!(
+            verify_batch(
+                &[valid_item, (&valid_pk, &bad_r_sig, valid_msg.as_slice())],
+                &mut rng
+            ),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 }
 
@@ -908,45 +1094,79 @@ fn rfc8032_ed25519ctx_vectors() {
     ];
 
     for (name, sk_hex, pk_hex, msg_hex, ctx_hex, sig_hex) in vectors {
-        let secret = to32(sk_hex);
-        let public = to32(pk_hex);
+        let secret = Ed25519PrivateKey::from_bytes(to32(sk_hex));
+        let public = Ed25519PublicKey::from_bytes(to32(pk_hex));
         let msg = hex_to_bytes(msg_hex);
         let ctx = hex_to_bytes(ctx_hex);
         let expected = hex_to_bytes(sig_hex);
 
-        assert_eq!(public_from_secret(&secret), public, "{name}: pk");
-        let sig = sign_ctx(&secret, &msg, &ctx);
-        assert_eq!(sig[..], expected[..], "{name}: sig");
-        assert!(verify_ctx(&public, &sig, &msg, &ctx), "{name}: verify_ctx");
-        assert!(
-            verify_ctx_strict(&public, &sig, &msg, &ctx),
+        assert_eq!(secret.public_key(), public, "{name}: pk");
+        let sig = secret.sign_ctx(&msg, &ctx).unwrap();
+        assert_eq!(sig.as_bytes()[..], expected[..], "{name}: sig");
+        assert_eq!(
+            public.verify_ctx(&msg, &ctx, &sig),
+            Ok(()),
+            "{name}: verify_ctx"
+        );
+        assert_eq!(
+            public.verify_ctx_strict(&msg, &ctx, &sig),
+            Ok(()),
             "{name}: verify_ctx_strict"
         );
 
         // Wrong context must be rejected.
-        assert!(!verify_ctx(&public, &sig, &msg, b"wrong"));
-        assert!(!verify_ctx_strict(&public, &sig, &msg, b"wrong"));
-        assert!(!verify_ctx(&public, &sig, &msg, b""));
-        assert!(!verify_ctx_strict(&public, &sig, &msg, b""));
+        assert_eq!(
+            public.verify_ctx(&msg, b"wrong", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert_eq!(
+            public.verify_ctx_strict(&msg, b"wrong", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert_eq!(
+            public.verify_ctx(&msg, b"", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert_eq!(
+            public.verify_ctx_strict(&msg, b"", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
 
         // Tampered message or signature must be rejected.
         let mut bad_msg = msg.clone();
         bad_msg[0] ^= 1;
-        assert!(!verify_ctx(&public, &sig, &bad_msg, &ctx));
-        assert!(!verify_ctx_strict(&public, &sig, &bad_msg, &ctx));
+        assert_eq!(
+            public.verify_ctx(&bad_msg, &ctx, &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert_eq!(
+            public.verify_ctx_strict(&bad_msg, &ctx, &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
 
-        let mut bad_sig = sig;
-        bad_sig[0] ^= 1;
-        assert!(!verify_ctx(&public, &bad_sig, &msg, &ctx));
-        assert!(!verify_ctx_strict(&public, &bad_sig, &msg, &ctx));
+        let mut bad_sig_bytes = sig.to_bytes();
+        bad_sig_bytes[0] ^= 1;
+        let bad_sig = Ed25519Signature::from_bytes(bad_sig_bytes);
+        assert_eq!(
+            public.verify_ctx(&msg, &ctx, &bad_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert_eq!(
+            public.verify_ctx_strict(&msg, &ctx, &bad_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 }
 
 // RFC 8032 §7.3 Test Vector for Ed25519ph (TEST abc).
 #[test]
 fn rfc8032_ed25519ph_test_abc() {
-    let secret = to32("833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42");
-    let public = to32("ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf");
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42",
+    ));
+    let public = Ed25519PublicKey::from_bytes(to32(
+        "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+    ));
     let msg = b"abc";
     let expected_ph = hex_to_bytes(
         "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
@@ -957,66 +1177,116 @@ fn rfc8032_ed25519ph_test_abc() {
          31f85042463c2a355a2003d062adf5aaa10b8c61e636062aaad11c2a26083406",
     );
 
-    assert_eq!(public_from_secret(&secret), public);
+    assert_eq!(secret.public_key(), public);
     let ph = prehash(msg);
     assert_eq!(ph[..], expected_ph[..]);
 
-    let sig = sign_ph(&secret, &ph, b"");
-    assert_eq!(sig[..], expected_sig[..]);
-    assert!(verify_ph(&public, &sig, &ph, b""));
-    assert!(verify_ph_strict(&public, &sig, &ph, b""));
+    let sig = secret.sign_ph(&ph, b"").unwrap();
+    assert_eq!(sig.as_bytes()[..], expected_sig[..]);
+    assert_eq!(public.verify_ph(&ph, b"", &sig), Ok(()));
+    assert_eq!(public.verify_ph_strict(&ph, b"", &sig), Ok(()));
 
     // Wrong context fails.
-    assert!(!verify_ph(&public, &sig, &ph, b"foo"));
-    assert!(!verify_ph_strict(&public, &sig, &ph, b"foo"));
+    assert_eq!(
+        public.verify_ph(&ph, b"foo", &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ph_strict(&ph, b"foo", &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Tampered prehash fails.
     let mut bad_ph = ph;
     bad_ph[0] ^= 1;
-    assert!(!verify_ph(&public, &sig, &bad_ph, b""));
-    assert!(!verify_ph_strict(&public, &sig, &bad_ph, b""));
+    assert_eq!(
+        public.verify_ph(&bad_ph, b"", &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ph_strict(&bad_ph, b"", &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Non-empty context roundtrip.
-    let sig_ctx_foo = sign_ph(&secret, &ph, b"foo");
+    let sig_ctx_foo = secret.sign_ph(&ph, b"foo").unwrap();
     assert_ne!(sig_ctx_foo, sig);
-    assert!(verify_ph(&public, &sig_ctx_foo, &ph, b"foo"));
-    assert!(verify_ph_strict(&public, &sig_ctx_foo, &ph, b"foo"));
-    assert!(!verify_ph(&public, &sig_ctx_foo, &ph, b""));
-    assert!(!verify_ph_strict(&public, &sig_ctx_foo, &ph, b"bar"));
+    assert_eq!(public.verify_ph(&ph, b"foo", &sig_ctx_foo), Ok(()));
+    assert_eq!(public.verify_ph_strict(&ph, b"foo", &sig_ctx_foo), Ok(()));
+    assert_eq!(
+        public.verify_ph(&ph, b"", &sig_ctx_foo),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ph_strict(&ph, b"bar", &sig_ctx_foo),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
 fn ed25519_domain_separation_and_context_limits() {
-    let secret = to32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-    let public = public_from_secret(&secret);
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    ));
+    let public = secret.public_key();
     let msg = b"domain separation message";
     let ph = prehash(msg);
 
-    let sig_pure = sign(&secret, msg);
-    let sig_ctx_empty = sign_ctx(&secret, msg, b"");
-    let sig_ctx_of_ph = sign_ctx(&secret, &ph, b"");
-    let sig_ph_empty = sign_ph(&secret, &ph, b"");
+    let sig_pure = secret.sign(msg);
+    let sig_ctx_empty = secret.sign_ctx(msg, b"").unwrap();
+    let sig_ctx_of_ph = secret.sign_ctx(&ph, b"").unwrap();
+    let sig_ph_empty = secret.sign_ph(&ph, b"").unwrap();
 
     // Pure Ed25519 must NOT verify under Ed25519ctx (even with empty context)
     // and vice versa.
-    assert!(verify_strict(&public, &sig_pure, msg));
-    assert!(!verify_ctx(&public, &sig_pure, msg, b""));
-    assert!(!verify_ctx_strict(&public, &sig_pure, msg, b""));
+    assert_eq!(public.verify_strict(msg, &sig_pure), Ok(()));
+    assert_eq!(
+        public.verify_ctx(msg, b"", &sig_pure),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ctx_strict(msg, b"", &sig_pure),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
-    assert!(verify_ctx_strict(&public, &sig_ctx_empty, msg, b""));
-    assert!(!verify(&public, &sig_ctx_empty, msg));
-    assert!(!verify_strict(&public, &sig_ctx_empty, msg));
+    assert_eq!(public.verify_ctx_strict(msg, b"", &sig_ctx_empty), Ok(()));
+    assert_eq!(
+        public.verify(msg, &sig_ctx_empty),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_strict(msg, &sig_ctx_empty),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Ed25519ctx over prehash(msg) must NOT verify under Ed25519ph and vice versa.
-    assert!(verify_ctx_strict(&public, &sig_ctx_of_ph, &ph, b""));
-    assert!(!verify_ph(&public, &sig_ctx_of_ph, &ph, b""));
-    assert!(!verify_ph_strict(&public, &sig_ctx_of_ph, &ph, b""));
+    assert_eq!(public.verify_ctx_strict(&ph, b"", &sig_ctx_of_ph), Ok(()));
+    assert_eq!(
+        public.verify_ph(&ph, b"", &sig_ctx_of_ph),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ph_strict(&ph, b"", &sig_ctx_of_ph),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
-    assert!(verify_ph_strict(&public, &sig_ph_empty, &ph, b""));
-    assert!(!verify_ctx(&public, &sig_ph_empty, &ph, b""));
-    assert!(!verify_ctx_strict(&public, &sig_ph_empty, &ph, b""));
-    assert!(!verify_ctx(&public, &sig_ph_empty, msg, b""));
-    assert!(!verify(&public, &sig_ph_empty, &ph));
+    assert_eq!(public.verify_ph_strict(&ph, b"", &sig_ph_empty), Ok(()));
+    assert_eq!(
+        public.verify_ctx(&ph, b"", &sig_ph_empty),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ctx_strict(&ph, b"", &sig_ph_empty),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ctx(msg, b"", &sig_ph_empty),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify(&ph, &sig_ph_empty),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Max context length (255 bytes) succeeds for both ctx and ph, and flipping
     // the final context byte breaks verification (all 255 bytes absorbed).
@@ -1024,27 +1294,32 @@ fn ed25519_domain_separation_and_context_limits() {
     let mut max_ctx_flipped = max_ctx;
     max_ctx_flipped[MAX_CONTEXT_SIZE - 1] ^= 0x01;
 
-    let sig_max_ctx = sign_ctx(&secret, msg, &max_ctx);
-    assert!(verify_ctx(&public, &sig_max_ctx, msg, &max_ctx));
-    assert!(verify_ctx_strict(&public, &sig_max_ctx, msg, &max_ctx));
-    assert!(!verify_ctx(&public, &sig_max_ctx, msg, &max_ctx_flipped));
-    assert!(!verify_ctx_strict(
-        &public,
-        &sig_max_ctx,
-        msg,
-        &max_ctx_flipped
-    ));
+    let sig_max_ctx = secret.sign_ctx(msg, &max_ctx).unwrap();
+    assert_eq!(public.verify_ctx(msg, &max_ctx, &sig_max_ctx), Ok(()));
+    assert_eq!(
+        public.verify_ctx_strict(msg, &max_ctx, &sig_max_ctx),
+        Ok(())
+    );
+    assert_eq!(
+        public.verify_ctx(msg, &max_ctx_flipped, &sig_max_ctx),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ctx_strict(msg, &max_ctx_flipped, &sig_max_ctx),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
-    let sig_max_ph = sign_ph(&secret, &ph, &max_ctx);
-    assert!(verify_ph(&public, &sig_max_ph, &ph, &max_ctx));
-    assert!(verify_ph_strict(&public, &sig_max_ph, &ph, &max_ctx));
-    assert!(!verify_ph(&public, &sig_max_ph, &ph, &max_ctx_flipped));
-    assert!(!verify_ph_strict(
-        &public,
-        &sig_max_ph,
-        &ph,
-        &max_ctx_flipped
-    ));
+    let sig_max_ph = secret.sign_ph(&ph, &max_ctx).unwrap();
+    assert_eq!(public.verify_ph(&ph, &max_ctx, &sig_max_ph), Ok(()));
+    assert_eq!(public.verify_ph_strict(&ph, &max_ctx, &sig_max_ph), Ok(()));
+    assert_eq!(
+        public.verify_ph(&ph, &max_ctx_flipped, &sig_max_ph),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ph_strict(&ph, &max_ctx_flipped, &sig_max_ph),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Oversized context (256 bytes): craft equation-satisfying signatures under
     // the truncated length byte (`256 as u8 == 0`) with canonical non-small-order
@@ -1061,56 +1336,73 @@ fn ed25519_domain_separation_and_context_limits() {
         h.update(&[phflag, oversized_ctx.len() as u8]);
         h.update(&oversized_ctx);
         h.update(&r_big_bytes);
-        h.update(&public);
+        h.update(public.as_bytes());
         h.update(payload);
         h.finalize()
     };
 
     let k_big_ctx = sc::reduce_wide(&wrapped_hash(0, msg));
     let s_big_ctx = sc::muladd(&k_big_ctx, &a_scalar, &r_big);
-    let mut sig_big_ctx = [0u8; SIGNATURE_SIZE];
-    sig_big_ctx[..32].copy_from_slice(&r_big_bytes);
-    sig_big_ctx[32..].copy_from_slice(&s_big_ctx);
+    let mut sig_big_ctx_bytes = [0u8; SIGNATURE_SIZE];
+    sig_big_ctx_bytes[..32].copy_from_slice(&r_big_bytes);
+    sig_big_ctx_bytes[32..].copy_from_slice(&s_big_ctx);
+    let sig_big_ctx = Ed25519Signature::from_bytes(sig_big_ctx_bytes);
 
     let k_big_ph = sc::reduce_wide(&wrapped_hash(1, &ph));
     let s_big_ph = sc::muladd(&k_big_ph, &a_scalar, &r_big);
-    let mut sig_big_ph = [0u8; SIGNATURE_SIZE];
-    sig_big_ph[..32].copy_from_slice(&r_big_bytes);
-    sig_big_ph[32..].copy_from_slice(&s_big_ph);
+    let mut sig_big_ph_bytes = [0u8; SIGNATURE_SIZE];
+    sig_big_ph_bytes[..32].copy_from_slice(&r_big_bytes);
+    sig_big_ph_bytes[32..].copy_from_slice(&s_big_ph);
+    let sig_big_ph = Ed25519Signature::from_bytes(sig_big_ph_bytes);
 
-    assert!(!verify_ctx(&public, &sig_big_ctx, msg, &oversized_ctx));
-    assert!(!verify_ctx_strict(
-        &public,
-        &sig_big_ctx,
-        msg,
-        &oversized_ctx
-    ));
-    assert!(!verify_ph(&public, &sig_big_ph, &ph, &oversized_ctx));
-    assert!(!verify_ph_strict(&public, &sig_big_ph, &ph, &oversized_ctx));
+    assert_eq!(
+        public.verify_ctx(msg, &oversized_ctx, &sig_big_ctx),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ctx_strict(msg, &oversized_ctx, &sig_big_ctx),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ph(&ph, &oversized_ctx, &sig_big_ph),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        public.verify_ph_strict(&ph, &oversized_ctx, &sig_big_ph),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
-#[should_panic(expected = "at most 255 octets")]
 fn sign_ctx_rejects_oversized_context() {
-    let secret = [1u8; SECRET_KEY_SIZE];
+    let secret = Ed25519PrivateKey::from_bytes([1u8; SECRET_KEY_SIZE]);
     let oversized = [0u8; MAX_CONTEXT_SIZE + 1];
-    let _ = sign_ctx(&secret, b"msg", &oversized);
+    assert_eq!(
+        secret.sign_ctx(b"msg", &oversized),
+        Err(CryptoError::InvalidParameterStr(
+            "ed25519: context exceeds 255 bytes",
+        ))
+    );
 }
 
 #[test]
-#[should_panic(expected = "at most 255 octets")]
 fn sign_ph_rejects_oversized_context() {
-    let secret = [1u8; SECRET_KEY_SIZE];
+    let secret = Ed25519PrivateKey::from_bytes([1u8; SECRET_KEY_SIZE]);
     let ph = prehash(b"msg");
     let oversized = [0u8; MAX_CONTEXT_SIZE + 1];
-    let _ = sign_ph(&secret, &ph, &oversized);
+    assert_eq!(
+        secret.sign_ph(&ph, &oversized),
+        Err(CryptoError::InvalidParameterStr(
+            "ed25519: context exceeds 255 bytes",
+        ))
+    );
 }
 
 fn craft_forged_small_order_pk_sig_dom2(
-    small_pk: &[u8; 32],
+    small_pk: &Ed25519PublicKey,
     phflag: u8,
     context: &[u8],
-) -> ([u8; SIGNATURE_SIZE], [u8; PREHASH_SIZE]) {
+) -> (Ed25519Signature, [u8; PREHASH_SIZE]) {
     let mut s = [0u8; 32];
     s[0] = 1;
     let r_bytes = ge::BASE_COMPRESSED;
@@ -1123,10 +1415,10 @@ fn craft_forged_small_order_pk_sig_dom2(
         msg[..4].copy_from_slice(&ctr.to_le_bytes());
         let k = sc::reduce_wide(&sha512_dom2(
             Some((phflag, context)),
-            &[&r_bytes, small_pk, &msg],
+            &[&r_bytes, small_pk.as_bytes(), &msg],
         ));
         if k[0] & 7 == 0 {
-            return (sig, msg);
+            return (Ed25519Signature::from_bytes(sig), msg);
         }
     }
     panic!("failed to find k divisible by 8");
@@ -1134,34 +1426,35 @@ fn craft_forged_small_order_pk_sig_dom2(
 
 #[test]
 fn verify_ctx_and_ph_strict_reject_small_order_and_non_canonical() {
-    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-    let valid_pk = public_from_secret(&secret);
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let valid_pk = secret.public_key();
     let honest_a = clamped_scalar_from_secret(&secret);
     let ctx = b"strict-dom2";
 
     // All 8 small-order public keys pass non-strict verify_ctx / verify_ph with
     // crafted signatures, yet MUST be rejected by verify_ctx_strict / verify_ph_strict.
     for &(hex, _) in &SMALL_ORDER_POINTS {
-        let small_pk = to32(hex);
+        let small_pk = Ed25519PublicKey::from_bytes(to32(hex));
 
         let (forged_ctx_sig, forged_ctx_msg) =
             craft_forged_small_order_pk_sig_dom2(&small_pk, 0, ctx);
-        assert!(verify_ctx(&small_pk, &forged_ctx_sig, &forged_ctx_msg, ctx));
-        assert!(!verify_ctx_strict(
-            &small_pk,
-            &forged_ctx_sig,
-            &forged_ctx_msg,
-            ctx
-        ));
+        assert_eq!(
+            small_pk.verify_ctx(&forged_ctx_msg, ctx, &forged_ctx_sig),
+            Ok(())
+        );
+        assert_eq!(
+            small_pk.verify_ctx_strict(&forged_ctx_msg, ctx, &forged_ctx_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
 
         let (forged_ph_sig, forged_ph) = craft_forged_small_order_pk_sig_dom2(&small_pk, 1, ctx);
-        assert!(verify_ph(&small_pk, &forged_ph_sig, &forged_ph, ctx));
-        assert!(!verify_ph_strict(
-            &small_pk,
-            &forged_ph_sig,
-            &forged_ph,
-            ctx
-        ));
+        assert_eq!(small_pk.verify_ph(&forged_ph, ctx, &forged_ph_sig), Ok(()));
+        assert_eq!(
+            small_pk.verify_ph_strict(&forged_ph, ctx, &forged_ph_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 
     // Small-order R = identity with an honest prime-order key passes non-strict
@@ -1170,21 +1463,35 @@ fn verify_ctx_and_ph_strict_reject_small_order_and_non_canonical() {
     let msg = b"small-order-r";
     let ph = prehash(msg);
 
-    let k_ctx = sc::reduce_wide(&sha512_dom2(Some((0, ctx)), &[&id_r, &valid_pk, msg]));
+    let k_ctx = sc::reduce_wide(&sha512_dom2(
+        Some((0, ctx)),
+        &[&id_r, valid_pk.as_bytes(), msg],
+    ));
     let s_ctx = sc::muladd(&k_ctx, &honest_a, &[0u8; 32]);
-    let mut id_r_ctx_sig = [0u8; SIGNATURE_SIZE];
-    id_r_ctx_sig[..32].copy_from_slice(&id_r);
-    id_r_ctx_sig[32..].copy_from_slice(&s_ctx);
-    assert!(verify_ctx(&valid_pk, &id_r_ctx_sig, msg, ctx));
-    assert!(!verify_ctx_strict(&valid_pk, &id_r_ctx_sig, msg, ctx));
+    let mut id_r_ctx_sig_bytes = [0u8; SIGNATURE_SIZE];
+    id_r_ctx_sig_bytes[..32].copy_from_slice(&id_r);
+    id_r_ctx_sig_bytes[32..].copy_from_slice(&s_ctx);
+    let id_r_ctx_sig = Ed25519Signature::from_bytes(id_r_ctx_sig_bytes);
+    assert_eq!(valid_pk.verify_ctx(msg, ctx, &id_r_ctx_sig), Ok(()));
+    assert_eq!(
+        valid_pk.verify_ctx_strict(msg, ctx, &id_r_ctx_sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
-    let k_ph = sc::reduce_wide(&sha512_dom2(Some((1, ctx)), &[&id_r, &valid_pk, &ph]));
+    let k_ph = sc::reduce_wide(&sha512_dom2(
+        Some((1, ctx)),
+        &[&id_r, valid_pk.as_bytes(), &ph],
+    ));
     let s_ph = sc::muladd(&k_ph, &honest_a, &[0u8; 32]);
-    let mut id_r_ph_sig = [0u8; SIGNATURE_SIZE];
-    id_r_ph_sig[..32].copy_from_slice(&id_r);
-    id_r_ph_sig[32..].copy_from_slice(&s_ph);
-    assert!(verify_ph(&valid_pk, &id_r_ph_sig, &ph, ctx));
-    assert!(!verify_ph_strict(&valid_pk, &id_r_ph_sig, &ph, ctx));
+    let mut id_r_ph_sig_bytes = [0u8; SIGNATURE_SIZE];
+    id_r_ph_sig_bytes[..32].copy_from_slice(&id_r);
+    id_r_ph_sig_bytes[32..].copy_from_slice(&s_ph);
+    let id_r_ph_sig = Ed25519Signature::from_bytes(id_r_ph_sig_bytes);
+    assert_eq!(valid_pk.verify_ph(&ph, ctx, &id_r_ph_sig), Ok(()));
+    assert_eq!(
+        valid_pk.verify_ph_strict(&ph, ctx, &id_r_ph_sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
     // Non-canonical y >= p (y = p + 1 aliasing identity O) and -0 rejected by
     // strict variants in both public key and R positions. For R, S = k * a mod L
@@ -1198,49 +1505,152 @@ fn verify_ctx_and_ph_strict_reject_small_order_and_non_canonical() {
     neg_zero[0] = 1;
     neg_zero[31] = 0x80;
 
-    let valid_ctx_sig = sign_ctx(&secret, msg, ctx);
-    let valid_ph_sig = sign_ph(&secret, &ph, ctx);
+    let valid_ctx_sig = secret.sign_ctx(msg, ctx).unwrap();
+    let valid_ph_sig = secret.sign_ph(&ph, ctx).unwrap();
 
     for bad_enc in [noncanon_id, neg_zero] {
+        let bad_pk = Ed25519PublicKey::from_bytes(bad_enc);
         let (forged_ctx_sig, forged_ctx_msg) =
-            craft_forged_small_order_pk_sig_dom2(&bad_enc, 0, ctx);
-        assert!(verify_ctx(&bad_enc, &forged_ctx_sig, &forged_ctx_msg, ctx));
-        assert!(!verify_ctx_strict(
-            &bad_enc,
-            &forged_ctx_sig,
-            &forged_ctx_msg,
-            ctx
+            craft_forged_small_order_pk_sig_dom2(&bad_pk, 0, ctx);
+        assert_eq!(
+            bad_pk.verify_ctx(&forged_ctx_msg, ctx, &forged_ctx_sig),
+            Ok(())
+        );
+        assert_eq!(
+            bad_pk.verify_ctx_strict(&forged_ctx_msg, ctx, &forged_ctx_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
+
+        let (forged_ph_sig, forged_ph) = craft_forged_small_order_pk_sig_dom2(&bad_pk, 1, ctx);
+        assert_eq!(bad_pk.verify_ph(&forged_ph, ctx, &forged_ph_sig), Ok(()));
+        assert_eq!(
+            bad_pk.verify_ph_strict(&forged_ph, ctx, &forged_ph_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
+
+        let k_r_ctx = sc::reduce_wide(&sha512_dom2(
+            Some((0, ctx)),
+            &[&bad_enc, valid_pk.as_bytes(), msg],
         ));
-
-        let (forged_ph_sig, forged_ph) = craft_forged_small_order_pk_sig_dom2(&bad_enc, 1, ctx);
-        assert!(verify_ph(&bad_enc, &forged_ph_sig, &forged_ph, ctx));
-        assert!(!verify_ph_strict(&bad_enc, &forged_ph_sig, &forged_ph, ctx));
-
-        let k_r_ctx = sc::reduce_wide(&sha512_dom2(Some((0, ctx)), &[&bad_enc, &valid_pk, msg]));
         let s_r_ctx = sc::muladd(&k_r_ctx, &honest_a, &[0u8; 32]);
-        let mut bad_r_ctx = [0u8; SIGNATURE_SIZE];
-        bad_r_ctx[..32].copy_from_slice(&bad_enc);
-        bad_r_ctx[32..].copy_from_slice(&s_r_ctx);
-        assert!(!verify_ctx_strict(&valid_pk, &bad_r_ctx, msg, ctx));
+        let mut bad_r_ctx_bytes = [0u8; SIGNATURE_SIZE];
+        bad_r_ctx_bytes[..32].copy_from_slice(&bad_enc);
+        bad_r_ctx_bytes[32..].copy_from_slice(&s_r_ctx);
+        let bad_r_ctx = Ed25519Signature::from_bytes(bad_r_ctx_bytes);
+        assert_eq!(
+            valid_pk.verify_ctx_strict(msg, ctx, &bad_r_ctx),
+            Err(CryptoError::AuthenticationFailed)
+        );
 
-        let k_r_ph = sc::reduce_wide(&sha512_dom2(Some((1, ctx)), &[&bad_enc, &valid_pk, &ph]));
+        let k_r_ph = sc::reduce_wide(&sha512_dom2(
+            Some((1, ctx)),
+            &[&bad_enc, valid_pk.as_bytes(), &ph],
+        ));
         let s_r_ph = sc::muladd(&k_r_ph, &honest_a, &[0u8; 32]);
-        let mut bad_r_ph = [0u8; SIGNATURE_SIZE];
-        bad_r_ph[..32].copy_from_slice(&bad_enc);
-        bad_r_ph[32..].copy_from_slice(&s_r_ph);
-        assert!(!verify_ph_strict(&valid_pk, &bad_r_ph, &ph, ctx));
+        let mut bad_r_ph_bytes = [0u8; SIGNATURE_SIZE];
+        bad_r_ph_bytes[..32].copy_from_slice(&bad_enc);
+        bad_r_ph_bytes[32..].copy_from_slice(&s_r_ph);
+        let bad_r_ph = Ed25519Signature::from_bytes(bad_r_ph_bytes);
+        assert_eq!(
+            valid_pk.verify_ph_strict(&ph, ctx, &bad_r_ph),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 
     // Non-canonical S == L rejected.
-    let mut bad_s_ctx = valid_ctx_sig;
-    bad_s_ctx[32..].copy_from_slice(&sc::L);
-    assert!(!verify_ctx(&valid_pk, &bad_s_ctx, msg, ctx));
-    assert!(!verify_ctx_strict(&valid_pk, &bad_s_ctx, msg, ctx));
+    let mut bad_s_ctx_bytes = valid_ctx_sig.to_bytes();
+    bad_s_ctx_bytes[32..].copy_from_slice(&sc::L);
+    let bad_s_ctx = Ed25519Signature::from_bytes(bad_s_ctx_bytes);
+    assert_eq!(
+        valid_pk.verify_ctx(msg, ctx, &bad_s_ctx),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        valid_pk.verify_ctx_strict(msg, ctx, &bad_s_ctx),
+        Err(CryptoError::AuthenticationFailed)
+    );
 
-    let mut bad_s_ph = valid_ph_sig;
-    bad_s_ph[32..].copy_from_slice(&sc::L);
-    assert!(!verify_ph(&valid_pk, &bad_s_ph, &ph, ctx));
-    assert!(!verify_ph_strict(&valid_pk, &bad_s_ph, &ph, ctx));
+    let mut bad_s_ph_bytes = valid_ph_sig.to_bytes();
+    bad_s_ph_bytes[32..].copy_from_slice(&sc::L);
+    let bad_s_ph = Ed25519Signature::from_bytes(bad_s_ph_bytes);
+    assert_eq!(
+        valid_pk.verify_ph(&ph, ctx, &bad_s_ph),
+        Err(CryptoError::AuthenticationFailed)
+    );
+    assert_eq!(
+        valid_pk.verify_ph_strict(&ph, ctx, &bad_s_ph),
+        Err(CryptoError::AuthenticationFailed)
+    );
+}
+
+#[test]
+fn key_and_signature_conversions_and_generate() {
+    let mut rng = TestRng::new(0x0ed2_5519);
+    let sk = Ed25519PrivateKey::generate(&mut rng);
+    let pk = sk.public_key();
+    let msg = b"ed25519 key type roundtrip";
+    let sig = sk.sign(msg);
+
+    assert_eq!(
+        Ed25519PrivateKey::from_slice(sk.to_bytes().as_slice()).unwrap(),
+        sk
+    );
+    assert_eq!(Ed25519PublicKey::from_slice(pk.as_bytes()).unwrap(), pk);
+    assert_eq!(Ed25519Signature::from_slice(sig.as_bytes()).unwrap(), sig);
+    assert_eq!(pk.verify_strict(msg, &sig), Ok(()));
+
+    for bad_len in [0usize, 31, 33] {
+        let buf = alloc::vec![0u8; bad_len];
+        assert_eq!(
+            Ed25519PrivateKey::from_slice(&buf),
+            Err(CryptoError::InvalidKeySize {
+                expected: "32",
+                actual: bad_len,
+            })
+        );
+        assert_eq!(
+            Ed25519PublicKey::from_slice(&buf),
+            Err(CryptoError::InvalidKeySize {
+                expected: "32",
+                actual: bad_len,
+            })
+        );
+    }
+
+    for bad_len in [0usize, 63, 65] {
+        let buf = alloc::vec![0u8; bad_len];
+        assert_eq!(
+            Ed25519Signature::from_slice(&buf),
+            Err(CryptoError::InvalidLength)
+        );
+    }
+}
+
+#[test]
+fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
+    assert_eq!(core::mem::size_of::<Ed25519PrivateKey>(), SECRET_KEY_SIZE);
+    assert_eq!(core::mem::size_of::<Ed25519PublicKey>(), PUBLIC_KEY_SIZE);
+    assert_eq!(core::mem::size_of::<Ed25519Signature>(), SIGNATURE_SIZE);
+    assert!(core::mem::needs_drop::<Ed25519PrivateKey>());
+
+    let raw = [0x6du8; SECRET_KEY_SIZE];
+    let mut sk = Ed25519PrivateKey::from_bytes(raw);
+    let sk_clone = sk.clone();
+    assert_eq!(sk, sk_clone);
+    assert_eq!(*sk.to_bytes(), raw);
+
+    assert_eq!(format!("{sk:?}"), "Ed25519PrivateKey { .. }");
+    assert_eq!(format!("{sk:#?}"), "Ed25519PrivateKey { .. }");
+
+    let pk = sk.public_key();
+    assert_eq!(
+        format!("{pk:?}"),
+        format!("Ed25519PublicKey({})", hex_str(pk.as_bytes()))
+    );
+
+    sk.zeroize_secrets();
+    assert_eq!(sk.0, [0u8; SECRET_KEY_SIZE]);
+    assert_ne!(sk, sk_clone);
 }
 
 // x25519-x86_64.pl fe51 helpers vs the portable radix-2^51 arithmetic.

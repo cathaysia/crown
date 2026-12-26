@@ -64,7 +64,7 @@ impl Salsa20 {
 }
 
 impl StreamCipher for Salsa20 {
-    fn xor_key_stream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let Self {
             key,
             nonce,

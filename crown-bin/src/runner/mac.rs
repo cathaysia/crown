@@ -1,4 +1,6 @@
 use crate::args::{ArgsMac, ArgsOtp, MacAlgorithm};
+use crown::core::Update;
+use crown::mac::Mac;
 
 pub fn run_mac(args: ArgsMac) -> anyhow::Result<()> {
     let key = hex::decode(&args.key)?;
@@ -13,30 +15,26 @@ pub fn run_mac(args: ArgsMac) -> anyhow::Result<()> {
             let mut k = [0u8; 16];
             k.copy_from_slice(&key);
             let mut h = crown::mac::siphash::SipHash::new(&k, args.length)?;
-            h.write(&data);
-            h.sum()[..args.length.min(16)].to_vec()
+            h.update(&data);
+            h.finalize_vec()
         }
         MacAlgorithm::Kmac128 => {
             let mut h = crown::mac::kmac::Kmac128::new(&key, &custom)?;
-            h.write(&data);
-            let mut out = vec![0u8; args.length];
-            h.sum(&mut out);
-            out
+            h.update(&data);
+            h.finalize_vec(args.length)
         }
         MacAlgorithm::Kmac256 => {
             let mut h = crown::mac::kmac::Kmac256::new(&key, &custom)?;
-            h.write(&data);
-            let mut out = vec![0u8; args.length];
-            h.sum(&mut out);
-            out
+            h.update(&data);
+            h.finalize_vec(args.length)
         }
         MacAlgorithm::CmacAes => {
             use crown::block::aes::Aes;
             use crown::mac::cmac::Cmac;
             let cipher = Aes::new(&key)?;
             let mut h = Cmac::<Aes, 16>::new(cipher)?;
-            h.write(&data);
-            h.sum().to_vec()
+            h.update(&data);
+            h.finalize().to_vec()
         }
         MacAlgorithm::GmacAes => {
             if custom.len() != 12 {
@@ -46,8 +44,8 @@ pub fn run_mac(args: ArgsMac) -> anyhow::Result<()> {
             iv.copy_from_slice(&custom);
             let cipher = crown::block::aes::Aes::new(&key)?;
             let mut h = crown::mac::gmac::Gmac::new(cipher, &iv)?;
-            h.write(&data);
-            h.sum().to_vec()
+            h.update(&data);
+            h.finalize().to_vec()
         }
     };
 

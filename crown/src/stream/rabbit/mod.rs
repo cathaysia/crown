@@ -179,7 +179,7 @@ impl Rabbit {
 }
 
 impl StreamCipher for Rabbit {
-    fn xor_key_stream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
+    fn apply_keystream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
         if inout.is_empty() {
             return Ok(());
         }

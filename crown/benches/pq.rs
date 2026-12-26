@@ -1,9 +1,9 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
-use crown::ml_dsa::{self, MlDsaVariant};
-use crown::ml_kem::{self, MlKemVariant};
-use crown::slh_dsa::{self, SlhDsaVariant};
+use crown::ml_dsa::{MlDsaPrivateKey, MlDsaVariant};
+use crown::ml_kem::{MlKemPrivateKey, MlKemVariant};
+use crown::slh_dsa::{SlhDsaPrivateKey, SlhDsaVariant};
 
 fn bench_ml_kem(c: &mut Criterion) {
     let seed = [0x42u8; 64];
@@ -12,19 +12,28 @@ fn bench_ml_kem(c: &mut Criterion) {
     let mut group = c.benchmark_group("ml_kem_768");
     group.throughput(Throughput::Elements(1));
 
-    let (pk, sk) = ml_kem::keygen(MlKemVariant::MlKem768, &seed).unwrap();
-    let (ct, ss) = ml_kem::encapsulate(&pk, &m).unwrap();
+    let sk = MlKemPrivateKey::from_seed(MlKemVariant::MlKem768, &seed).unwrap();
+    let pk = sk.public_key();
+    let (ct, ss) = pk.encapsulate_deterministic(&m).unwrap();
 
     group.bench_function("keygen", |b| {
-        b.iter(|| black_box(ml_kem::keygen(MlKemVariant::MlKem768, black_box(&seed)).unwrap()))
+        b.iter(|| {
+            black_box(MlKemPrivateKey::from_seed(MlKemVariant::MlKem768, black_box(&seed)).unwrap())
+        })
     });
     group.bench_function("encapsulate", |b| {
-        b.iter(|| black_box(ml_kem::encapsulate(black_box(&pk), black_box(&m)).unwrap()))
+        b.iter(|| {
+            black_box(
+                black_box(&pk)
+                    .encapsulate_deterministic(black_box(&m))
+                    .unwrap(),
+            )
+        })
     });
     group.bench_function("decapsulate", |b| {
-        b.iter(|| black_box(ml_kem::decapsulate(black_box(&sk), black_box(&ct)).unwrap()))
+        b.iter(|| black_box(black_box(&sk).decapsulate(black_box(&ct)).unwrap()))
     });
-    let ss2 = ml_kem::decapsulate(&sk, &ct).unwrap();
+    let ss2 = sk.decapsulate(&ct).unwrap();
     assert_eq!(ss, ss2);
     group.finish();
 }
@@ -36,19 +45,22 @@ fn bench_ml_dsa(c: &mut Criterion) {
     let mut group = c.benchmark_group("ml_dsa_65");
     group.throughput(Throughput::Elements(1));
 
-    let (pk, sk) = ml_dsa::keygen(MlDsaVariant::MlDsa65, &seed).unwrap();
-    let sig = ml_dsa::sign(&sk, &msg, &[], None).unwrap();
+    let sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &seed).unwrap();
+    let pk = sk.public_key();
+    let sig = sk.sign(&msg, &[], None).unwrap();
 
     group.bench_function("keygen", |b| {
-        b.iter(|| black_box(ml_dsa::keygen(MlDsaVariant::MlDsa65, black_box(&seed)).unwrap()))
+        b.iter(|| {
+            black_box(MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, black_box(&seed)).unwrap())
+        })
     });
     group.bench_function("sign", |b| {
-        b.iter(|| black_box(ml_dsa::sign(black_box(&sk), &msg, &[], None).unwrap()))
+        b.iter(|| black_box(black_box(&sk).sign(&msg, &[], None).unwrap()))
     });
     group.bench_function("verify", |b| {
-        b.iter(|| black_box(ml_dsa::verify(black_box(&pk), &msg, &[], black_box(&sig)).unwrap()))
+        b.iter(|| black_box(black_box(&pk).verify(&msg, &[], black_box(&sig)).unwrap()))
     });
-    assert!(ml_dsa::verify(&pk, &msg, &[], &sig).unwrap());
+    pk.verify(&msg, &[], &sig).unwrap();
     group.finish();
 }
 
@@ -59,21 +71,30 @@ fn bench_slh_dsa(c: &mut Criterion) {
     let mut group = c.benchmark_group("slh_dsa_sha2_128s");
     group.throughput(Throughput::Elements(1));
 
-    let (pk, sk) = slh_dsa::keygen(SlhDsaVariant::Sha2_128s, &seed).unwrap();
-    let sig = slh_dsa::sign(&sk, &msg, &[], false).unwrap();
+    let sk = SlhDsaPrivateKey::from_seed(SlhDsaVariant::Sha2_128s, &seed).unwrap();
+    let pk = sk.public_key();
+    let sig = sk.sign(&msg, &[], false).unwrap();
 
     group.bench_function("keygen", |b| {
-        b.iter(|| black_box(slh_dsa::keygen(SlhDsaVariant::Sha2_128s, black_box(&seed)).unwrap()))
+        b.iter(|| {
+            black_box(
+                SlhDsaPrivateKey::from_seed(SlhDsaVariant::Sha2_128s, black_box(&seed)).unwrap(),
+            )
+        })
     });
     group.bench_function("sign", |b| {
-        b.iter(|| black_box(slh_dsa::sign(black_box(&sk), &msg, &[], false).unwrap()))
+        b.iter(|| black_box(black_box(&sk).sign(&msg, &[], false).unwrap()))
     });
     group.bench_function("verify", |b| {
         b.iter(|| {
-            black_box(slh_dsa::verify(black_box(&pk), &msg, &[], black_box(&sig), false).unwrap())
+            black_box(
+                black_box(&pk)
+                    .verify(&msg, &[], black_box(&sig), false)
+                    .unwrap(),
+            )
         })
     });
-    assert!(slh_dsa::verify(&pk, &msg, &[], &sig, false).unwrap());
+    pk.verify(&msg, &[], &sig, false).unwrap();
     group.finish();
 }
 

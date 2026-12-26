@@ -97,7 +97,7 @@ where
 }
 
 impl<B: BlockCipher> StreamCipher for CfbImpl<B> {
-    fn xor_key_stream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let mut inout = inout;
 
         while !inout.is_empty() {
@@ -158,7 +158,7 @@ impl<B: BlockCipher> Drop for CfbBitsImpl<B> {
 }
 
 impl<B: BlockCipher> StreamCipher for CfbBitsImpl<B> {
-    fn xor_key_stream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let bs = self.b.block_size();
         let mut ks = Zeroizing::new(vec![0u8; bs]);
         for byte in inout.iter_mut() {
@@ -265,7 +265,7 @@ mod zeroize_tests {
             decrypt: true,
         };
         let mut buf = [0x77u8; 20];
-        cfb.xor_key_stream(&mut buf).unwrap();
+        cfb.apply_keystream(&mut buf).unwrap();
         assert!(cfb.next.iter().any(|&b| b != 0));
         assert!(cfb.out.iter().any(|&b| b != 0));
         assert_eq!(cfb.out_used, 4);
@@ -284,7 +284,7 @@ mod zeroize_tests {
             decrypt: true,
         };
         let mut buf2 = [0x88u8; 12];
-        cfb8.xor_key_stream(&mut buf2).unwrap();
+        cfb8.apply_keystream(&mut buf2).unwrap();
         assert!(cfb8.reg.iter().any(|&b| b != 0));
         assert_eq!(cfb8.bits, 8);
         assert!(cfb8.decrypt);

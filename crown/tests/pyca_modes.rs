@@ -272,10 +272,10 @@ fn test_pyca_arc4() {
 
             let mut cipher = Rc4::new(key).unwrap();
             let mut skip = vec![0u8; offset as usize];
-            cipher.xor_key_stream(&mut skip).unwrap();
+            cipher.apply_keystream(&mut skip).unwrap();
 
             let mut buf = pt.to_vec();
-            cipher.xor_key_stream(&mut buf).unwrap();
+            cipher.apply_keystream(&mut buf).unwrap();
             assert_eq!(
                 hex::encode(&buf),
                 hex::encode(ct),

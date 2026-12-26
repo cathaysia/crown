@@ -20,7 +20,7 @@ fn bench_rc4(c: &mut Criterion) {
             let mut cipher = crown::stream::rc4::Rc4::new(&KEY).unwrap();
             let mut dst = data.clone();
             b.iter(|| {
-                let _ = cipher.xor_key_stream(black_box(&mut dst));
+                let _ = cipher.apply_keystream(black_box(&mut dst));
             })
         });
 

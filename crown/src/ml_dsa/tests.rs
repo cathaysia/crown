@@ -137,7 +137,7 @@ fn ctrl_flag(block: &Block, name: &str) -> Option<u32> {
 #[test]
 fn acvp_keygen_all_variants() {
     let blocks = load("evppkey_ml_dsa_keygen.txt");
-    let mut checked = 0usize;
+    let mut counts = [0usize; 3];
     for b in &blocks {
         let Some(variant_name) = b.get("KeyGen") else {
             continue;
@@ -149,7 +149,8 @@ fn acvp_keygen_all_variants() {
         let mut seed_arr = [0u8; 32];
         seed_arr.copy_from_slice(&seed);
 
-        let (pk, sk) = keygen(variant, &seed_arr).expect("keygen");
+        let sk = MlDsaPrivateKey::from_seed(variant, &seed_arr).expect("from_seed");
+        let pk = sk.public_key();
         assert_eq!(
             pk.to_bytes(),
             exp_pub,
@@ -162,14 +163,21 @@ fn acvp_keygen_all_variants() {
             "privkey mismatch for {}",
             b.get("KeyName").unwrap_or("?")
         );
-        checked += 1;
+        let idx = match variant {
+            MlDsaVariant::MlDsa44 => 0,
+            MlDsaVariant::MlDsa65 => 1,
+            MlDsaVariant::MlDsa87 => 2,
+        };
+        counts[idx] += 1;
     }
-    assert!(
-        checked >= 1,
-        "expected at least 1 keygen vector, got {checked}"
+    // OpenSSL's `evppkey_ml_dsa_keygen.txt` carries 4 ML-DSA-44 keygen KATs;
+    // ML-DSA-65 and ML-DSA-87 are covered by `acvp_siggen_all_variants` and
+    // `generate_matches_from_seed`.
+    assert_eq!(
+        counts[0], 4,
+        "expected 4 ML-DSA-44 keygen vectors, got {}",
+        counts[0]
     );
-    // Also sanity-check that each variant appears.
-    assert!(checked > 0);
 }
 
 #[test]
@@ -180,14 +188,14 @@ fn keygen_pub_derivation_matches() {
         MlDsaVariant::MlDsa87,
     ] {
         let seed = [7u8; 32];
-        let (pk, sk) = keygen(variant, &seed).unwrap();
-        let derived = sk.public_key().unwrap();
-        assert_eq!(pk.to_bytes(), derived.to_bytes());
-        // Round-trip encodings.
+        let sk = MlDsaPrivateKey::from_seed(variant, &seed).unwrap();
+        let pk = sk.public_key();
+        // Round-trip encodings and verify re-derivation from decoded sk.
         let pk2 = MlDsaPublicKey::from_bytes(variant, &pk.to_bytes()).unwrap();
         let sk2 = MlDsaPrivateKey::from_bytes(variant, &sk.to_bytes()).unwrap();
         assert_eq!(pk2.to_bytes(), pk.to_bytes());
         assert_eq!(sk2.to_bytes(), sk.to_bytes());
+        assert_eq!(sk2.public_key().to_bytes(), pk.to_bytes());
     }
 }
 
@@ -275,11 +283,11 @@ fn run_sign_case(c: &SignCase) -> Vec<u8> {
     let sk = MlDsaPrivateKey::from_bytes(c.variant, &c.sk).expect("sk decode");
     if c.mu {
         // Input is the 64-byte message representative μ.
-        sign_mu(&sk, &c.msg, Some(&c.rnd)).expect("sign mu")
+        sk.sign_mu(&c.msg, Some(&c.rnd)).expect("sign mu")
     } else if c.encode == 0 {
-        sign_prehashed(&sk, &c.msg, Some(&c.rnd)).expect("sign raw")
+        sk.sign_prehashed(&c.msg, Some(&c.rnd)).expect("sign raw")
     } else {
-        sign(&sk, &c.msg, &c.ctx, Some(&c.rnd)).expect("sign pure")
+        sk.sign(&c.msg, &c.ctx, Some(&c.rnd)).expect("sign pure")
     }
 }
 
@@ -315,16 +323,16 @@ fn acvp_siggen_sign_verify_roundtrip() {
     let cases = collect_sign_cases(&blocks, "siggen");
     for c in cases.iter().take(12) {
         let sk = MlDsaPrivateKey::from_bytes(c.variant, &c.sk).unwrap();
-        let pk = sk.public_key().unwrap();
+        let pk = sk.public_key();
         let sig = run_sign_case(c);
-        let ok = if c.mu {
-            verify_mu(&pk, &c.msg, &sig).unwrap()
+        let res = if c.mu {
+            pk.verify_mu(&c.msg, &sig)
         } else if c.encode == 0 {
-            verify_prehashed(&pk, &c.msg, &sig).unwrap()
+            pk.verify_prehashed(&c.msg, &sig)
         } else {
-            verify(&pk, &c.msg, &c.ctx, &sig).unwrap()
+            pk.verify(&c.msg, &c.ctx, &sig)
         };
-        assert!(ok, "roundtrip verify failed (mu={})", c.mu);
+        assert!(res.is_ok(), "roundtrip verify failed (mu={})", c.mu);
     }
 }
 
@@ -374,12 +382,17 @@ fn collect_verify_cases(blocks: &[Block], file: &str) -> Vec<VerifyCase> {
 
 fn run_verify_case(c: &VerifyCase) -> bool {
     let pk = MlDsaPublicKey::from_bytes(c.variant, &c.pk).expect("pk decode");
-    if c.mu {
-        verify_mu(&pk, &c.msg, &c.sig).expect("verify mu")
+    let res = if c.mu {
+        pk.verify_mu(&c.msg, &c.sig)
     } else if c.encode == 0 {
-        verify_prehashed(&pk, &c.msg, &c.sig).expect("verify raw")
+        pk.verify_prehashed(&c.msg, &c.sig)
     } else {
-        verify(&pk, &c.msg, &c.ctx, &c.sig).expect("verify pure")
+        pk.verify(&c.msg, &c.ctx, &c.sig)
+    };
+    match res {
+        Ok(()) => true,
+        Err(CryptoError::AuthenticationFailed) => false,
+        Err(e) => panic!("unexpected verify error: {e:?}"),
     }
 }
 
@@ -436,7 +449,10 @@ fn wycheproof_sign_vectors() {
             // Context longer than 255 bytes must be rejected up front.
             if c.ctx.len() > MAX_CONTEXT_STRING_LEN {
                 let sk = MlDsaPrivateKey::from_bytes(c.variant, &c.sk).unwrap();
-                assert!(sign(&sk, &c.msg, &c.ctx, Some(&c.rnd)).is_err());
+                assert_eq!(
+                    sk.sign(&c.msg, &c.ctx, Some(&c.rnd)),
+                    Err(CryptoError::StrError("ml-dsa context string too long"))
+                );
                 continue;
             }
             let sig = run_sign_case(c);
@@ -472,7 +488,10 @@ fn wycheproof_verify_vectors() {
             if c.ctx.len() > MAX_CONTEXT_STRING_LEN {
                 // PKEY_CTRL_ERROR case: over-long context is rejected.
                 let pk = MlDsaPublicKey::from_bytes(c.variant, &c.pk).unwrap();
-                assert!(verify(&pk, &c.msg, &c.ctx, &c.sig).is_err());
+                assert_eq!(
+                    pk.verify(&c.msg, &c.ctx, &c.sig),
+                    Err(CryptoError::StrError("ml-dsa context string too long"))
+                );
                 continue;
             }
             let got = run_verify_case(c);
@@ -487,14 +506,58 @@ fn wycheproof_verify_vectors() {
                 rejects += 1;
             }
         }
-        assert!(accepts + rejects >= 1, "{file}: no cases checked");
-        let _ = (accepts, rejects);
+        assert!(
+            accepts >= 1,
+            "{file}: expected at least 1 accepting vector, got {accepts}"
+        );
+        let _ = rejects;
     }
 }
 
 // ---------------------------------------------------------------------------
 // Basic behaviour: hedged vs deterministic, ctx binding, tamper detection
 // ---------------------------------------------------------------------------
+
+struct FixedRng {
+    data: Vec<u8>,
+    pos: usize,
+}
+
+impl FixedRng {
+    fn new(data: Vec<u8>) -> Self {
+        Self { data, pos: 0 }
+    }
+}
+
+impl crate::rng::Rng for FixedRng {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        for b in out.iter_mut() {
+            *b = self.data[self.pos % self.data.len()];
+            self.pos += 1;
+        }
+    }
+}
+
+#[test]
+fn generate_matches_from_seed() {
+    for variant in [
+        MlDsaVariant::MlDsa44,
+        MlDsaVariant::MlDsa65,
+        MlDsaVariant::MlDsa87,
+    ] {
+        let seed: Vec<u8> = (0u8..32)
+            .map(|i| i.wrapping_mul(11).wrapping_add(3))
+            .collect();
+        let mut seed_arr = [0u8; 32];
+        seed_arr.copy_from_slice(&seed);
+        let mut rng = FixedRng::new(seed);
+        let sk = MlDsaPrivateKey::generate(variant, &mut rng).unwrap();
+        assert_eq!(rng.pos, 32);
+        let sk_det = MlDsaPrivateKey::from_seed(variant, &seed_arr).unwrap();
+        assert_eq!(sk.to_bytes(), sk_det.to_bytes());
+        assert_eq!(sk.public_key().to_bytes(), sk_det.public_key().to_bytes());
+    }
+}
 
 #[test]
 fn sign_verify_roundtrip_all_variants() {
@@ -505,76 +568,119 @@ fn sign_verify_roundtrip_all_variants() {
         MlDsaVariant::MlDsa65,
         MlDsaVariant::MlDsa87,
     ] {
-        let (pk, sk) = keygen(variant, &[42u8; 32]).unwrap();
+        let sk = MlDsaPrivateKey::from_seed(variant, &[42u8; 32]).unwrap();
+        let pk = sk.public_key();
         // Deterministic.
-        let sig = sign(&sk, msg, ctx, None).unwrap();
+        let sig = sk.sign(msg, ctx, None).unwrap();
         assert_eq!(sig.len(), signature_size(variant));
-        assert!(verify(&pk, msg, ctx, &sig).unwrap());
-        let sig2 = sign(&sk, msg, ctx, None).unwrap();
+        assert_eq!(pk.verify(msg, ctx, &sig), Ok(()));
+        let sig2 = sk.sign(msg, ctx, None).unwrap();
         assert_eq!(sig, sig2, "deterministic signing must be reproducible");
         // Hedged.
         let rnd = [9u8; 32];
-        let sig_h = sign(&sk, msg, ctx, Some(&rnd)).unwrap();
-        assert!(verify(&pk, msg, ctx, &sig_h).unwrap());
+        let sig_h = sk.sign(msg, ctx, Some(&rnd)).unwrap();
+        assert_eq!(pk.verify(msg, ctx, &sig_h), Ok(()));
         assert_ne!(
             sig, sig_h,
             "hedged signature must differ from deterministic"
         );
         // Wrong message / ctx / tampered signature.
-        assert!(!verify(&pk, b"other", ctx, &sig).unwrap());
-        assert!(!verify(&pk, msg, b"other", &sig).unwrap());
+        assert_eq!(
+            pk.verify(b"other", ctx, &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert_eq!(
+            pk.verify(msg, b"other", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
         let mut bad = sig.clone();
         let n = bad.len();
         bad[n / 2] ^= 1;
-        assert!(!verify(&pk, msg, ctx, &bad).unwrap());
+        assert_eq!(
+            pk.verify(msg, ctx, &bad),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 }
 
 #[test]
 fn empty_context_and_message() {
-    let (pk, sk) = keygen(MlDsaVariant::MlDsa44, &[1u8; 32]).unwrap();
-    let sig = sign(&sk, b"", b"", None).unwrap();
-    assert!(verify(&pk, b"", b"", &sig).unwrap());
+    let sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &[1u8; 32]).unwrap();
+    let pk = sk.public_key();
+    let sig = sk.sign(b"", b"", None).unwrap();
+    assert_eq!(pk.verify(b"", b"", &sig), Ok(()));
     // Context is binding even when message is empty.
-    assert!(!verify(&pk, b"", b"x", &sig).unwrap());
+    assert_eq!(
+        pk.verify(b"", b"x", &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
 fn context_length_limit() {
-    let (pk, sk) = keygen(MlDsaVariant::MlDsa44, &[2u8; 32]).unwrap();
+    let sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &[2u8; 32]).unwrap();
+    let pk = sk.public_key();
     let long = [0u8; MAX_CONTEXT_STRING_LEN + 1];
-    assert!(sign(&sk, b"m", &long, None).is_err());
-    assert!(verify(&pk, b"m", &long, &[]).is_err());
+    assert_eq!(
+        sk.sign(b"m", &long, None),
+        Err(CryptoError::StrError("ml-dsa context string too long"))
+    );
+    assert_eq!(
+        pk.verify(b"m", &long, &[]),
+        Err(CryptoError::StrError("ml-dsa context string too long"))
+    );
     let ok_ctx = [0u8; MAX_CONTEXT_STRING_LEN];
-    let sig = sign(&sk, b"m", &ok_ctx, None).unwrap();
-    assert!(verify(&pk, b"m", &ok_ctx, &sig).unwrap());
+    let sig = sk.sign(b"m", &ok_ctx, None).unwrap();
+    assert_eq!(pk.verify(b"m", &ok_ctx, &sig), Ok(()));
 }
 
 #[test]
 fn bad_key_and_sig_lengths() {
-    assert!(MlDsaPublicKey::from_bytes(MlDsaVariant::MlDsa44, &[0u8; 10]).is_err());
-    assert!(MlDsaPrivateKey::from_bytes(MlDsaVariant::MlDsa44, &[0u8; 10]).is_err());
-    let (pk, sk) = keygen(MlDsaVariant::MlDsa65, &[3u8; 32]).unwrap();
-    // Wrong-length signature verifies as false (not an error).
-    assert!(!verify(&pk, b"m", b"", &[0u8; 16]).unwrap());
+    assert_eq!(
+        MlDsaPublicKey::from_bytes(MlDsaVariant::MlDsa44, &[0u8; 10]).err(),
+        Some(CryptoError::InvalidKeySize {
+            expected: "variant public key length",
+            actual: 10,
+        })
+    );
+    assert_eq!(
+        MlDsaPrivateKey::from_bytes(MlDsaVariant::MlDsa44, &[0u8; 10]).err(),
+        Some(CryptoError::InvalidKeySize {
+            expected: "variant private key length",
+            actual: 10,
+        })
+    );
+    let sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &[3u8; 32]).unwrap();
+    let pk = sk.public_key();
+    // Wrong-length signature fails verification with AuthenticationFailed.
+    assert_eq!(
+        pk.verify(b"m", b"", &[0u8; 16]),
+        Err(CryptoError::AuthenticationFailed)
+    );
     // Right length but garbage.
     let garbage = vec![0u8; signature_size(MlDsaVariant::MlDsa65)];
-    assert!(!verify(&pk, b"m", b"", &garbage).unwrap());
-    let _ = sk;
+    assert_eq!(
+        pk.verify(b"m", b"", &garbage),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }
 
 #[test]
 fn prehashed_mu_mode_roundtrip() {
     // OpenSSL `mu:1` mode: the 64-byte μ is supplied directly.
-    let (pk, sk) = keygen(MlDsaVariant::MlDsa44, &[5u8; 32]).unwrap();
+    let sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &[5u8; 32]).unwrap();
+    let pk = sk.public_key();
     let mu = [0x5au8; 64];
-    let sig = sign_mu(&sk, &mu, None).unwrap();
-    assert!(verify_mu(&pk, &mu, &sig).unwrap());
+    let sig = sk.sign_mu(&mu, None).unwrap();
+    assert_eq!(pk.verify_mu(&mu, &sig), Ok(()));
     let mut mu2 = mu;
     mu2[0] ^= 1;
-    assert!(!verify_mu(&pk, &mu2, &sig).unwrap());
+    assert_eq!(
+        pk.verify_mu(&mu2, &sig),
+        Err(CryptoError::AuthenticationFailed)
+    );
     // Raw M' mode (message-encoding:0) hashes tr || M'.
-    let sig2 = sign_prehashed(&sk, &mu, None).unwrap();
-    assert!(verify_prehashed(&pk, &mu, &sig2).unwrap());
+    let sig2 = sk.sign_prehashed(&mu, None).unwrap();
+    assert_eq!(pk.verify_prehashed(&mu, &sig2), Ok(()));
     assert_ne!(sig, sig2);
 }

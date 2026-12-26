@@ -41,13 +41,13 @@ fn test_cfb_vectors() {
 
         let mut block = aes::Aes::new(&key).unwrap().to_cfb_encryptor(&iv).unwrap();
         let mut dst = pt.to_vec();
-        block.xor_key_stream(&mut dst).unwrap();
+        block.apply_keystream(&mut dst).unwrap();
 
         assert_eq!(dst, ct);
 
         let mut block = aes::Aes::new(&key).unwrap().to_cfb_decryptor(&iv).unwrap();
         let mut dst = dst.clone();
-        block.xor_key_stream(&mut dst).unwrap();
+        block.apply_keystream(&mut dst).unwrap();
         assert_eq!(dst, pt);
     }
 }
@@ -87,13 +87,13 @@ fn cfb1_cfb8_openssl_golden() {
             aes.clone()
                 .to_cfb8_encryptor(&iv)
                 .unwrap()
-                .xor_key_stream(&mut buf)
+                .apply_keystream(&mut buf)
                 .unwrap();
         } else {
             aes.clone()
                 .to_cfb1_encryptor(&iv)
                 .unwrap()
-                .xor_key_stream(&mut buf)
+                .apply_keystream(&mut buf)
                 .unwrap();
         }
         assert_eq!(buf, expected, "{name} encrypt");
@@ -101,12 +101,12 @@ fn cfb1_cfb8_openssl_golden() {
         if bits == 8 {
             aes.to_cfb8_decryptor(&iv)
                 .unwrap()
-                .xor_key_stream(&mut buf)
+                .apply_keystream(&mut buf)
                 .unwrap();
         } else {
             aes.to_cfb1_decryptor(&iv)
                 .unwrap()
-                .xor_key_stream(&mut buf)
+                .apply_keystream(&mut buf)
                 .unwrap();
         }
         assert_eq!(buf, pt, "{name} decrypt");

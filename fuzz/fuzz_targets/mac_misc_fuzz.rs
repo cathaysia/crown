@@ -12,7 +12,7 @@ use crown::envelope::{
     aes_key_unwrap, aes_key_unwrap_padded, aes_key_wrap, aes_key_wrap_padded, ff1_decrypt,
     ff1_encrypt, EvpHash, EvpMac, EvpXts,
 };
-use crown::mac::{cmac, gmac, kmac, poly1305, siphash};
+use crown::mac::{cmac, gmac, kmac, poly1305, siphash, Mac};
 use crown::modes::cts::Cts;
 use crown::otp;
 use libfuzzer_sys::fuzz_target;
@@ -116,8 +116,8 @@ fuzz_target!(|action: Action| {
             let k: [u8; 16] = common::fixed(&key);
             let out_len = if out_len & 1 == 0 { 8 } else { 16 };
             if let Ok(mut mac) = EvpMac::new_siphash(&k, out_len) {
-                mac.write(&data);
-                let tag = mac.sum();
+                mac.update(&data);
+                let tag = mac.finalize();
                 // Differential: the envelope tag must equal the direct API tag.
                 let direct = if out_len == 8 {
                     siphash::sum(&data, &k).to_vec()
@@ -135,12 +135,11 @@ fuzz_target!(|action: Action| {
         } => {
             let out_len = (out_len as usize % 64) + 1;
             if let Ok(mut mac) = EvpMac::new_kmac128(&key, &custom, out_len) {
-                mac.write(&data);
-                let tag = mac.sum();
-                let mut direct = vec![0u8; out_len];
+                mac.update(&data);
+                let tag = mac.finalize();
                 let mut k = kmac::Kmac128::new(&key, &custom).unwrap();
-                k.write(&data);
-                k.sum(&mut direct);
+                k.update(&data);
+                let direct = k.finalize_vec(out_len);
                 assert_eq!(tag, direct, "kmac128 envelope/direct mismatch");
             }
         }
@@ -152,20 +151,19 @@ fuzz_target!(|action: Action| {
         } => {
             let out_len = (out_len as usize % 64) + 1;
             if let Ok(mut mac) = EvpMac::new_kmac256(&key, &custom, out_len) {
-                mac.write(&data);
-                let tag = mac.sum();
-                let mut direct = vec![0u8; out_len];
+                mac.update(&data);
+                let tag = mac.finalize();
                 let mut k = kmac::Kmac256::new(&key, &custom).unwrap();
-                k.write(&data);
-                k.sum(&mut direct);
+                k.update(&data);
+                let direct = k.finalize_vec(out_len);
                 assert_eq!(tag, direct, "kmac256 envelope/direct mismatch");
             }
         }
         Action::CmacAes { key, data } => {
             if let Ok(cipher) = Aes::new(&key) {
                 if let Ok(mut mac) = EvpMac::new_cmac_aes(&key) {
-                    mac.write(&data);
-                    let tag = mac.sum();
+                    mac.update(&data);
+                    let tag = mac.finalize();
                     let direct = cmac::sum::<Aes, 16>(cipher, &data).unwrap();
                     assert_eq!(tag, direct, "cmac envelope/direct mismatch");
                 }
@@ -174,8 +172,8 @@ fuzz_target!(|action: Action| {
         Action::GmacAes { key, iv, data } => {
             if let Ok(cipher) = Aes::new(&key) {
                 if let Ok(mut mac) = EvpMac::new_gmac_aes(&key, &iv) {
-                    mac.write(&data);
-                    let tag = mac.sum();
+                    mac.update(&data);
+                    let tag = mac.finalize();
                     let direct = gmac::sum(cipher, &iv, &data).unwrap();
                     assert_eq!(tag, direct, "gmac envelope/direct mismatch");
                 }
@@ -186,9 +184,9 @@ fuzz_target!(|action: Action| {
             let one_shot = poly1305::sum(&data, &k);
             let at = (split as usize) % (data.len() + 1);
             let mut streaming = poly1305::Poly1305::new(&k);
-            streaming.write(&data[..at]);
-            streaming.write(&data[at..]);
-            assert_eq!(one_shot, streaming.sum(), "poly1305 chunked mismatch");
+            streaming.update(&data[..at]);
+            streaming.update(&data[at..]);
+            assert_eq!(one_shot, streaming.finalize(), "poly1305 chunked mismatch");
         }
         Action::HmacChunked {
             hash,

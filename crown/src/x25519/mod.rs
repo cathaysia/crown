@@ -7,12 +7,19 @@
 //! `asm` feature the hot operations dispatch to the x25519-x86_64.pl helpers
 //! (`x25519_fe64_*`); the ladder itself is the constant-time bit loop from
 //! the reference implementation.
+//!
+//! Keys are represented by [`X25519PrivateKey`] and [`X25519PublicKey`], and
+//! key agreement yields a [`SharedSecret`] that is zeroized on drop.
 
 mod fe64;
 
+use crate::error::{CryptoError, CryptoResult};
+use crate::rng::Rng;
 use crate::utils::subtle::constant_time_eq;
 use fe64::{add, cswap, from_bytes, invert, mul, mul121666, sq, sub, to_bytes, Fe64};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
+
+pub use crate::core::SharedSecret;
 
 pub const PUBLIC_KEY_SIZE: usize = 32;
 pub const PRIVATE_KEY_SIZE: usize = 32;
@@ -93,36 +100,133 @@ fn scalar_mult(out: &mut [u8; 32], scalar: &[u8; 32], u: &[u8; 32]) {
     swap.zeroize();
 }
 
-/// Derive the X25519 public value from a 32-byte private scalar:
-/// `X25519(private, 9)`.
-pub fn public_from_private(private: &[u8; PRIVATE_KEY_SIZE]) -> [u8; PUBLIC_KEY_SIZE] {
-    let mut out = [0u8; 32];
-    scalar_mult(&mut out, private, &BASE_POINT);
-    out
-}
+/// X25519 public key (32-byte little-endian Montgomery u-coordinate).
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct X25519PublicKey([u8; PUBLIC_KEY_SIZE]);
 
-/// X25519 key agreement. Returns `None` when the shared secret is all
-/// zeros (low-order peer point), matching OpenSSL's `X25519()`.
-pub fn x25519(
-    private: &[u8; PRIVATE_KEY_SIZE],
-    peer_public: &[u8; PUBLIC_KEY_SIZE],
-) -> Option<[u8; SHARED_SECRET_SIZE]> {
-    let mut out = [0u8; SHARED_SECRET_SIZE];
-    scalar_mult(&mut out, private, peer_public);
-    if constant_time_eq(&out, &[0u8; SHARED_SECRET_SIZE]) {
-        return None;
+impl X25519PublicKey {
+    /// Construct a public key from a 32-byte array.
+    pub fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+        Self(bytes)
     }
-    Some(out)
+
+    /// Construct a public key from a byte slice.
+    pub fn from_slice(bytes: &[u8]) -> CryptoResult<Self> {
+        let arr: [u8; PUBLIC_KEY_SIZE] =
+            bytes.try_into().map_err(|_| CryptoError::InvalidKeySize {
+                expected: "32",
+                actual: bytes.len(),
+            })?;
+        Ok(Self(arr))
+    }
+
+    /// Borrow the raw 32-byte public key.
+    pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+        &self.0
+    }
+
+    /// Copy the raw 32-byte public key.
+    pub fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
+        self.0
+    }
 }
 
-/// Generate a random private/public pair. The caller supplies the RNG
-/// (crown has no ambient `RAND`); the 32-byte seed is clamped before use
-/// as usual.
-pub fn keypair(rng: &mut impl crate::rng::Rng) -> ([u8; PRIVATE_KEY_SIZE], [u8; PUBLIC_KEY_SIZE]) {
-    let mut private = [0u8; PRIVATE_KEY_SIZE];
-    rng.fill_bytes(&mut private);
-    let public = public_from_private(&private);
-    (private, public)
+impl core::fmt::Debug for X25519PublicKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("X25519PublicKey(")?;
+        for b in &self.0 {
+            write!(f, "{b:02x}")?;
+        }
+        f.write_str(")")
+    }
+}
+
+/// X25519 private key (32-byte scalar, clamped on use per RFC 7748).
+///
+/// Redacted in [`Debug`](core::fmt::Debug) output, compared in constant time,
+/// and zeroized automatically on [`Drop`].
+#[repr(transparent)]
+#[derive(Clone)]
+pub struct X25519PrivateKey([u8; PRIVATE_KEY_SIZE]);
+
+impl X25519PrivateKey {
+    fn zeroize_secrets(&mut self) {
+        self.0.zeroize();
+    }
+
+    /// Generate a random X25519 private key using `rng`.
+    pub fn generate(rng: &mut impl Rng) -> Self {
+        let mut key = Self([0u8; PRIVATE_KEY_SIZE]);
+        rng.fill_bytes(&mut key.0);
+        key
+    }
+
+    /// Construct a private key from a 32-byte array.
+    pub fn from_bytes(bytes: [u8; PRIVATE_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+
+    /// Construct a private key from a byte slice.
+    pub fn from_slice(bytes: &[u8]) -> CryptoResult<Self> {
+        if bytes.len() != PRIVATE_KEY_SIZE {
+            return Err(CryptoError::InvalidKeySize {
+                expected: "32",
+                actual: bytes.len(),
+            });
+        }
+        let mut key = Self([0u8; PRIVATE_KEY_SIZE]);
+        key.0.copy_from_slice(bytes);
+        Ok(key)
+    }
+
+    /// Export the raw 32-byte private key inside a [`Zeroizing`] wrapper.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; PRIVATE_KEY_SIZE]> {
+        Zeroizing::new(self.0)
+    }
+
+    /// Derive the corresponding X25519 public key (`X25519(self, 9)`).
+    pub fn public_key(&self) -> X25519PublicKey {
+        let mut out = [0u8; PUBLIC_KEY_SIZE];
+        scalar_mult(&mut out, &self.0, &BASE_POINT);
+        X25519PublicKey(out)
+    }
+
+    /// Compute the X25519 Diffie-Hellman shared secret with `peer`.
+    ///
+    /// Returns an error if the shared secret is all zeros (low-order peer
+    /// public key), matching OpenSSL's `X25519()`.
+    pub fn diffie_hellman(
+        &self,
+        peer: &X25519PublicKey,
+    ) -> CryptoResult<SharedSecret<SHARED_SECRET_SIZE>> {
+        let mut out = Zeroizing::new([0u8; SHARED_SECRET_SIZE]);
+        scalar_mult(&mut out, &self.0, &peer.0);
+        if constant_time_eq(out.as_slice(), &[0u8; SHARED_SECRET_SIZE]) {
+            return Err(CryptoError::StrError("x25519: low-order peer public key"));
+        }
+        Ok(SharedSecret::new(*out))
+    }
+}
+
+impl PartialEq for X25519PrivateKey {
+    fn eq(&self, other: &Self) -> bool {
+        constant_time_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for X25519PrivateKey {}
+
+impl core::fmt::Debug for X25519PrivateKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("X25519PrivateKey").finish_non_exhaustive()
+    }
+}
+
+impl Drop for X25519PrivateKey {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
 }
 
 #[cfg(test)]

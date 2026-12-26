@@ -18,17 +18,12 @@ pub mod sober128;
 #[cfg(feature = "legacy")]
 pub mod sosemanuk;
 
-/// A Stream represents a stream cipher.
+/// A streaming symmetric cipher that XORs data in place with a generated keystream.
 pub trait StreamCipher {
-    /// XORKeyStream XORs each byte in the given slice with a byte from the
-    /// cipher's key stream. Dst and src must overlap entirely or not at all.
+    /// XOR each byte of `inout` in place with the next bytes of the keystream.
     ///
-    /// If len(dst) < len(src), XORKeyStream should panic. It is acceptable
-    /// to pass a dst bigger than src, and in that case, XORKeyStream will
-    /// only update dst[:len(src)] and will not touch the rest of dst.
-    ///
-    /// Multiple calls to XORKeyStream behave as if the concatenation of
-    /// the src buffers was passed in a single run. That is, Stream
-    /// maintains state and does not reset at each XORKeyStream call.
-    fn xor_key_stream(&mut self, inout: &mut [u8]) -> CryptoResult<()>;
+    /// Multiple calls behave as if the concatenated slices were processed in a
+    /// single call: the cipher retains its internal state and does not reset
+    /// between calls.
+    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()>;
 }

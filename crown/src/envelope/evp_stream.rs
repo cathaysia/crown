@@ -144,10 +144,10 @@ impl EvpStreamCipher {
             T: StreamCipher + Send + Sync + 'static,
         {
             fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-                self.0.xor_key_stream(inout)
+                self.0.apply_keystream(inout)
             }
             fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-                self.0.xor_key_stream(inout)
+                self.0.apply_keystream(inout)
             }
         }
         Ok(Self(Box::new(Wrapper(stream_cipher))))
@@ -209,10 +209,10 @@ impl EvpStreamCipher {
             B: StreamCipher + Send + Sync + 'static,
         {
             fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-                self.encryptoer.xor_key_stream(inout)
+                self.encryptoer.apply_keystream(inout)
             }
             fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-                self.decryptoer.xor_key_stream(inout)
+                self.decryptoer.apply_keystream(inout)
             }
         }
 

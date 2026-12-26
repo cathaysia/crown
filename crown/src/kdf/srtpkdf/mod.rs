@@ -87,7 +87,7 @@ pub fn derive_aes_cm(
     iv[..SALT_LEN].copy_from_slice(&*salt);
 
     let mut out = Zeroizing::new(alloc::vec![0u8; o_len]);
-    cipher.to_ctr(&*iv)?.xor_key_stream(&mut out)?;
+    cipher.to_ctr(&*iv)?.apply_keystream(&mut out)?;
     Ok(core::mem::take(&mut *out))
 }
 

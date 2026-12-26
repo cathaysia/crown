@@ -17,10 +17,8 @@ fn bench_kmac(c: &mut Criterion) {
         group.bench_function(format!("crown_{size}"), |b| {
             b.iter(|| {
                 let mut mac = crown::mac::kmac::Kmac128::new(&key, custom).unwrap();
-                mac.write(black_box(&data));
-                let mut out = [0u8; 32];
-                mac.sum(&mut out);
-                black_box(out)
+                mac.update(black_box(&data));
+                black_box(mac.finalize_array::<32>())
             })
         });
 

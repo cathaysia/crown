@@ -5,11 +5,11 @@
 
 use super::*;
 use crate::math::OsRng;
-use crown::bn::Bn;
-use crown::ec::{self, CurveId, Point};
-use crown::ecdsa;
+use crown::ec::CurveId;
+use crown::ecdh::{EcdhPrivateKey, EcdhPublicKey};
+use crown::ecdsa::{EcdsaPrivateKey, EcdsaPublicKey, EcdsaSignature};
 use crown::rsa::{RsaPrivateKey, RsaPublicKey};
-use crown::x25519;
+use crown::x25519::{X25519PrivateKey, X25519PublicKey};
 
 fn curve_of(id: u32) -> Option<CurveId> {
     match id {
@@ -20,12 +20,20 @@ fn curve_of(id: u32) -> Option<CurveId> {
     }
 }
 
+fn strip_leading_zeros(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|&b| b != 0)
+        .unwrap_or(bytes.len().saturating_sub(1));
+    &bytes[start..]
+}
+
 /// Curve identifiers shared with the C side: 0 = P-256, 1 = P-384,
 /// 2 = P-521.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_ec_curve_field_bytes(curve: u32) -> usize {
     match curve_of(curve) {
-        Some(id) => ec::field_bytes(&ec::curve(id)),
+        Some(id) => id.field_bytes(),
         None => 0,
     }
 }
@@ -46,11 +54,11 @@ pub unsafe extern "C" fn crown_x25519_public(private: *const u8, public: *mut u8
     if public.is_null() {
         return -1;
     }
-    let Ok(private) = <[u8; 32]>::try_from(private) else {
+    let Ok(sk) = X25519PrivateKey::from_slice(private) else {
         return -1;
     };
-    let out = x25519::public_from_private(&private);
-    unsafe { std::ptr::copy_nonoverlapping(out.as_ptr(), public, 32) };
+    let out = sk.public_key();
+    unsafe { std::ptr::copy_nonoverlapping(out.as_bytes().as_ptr(), public, 32) };
     0
 }
 
@@ -70,16 +78,18 @@ pub unsafe extern "C" fn crown_x25519(
     if shared.is_null() {
         return -1;
     }
-    let (Ok(private), Ok(peer)) = (<[u8; 32]>::try_from(private), <[u8; 32]>::try_from(peer))
-    else {
+    let (Ok(sk), Ok(peer_pk)) = (
+        X25519PrivateKey::from_slice(private),
+        X25519PublicKey::from_slice(peer),
+    ) else {
         return -1;
     };
-    match x25519::x25519(&private, &peer) {
-        Some(out) => {
-            unsafe { std::ptr::copy_nonoverlapping(out.as_ptr(), shared, 32) };
+    match sk.diffie_hellman(&peer_pk) {
+        Ok(out) => {
+            unsafe { std::ptr::copy_nonoverlapping(out.as_bytes().as_ptr(), shared, 32) };
             0
         }
-        None => -1,
+        Err(_) => -1,
     }
 }
 
@@ -91,13 +101,15 @@ pub unsafe extern "C" fn crown_x25519_keypair(private: *mut u8, public: *mut u8)
         return -1;
     }
     let mut rng = OsRng::new();
-    let (sk, pk) = x25519::keypair(&mut rng);
+    let sk = X25519PrivateKey::generate(&mut rng);
     if rng.failed {
         return -1;
     }
+    let sk_bytes = sk.to_bytes();
+    let pk = sk.public_key();
     unsafe {
-        std::ptr::copy_nonoverlapping(sk.as_ptr(), private, 32);
-        std::ptr::copy_nonoverlapping(pk.as_ptr(), public, 32);
+        std::ptr::copy_nonoverlapping(sk_bytes.as_ptr(), private, 32);
+        std::ptr::copy_nonoverlapping(pk.as_bytes().as_ptr(), public, 32);
     }
     0
 }
@@ -111,8 +123,8 @@ pub unsafe extern "C" fn crown_x25519_keypair(private: *mut u8, public: *mut u8)
 /// private scalar.
 pub struct EcKeyHandle {
     id: CurveId,
-    private: Option<Bn>,
-    public: Point,
+    private: Option<EcdsaPrivateKey>,
+    public: EcdsaPublicKey,
 }
 
 /// Generate a fresh key pair on `curve` (0 = P-256, 1 = P-384, 2 = P-521).
@@ -123,13 +135,14 @@ pub unsafe extern "C" fn crown_ec_key_generate(curve: u32) -> *mut EcKeyHandle {
         return std::ptr::null_mut();
     };
     let mut rng = OsRng::new();
-    let (private, public) = match crown::ecdh::generate(id, &mut rng) {
+    let private = match EcdsaPrivateKey::generate(id, &mut rng) {
         Ok(v) => v,
         Err(_) => return std::ptr::null_mut(),
     };
     if rng.failed {
         return std::ptr::null_mut();
     }
+    let public = private.public_key();
     Box::into_raw(Box::new(EcKeyHandle {
         id,
         private: Some(private),
@@ -153,18 +166,22 @@ pub unsafe extern "C" fn crown_ec_key_new(
     let Some(id) = curve_of(curve) else {
         return std::ptr::null_mut();
     };
-    let c = ec::curve(id);
     let private = match unsafe { slice_from_raw_parts(private_scalar, scalar_len) } {
-        Some(bytes) if !bytes.is_empty() => Some(Bn::from_be_bytes(bytes)),
+        Some(bytes) if !bytes.is_empty() => {
+            match EcdsaPrivateKey::from_bytes(id, strip_leading_zeros(bytes)) {
+                Ok(sk) => Some(sk),
+                Err(_) => return std::ptr::null_mut(),
+            }
+        }
         _ => None,
     };
     let public = match unsafe { slice_from_raw_parts(public_point, point_len) } {
-        Some(bytes) if !bytes.is_empty() => match Point::from_bytes(&c, bytes) {
-            Ok(p) if p.is_on_curve(&c) => p,
-            _ => return std::ptr::null_mut(),
+        Some(bytes) if !bytes.is_empty() => match EcdsaPublicKey::from_sec1_bytes(id, bytes) {
+            Ok(pk) => pk,
+            Err(_) => return std::ptr::null_mut(),
         },
         _ => match &private {
-            Some(d) => ec::mul_base(&c, d),
+            Some(sk) => sk.public_key(),
             None => return std::ptr::null_mut(),
         },
     };
@@ -211,7 +228,7 @@ pub unsafe extern "C" fn crown_ec_key_public(
         return 0;
     }
     let key = unsafe { &*key };
-    let bytes = key.public.to_bytes_with(&ec::curve(key.id));
+    let bytes = key.public.to_sec1_bytes();
     if bytes.len() > out_len {
         return 0;
     }
@@ -236,24 +253,28 @@ pub unsafe extern "C" fn crown_ecdh_compute(
         return 0;
     }
     let key = unsafe { &*key };
-    let Some(Some(private)) = Some(key.private.as_ref()) else {
+    let Some(private) = key.private.as_ref() else {
         return 0;
     };
-    let c = ec::curve(key.id);
     let Some(peer_bytes) = (unsafe { slice_from_raw_parts(peer_point, peer_len) }) else {
         return 0;
     };
-    let Ok(peer) = Point::from_bytes(&c, peer_bytes) else {
+    let sk_bytes = private.to_bytes();
+    let Ok(ecdh_sk) = EcdhPrivateKey::from_bytes(key.id, &sk_bytes) else {
         return 0;
     };
-    let Ok(shared) = crown::ecdh::agree(key.id, private, &peer) else {
+    let Ok(peer) = EcdhPublicKey::from_sec1_bytes(key.id, peer_bytes) else {
         return 0;
     };
-    if shared.len() > out_len {
+    let Ok(shared) = ecdh_sk.diffie_hellman(&peer) else {
+        return 0;
+    };
+    let shared_bytes = shared.as_bytes();
+    if shared_bytes.len() > out_len {
         return 0;
     }
-    unsafe { std::ptr::copy_nonoverlapping(shared.as_ptr(), out, shared.len()) };
-    shared.len()
+    unsafe { std::ptr::copy_nonoverlapping(shared_bytes.as_ptr(), out, shared_bytes.len()) };
+    shared_bytes.len()
 }
 
 /// ECDSA signature over an already-computed digest. The signature is
@@ -280,26 +301,22 @@ pub unsafe extern "C" fn crown_ecdsa_sign_digest(
         return 0;
     };
     let mut rng = OsRng::new();
-    let Ok((r, s)) = ecdsa::sign_digest(key.id, private, digest, &mut rng) else {
+    let Ok(sig) = private.sign_prehash(digest, &mut rng) else {
         return 0;
     };
     if rng.failed {
         return 0;
     }
-    let c = ec::curve(key.id);
-    let n = ec::field_bytes(&c);
-    let need = n * 2;
-    if out_len < need {
-        return 0;
-    }
-    let (Ok(r), Ok(s)) = (r.to_be_bytes_padded(n), s.to_be_bytes_padded(n)) else {
+    let Ok(fixed) = sig.to_fixed_bytes(key.id) else {
         return 0;
     };
-    unsafe {
-        std::ptr::copy_nonoverlapping(r.as_ptr(), out, n);
-        std::ptr::copy_nonoverlapping(s.as_ptr(), out.add(n), n);
+    if out_len < fixed.len() {
+        return 0;
     }
-    need
+    unsafe {
+        std::ptr::copy_nonoverlapping(fixed.as_ptr(), out, fixed.len());
+    }
+    fixed.len()
 }
 
 /// ECDSA verification over an already-computed digest. `sig` is `r || s`,
@@ -326,17 +343,13 @@ pub unsafe extern "C" fn crown_ecdsa_verify_digest(
     ) else {
         return 0;
     };
-    let c = ec::curve(id);
-    let n = ec::field_bytes(&c);
-    if sig.len() != n * 2 {
-        return 0;
-    }
-    let Ok(public) = Point::from_bytes(&c, point) else {
+    let Ok(public) = EcdsaPublicKey::from_sec1_bytes(id, point) else {
         return 0;
     };
-    let r = Bn::from_be_bytes(&sig[..n]);
-    let s = Bn::from_be_bytes(&sig[n..]);
-    matches!(ecdsa::verify_digest(id, &public, digest, &r, &s), Ok(true)) as i32
+    let Ok(signature) = EcdsaSignature::from_fixed_bytes(id, sig) else {
+        return 0;
+    };
+    public.verify_prehash(digest, &signature).is_ok() as i32
 }
 
 /*******************************************************************/

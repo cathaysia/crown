@@ -112,7 +112,7 @@ impl AesSiv {
         let mut q = *q;
         q[8] &= 0x7f;
         q[12] &= 0x7f;
-        self.k2.clone().to_ctr(&q)?.xor_key_stream(inout)
+        self.k2.clone().to_ctr(&q)?.apply_keystream(inout)
     }
 
     /// Encrypt `inout` in place and return the 16-byte tag (the SIV). Each

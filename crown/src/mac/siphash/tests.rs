@@ -1,4 +1,6 @@
 use super::*;
+use crate::core::Update;
+use crate::error::CryptoError;
 
 /// The canonical SipHash reference vector set (Aumasson/Bernstein):
 /// key = 000102...0f, inputs are 00.., 00 01, ... (0 to 14 bytes).
@@ -59,10 +61,15 @@ fn reference_vectors_64bit() {
 
         // Streaming must match the one-shot result.
         let mut h = SipHash::new(&KEY, TAG_SIZE).unwrap();
+        assert_eq!(h.tag_size(), TAG_SIZE);
         for chunk in msg.chunks(3) {
-            h.write(chunk);
+            h.update(chunk);
         }
-        assert!(h.verify(&hex_to_bytes(expected)), "streaming len={i}");
+        assert_eq!(
+            h.verify(&hex_to_bytes(expected)),
+            Ok(()),
+            "streaming len={i}"
+        );
     }
 }
 
@@ -72,20 +79,105 @@ fn reference_vectors_128bit() {
         let msg: alloc::vec::Vec<u8> = (0..i as u8).collect();
         let tag = sum128(&msg, &KEY);
         assert_eq!(tag, hex_to_bytes(expected)[..], "SipHash-128 len={i}");
+
+        let mut h = SipHash::new(&KEY, TAG_SIZE_128).unwrap();
+        assert_eq!(h.tag_size(), TAG_SIZE_128);
+        for chunk in msg.chunks(5) {
+            h.update(chunk);
+        }
+        assert_eq!(
+            h.verify(&hex_to_bytes(expected)),
+            Ok(()),
+            "streaming 128 len={i}"
+        );
     }
 }
 
 #[test]
 fn invalid_output_size_rejected() {
-    assert!(SipHash::new(&KEY, 12).is_err());
+    assert_eq!(
+        SipHash::new(&KEY, 12).err(),
+        Some(CryptoError::InvalidLength)
+    );
+    assert_eq!(
+        SipHash::new(&KEY, 0).err(),
+        Some(CryptoError::InvalidLength)
+    );
 }
 
 #[test]
-fn write_after_sum_panics() {
+fn finalize_into_and_buffer_too_small() {
+    let msg = b"siphash finalize_into test";
+
+    // 64-bit variant: exact buffer succeeds, short buffer fails.
+    let expected8 = sum(msg, &KEY);
+    let mut h8 = SipHash::new(&KEY, TAG_SIZE).unwrap();
+    h8.update(msg);
+    let mut out8 = [0u8; TAG_SIZE];
+    assert_eq!(h8.finalize_into(&mut out8), Ok(TAG_SIZE));
+    assert_eq!(out8, expected8);
+
+    let mut h8_short = SipHash::new(&KEY, TAG_SIZE).unwrap();
+    h8_short.update(msg);
+    let mut too_small8 = [0u8; TAG_SIZE - 1];
+    assert_eq!(
+        h8_short.finalize_into(&mut too_small8),
+        Err(CryptoError::BufferTooSmall)
+    );
+
+    // 128-bit variant: exact buffer succeeds, 8-byte buffer fails.
+    let expected16 = sum128(msg, &KEY);
+    let mut h16 = SipHash::new(&KEY, TAG_SIZE_128).unwrap();
+    h16.update(msg);
+    let mut out16 = [0u8; TAG_SIZE_128];
+    assert_eq!(h16.finalize_into(&mut out16), Ok(TAG_SIZE_128));
+    assert_eq!(out16, expected16);
+
+    let mut h16_short = SipHash::new(&KEY, TAG_SIZE_128).unwrap();
+    h16_short.update(msg);
+    let mut too_small16 = [0u8; TAG_SIZE];
+    assert_eq!(
+        h16_short.finalize_into(&mut too_small16),
+        Err(CryptoError::BufferTooSmall)
+    );
+
+    #[cfg(feature = "alloc")]
+    {
+        let mut hv8 = SipHash::new(&KEY, TAG_SIZE).unwrap();
+        hv8.update(msg);
+        assert_eq!(hv8.finalize_vec().as_slice(), &expected8);
+
+        let mut hv16 = SipHash::new(&KEY, TAG_SIZE_128).unwrap();
+        hv16.update(msg);
+        assert_eq!(hv16.finalize_vec().as_slice(), &expected16);
+    }
+}
+
+#[test]
+fn verify_rejects_mismatch_and_wrong_length() {
+    let msg = b"authenticate me";
+    let expected8 = sum(msg, &KEY);
+    let expected16 = sum128(msg, &KEY);
+
+    let mut flipped8 = expected8;
+    flipped8[0] ^= 1;
     let mut h = SipHash::new(&KEY, TAG_SIZE).unwrap();
-    let _ = h.sum();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        h.write(b"more");
-    }));
-    assert!(result.is_err());
+    h.update(msg);
+    assert_eq!(h.verify(&flipped8), Err(CryptoError::AuthenticationFailed));
+
+    // Passing a 16-byte tag to an 8-byte SipHash must fail.
+    let mut h_long = SipHash::new(&KEY, TAG_SIZE).unwrap();
+    h_long.update(msg);
+    assert_eq!(
+        h_long.verify(&expected16),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    // Passing an 8-byte tag to a 16-byte SipHash must fail.
+    let mut h_short = SipHash::new(&KEY, TAG_SIZE_128).unwrap();
+    h_short.update(msg);
+    assert_eq!(
+        h_short.verify(&expected8),
+        Err(CryptoError::AuthenticationFailed)
+    );
 }

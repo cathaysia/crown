@@ -14,7 +14,7 @@ fn test_sosemanuk_rust_crypto_short_key() {
     cipher.set_iv(&iv).unwrap();
 
     let mut out = vec![0u8; expected.len()];
-    cipher.xor_key_stream(&mut out).unwrap();
+    cipher.apply_keystream(&mut out).unwrap();
 
     assert_eq!(out, expected);
 }
@@ -32,7 +32,7 @@ fn test_sosemanuk_estream_256() {
     cipher.set_iv(&iv).unwrap();
 
     let mut out = vec![0u8; expected.len()];
-    cipher.xor_key_stream(&mut out).unwrap();
+    cipher.apply_keystream(&mut out).unwrap();
 
     assert_eq!(out, expected);
 }
@@ -47,13 +47,13 @@ fn test_sosemanuk_multi_call() {
 
     let mut out1 = vec![0u8; 10];
     let mut out2 = vec![0u8; 10];
-    cipher.xor_key_stream(&mut out1).unwrap();
-    cipher.xor_key_stream(&mut out2).unwrap();
+    cipher.apply_keystream(&mut out1).unwrap();
+    cipher.apply_keystream(&mut out2).unwrap();
 
     let mut cipher2 = Sosemanuk::new(&key).unwrap();
     cipher2.set_iv(&iv).unwrap();
     let mut out_combined = vec![0u8; 20];
-    cipher2.xor_key_stream(&mut out_combined).unwrap();
+    cipher2.apply_keystream(&mut out_combined).unwrap();
 
     assert_eq!(&out_combined[..10], &out1);
     assert_eq!(&out_combined[10..], &out2);

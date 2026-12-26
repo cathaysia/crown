@@ -15,14 +15,12 @@
 mod tests;
 
 use crate::block::aes::ghash::GhashTable;
-use crate::{
-    block::BlockCipher, core::Update, error::CryptoResult, utils::subtle::constant_time_eq,
-};
+use crate::{block::BlockCipher, core::Update, error::CryptoResult, mac::Mac};
 
 const BLOCK: usize = 16;
 const IV_SIZE: usize = 12;
 
-/// GMAC structure computing an authentication tag of all data written to it.
+/// GMAC structure computing an authentication tag of all data absorbed into it.
 pub struct Gmac<B: BlockCipher> {
     cipher: B,
     /// 96-bit IV; J0 is `IV || 0^31 || 1`.
@@ -35,7 +33,6 @@ pub struct Gmac<B: BlockCipher> {
     pos: usize,
     /// Total authenticated bits so far.
     bits: u64,
-    finalized: bool,
 }
 
 impl<B: BlockCipher> Gmac<B> {
@@ -58,11 +55,10 @@ impl<B: BlockCipher> Gmac<B> {
             buf: [0u8; BLOCK],
             pos: 0,
             bits: 0,
-            finalized: false,
         })
     }
 
-    /// Size returns the number of bytes Sum will return.
+    /// Return the number of bytes produced by finalization.
     pub const fn size() -> usize {
         BLOCK
     }
@@ -75,14 +71,10 @@ impl<B: BlockCipher> Gmac<B> {
     fn absorb_block(&mut self, block: &[u8; BLOCK]) {
         self.ghash.absorb_block(block);
     }
+}
 
-    /// Write adds more message data to the running authentication code.
-    ///
-    /// It must not be called after the first call of Sum or Verify.
-    pub fn write(&mut self, mut p: &[u8]) {
-        if self.finalized {
-            panic!("gmac: write to MAC after Sum or Verify");
-        }
+impl<B: BlockCipher> Update for Gmac<B> {
+    fn update(&mut self, mut p: &[u8]) {
         if p.is_empty() {
             return;
         }
@@ -112,15 +104,10 @@ impl<B: BlockCipher> Gmac<B> {
             self.pos = p.len();
         }
     }
+}
 
-    /// Sum computes the authenticator of all data written to the message
-    /// authentication code. The MAC cannot be used afterwards.
-    pub fn sum(&mut self) -> [u8; BLOCK] {
-        if self.finalized {
-            panic!("gmac: Sum called twice");
-        }
-        self.finalized = true;
-
+impl<B: BlockCipher> Mac<16> for Gmac<B> {
+    fn finalize(mut self) -> [u8; 16] {
         if self.pos > 0 {
             let mut block = self.buf;
             block[self.pos..].fill(0);
@@ -145,25 +132,11 @@ impl<B: BlockCipher> Gmac<B> {
         }
         tag
     }
-
-    /// Verify returns whether the authenticator of all data written to the
-    /// message authentication code matches the expected value, in constant
-    /// time. The MAC cannot be used afterwards.
-    pub fn verify(&mut self, expected: &[u8]) -> bool {
-        let tag = self.sum();
-        constant_time_eq(&tag, expected)
-    }
-}
-
-impl<B: BlockCipher> Update for Gmac<B> {
-    fn update(&mut self, data: &[u8]) {
-        self.write(data);
-    }
 }
 
 /// Compute the GMAC of `msg` under the keyed `cipher` and 96-bit `iv`.
 pub fn sum<B: BlockCipher>(cipher: B, iv: &[u8; IV_SIZE], msg: &[u8]) -> CryptoResult<[u8; 16]> {
     let mut mac = Gmac::new(cipher, iv)?;
-    mac.write(msg);
-    Ok(mac.sum())
+    mac.update(msg);
+    Ok(mac.finalize())
 }

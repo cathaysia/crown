@@ -156,7 +156,7 @@ mod tests {
         let mut direct128 = Kmac128::new(key, custom).unwrap();
         direct128.update(msg);
         let mut expected128 = [0u8; 64];
-        direct128.sum_xof(&mut expected128);
+        direct128.finalize_xof().squeeze(&mut expected128);
         assert_eq!(got128, expected128);
 
         let mut evp256 = EvpXof::new_kmac256(key, custom).unwrap();
@@ -165,7 +165,7 @@ mod tests {
         let mut direct256 = Kmac256::new(key, custom).unwrap();
         direct256.update(msg);
         let mut expected256 = [0u8; 80];
-        direct256.sum_xof(&mut expected256);
+        direct256.finalize_xof().squeeze(&mut expected256);
         assert_eq!(got256, expected256);
 
         let mut evp_kk128 = EvpXof::new_keccak_kmac_128();

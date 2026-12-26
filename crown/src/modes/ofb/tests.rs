@@ -69,7 +69,7 @@ fn test_ofb() {
             let plaintext = &test.input[..test.input.len() - j];
             let mut ofb = cipher.to_ofb(test.iv).unwrap();
             let mut ciphertext = plaintext.to_vec();
-            ofb.xor_key_stream(&mut ciphertext).unwrap();
+            ofb.apply_keystream(&mut ciphertext).unwrap();
 
             let expected = &test.output[..plaintext.len()];
             if ciphertext != expected {
@@ -95,7 +95,7 @@ fn test_ofb() {
             let ciphertext = &test.output[..test.input.len() - j];
             let mut ofb = cipher.to_ofb(test.iv).unwrap();
             let mut plaintext = ciphertext.to_vec();
-            ofb.xor_key_stream(&mut plaintext).unwrap();
+            ofb.apply_keystream(&mut plaintext).unwrap();
 
             let expected = &test.input[..ciphertext.len()];
             if plaintext != expected {
@@ -179,12 +179,12 @@ fn test_stream_cipher<B: BlockCipher + OfbMarker + Clone + 'static>(cipher: B, i
     // Encrypt
     let mut ofb1 = cipher.clone().to_ofb(iv).unwrap();
     let mut ciphertext = plaintext.to_vec();
-    ofb1.xor_key_stream(&mut ciphertext).unwrap();
+    ofb1.apply_keystream(&mut ciphertext).unwrap();
 
     // Decrypt
     let mut ofb2 = cipher.clone().to_ofb(iv).unwrap();
     let mut decrypted = ciphertext.to_vec();
-    ofb2.xor_key_stream(&mut decrypted).unwrap();
+    ofb2.apply_keystream(&mut decrypted).unwrap();
 
     assert_eq!(plaintext, decrypted);
 
@@ -196,7 +196,7 @@ fn test_stream_cipher<B: BlockCipher + OfbMarker + Clone + 'static>(cipher: B, i
     let mut pos = 0;
     while pos < plaintext.len() {
         let end = (pos + chunk_size).min(plaintext.len());
-        ofb3.xor_key_stream(&mut ciphertext2[pos..end]).unwrap();
+        ofb3.apply_keystream(&mut ciphertext2[pos..end]).unwrap();
         pos = end;
     }
 

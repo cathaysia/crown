@@ -30,18 +30,19 @@ pub unsafe extern "C" fn ml_dsa_keygen(
         return -1;
     };
     unsafe {
-        let seed = match slice_from_raw_parts(seed, seed_len) {
-            Some(s) if s.len() == 32 => s,
-            _ => return -1,
+        let Some(seed) = slice_from_raw_parts(seed, seed_len) else {
+            return -1;
         };
-        let mut s = [0u8; 32];
-        s.copy_from_slice(seed);
-        let (pk, sk) = match crown::ml_dsa::keygen(var, &s) {
+        let Ok(s) = <&[u8; 32]>::try_from(seed) else {
+            return -1;
+        };
+        let sk = match crown::ml_dsa::MlDsaPrivateKey::from_seed(var, s) {
             Ok(v) => v,
             Err(_) => return -1,
         };
-        let pkb = pk.to_bytes().to_vec();
-        let skb = sk.to_bytes().to_vec();
+        let pk = sk.public_key();
+        let pkb = pk.to_bytes();
+        let skb = sk.to_bytes();
         if public.is_null() || private.is_null() {
             if !public_len.is_null() {
                 *public_len = pkb.len();
@@ -78,7 +79,7 @@ pub unsafe extern "C" fn ml_dsa_sign(
     let Some(var) = variant_mldsa(variant) else {
         return -1;
     };
-    use crown::ml_dsa::{sign, MlDsaPrivateKey};
+    use crown::ml_dsa::MlDsaPrivateKey;
     unsafe {
         let skb = match slice_from_raw_parts(private, private_len) {
             Some(s) => s,
@@ -104,7 +105,7 @@ pub unsafe extern "C" fn ml_dsa_sign(
                 None => return -1,
             }
         };
-        let out = match sign(&sk, msg, ctx, None) {
+        let out = match sk.sign(msg, ctx, None) {
             Ok(v) => v,
             Err(_) => return -1,
         };
@@ -137,7 +138,7 @@ pub unsafe extern "C" fn ml_dsa_verify(
     let Some(var) = variant_mldsa(variant) else {
         return -1;
     };
-    use crown::ml_dsa::{verify, MlDsaPublicKey};
+    use crown::ml_dsa::MlDsaPublicKey;
     unsafe {
         let pkb = match slice_from_raw_parts(public, public_len) {
             Some(s) => s,
@@ -167,9 +168,9 @@ pub unsafe extern "C" fn ml_dsa_verify(
             Some(s) => s,
             None => return -1,
         };
-        match verify(&pk, msg, ctx, sig) {
-            Ok(true) => 1,
-            Ok(false) => 0,
+        match pk.verify(msg, ctx, sig) {
+            Ok(()) => 1,
+            Err(crown::error::CryptoError::AuthenticationFailed) => 0,
             Err(_) => -1,
         }
     }
@@ -204,12 +205,13 @@ pub unsafe extern "C" fn slh_dsa_keygen(
             Some(s) => s,
             None => return -1,
         };
-        let (pk, sk) = match crown::slh_dsa::keygen(var, seed) {
+        let sk = match crown::slh_dsa::SlhDsaPrivateKey::from_seed(var, seed) {
             Ok(v) => v,
             Err(_) => return -1,
         };
-        let pkb = pk.to_bytes().to_vec();
-        let skb = sk.to_bytes().to_vec();
+        let pk = sk.public_key();
+        let pkb = pk.to_bytes();
+        let skb = sk.to_bytes();
         if public.is_null() || private.is_null() {
             if !public_len.is_null() {
                 *public_len = pkb.len();
@@ -256,7 +258,7 @@ pub unsafe extern "C" fn slh_dsa_sign(
     let Some(var) = variant_slh(name) else {
         return -1;
     };
-    use crown::slh_dsa::{sign, SlhDsaPrivateKey};
+    use crown::slh_dsa::SlhDsaPrivateKey;
     unsafe {
         let skb = match slice_from_raw_parts(private, private_len) {
             Some(s) => s,
@@ -282,7 +284,7 @@ pub unsafe extern "C" fn slh_dsa_sign(
                 None => return -1,
             }
         };
-        let out = match sign(&sk, msg, ctx, false) {
+        let out = match sk.sign(msg, ctx, false) {
             Ok(v) => v,
             Err(_) => return -1,
         };
@@ -325,7 +327,7 @@ pub unsafe extern "C" fn slh_dsa_verify(
     let Some(var) = variant_slh(name) else {
         return -1;
     };
-    use crown::slh_dsa::{verify, SlhDsaPublicKey};
+    use crown::slh_dsa::SlhDsaPublicKey;
     unsafe {
         let pkb = match slice_from_raw_parts(public, public_len) {
             Some(s) => s,
@@ -355,9 +357,9 @@ pub unsafe extern "C" fn slh_dsa_verify(
             Some(s) => s,
             None => return -1,
         };
-        match verify(&pk, msg, ctx, sig, false) {
-            Ok(true) => 1,
-            Ok(false) => 0,
+        match pk.verify(msg, ctx, sig, false) {
+            Ok(()) => 1,
+            Err(crown::error::CryptoError::AuthenticationFailed) => 0,
             Err(_) => -1,
         }
     }

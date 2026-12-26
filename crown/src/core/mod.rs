@@ -6,6 +6,63 @@
 //! - [`ExtendableOutput`] and [`XofReader`] — two-phase sponge / XOF traits
 //!   whose ownership transition (`finalize_xof(self) -> Self::Reader`) makes
 //!   write-after-squeeze impossible at compile time.
+//! - [`SharedSecret`] — zero-cost, stack-allocated key-agreement / KEM shared
+//!   secret wrapper with redacted [`Debug`](core::fmt::Debug), constant-time
+//!   equality, and automatic zeroization on [`Drop`].
+
+use crate::utils::subtle::constant_time_eq;
+use zeroize::Zeroize;
+
+/// Fixed-length shared secret produced by key agreement or key encapsulation.
+///
+/// Stored inline with zero heap allocation (`#[repr(transparent)]` over
+/// `[u8; N]`), redacted [`Debug`](core::fmt::Debug), constant-time equality,
+/// and automatic zeroization on [`Drop`].
+#[repr(transparent)]
+pub struct SharedSecret<const N: usize>([u8; N]);
+
+impl<const N: usize> SharedSecret<N> {
+    #[allow(dead_code)]
+    pub(crate) fn new(bytes: [u8; N]) -> Self {
+        Self(bytes)
+    }
+
+    pub(crate) fn zeroize_secrets(&mut self) {
+        self.0.zeroize();
+    }
+
+    /// Borrow the shared secret bytes.
+    pub fn as_bytes(&self) -> &[u8; N] {
+        &self.0
+    }
+
+    /// Borrow the shared secret as a byte slice.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl<const N: usize> PartialEq for SharedSecret<N> {
+    fn eq(&self, other: &Self) -> bool {
+        constant_time_eq(&self.0, &other.0)
+    }
+}
+
+impl<const N: usize> Eq for SharedSecret<N> {}
+
+impl<const N: usize> core::fmt::Debug for SharedSecret<N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SharedSecret")
+            .field("len", &N)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<const N: usize> Drop for SharedSecret<N> {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
 
 /// Infallible streaming input interface shared by hash functions, MACs, and
 /// extendable-output functions (XOFs).

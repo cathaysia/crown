@@ -577,9 +577,9 @@ mod tests {
 
                 let mut ctr_ct = ctr_msg.clone();
                 let mut ctr_enc = Ctr::new(Aes::new(&key).unwrap(), &iv).unwrap();
-                ctr_enc.xor_key_stream(&mut ctr_ct[..7]).unwrap();
-                ctr_enc.xor_key_stream(&mut ctr_ct[7..140]).unwrap();
-                ctr_enc.xor_key_stream(&mut ctr_ct[140..]).unwrap();
+                ctr_enc.apply_keystream(&mut ctr_ct[..7]).unwrap();
+                ctr_enc.apply_keystream(&mut ctr_ct[7..140]).unwrap();
+                ctr_enc.apply_keystream(&mut ctr_ct[140..]).unwrap();
                 assert_eq!(
                     ctr_ct, sw_ctr,
                     "CTR streaming vs software key_len={key_len}"
@@ -587,14 +587,14 @@ mod tests {
 
                 let mut ctr_oneshot = ctr_msg.clone();
                 let mut ctr_dec = Ctr::new(Aes::new(&key).unwrap(), &iv).unwrap();
-                ctr_dec.xor_key_stream(&mut ctr_oneshot).unwrap();
+                ctr_dec.apply_keystream(&mut ctr_oneshot).unwrap();
                 assert_eq!(
                     ctr_oneshot, sw_ctr,
                     "CTR oneshot vs software key_len={key_len}"
                 );
 
                 ctr_dec = Ctr::new(Aes::new(&key).unwrap(), &iv).unwrap();
-                ctr_dec.xor_key_stream(&mut ctr_ct).unwrap();
+                ctr_dec.apply_keystream(&mut ctr_ct).unwrap();
                 assert_eq!(ctr_ct, ctr_msg, "CTR roundtrip key_len={key_len}");
 
                 // AES-GCM seal + open across multiple payload sizes (cross-checked for all 3 key sizes)

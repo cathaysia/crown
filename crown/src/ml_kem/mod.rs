@@ -6,19 +6,20 @@
 //!
 //! Supported operations:
 //!
-//! * deterministic key generation from a 64-byte seed `(d ‖ z)`,
-//! * encapsulation from a 32-byte message `m`,
+//! * randomized or deterministic key generation from a 64-byte seed `(d ‖ z)`,
+//! * randomized or deterministic encapsulation from a 32-byte message `m`,
 //! * decapsulation with a constant-time Fujisaki–Okamoto transform and
 //!   implicit rejection on ciphertext mismatch.
 //!
 //! ```
-//! use crown::ml_kem::{keygen, encapsulate, decapsulate, MlKemVariant};
+//! use crown::ml_kem::{MlKemPrivateKey, MlKemVariant};
 //!
 //! let seed = [7u8; 64];
-//! let (pk, sk) = keygen(MlKemVariant::MlKem768, &seed).unwrap();
+//! let sk = MlKemPrivateKey::from_seed(MlKemVariant::MlKem768, &seed).unwrap();
+//! let pk = sk.public_key();
 //! let m = [9u8; 32];
-//! let (ct, ss1) = encapsulate(&pk, &m).unwrap();
-//! let ss2 = decapsulate(&sk, &ct).unwrap();
+//! let (ct, ss1) = pk.encapsulate_deterministic(&m).unwrap();
+//! let ss2 = sk.decapsulate(&ct).unwrap();
 //! assert_eq!(ss1, ss2);
 //! ```
 
@@ -28,13 +29,15 @@ mod ntt_intrinsics;
 #[cfg(test)]
 mod tests;
 
+pub use crate::core::SharedSecret;
+
 use crate::core::{ExtendableOutput, Update, XofReader};
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha3;
 use crate::utils::subtle::constant_time_eq;
 use alloc::vec;
 use alloc::vec::Vec;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use ntt::{add_assign, intt, mul_pointwise, ntt, sub_assign, zero, Poly, N, Q};
 
@@ -170,11 +173,86 @@ impl MlKemPublicKey {
     pub fn variant(&self) -> MlKemVariant {
         self.variant
     }
+
+    /// Encapsulate a fresh shared secret to this public key using `rng`.
+    ///
+    /// Draws a 32-byte message `m` from `rng` and delegates to
+    /// [`Self::encapsulate_deterministic`]. Returns `(ciphertext, shared_secret)`.
+    pub fn encapsulate(
+        &self,
+        rng: &mut impl crate::rng::Rng,
+    ) -> CryptoResult<(Vec<u8>, SharedSecret<32>)> {
+        let mut m = Zeroizing::new([0u8; 32]);
+        rng.fill_bytes(&mut *m);
+        self.encapsulate_deterministic(&m)
+    }
+
+    /// Encapsulate to this public key using the 32-byte message `m` as the FO seed.
+    ///
+    /// Returns `(ciphertext, shared_secret)`.
+    pub fn encapsulate_deterministic(
+        &self,
+        m: &[u8; 32],
+    ) -> CryptoResult<(Vec<u8>, SharedSecret<32>)> {
+        let p = self.variant.params();
+        let ek = &self.bytes;
+        let h = sha3_256(ek);
+        let mut g_in = [0u8; 64];
+        g_in[..32].copy_from_slice(m);
+        g_in[32..].copy_from_slice(&h);
+        let mut g = sha3_512(&g_in);
+        g_in.zeroize();
+        let mut k = [0u8; 32];
+        k.copy_from_slice(&g[..32]);
+        let mut r = [0u8; 32];
+        r.copy_from_slice(&g[32..]);
+        g.zeroize();
+        let ct = k_pke_encrypt(ek, m, &r, &p);
+        r.zeroize();
+        let ss = SharedSecret::new(k);
+        k.zeroize();
+        Ok((ct, ss))
+    }
 }
 
 impl MlKemPrivateKey {
     fn zeroize_secrets(&mut self) {
         self.bytes.zeroize();
+    }
+
+    /// Generate a random ML-KEM decapsulation key using `rng`.
+    ///
+    /// Draws a 64-byte `(d ‖ z)` seed from `rng` and delegates to
+    /// [`Self::from_seed`].
+    pub fn generate(variant: MlKemVariant, rng: &mut impl crate::rng::Rng) -> CryptoResult<Self> {
+        let mut seed = Zeroizing::new([0u8; 64]);
+        rng.fill_bytes(&mut *seed);
+        Self::from_seed(variant, &seed)
+    }
+
+    /// Generate an ML-KEM decapsulation key deterministically from a 64-byte
+    /// seed `(d ‖ z)` (FIPS 203 §7).
+    ///
+    /// The seed is expanded with `G(d ‖ k)` into `(ρ, σ)`; `ρ` generates the
+    /// public matrix, `σ` the secret and error vectors. The trailing 32 bytes
+    /// `z` are stored verbatim as the implicit-rejection secret.
+    pub fn from_seed(variant: MlKemVariant, seed: &[u8; 64]) -> CryptoResult<Self> {
+        let p = variant.params();
+        let mut d = [0u8; 32];
+        d.copy_from_slice(&seed[..32]);
+        let (mut dk_pke, ek) = k_pke_keygen(&d, &p);
+        d.zeroize();
+        let h = sha3_256(&ek);
+        let mut sk_bytes = Vec::with_capacity(variant.private_key_len());
+        sk_bytes.extend_from_slice(&dk_pke);
+        dk_pke.zeroize();
+        sk_bytes.extend_from_slice(&ek);
+        sk_bytes.extend_from_slice(&h);
+        sk_bytes.extend_from_slice(&seed[32..]);
+        Ok(Self {
+            variant,
+            bytes: sk_bytes,
+        })
     }
 
     /// Serialized decapsulation key (`768·k + 96` bytes).
@@ -216,6 +294,71 @@ impl MlKemPrivateKey {
     /// Parameter set of this key.
     pub fn variant(&self) -> MlKemVariant {
         self.variant
+    }
+
+    /// Return the encapsulation (public) key embedded in this decapsulation key.
+    pub fn public_key(&self) -> MlKemPublicKey {
+        let vec_bytes = 384 * self.variant.params().k;
+        let pk_len = self.variant.public_key_len();
+        MlKemPublicKey {
+            variant: self.variant,
+            bytes: self.bytes[vec_bytes..vec_bytes + pk_len].to_vec(),
+        }
+    }
+
+    /// Decapsulate `ct` with this private key, recovering the shared secret.
+    ///
+    /// Wrong-length ciphertexts are rejected. On re-encryption mismatch the
+    /// implicit-rejection secret `J(z ‖ c)` is returned in constant time.
+    pub fn decapsulate(&self, ct: &[u8]) -> CryptoResult<SharedSecret<32>> {
+        let p = self.variant.params();
+        if ct.len() != self.variant.ciphertext_len() {
+            return Err(CryptoError::InvalidLength);
+        }
+        let bytes = &self.bytes;
+        let vec_bytes = 384 * p.k;
+        let pk_len = self.variant.public_key_len();
+        let dk_pke = &bytes[..vec_bytes];
+        let ek = &bytes[vec_bytes..vec_bytes + pk_len];
+        let h = &bytes[vec_bytes + pk_len..vec_bytes + pk_len + 32];
+        let z = &bytes[vec_bytes + pk_len + 32..];
+
+        let mut m_prime = k_pke_decrypt(dk_pke, ct, &p);
+        let mut g_in = [0u8; 64];
+        g_in[..32].copy_from_slice(&m_prime);
+        g_in[32..].copy_from_slice(h);
+        let mut g = sha3_512(&g_in);
+        g_in.zeroize();
+        let mut k_prime = [0u8; 32];
+        k_prime.copy_from_slice(&g[..32]);
+        let mut r_prime = [0u8; 32];
+        r_prime.copy_from_slice(&g[32..]);
+        g.zeroize();
+
+        let ct_prime = k_pke_encrypt(ek, &m_prime, &r_prime, &p);
+        m_prime.zeroize();
+        r_prime.zeroize();
+
+        // J(z ‖ c) — implicit rejection, computed unconditionally.
+        let mut j_in = Vec::with_capacity(32 + ct.len());
+        j_in.extend_from_slice(z);
+        j_in.extend_from_slice(ct);
+        let mut k_fail = [0u8; 32];
+        shake256(&j_in, &mut k_fail);
+        j_in.zeroize();
+
+        // Constant-time select: equal ciphertexts yield k_prime, else k_fail.
+        let eq = constant_time_eq(ct, &ct_prime);
+        let mask = 0u8.wrapping_sub(eq as u8); // 0xff on match, 0x00 otherwise
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            out[i] = (k_prime[i] & mask) | (k_fail[i] & !mask);
+        }
+        k_prime.zeroize();
+        k_fail.zeroize();
+        let ss = SharedSecret::new(out);
+        out.zeroize();
+        Ok(ss)
     }
 }
 
@@ -571,118 +714,6 @@ fn k_pke_decrypt(dk: &[u8], ct: &[u8], p: &Params) -> [u8; 32] {
     m
 }
 
-// ---------------------------------------------------------------------------
-// ML-KEM (FIPS 203 §7)
-// ---------------------------------------------------------------------------
-
-/// Generate an ML-KEM key pair deterministically from a 64-byte seed `(d ‖ z)`.
-///
-/// The seed is expanded with `G(d ‖ k)` into `(ρ, σ)`; `ρ` generates the
-/// public matrix, `σ` the secret and error vectors. The trailing 32 bytes `z`
-/// are stored verbatim as the implicit-rejection secret.
-pub fn keygen(
-    variant: MlKemVariant,
-    seed: &[u8; 64],
-) -> CryptoResult<(MlKemPublicKey, MlKemPrivateKey)> {
-    let p = variant.params();
-    let mut d = [0u8; 32];
-    d.copy_from_slice(&seed[..32]);
-    let (mut dk_pke, ek) = k_pke_keygen(&d, &p);
-    d.zeroize();
-    let h = sha3_256(&ek);
-    let mut sk_bytes = Vec::with_capacity(variant.private_key_len());
-    sk_bytes.extend_from_slice(&dk_pke);
-    dk_pke.zeroize();
-    sk_bytes.extend_from_slice(&ek);
-    sk_bytes.extend_from_slice(&h);
-    sk_bytes.extend_from_slice(&seed[32..]);
-    Ok((
-        MlKemPublicKey { variant, bytes: ek },
-        MlKemPrivateKey {
-            variant,
-            bytes: sk_bytes,
-        },
-    ))
-}
-
-/// Encapsulate to `pk` using the 32-byte message `m` as the FO seed.
-///
-/// Returns `(ciphertext, shared_secret)`.
-pub fn encapsulate(pk: &MlKemPublicKey, m: &[u8; 32]) -> CryptoResult<(Vec<u8>, [u8; 32])> {
-    let p = pk.variant.params();
-    let ek = &pk.bytes;
-    let h = sha3_256(ek);
-    let mut g_in = [0u8; 64];
-    g_in[..32].copy_from_slice(m);
-    g_in[32..].copy_from_slice(&h);
-    let mut g = sha3_512(&g_in);
-    g_in.zeroize();
-    let mut k = [0u8; 32];
-    k.copy_from_slice(&g[..32]);
-    let mut r = [0u8; 32];
-    r.copy_from_slice(&g[32..]);
-    g.zeroize();
-    let ct = k_pke_encrypt(ek, m, &r, &p);
-    r.zeroize();
-    Ok((ct, k))
-}
-
-/// Decapsulate `ct` with `sk`, recovering the shared secret.
-///
-/// Wrong-length ciphertexts are rejected. On re-encryption mismatch the
-/// implicit-rejection secret `J(z ‖ c)` is returned in constant time.
-pub fn decapsulate(sk: &MlKemPrivateKey, ct: &[u8]) -> CryptoResult<[u8; 32]> {
-    let p = sk.variant.params();
-    if ct.len() != sk.variant.ciphertext_len() {
-        return Err(CryptoError::InvalidLength);
-    }
-    let bytes = &sk.bytes;
-    let vec_bytes = 384 * p.k;
-    let dk_pke = &bytes[..vec_bytes];
-    let ek = &bytes[vec_bytes..vec_bytes + ek_len(p.k)];
-    let h = &bytes[vec_bytes + ek_len(p.k)..vec_bytes + ek_len(p.k) + 32];
-    let z = &bytes[vec_bytes + ek_len(p.k) + 32..];
-
-    let mut m_prime = k_pke_decrypt(dk_pke, ct, &p);
-    let mut g_in = [0u8; 64];
-    g_in[..32].copy_from_slice(&m_prime);
-    g_in[32..].copy_from_slice(h);
-    let mut g = sha3_512(&g_in);
-    g_in.zeroize();
-    let mut k_prime = [0u8; 32];
-    k_prime.copy_from_slice(&g[..32]);
-    let mut r_prime = [0u8; 32];
-    r_prime.copy_from_slice(&g[32..]);
-    g.zeroize();
-
-    let ct_prime = k_pke_encrypt(ek, &m_prime, &r_prime, &p);
-    m_prime.zeroize();
-    r_prime.zeroize();
-
-    // J(z ‖ c) — implicit rejection, computed unconditionally.
-    let mut j_in = Vec::with_capacity(32 + ct.len());
-    j_in.extend_from_slice(z);
-    j_in.extend_from_slice(ct);
-    let mut k_fail = [0u8; 32];
-    shake256(&j_in, &mut k_fail);
-    j_in.zeroize();
-
-    // Constant-time select: equal ciphertexts yield k_prime, else k_fail.
-    let eq = constant_time_eq(ct, &ct_prime);
-    let mask = 0u8.wrapping_sub(eq as u8); // 0xff on match, 0x00 otherwise
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        out[i] = (k_prime[i] & mask) | (k_fail[i] & !mask);
-    }
-    k_prime.zeroize();
-    k_fail.zeroize();
-    Ok(out)
-}
-
-fn ek_len(k: usize) -> usize {
-    384 * k + 32
-}
-
 #[cfg(test)]
 mod zeroize_tests {
     use super::*;
@@ -691,7 +722,7 @@ mod zeroize_tests {
     #[test]
     fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
         let seed = [0x5au8; 64];
-        let (_pk, mut sk) = keygen(MlKemVariant::MlKem512, &seed).unwrap();
+        let mut sk = MlKemPrivateKey::from_seed(MlKemVariant::MlKem512, &seed).unwrap();
         assert_eq!(
             format!("{sk:?}"),
             "MlKemPrivateKey { variant: MlKem512, .. }"

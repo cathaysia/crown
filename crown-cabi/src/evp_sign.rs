@@ -1,4 +1,6 @@
 use super::*;
+use crate::math::OsRng;
+use crown::ed25519::{Ed25519PrivateKey, Ed25519PublicKey, Ed25519Signature};
 
 /// Ed25519 keygen. Writes 32-byte seed to `seed`, 32-byte public to `public`.
 #[unsafe(no_mangle)]
@@ -6,14 +8,16 @@ pub unsafe extern "C" fn ed25519_keygen(seed: *mut u8, public: *mut u8) -> i32 {
     if seed.is_null() || public.is_null() {
         return -1;
     }
-    let mut s = [0u8; 32];
-    getrandom_fill(&mut s);
-    unsafe {
-        std::ptr::copy_nonoverlapping(s.as_ptr(), seed, 32);
+    let mut rng = OsRng::new();
+    let sk = Ed25519PrivateKey::generate(&mut rng);
+    if rng.failed {
+        return -1;
     }
-    let pk = crown::ed25519::public_from_secret(&s);
+    let sk_bytes = sk.to_bytes();
+    let pk = sk.public_key();
     unsafe {
-        std::ptr::copy_nonoverlapping(pk.as_ptr(), public, 32);
+        std::ptr::copy_nonoverlapping(sk_bytes.as_ptr(), seed, 32);
+        std::ptr::copy_nonoverlapping(pk.as_bytes().as_ptr(), public, 32);
     }
     0
 }
@@ -26,10 +30,15 @@ pub unsafe extern "C" fn ed25519_sign(
     msg_len: usize,
     sig: *mut u8,
 ) -> i32 {
+    if sig.is_null() {
+        return -1;
+    }
     unsafe {
-        let secret = match slice_from_raw_parts(secret, secret_len) {
-            Some(s) if s.len() == 32 => s,
-            _ => return -1,
+        let Some(secret) = slice_from_raw_parts(secret, secret_len) else {
+            return -1;
+        };
+        let Ok(sk) = Ed25519PrivateKey::from_slice(secret) else {
+            return -1;
         };
         let msg = if msg.is_null() && msg_len == 0 {
             &[][..]
@@ -39,10 +48,8 @@ pub unsafe extern "C" fn ed25519_sign(
                 None => return -1,
             }
         };
-        let mut sk = [0u8; 32];
-        sk.copy_from_slice(secret);
-        let out = crown::ed25519::sign(&sk, msg);
-        std::ptr::copy_nonoverlapping(out.as_ptr(), sig, 64);
+        let out = sk.sign(msg);
+        std::ptr::copy_nonoverlapping(out.as_bytes().as_ptr(), sig, 64);
     }
     0
 }
@@ -57,9 +64,11 @@ pub unsafe extern "C" fn ed25519_verify(
     sig_len: usize,
 ) -> i32 {
     unsafe {
-        let public = match slice_from_raw_parts(public, public_len) {
-            Some(s) if s.len() == 32 => s,
-            _ => return -1,
+        let Some(public) = slice_from_raw_parts(public, public_len) else {
+            return -1;
+        };
+        let Ok(pk) = Ed25519PublicKey::from_slice(public) else {
+            return -1;
         };
         let msg = if msg.is_null() && msg_len == 0 {
             &[][..]
@@ -69,23 +78,16 @@ pub unsafe extern "C" fn ed25519_verify(
                 None => return -1,
             }
         };
-        let sig = match slice_from_raw_parts(sig, sig_len) {
-            Some(s) if s.len() == 64 => s,
-            _ => return -1,
+        let Some(sig) = slice_from_raw_parts(sig, sig_len) else {
+            return -1;
         };
-        let mut pk = [0u8; 32];
-        let mut sg = [0u8; 64];
-        pk.copy_from_slice(public);
-        sg.copy_from_slice(sig);
-        if crown::ed25519::verify(&pk, &sg, msg) {
+        let Ok(sg) = Ed25519Signature::from_slice(sig) else {
+            return -1;
+        };
+        if pk.verify(msg, &sg).is_ok() {
             1
         } else {
             0
         }
     }
-}
-
-fn getrandom_fill(buf: &mut [u8]) {
-    use std::io::Read;
-    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf));
 }

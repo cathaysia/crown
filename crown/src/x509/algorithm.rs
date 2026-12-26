@@ -6,12 +6,17 @@ use alloc::vec::Vec;
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier};
 use crate::core::Update;
-use crate::ecdsa::DigestId;
+#[cfg(feature = "legacy")]
+use crate::dsa::DsaSignature;
+use crate::ecdsa::{DigestId, EcdsaSignature};
+use crate::ed25519::Ed25519Signature;
+use crate::ed448::Ed448Signature;
 use crate::envelope::EvpHash;
 use crate::error::{CryptoError, CryptoResult};
 use crate::kdf::HashFactory;
 use crate::ml_dsa::MlDsaVariant;
 use crate::slh_dsa::SlhDsaVariant;
+use crate::sm2::Sm2Signature;
 
 use super::keys::{PrivateKey, PublicKey};
 
@@ -563,49 +568,47 @@ impl SignatureAlgorithm {
             (SignatureAlgorithm::RsaPss { hash, salt_len }, PublicKey::Rsa(key)) => {
                 key.verify_pss(hash.factory(), msg, sig, salt_len)
             }
-            (SignatureAlgorithm::Ecdsa(hash), PublicKey::Ec { curve, point }) => {
+            (SignatureAlgorithm::Ecdsa(hash), PublicKey::Ec(key)) => {
                 let digest = hash.digest_id().ok_or_else(|| {
                     CryptoError::UnsupportedOperation("digest not usable with ECDSA".to_string())
                 })?;
-                let (r, s) = decode_ecdsa_signature(sig)?;
-                crate::ecdsa::verify(*curve, digest, point, msg, &r, &s)
+                let sig = EcdsaSignature::from_der(sig)?;
+                map_verify_result(key.verify(digest, msg, &sig))
             }
             (SignatureAlgorithm::Ed25519, PublicKey::Ed25519(public)) => {
-                let sig: &[u8; 64] = sig
-                    .try_into()
+                let sig = Ed25519Signature::from_slice(sig)
                     .map_err(|_| CryptoError::StrError("x509: invalid Ed25519 signature"))?;
-                Ok(crate::ed25519::verify(public, sig, msg))
+                map_verify_result(public.verify(msg, &sig))
             }
             (SignatureAlgorithm::Ed448, PublicKey::Ed448(public)) => {
-                let sig: &[u8; 114] = sig
-                    .try_into()
+                let sig = Ed448Signature::from_slice(sig)
                     .map_err(|_| CryptoError::StrError("x509: invalid Ed448 signature"))?;
-                Ok(crate::ed448::verify(public, sig, msg, b""))
+                map_verify_result(public.verify(msg, b"", &sig))
             }
-            (SignatureAlgorithm::Sm2, PublicKey::Sm2(point)) => {
-                let (r, s) = decode_ecdsa_signature(sig)?;
+            (SignatureAlgorithm::Sm2, PublicKey::Sm2(public)) => {
+                let sig = Sm2Signature::from_der(sig)?;
                 let id = sm2_id.unwrap_or(crate::sm2::DEFAULT_ID);
-                crate::sm2::verify(point, msg, id, &r, &s)
+                map_verify_result(public.verify(msg, id, &sig))
             }
             #[cfg(feature = "legacy")]
-            (SignatureAlgorithm::Dsa(hash), PublicKey::Dsa { params, y }) => {
+            (SignatureAlgorithm::Dsa(hash), PublicKey::Dsa(public)) => {
                 let digest = hash.digest_id().ok_or_else(|| {
                     CryptoError::UnsupportedOperation("digest not usable with DSA".to_string())
                 })?;
-                let (r, s) = decode_ecdsa_signature(sig)?;
-                crate::dsa::verify(params, y, digest, msg, &r, &s)
+                let sig = DsaSignature::from_der(sig)?;
+                map_verify_result(public.verify(digest, msg, &sig))
             }
             (SignatureAlgorithm::MlDsa(variant), PublicKey::MlDsa(key)) => {
                 if key.variant() != variant {
                     return Ok(false);
                 }
-                crate::ml_dsa::verify(key, msg, b"", sig)
+                map_verify_result(key.verify(msg, b"", sig))
             }
             (SignatureAlgorithm::SlhDsa(variant), PublicKey::SlhDsa(key)) => {
                 if key.variant() != variant {
                     return Ok(false);
                 }
-                crate::slh_dsa::verify(key, msg, b"", sig, false)
+                map_verify_result(key.verify(msg, b"", sig, false))
             }
             _ => Err(CryptoError::UnsupportedOperation(
                 "signature algorithm does not match public key".to_string(),
@@ -692,6 +695,16 @@ impl SignatureAlgorithm {
             ));
         }
         Ok(SignatureAlgorithm::RsaPss { hash, salt_len })
+    }
+}
+
+/// Map a typed verifier's `CryptoResult<()>` to X.509's `CryptoResult<bool>`,
+/// treating `AuthenticationFailed` as `Ok(false)` while propagating other errors.
+fn map_verify_result(res: CryptoResult<()>) -> CryptoResult<bool> {
+    match res {
+        Ok(()) => Ok(true),
+        Err(CryptoError::AuthenticationFailed) => Ok(false),
+        Err(err) => Err(err),
     }
 }
 

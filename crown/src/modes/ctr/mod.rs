@@ -77,8 +77,8 @@ struct AesCtrWrapper {
 }
 
 impl StreamCipher for AesCtrWrapper {
-    fn xor_key_stream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-        self.c.xor_key_stream(inout)
+    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+        self.c.apply_keystream(inout)
     }
 }
 
@@ -114,7 +114,7 @@ impl<B: BlockCipher> CtrImpl<B> {
 }
 
 impl<B: BlockCipher> StreamCipher for CtrImpl<B> {
-    fn xor_key_stream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
+    fn apply_keystream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
         while !inout.is_empty() {
             if self.out_used >= self.out.len().saturating_sub(self.b.block_size()) {
                 self.refill();
@@ -148,14 +148,14 @@ mod zeroize_tests {
         };
 
         let mut probe = [0x55u8; 1];
-        ctr.xor_key_stream(&mut probe).unwrap();
+        ctr.apply_keystream(&mut probe).unwrap();
         let cap = ctr.out.capacity();
         // Drain to a non-block-aligned remainder in the final block, then request
         // 1 more byte to force a refill that truncates `out.len() < cap`.
         let to_drain = ctr.out.len() - ctr.out_used - 11;
         let mut drain = alloc::vec![0x55u8; to_drain];
-        ctr.xor_key_stream(&mut drain).unwrap();
-        ctr.xor_key_stream(&mut probe).unwrap();
+        ctr.apply_keystream(&mut drain).unwrap();
+        ctr.apply_keystream(&mut probe).unwrap();
 
         assert!(ctr.ctr.iter().any(|&b| b != 0));
         assert!(!ctr.out.is_empty());

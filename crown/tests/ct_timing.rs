@@ -31,15 +31,17 @@ use crown::aead::Aead;
 use crown::block::aes::Aes;
 use crown::block::BlockCipher;
 use crown::bn::Bn;
-use crown::ec::{curve, mul_base, CurveId};
-use crown::ecdsa;
-use crown::ed25519;
+use crown::core::Update;
+use crown::ec::CurveId;
+use crown::ecdsa::{EcdsaPrivateKey, EcdsaSignature};
+use crown::ed25519::{self, Ed25519PrivateKey, Ed25519Signature};
 use crown::error::CryptoError;
 use crown::mac::gmac::Gmac;
-use crown::ml_kem::{self, MlKemVariant};
+use crown::mac::Mac;
+use crown::ml_kem::{MlKemPrivateKey, MlKemVariant, SharedSecret};
 use crown::rng::Rng;
 use crown::rsa::{der, RsaPrivateKey};
-use crown::sm2;
+use crown::sm2::{Sm2PrivateKey, Sm2Signature};
 
 /// Standard dudect statistical rejection threshold (`p < 10^-5`).
 const T_THRESHOLD: f64 = 4.5;
@@ -418,8 +420,8 @@ impl GhashFixture {
         let pool = &self.classes[class];
         let case = &pool[idx % pool.len()];
         let mut mac = Gmac::new(FixedHBlockCipher(*black_box(&case.h)), &self.iv).unwrap();
-        mac.write(black_box(&case.data));
-        black_box(mac.sum())
+        mac.update(black_box(&case.data));
+        black_box(mac.finalize())
     }
 }
 
@@ -567,7 +569,7 @@ fn random_scalar_bytes(rng: &mut SplitMix64) -> [u8; 32] {
 }
 
 struct EcdsaP256Case {
-    d: Bn,
+    sk: EcdsaPrivateKey,
     k: [u8; 32],
     digest: [u8; 32],
 }
@@ -589,7 +591,7 @@ impl EcdsaP256Fixture {
         let mut c1 = Vec::with_capacity(pool);
         for _ in 0..pool {
             c0.push(EcdsaP256Case {
-                d: Bn::from_be_bytes(&tiny),
+                sk: EcdsaPrivateKey::from_bytes(CurveId::P256, &tiny).unwrap(),
                 k: tiny,
                 digest: [0x5au8; 32],
             });
@@ -598,7 +600,7 @@ impl EcdsaP256Fixture {
             let mut dig = [0u8; 32];
             rng.fill_bytes(&mut dig);
             c1.push(EcdsaP256Case {
-                d: Bn::from_be_bytes(&d_bytes),
+                sk: EcdsaPrivateKey::from_bytes(CurveId::P256, &d_bytes).unwrap(),
                 k: k_bytes,
                 digest: dig,
             });
@@ -607,24 +609,20 @@ impl EcdsaP256Fixture {
         Self { classes: [c0, c1] }
     }
 
-    fn exec_once(&self, class: usize, idx: usize) -> (Bn, Bn) {
+    fn exec_once(&self, class: usize, idx: usize) -> EcdsaSignature {
         let pool = &self.classes[class];
         let case = &pool[idx % pool.len()];
         let mut nonce_rng = FixedBytesRng::new(case.k);
         black_box(
-            ecdsa::sign_digest(
-                CurveId::P256,
-                black_box(&case.d),
-                black_box(&case.digest),
-                &mut nonce_rng,
-            )
-            .unwrap(),
+            black_box(&case.sk)
+                .sign_prehash(black_box(&case.digest), &mut nonce_rng)
+                .unwrap(),
         )
     }
 }
 
 struct Sm2Case {
-    d: Bn,
+    sk: Sm2PrivateKey,
     k: [u8; 32],
     msg: [u8; 32],
 }
@@ -647,7 +645,7 @@ impl Sm2Fixture {
         let mut c1 = Vec::with_capacity(pool);
         for _ in 0..pool {
             c0.push(Sm2Case {
-                d: Bn::from_be_bytes(&d_fixed_bytes),
+                sk: Sm2PrivateKey::from_bytes(&d_fixed_bytes).unwrap(),
                 k: k_fixed,
                 msg: [0xa5u8; 32],
             });
@@ -656,7 +654,7 @@ impl Sm2Fixture {
             let mut m = [0u8; 32];
             rng.fill_bytes(&mut m);
             c1.push(Sm2Case {
-                d: Bn::from_be_bytes(&d_bytes),
+                sk: Sm2PrivateKey::from_bytes(&d_bytes).unwrap(),
                 k: k_bytes,
                 msg: m,
             });
@@ -665,18 +663,20 @@ impl Sm2Fixture {
         Self { classes: [c0, c1] }
     }
 
-    fn exec_once(&self, class: usize, idx: usize) -> (Bn, Bn) {
+    fn exec_once(&self, class: usize, idx: usize) -> Sm2Signature {
         let pool = &self.classes[class];
         let case = &pool[idx % pool.len()];
         let mut nonce_rng = FixedBytesRng::new(case.k);
         black_box(
-            sm2::sign_default_id(black_box(&case.d), black_box(&case.msg), &mut nonce_rng).unwrap(),
+            black_box(&case.sk)
+                .sign_default_id(black_box(&case.msg), &mut nonce_rng)
+                .unwrap(),
         )
     }
 }
 
 struct Ed25519Case {
-    sk: [u8; ed25519::SECRET_KEY_SIZE],
+    sk: Ed25519PrivateKey,
     msg: [u8; 64],
 }
 
@@ -691,28 +691,31 @@ impl Ed25519Fixture {
         let mut c1 = Vec::with_capacity(pool);
         for _ in 0..pool {
             c0.push(Ed25519Case {
-                sk: [0u8; ed25519::SECRET_KEY_SIZE],
+                sk: Ed25519PrivateKey::from_bytes([0u8; ed25519::SECRET_KEY_SIZE]),
                 msg: [0u8; 64],
             });
             let mut sk = [0u8; ed25519::SECRET_KEY_SIZE];
             let mut msg = [0u8; 64];
             rng.fill_bytes(&mut sk);
             rng.fill_bytes(&mut msg);
-            c1.push(Ed25519Case { sk, msg });
+            c1.push(Ed25519Case {
+                sk: Ed25519PrivateKey::from_bytes(sk),
+                msg,
+            });
         }
         Self { classes: [c0, c1] }
     }
 
-    fn exec_once(&self, class: usize, idx: usize) -> [u8; ed25519::SIGNATURE_SIZE] {
+    fn exec_once(&self, class: usize, idx: usize) -> Ed25519Signature {
         let pool = &self.classes[class];
         let case = &pool[idx % pool.len()];
-        black_box(ed25519::sign(black_box(&case.sk), black_box(&case.msg)))
+        black_box(black_box(&case.sk).sign(black_box(&case.msg)))
     }
 }
 
 struct MlKem768Fixture {
-    sk: ml_kem::MlKemPrivateKey,
-    valid_cts: Vec<(Vec<u8>, [u8; 32])>,
+    sk: MlKemPrivateKey,
+    valid_cts: Vec<(Vec<u8>, SharedSecret<32>)>,
     invalid_cts: Vec<Vec<u8>>,
 }
 
@@ -721,14 +724,15 @@ impl MlKem768Fixture {
         let mut rng = SplitMix64::new(0x0768_0008);
         let mut seed = [0u8; 64];
         rng.fill_bytes(&mut seed);
-        let (pk, sk) = ml_kem::keygen(MlKemVariant::MlKem768, &seed).unwrap();
+        let sk = MlKemPrivateKey::from_seed(MlKemVariant::MlKem768, &seed).unwrap();
+        let pk = sk.public_key();
 
         let mut valid_cts = Vec::with_capacity(pool);
         let mut invalid_cts = Vec::with_capacity(pool);
         for i in 0..pool {
             let mut m = [0u8; 32];
             rng.fill_bytes(&mut m);
-            let (ct, ss) = ml_kem::encapsulate(&pk, &m).unwrap();
+            let (ct, ss) = pk.encapsulate_deterministic(&m).unwrap();
             let mut bad_ct = ct.clone();
             // Flip a ciphertext byte to force FO re-encryption mismatch ->
             // implicit rejection `J(z || c)`.
@@ -747,13 +751,13 @@ impl MlKem768Fixture {
 
     /// Class 0: valid ciphertext (real shared secret).
     /// Class 1: corrupted ciphertext (constant-time implicit rejection).
-    fn exec_once(&self, class: usize, idx: usize) -> [u8; 32] {
+    fn exec_once(&self, class: usize, idx: usize) -> SharedSecret<32> {
         let ct = if class == 0 {
             self.valid_cts[idx % self.valid_cts.len()].0.as_slice()
         } else {
             self.invalid_cts[idx % self.invalid_cts.len()].as_slice()
         };
-        black_box(ml_kem::decapsulate(&self.sk, black_box(ct)).unwrap())
+        black_box(self.sk.decapsulate(black_box(ct)).unwrap())
     }
 }
 
@@ -922,54 +926,34 @@ fn smoke_test_all_ct_fixtures() {
 
     // 4. ECDSA P-256 sign (and verify both classes)
     let ecdsa_fix = EcdsaP256Fixture::new(2);
-    let p256 = curve(CurveId::P256);
-    let (r0, s0) = ecdsa_fix.exec_once(0, 0);
-    let pk0 = mul_base(&p256, &ecdsa_fix.classes[0][0].d);
-    assert!(ecdsa::verify_digest(
-        CurveId::P256,
-        &pk0,
-        &ecdsa_fix.classes[0][0].digest,
-        &r0,
-        &s0
-    )
-    .unwrap());
-    let (r1, s1) = ecdsa_fix.exec_once(1, 0);
-    let pk1 = mul_base(&p256, &ecdsa_fix.classes[1][0].d);
-    assert!(ecdsa::verify_digest(
-        CurveId::P256,
-        &pk1,
-        &ecdsa_fix.classes[1][0].digest,
-        &r1,
-        &s1
-    )
-    .unwrap());
+    let sig0 = ecdsa_fix.exec_once(0, 0);
+    let pk0 = ecdsa_fix.classes[0][0].sk.public_key();
+    pk0.verify_prehash(&ecdsa_fix.classes[0][0].digest, &sig0)
+        .unwrap();
+    let sig1 = ecdsa_fix.exec_once(1, 0);
+    let pk1 = ecdsa_fix.classes[1][0].sk.public_key();
+    pk1.verify_prehash(&ecdsa_fix.classes[1][0].digest, &sig1)
+        .unwrap();
 
     // 5. SM2 sign (and verify both classes)
     let sm2_fix = Sm2Fixture::new(2);
-    let sm2_c = sm2::sm2_curve();
-    let (r0, s0) = sm2_fix.exec_once(0, 0);
-    let pk0 = mul_base(&sm2_c, &sm2_fix.classes[0][0].d);
-    assert!(sm2::verify_default_id(&pk0, &sm2_fix.classes[0][0].msg, &r0, &s0).unwrap());
-    let (r1, s1) = sm2_fix.exec_once(1, 0);
-    let pk1 = mul_base(&sm2_c, &sm2_fix.classes[1][0].d);
-    assert!(sm2::verify_default_id(&pk1, &sm2_fix.classes[1][0].msg, &r1, &s1).unwrap());
+    let sig0 = sm2_fix.exec_once(0, 0);
+    let pk0 = sm2_fix.classes[0][0].sk.public_key();
+    pk0.verify_default_id(&sm2_fix.classes[0][0].msg, &sig0)
+        .unwrap();
+    let sig1 = sm2_fix.exec_once(1, 0);
+    let pk1 = sm2_fix.classes[1][0].sk.public_key();
+    pk1.verify_default_id(&sm2_fix.classes[1][0].msg, &sig1)
+        .unwrap();
 
     // 6. Ed25519 sign (and strictly verify both classes)
     let ed_fix = Ed25519Fixture::new(2);
     let sig0 = ed_fix.exec_once(0, 0);
-    let pk0 = ed25519::public_from_secret(&ed_fix.classes[0][0].sk);
-    assert!(ed25519::verify_strict(
-        &pk0,
-        &sig0,
-        &ed_fix.classes[0][0].msg
-    ));
+    let pk0 = ed_fix.classes[0][0].sk.public_key();
+    pk0.verify_strict(&ed_fix.classes[0][0].msg, &sig0).unwrap();
     let sig1 = ed_fix.exec_once(1, 0);
-    let pk1 = ed25519::public_from_secret(&ed_fix.classes[1][0].sk);
-    assert!(ed25519::verify_strict(
-        &pk1,
-        &sig1,
-        &ed_fix.classes[1][0].msg
-    ));
+    let pk1 = ed_fix.classes[1][0].sk.public_key();
+    pk1.verify_strict(&ed_fix.classes[1][0].msg, &sig1).unwrap();
 
     // 7. ML-KEM-768 decapsulate (valid vs invalid implicit rejection)
     let kem_fix = MlKem768Fixture::new(2);

@@ -295,7 +295,7 @@ fn off(zero: usize, i: usize) -> usize {
 }
 
 impl StreamCipher for Sober128 {
-    fn xor_key_stream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+    fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let mut idx = 0;
         let mut inlen = inout.len();
 

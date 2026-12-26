@@ -86,11 +86,9 @@ fn attribute_certificate_sign_and_verify() {
     };
 
     let mut rng = TestRng(0xac);
-    let (scalar, _) = crown::ecdh::generate(CurveId::P256, &mut rng).expect("keygen");
-    let key = PrivateKey::Ec {
-        curve: CurveId::P256,
-        scalar,
-    };
+    let key = PrivateKey::Ec(
+        crown::ecdsa::EcdsaPrivateKey::generate(CurveId::P256, &mut rng).expect("keygen"),
+    );
     let algorithm = SignatureAlgorithm::Ecdsa(Hash::Sha256);
     let now = 1_700_000_000;
     let not_before = Asn1Time::from_unix(now - 60, false);
@@ -154,13 +152,9 @@ fn attribute_certificate_sign_and_verify() {
     );
 
     // The wrong issuer fails, and a tampered serial fails the signature.
-    let other_key = {
-        let (scalar, _) = crown::ecdh::generate(CurveId::P256, &mut rng).expect("keygen");
-        PrivateKey::Ec {
-            curve: CurveId::P256,
-            scalar,
-        }
-    };
+    let other_key = PrivateKey::Ec(
+        crown::ecdsa::EcdsaPrivateKey::generate(CurveId::P256, &mut rng).expect("keygen"),
+    );
     let other_certificate = Certificate::self_signed(
         Name::from_common_name("Other"),
         algorithm,

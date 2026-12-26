@@ -513,7 +513,7 @@ fn test_no_overlap() -> anyhow::Result<()> {
         let mut s = Chacha20::new(&hex::decode(c.key)?, &hex::decode(c.nonce)?)?;
         let input = hex::decode(c.input)?;
         let mut output = input.to_vec();
-        s.xor_key_stream(&mut output).unwrap();
+        s.apply_keystream(&mut output).unwrap();
         let got = hex::encode(output);
         assert_eq!(got, c.output);
     }
@@ -554,7 +554,7 @@ fn rustcrypto_chacha20_interop() {
         let this = {
             let mut dst = src.clone();
             let mut cipher = super::Chacha20::new(&key, &[0u8; 12]).unwrap();
-            cipher.xor_key_stream(&mut dst).unwrap();
+            cipher.apply_keystream(&mut dst).unwrap();
             dst
         };
 

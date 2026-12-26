@@ -1,30 +1,28 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
+use crown::ed25519::Ed25519PrivateKey;
+use crown::x25519::{X25519PrivateKey, X25519PublicKey};
+
 fn bench_ed25519(c: &mut Criterion) {
     let mut secret = [0u8; 32];
     rand::fill(&mut secret);
-    let public = crown::ed25519::public_from_secret(&secret);
+    let crown_sk = Ed25519PrivateKey::from_bytes(secret);
+    let public = crown_sk.public_key();
     let msg: [u8; 64] = core::array::from_fn(|i| i as u8);
-    let sig = crown::ed25519::sign(&secret, &msg);
+    let sig = crown_sk.sign(&msg);
 
     let mut group = c.benchmark_group("ed25519");
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_public_from_secret", |b| {
-        b.iter(|| black_box(crown::ed25519::public_from_secret(black_box(&secret))))
+        b.iter(|| black_box(black_box(&crown_sk).public_key()))
     });
     group.bench_function("crown_sign", |b| {
-        b.iter(|| black_box(crown::ed25519::sign(black_box(&secret), black_box(&msg))))
+        b.iter(|| black_box(black_box(&crown_sk).sign(black_box(&msg))))
     });
     group.bench_function("crown_verify", |b| {
-        b.iter(|| {
-            black_box(crown::ed25519::verify(
-                black_box(&public),
-                black_box(&sig),
-                &msg,
-            ))
-        })
+        b.iter(|| black_box(black_box(&public).verify(&msg, black_box(&sig)).unwrap()))
     });
 
     use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
@@ -48,18 +46,20 @@ fn bench_ed25519(c: &mut Criterion) {
 fn bench_x25519(c: &mut Criterion) {
     let mut private = [0u8; 32];
     rand::fill(&mut private);
-    let _public = crown::x25519::public_from_private(&private);
+    let crown_sk = X25519PrivateKey::from_bytes(private);
+    let _public = crown_sk.public_key();
     let mut peer = [0u8; 32];
     rand::fill(&mut peer);
+    let crown_peer = X25519PublicKey::from_bytes(peer);
 
     let mut group = c.benchmark_group("x25519");
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_public_from_private", |b| {
-        b.iter(|| black_box(crown::x25519::public_from_private(black_box(&private))))
+        b.iter(|| black_box(black_box(&crown_sk).public_key()))
     });
     group.bench_function("crown_x25519", |b| {
-        b.iter(|| black_box(crown::x25519::x25519(black_box(&private), black_box(&peer))))
+        b.iter(|| black_box(black_box(&crown_sk).diffie_hellman(black_box(&crown_peer))))
     });
 
     use x25519_dalek::x25519;

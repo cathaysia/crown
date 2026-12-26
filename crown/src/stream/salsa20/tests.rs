@@ -94,7 +94,7 @@ fn test_salsa20() {
 
         copy(&mut output, input);
         let mut cipher = Salsa20::new(&key, &iv).unwrap();
-        cipher.xor_key_stream(&mut output).unwrap();
+        cipher.apply_keystream(&mut output).unwrap();
 
         let mut xor_result = [0u8; 64];
         let mut remaining = &output[..];
@@ -126,7 +126,7 @@ fn test_xsalsa20() {
 
         copy(&mut output, test.input);
         let mut cipher = Salsa20::new(&key, test.nonce).unwrap();
-        cipher.xor_key_stream(&mut output).unwrap();
+        cipher.apply_keystream(&mut output).unwrap();
 
         assert_eq!(
             output, test.expected,

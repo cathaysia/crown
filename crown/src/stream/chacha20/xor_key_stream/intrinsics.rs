@@ -757,7 +757,7 @@ mod tests {
             // One-shot through StreamCipher (dispatches to intrinsics).
             let mut hw_one = input.clone();
             let mut hw = Chacha20::new(&key, &nonce).unwrap();
-            hw.xor_key_stream(&mut hw_one).unwrap();
+            hw.apply_keystream(&mut hw_one).unwrap();
             assert_eq!(hw_one, &sw_buf[..len], "one-shot len={len}");
 
             // Streaming with unaligned odd chunk sizes (including >= 256+63 and >= 512+63
@@ -769,7 +769,8 @@ mod tests {
             let mut ci = 0usize;
             while off < hw_stream.len() {
                 let step = chunk_sizes[ci % chunk_sizes.len()].min(hw_stream.len() - off);
-                hw2.xor_key_stream(&mut hw_stream[off..off + step]).unwrap();
+                hw2.apply_keystream(&mut hw_stream[off..off + step])
+                    .unwrap();
                 off += step;
                 ci += 1;
             }
@@ -824,13 +825,13 @@ mod tests {
 
             let mut hw_last = alloc::vec![0xA5u8; blocks * 64];
             let mut sw_last = hw_last.clone();
-            c.xor_key_stream(&mut hw_last).unwrap();
+            c.apply_keystream(&mut hw_last).unwrap();
             sw_c.xor_key_stream_blocks_generic(&mut sw_last);
             assert_eq!(hw_last, sw_last, "exact u32::MAX end blocks={blocks}");
 
             let mut extra = [0u8; 1];
             assert_eq!(
-                c.xor_key_stream(&mut extra),
+                c.apply_keystream(&mut extra),
                 Err(CryptoError::CounterOverflow),
                 "overflow error blocks={blocks}"
             );

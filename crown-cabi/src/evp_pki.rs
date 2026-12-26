@@ -895,13 +895,13 @@ pub unsafe extern "C" fn public_key_algorithm(
     };
     let name = match &spki.public_key {
         PublicKey::Rsa(_) => "rsaEncryption".to_string(),
-        PublicKey::Ec { .. } => "id-ecPublicKey".to_string(),
+        PublicKey::Ec(_) => "id-ecPublicKey".to_string(),
         PublicKey::Ed25519(_) => "Ed25519".to_string(),
         PublicKey::Ed448(_) => "Ed448".to_string(),
         PublicKey::X25519(_) => "X25519".to_string(),
         PublicKey::X448(_) => "X448".to_string(),
         PublicKey::Sm2(_) => "SM2".to_string(),
-        PublicKey::Dsa { .. } => "dsaEncryption".to_string(),
+        PublicKey::Dsa(_) => "dsaEncryption".to_string(),
         PublicKey::MlDsa(key) => format!("{:?}", key.variant()),
         PublicKey::SlhDsa(key) => key.variant().name().to_string(),
         PublicKey::Unknown { algorithm, .. } => algorithm.oid.to_string(),
@@ -927,19 +927,27 @@ pub unsafe extern "C" fn public_key_bits(data: *const u8, len: usize) -> i64 {
     };
     match &spki.public_key {
         PublicKey::Rsa(key) => key.size() as i64 * 8,
-        PublicKey::Ec { curve, .. } => match curve {
+        PublicKey::Ec(key) => match key.curve() {
             crown::ec::CurveId::P256 => 256,
             crown::ec::CurveId::P384 => 384,
             crown::ec::CurveId::P521 => 521,
         },
         PublicKey::Sm2(_) => 256,
-        PublicKey::Dsa { params, .. } => params.p.bit_len() as i64,
+        PublicKey::Dsa(key) => be_bit_len(&key.params().p_bytes()) as i64,
         PublicKey::Ed25519(_) => 256,
         PublicKey::X25519(_) => 256,
         PublicKey::Ed448(_) => 456,
         PublicKey::X448(_) => 448,
         _ => -1,
     }
+}
+
+fn be_bit_len(bytes: &[u8]) -> usize {
+    let trimmed = match bytes.iter().position(|&b| b != 0) {
+        Some(pos) => &bytes[pos..],
+        None => return 0,
+    };
+    trimmed.len() * 8 - trimmed[0].leading_zeros() as usize
 }
 
 /// `/dev/urandom` byte source for the randomized PKCS#8 encryption.

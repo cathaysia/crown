@@ -11,26 +11,39 @@ impl crown::rng::Rng for BenchRng {
 
 #[cfg(feature = "legacy")]
 fn bench_dsa(c: &mut Criterion) {
-    let params = crown::dsa::dsa_2048_256();
-    let key = crown::dsa::generate(&params, &mut BenchRng).unwrap();
+    use crown::dsa::{DsaParams, DsaPrivateKey};
+    use crown::ecdsa::DigestId;
+
+    let params = DsaParams::dsa_2048_256();
+    let key = DsaPrivateKey::generate(params.clone(), &mut BenchRng).unwrap();
+    let pub_key = key.public_key();
     let msg: [u8; 32] = core::array::from_fn(|i| i as u8);
 
-    let (r, s) = crown::dsa::sign_sha256(&key, &msg, &mut BenchRng).unwrap();
-    assert!(crown::dsa::verify_sha256(&params, &key.y, &msg, &r, &s).unwrap());
+    let sig = key.sign(DigestId::Sha256, &msg, &mut BenchRng).unwrap();
+    pub_key.verify(DigestId::Sha256, &msg, &sig).unwrap();
 
     let mut group = c.benchmark_group("dsa_2048_256");
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_keygen", |b| {
-        b.iter(|| black_box(crown::dsa::generate(black_box(&params), &mut BenchRng).unwrap()))
+        b.iter(|| {
+            black_box(DsaPrivateKey::generate(black_box(params.clone()), &mut BenchRng).unwrap())
+        })
     });
     group.bench_function("crown_sign", |b| {
-        b.iter(|| black_box(crown::dsa::sign_sha256(black_box(&key), &msg, &mut BenchRng).unwrap()))
+        b.iter(|| {
+            black_box(
+                black_box(&key)
+                    .sign(DigestId::Sha256, &msg, &mut BenchRng)
+                    .unwrap(),
+            )
+        })
     });
     group.bench_function("crown_verify", |b| {
         b.iter(|| {
             black_box(
-                crown::dsa::verify_sha256(black_box(&params), &key.y, &msg, black_box(&r), &s)
+                black_box(&pub_key)
+                    .verify(DigestId::Sha256, &msg, black_box(&sig))
                     .unwrap(),
             )
         })
@@ -40,18 +53,24 @@ fn bench_dsa(c: &mut Criterion) {
 }
 
 fn bench_dh(c: &mut Criterion) {
-    let (p, g) = crown::dh::modp2048();
-    let (x, _y) = crown::dh::generate(&p, &g, &mut BenchRng).unwrap();
-    let peer_y = crown::dh::generate(&p, &g, &mut BenchRng).unwrap().1;
+    use crown::dh::{DhParams, DhPrivateKey};
+
+    let params = DhParams::modp2048();
+    let sk = DhPrivateKey::generate(params.clone(), &mut BenchRng).unwrap();
+    let peer_pub = DhPrivateKey::generate(params.clone(), &mut BenchRng)
+        .unwrap()
+        .public_key();
 
     let mut group = c.benchmark_group("dh_modp2048");
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_generate", |b| {
-        b.iter(|| black_box(crown::dh::generate(black_box(&p), &g, &mut BenchRng).unwrap()))
+        b.iter(|| {
+            black_box(DhPrivateKey::generate(black_box(params.clone()), &mut BenchRng).unwrap())
+        })
     });
     group.bench_function("crown_agree", |b| {
-        b.iter(|| black_box(crown::dh::agree(black_box(&p), black_box(&x), &peer_y).unwrap()))
+        b.iter(|| black_box(black_box(&sk).diffie_hellman(&peer_pub).unwrap()))
     });
 
     group.finish();

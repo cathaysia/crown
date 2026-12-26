@@ -34,18 +34,13 @@ pub trait AeadUser {
     fn tag_size(&self) -> usize;
 }
 
-/// AEAD is a cipher mode providing authenticated encryption with associated
-/// data. For a description of the methodology, see
-/// <https://en.wikipedia.org/wiki/Authenticated_encryption>.
+/// Authenticated encryption with associated data (AEAD) with compile-time
+/// tag length `N`.
 pub trait Aead<const N: usize>: AeadUser {
-    /// Seal encrypts and authenticates plaintext, authenticates the
-    /// additional data and appends the result to dst, returning the updated
-    /// slice. The nonce must be NonceSize() bytes long and unique for all
-    /// time, for a given key.
+    /// Encrypt `inout` in place and authenticate both `inout` and
+    /// `additional_data`, returning the detached `N`-byte authentication tag.
     ///
-    /// To reuse plaintext's storage for the encrypted output, use `plaintext[:0]`
-    /// as dst. Otherwise, the remaining capacity of dst must not overlap plaintext.
-    /// dst and additionalData may not overlap.
+    /// `nonce` must be `self.nonce_size()` bytes and unique per key.
     fn seal_in_place_separate_tag(
         &self,
         inout: &mut [u8],
@@ -53,6 +48,7 @@ pub trait Aead<const N: usize>: AeadUser {
         additional_data: &[u8],
     ) -> CryptoResult<[u8; N]>;
 
+    /// Encrypt `inout` in place and append the `N`-byte authentication tag.
     fn seal_in_place_append_tag<T>(
         &self,
         inout: &mut T,
@@ -66,18 +62,11 @@ pub trait Aead<const N: usize>: AeadUser {
         inout.extend(tag);
         Ok(())
     }
-    /// Open decrypts and authenticates ciphertext, authenticates the
-    /// additional data and, if successful, appends the resulting plaintext
-    /// to dst, returning the updated slice. The nonce must be NonceSize()
-    /// bytes long and both it and the additional data must match the
-    /// value passed to Seal.
+
+    /// Decrypt and authenticate `inout` in place against a detached `tag`.
     ///
-    /// To reuse ciphertext's storage for the decrypted output, use `ciphertext[:0]`
-    /// as dst. Otherwise, the remaining capacity of dst must not overlap ciphertext.
-    /// dst and additionalData may not overlap.
-    ///
-    /// Even if the function fails, the contents of dst, up to its capacity,
-    /// may be overwritten.
+    /// On authentication failure, returns [`CryptoError::AuthenticationFailed`]
+    /// without releasing unauthenticated plaintext.
     fn open_in_place_separate_tag(
         &self,
         inout: &mut [u8],
@@ -86,6 +75,8 @@ pub trait Aead<const N: usize>: AeadUser {
         additional_data: &[u8],
     ) -> CryptoResult<()>;
 
+    /// Decrypt and authenticate `inout` in place where the trailing `N` bytes
+    /// hold the tag, returning the plaintext prefix slice on success.
     fn open_in_place<'a>(
         &self,
         inout: &'a mut [u8],

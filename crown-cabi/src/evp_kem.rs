@@ -1,7 +1,5 @@
 use super::*;
-use crown::ml_kem::{
-    decapsulate, encapsulate, keygen, MlKemPrivateKey, MlKemPublicKey, MlKemVariant,
-};
+use crown::ml_kem::{MlKemPrivateKey, MlKemPublicKey, MlKemVariant};
 
 fn variant_of(v: u32) -> Option<MlKemVariant> {
     match v {
@@ -28,16 +26,17 @@ pub unsafe extern "C" fn ml_kem_keygen(
         return -1;
     };
     unsafe {
-        let seed = match slice_from_raw_parts(seed, seed_len) {
-            Some(s) if s.len() == 64 => s,
-            _ => return -1,
+        let Some(seed) = slice_from_raw_parts(seed, seed_len) else {
+            return -1;
         };
-        let mut s = [0u8; 64];
-        s.copy_from_slice(seed);
-        let (pk, sk) = match keygen(var, &s) {
+        let Ok(s) = <&[u8; 64]>::try_from(seed) else {
+            return -1;
+        };
+        let sk = match MlKemPrivateKey::from_seed(var, s) {
             Ok(v) => v,
             Err(_) => return -1,
         };
+        let pk = sk.public_key();
         let pkb = pk.to_bytes();
         let skb = sk.to_bytes();
         if public.is_null() || private.is_null() {
@@ -84,12 +83,13 @@ pub unsafe extern "C" fn ml_kem_encapsulate(
             Ok(v) => v,
             Err(_) => return -1,
         };
-        let mut m = [0u8; 32];
-        if message.is_null() || message_len != 32 {
+        let Some(message) = slice_from_raw_parts(message, message_len) else {
             return -1;
-        }
-        m.copy_from_slice(slice_from_raw_parts(message, 32).unwrap());
-        let (ct, ss) = match encapsulate(&pk, &m) {
+        };
+        let Ok(m) = <&[u8; 32]>::try_from(message) else {
+            return -1;
+        };
+        let (ct, ss) = match pk.encapsulate_deterministic(m) {
             Ok(v) => v,
             Err(_) => return -1,
         };
@@ -100,7 +100,7 @@ pub unsafe extern "C" fn ml_kem_encapsulate(
             return -2;
         }
         std::ptr::copy_nonoverlapping(ct.as_ptr(), ciphertext, ct.len());
-        std::ptr::copy_nonoverlapping(ss.as_ptr(), shared, 32);
+        std::ptr::copy_nonoverlapping(ss.as_bytes().as_ptr(), shared, 32);
         if !ciphertext_len.is_null() {
             *ciphertext_len = ct.len();
         }
@@ -120,6 +120,9 @@ pub unsafe extern "C" fn ml_kem_decapsulate(
     let Some(var) = variant_of(variant) else {
         return -1;
     };
+    if shared.is_null() {
+        return -1;
+    }
     unsafe {
         let skb = match slice_from_raw_parts(private, private_len) {
             Some(s) => s,
@@ -133,11 +136,11 @@ pub unsafe extern "C" fn ml_kem_decapsulate(
             Some(s) => s,
             None => return -1,
         };
-        let ss = match decapsulate(&sk, ct) {
+        let ss = match sk.decapsulate(ct) {
             Ok(v) => v,
             Err(_) => return -1,
         };
-        std::ptr::copy_nonoverlapping(ss.as_ptr(), shared, 32);
+        std::ptr::copy_nonoverlapping(ss.as_bytes().as_ptr(), shared, 32);
     }
     0
 }

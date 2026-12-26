@@ -16,12 +16,10 @@
 #[cfg(test)]
 mod tests;
 
-use crate::{
-    block::BlockCipher, core::Update, error::CryptoResult, utils::subtle::constant_time_eq,
-};
+use crate::{block::BlockCipher, core::Update, error::CryptoResult, mac::Mac};
 use zeroize::Zeroize;
 
-/// CMAC structure computing an authentication tag of all data written to it.
+/// CMAC structure computing an authentication tag of all data absorbed into it.
 pub struct Cmac<T: BlockCipher, const BLOCK_SIZE: usize> {
     cipher: T,
     /// First subkey derived from encrypting the zero block.
@@ -34,7 +32,6 @@ pub struct Cmac<T: BlockCipher, const BLOCK_SIZE: usize> {
     buf: [u8; BLOCK_SIZE],
     /// Number of valid bytes in `buf`.
     pos: usize,
-    finalized: bool,
 }
 
 impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
@@ -44,7 +41,6 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         self.mac.zeroize();
         self.buf.zeroize();
         self.pos.zeroize();
-        self.finalized.zeroize();
     }
 
     #[cfg(feature = "alloc")]
@@ -59,7 +55,6 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
             && self.mac == [0u8; BLOCK_SIZE]
             && self.buf == [0u8; BLOCK_SIZE]
             && self.pos == 0
-            && !self.finalized
     }
 
     #[cfg(test)]
@@ -72,7 +67,7 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         BLOCK_SIZE
     }
 
-    /// Size returns the number of bytes Sum will return.
+    /// Size returns the number of bytes produced by finalization.
     pub const fn size() -> usize {
         BLOCK_SIZE
     }
@@ -102,7 +97,6 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
             mac: [0u8; BLOCK_SIZE],
             buf: [0u8; BLOCK_SIZE],
             pos: 0,
-            finalized: false,
         })
     }
 
@@ -209,24 +203,44 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         out
     }
 
-    /// Write adds more data to the running message authentication code.
-    ///
-    /// It must not be called after the first call of Sum or Verify.
-    pub fn write(&mut self, p: &[u8]) {
-        if self.finalized {
-            panic!("cmac: write to MAC after Sum or Verify");
-        }
-        Self::absorb_slice(&self.cipher, &mut self.mac, &mut self.buf, &mut self.pos, p);
+    /// Finalize the current message, return its authentication tag, and reset
+    /// the streaming state so the same keyed CMAC instance can be reused.
+    pub fn finalize_reset(&mut self) -> [u8; BLOCK_SIZE] {
+        Self::finalize_block(
+            &self.cipher,
+            &self.k1,
+            &self.k2,
+            &mut self.mac,
+            &self.buf,
+            self.pos,
+        );
+        let tag = self.mac;
+        self.reset();
+        tag
     }
 
-    /// Sum computes the authenticator of all data written to the message
-    /// authentication code. The MAC cannot be used afterwards.
-    pub fn sum(&mut self) -> [u8; BLOCK_SIZE] {
-        if self.finalized {
-            panic!("cmac: Sum called twice");
-        }
-        self.finalized = true;
+    /// Reset re-initializes the MAC with the same key for a new message.
+    pub fn reset(&mut self) {
+        self.mac.zeroize();
+        self.buf.zeroize();
+        self.pos = 0;
+    }
+}
 
+impl<T: BlockCipher, const BLOCK_SIZE: usize> Update for Cmac<T, BLOCK_SIZE> {
+    fn update(&mut self, data: &[u8]) {
+        Self::absorb_slice(
+            &self.cipher,
+            &mut self.mac,
+            &mut self.buf,
+            &mut self.pos,
+            data,
+        );
+    }
+}
+
+impl<T: BlockCipher, const BLOCK_SIZE: usize> Mac<BLOCK_SIZE> for Cmac<T, BLOCK_SIZE> {
+    fn finalize(mut self) -> [u8; BLOCK_SIZE] {
         Self::finalize_block(
             &self.cipher,
             &self.k1,
@@ -236,28 +250,6 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
             self.pos,
         );
         self.mac
-    }
-
-    /// Verify returns whether the authenticator of all data written to the
-    /// message authentication code matches the expected value, in constant
-    /// time. The MAC cannot be used afterwards.
-    pub fn verify(&mut self, expected: &[u8]) -> bool {
-        let mac = self.sum();
-        constant_time_eq(&mac, expected)
-    }
-
-    /// Reset re-initializes the MAC with the same key for a new message.
-    pub fn reset(&mut self) {
-        self.mac.zeroize();
-        self.buf.zeroize();
-        self.pos = 0;
-        self.finalized = false;
-    }
-}
-
-impl<T: BlockCipher, const BLOCK_SIZE: usize> Update for Cmac<T, BLOCK_SIZE> {
-    fn update(&mut self, data: &[u8]) {
-        self.write(data);
     }
 }
 
@@ -273,8 +265,8 @@ pub fn sum<T: BlockCipher, const BLOCK_SIZE: usize>(
     msg: &[u8],
 ) -> CryptoResult<[u8; BLOCK_SIZE]> {
     let mut mac = Cmac::<T, BLOCK_SIZE>::new(cipher)?;
-    mac.write(msg);
-    Ok(mac.sum())
+    mac.update(msg);
+    Ok(mac.finalize())
 }
 
 #[cfg(test)]
@@ -286,7 +278,7 @@ mod zeroize_tests {
     fn cmac_zeroize_clears_subkeys_and_buffers() {
         let aes = Aes::new(&[0x55u8; 16]).unwrap();
         let mut mac = Cmac::<Aes, 16>::new(aes).unwrap();
-        mac.write(b"0123456789abcdefpartial");
+        mac.update(b"0123456789abcdefpartial");
         assert_ne!(mac.k1, [0u8; 16]);
         assert_ne!(mac.k2, [0u8; 16]);
         assert_ne!(mac.mac, [0u8; 16]);
@@ -298,10 +290,13 @@ mod zeroize_tests {
 
         let aes2 = Aes::new(&[0x55u8; 16]).unwrap();
         let mut fin = Cmac::<Aes, 16>::new(aes2).unwrap();
-        fin.write(b"0123456789abcdefpartial");
-        assert_ne!(fin.sum(), [0u8; 16]);
-        assert!(fin.finalized);
-        assert_ne!(fin.mac, [0u8; 16]);
+        fin.update(b"0123456789abcdefpartial");
+        assert_ne!(fin.finalize_reset(), [0u8; 16]);
+        assert_eq!(fin.mac, [0u8; 16]);
+        assert_eq!(fin.buf, [0u8; 16]);
+        assert_eq!(fin.pos, 0);
+        assert_ne!(fin.k1, [0u8; 16]);
+        assert_ne!(fin.k2, [0u8; 16]);
 
         fin.zeroize_secrets();
         assert!(fin.is_state_zeroized());
@@ -392,16 +387,16 @@ mod compute_parts_tests {
                 total += part.len();
             }
             streaming.reset();
-            streaming.write(&concat[..total]);
-            let expected = streaming.sum();
+            streaming.update(&concat[..total]);
+            let expected = streaming.finalize_reset();
             assert_eq!(stateless.compute_parts(parts), expected);
         }
 
         // Single-byte slices across 0..=35 bytes.
         for len in 0..=35 {
             streaming.reset();
-            streaming.write(&data[..len]);
-            let expected = streaming.sum();
+            streaming.update(&data[..len]);
+            let expected = streaming.finalize_reset();
 
             let mut byte_slices = [&[][..]; 35];
             for i in 0..len {
@@ -410,16 +405,16 @@ mod compute_parts_tests {
             assert_eq!(stateless.compute_parts(&byte_slices[..len]), expected);
         }
 
-        // compute_parts must ignore and not disturb an in-progress or finalized
+        // compute_parts must ignore and not disturb an in-progress or reset
         // streaming MAC.
         let expected_33 = stateless.compute_parts(&[&data[..33]]);
         streaming.reset();
-        streaming.write(&data[..11]);
+        streaming.update(&data[..11]);
         let during_stream = streaming.compute_parts(&[&data[..16], &data[16..33]]);
         assert_eq!(during_stream, expected_33);
 
-        streaming.write(&data[11..29]);
-        let stream_after = streaming.sum();
+        streaming.update(&data[11..29]);
+        let stream_after = streaming.finalize_reset();
         assert_eq!(stream_after, stateless.compute_parts(&[&data[..29]]));
 
         let after_finalize = streaming.compute_parts(&[&data[..16], &data[16..33]]);
@@ -471,8 +466,8 @@ mod compute_parts_tests {
                 total += part.len();
             }
             streaming.reset();
-            streaming.write(&concat[..total]);
-            assert_eq!(stateless.compute_parts(parts), streaming.sum());
+            streaming.update(&concat[..total]);
+            assert_eq!(stateless.compute_parts(parts), streaming.finalize_reset());
         }
     }
 }

@@ -12,16 +12,14 @@ use crown::asn1::der;
 use crown::asn1::oid::{self, ObjectIdentifier};
 use crown::asn1::time::Asn1Time;
 use crown::bn::Bn;
-use crown::ec::{self, CurveId};
-use crown::ecdh;
-use crown::ecdsa::DigestId;
-use crown::ed25519;
+use crown::ec::CurveId;
+use crown::ecdsa::{DigestId, EcdsaPrivateKey};
+use crown::ed25519::Ed25519PrivateKey;
 use crown::envelope::EvpHash;
 use crown::kdf::HashFactory;
-use crown::ml_dsa::{self, MlDsaVariant};
+use crown::ml_dsa::{MlDsaPrivateKey, MlDsaVariant};
 use crown::rng::Rng;
 use crown::rsa::{der as rsa_der, RsaPrivateKey};
-use crown::x509::algorithm::encode_ecdsa_signature;
 use crown::x509::extensions::{
     encode_general_names, BasicConstraints, ExtendedKeyUsage, Extension, GeneralName, KeyUsage,
 };
@@ -459,7 +457,7 @@ struct CertFixture {
     store_with_revoked_leaves: Store,
     server_cert: CertificateDer<'static>,
     client_cert: CertificateDer<'static>,
-    server_seed: [u8; 32],
+    server_key: Ed25519PrivateKey,
 }
 
 fn build_fixture_certs() -> CertFixture {
@@ -467,7 +465,7 @@ fn build_fixture_certs() -> CertFixture {
     let not_before = Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap();
     let not_after = Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap();
 
-    let ca_key = PrivateKey::Ed25519([0x11u8; 32]);
+    let ca_key = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([0x11u8; 32]));
     let ca_name = Name::from_common_name("Fuzz Smoke Test Root CA");
     let ca_spki = SubjectPublicKeyInfo::from_public_key(&ca_key.public_key().unwrap()).unwrap();
     let ca_cert = CertificateBuilder::new(ca_name.clone(), ca_spki, X509SigAlg::Ed25519)
@@ -496,8 +494,8 @@ fn build_fixture_certs() -> CertFixture {
         .sign(&ca_key, &mut rng)
         .unwrap();
 
-    let server_seed = [0x22u8; 32];
-    let server_key = PrivateKey::Ed25519(server_seed);
+    let server_ed = Ed25519PrivateKey::from_bytes([0x22u8; 32]);
+    let server_key = PrivateKey::Ed25519(server_ed.clone());
     let server_spki =
         SubjectPublicKeyInfo::from_public_key(&server_key.public_key().unwrap()).unwrap();
     let server_cert = CertificateBuilder::new(
@@ -533,7 +531,7 @@ fn build_fixture_certs() -> CertFixture {
     .sign(&ca_key, &mut rng)
     .unwrap();
 
-    let client_key = PrivateKey::Ed25519([0x33u8; 32]);
+    let client_key = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([0x33u8; 32]));
     let client_spki =
         SubjectPublicKeyInfo::from_public_key(&client_key.public_key().unwrap()).unwrap();
     let client_cert = CertificateBuilder::new(
@@ -591,7 +589,7 @@ fn build_fixture_certs() -> CertFixture {
         store_with_revoked_leaves,
         server_cert: CertificateDer::from(server_cert.encode()),
         client_cert: CertificateDer::from(client_cert.encode()),
-        server_seed,
+        server_key: server_ed,
     }
 }
 
@@ -951,11 +949,8 @@ fn handshake_signature_verifiers_reject_adversarial_inputs() {
     let not_after = Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap();
     let name = Name::from_common_name("sig-fuzz.example.com");
 
-    let p256_scalar = Bn::from_be_bytes(&[0x42u8; 32]);
-    let p256_key = PrivateKey::Ec {
-        curve: CurveId::P256,
-        scalar: p256_scalar.clone(),
-    };
+    let p256_sk = EcdsaPrivateKey::from_bytes(CurveId::P256, &[0x42u8; 32]).unwrap();
+    let p256_key = PrivateKey::Ec(p256_sk.clone());
     let p256_cert = CertificateDer::from(
         CertificateBuilder::new(
             name.clone(),
@@ -986,7 +981,7 @@ fn handshake_signature_verifiers_reject_adversarial_inputs() {
         .encode(),
     );
 
-    let (_, mldsa_sk) = ml_dsa::keygen(MlDsaVariant::MlDsa44, &[0x44u8; 32]).unwrap();
+    let mldsa_sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &[0x44u8; 32]).unwrap();
     let mldsa_key = PrivateKey::MlDsa(mldsa_sk.clone());
     let mldsa_cert = CertificateDer::from(
         CertificateBuilder::new(
@@ -1004,16 +999,11 @@ fn handshake_signature_verifiers_reject_adversarial_inputs() {
 
     // Positive baselines + single-bit tamper rejection across all 4 key families.
     let baseline_msg = b"tls handshake transcript";
-    let ed_sig = ed25519::sign(&fixture.server_seed, baseline_msg).to_vec();
-    let (r, s) = crown::ecdsa::sign(
-        CurveId::P256,
-        DigestId::Sha256,
-        &p256_scalar,
-        baseline_msg,
-        &mut rng,
-    )
-    .unwrap();
-    let p256_sig = encode_ecdsa_signature(&r, &s);
+    let ed_sig = fixture.server_key.sign(baseline_msg).as_bytes().to_vec();
+    let p256_sig = p256_sk
+        .sign(DigestId::Sha256, baseline_msg, &mut rng)
+        .unwrap()
+        .to_der();
     let rsa_pss_sig = rsa
         .private
         .sign_pss(EvpHash::new_sha256, baseline_msg, 32, &mut rng)
@@ -1022,7 +1012,7 @@ fn handshake_signature_verifiers_reject_adversarial_inputs() {
         .private
         .sign_pkcs1v15_blinded(EvpHash::new_sha256, baseline_msg, &mut rng)
         .unwrap();
-    let mldsa_sig = ml_dsa::sign(&mldsa_sk, baseline_msg, b"", None).unwrap();
+    let mldsa_sig = mldsa_sk.sign(baseline_msg, b"", None).unwrap();
 
     let baselines: &[(&CertificateDer<'_>, SignatureScheme, &[u8], bool, bool)] = &[
         (
@@ -1209,7 +1199,7 @@ fn private_key_loader_rejects_adversarial_der() {
     }
     .encode();
 
-    let (_, mldsa_sk) = ml_dsa::keygen(MlDsaVariant::MlDsa44, &[0x44u8; 32]).unwrap();
+    let mldsa_sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &[0x44u8; 32]).unwrap();
     let valid_mldsa_pkcs8 = PrivateKeyInfo {
         algorithm: AlgorithmIdentifier::new(
             ObjectIdentifier::new(oid::OID_ML_DSA_44).unwrap(),
@@ -1221,14 +1211,17 @@ fn private_key_loader_rejects_adversarial_der() {
     }
     .encode();
 
-    let (p256_scalar, p256_pub) = ecdh::generate(CurveId::P256, &mut rng).unwrap();
-    let p256_pub_bytes = p256_pub.to_bytes_with(&ec::curve(CurveId::P256));
-    let valid_p256_sec1 = crown::x509::keys::encode_ec_private_key(
-        oid::OID_SECP256R1,
-        &p256_scalar,
-        Some(&p256_pub_bytes),
-    )
-    .unwrap();
+    let p256_sk = EcdsaPrivateKey::generate(CurveId::P256, &mut rng).unwrap();
+    let p256_pub_bytes = p256_sk.public_key().to_sec1_bytes();
+    let valid_p256_sec1 = der_sequence_of(&[
+        der_u64(1),
+        der::octet_string(&p256_sk.to_bytes()),
+        der::explicit(
+            0,
+            &der::oid(&ObjectIdentifier::new(oid::OID_SECP256R1).unwrap()),
+        ),
+        der::explicit(1, &der::bit_string(0, &p256_pub_bytes)),
+    ]);
 
     let rsa = shared_rsa2048();
 
@@ -1463,21 +1456,20 @@ fn supported_sig_algs_reject_adversarial_inputs() {
     // Build real deterministic (valid_pk, valid_sig) baselines for every algorithm family
     // in `SUPPORTED_SIG_ALGS.all` so adversarial signatures exercise core verification math
     // past public-key parsing, and adversarial keys exercise parsing against real signatures.
-    let (p256_sk, p256_pt) = ecdh::generate(CurveId::P256, &mut rng).unwrap();
-    let p256_pk = p256_pt.to_bytes_with(&ec::curve(CurveId::P256));
-    let (p384_sk, p384_pt) = ecdh::generate(CurveId::P384, &mut rng).unwrap();
-    let p384_pk = p384_pt.to_bytes_with(&ec::curve(CurveId::P384));
-    let (p521_sk, p521_pt) = ecdh::generate(CurveId::P521, &mut rng).unwrap();
-    let p521_pk = p521_pt.to_bytes_with(&ec::curve(CurveId::P521));
+    let p256_sk = EcdsaPrivateKey::generate(CurveId::P256, &mut rng).unwrap();
+    let p256_pk = p256_sk.public_key().to_sec1_bytes();
+    let p384_sk = EcdsaPrivateKey::generate(CurveId::P384, &mut rng).unwrap();
+    let p384_pk = p384_sk.public_key().to_sec1_bytes();
+    let p521_sk = EcdsaPrivateKey::generate(CurveId::P521, &mut rng).unwrap();
+    let p521_pk = p521_sk.public_key().to_sec1_bytes();
 
-    let ecdsa_sig = |curve: CurveId, digest: DigestId, sk: &Bn, rng: &mut SplitMix64| {
-        let (r, s) = crown::ecdsa::sign(curve, digest, sk, baseline_msg, rng).unwrap();
-        encode_ecdsa_signature(&r, &s)
+    let ecdsa_sig = |digest: DigestId, sk: &EcdsaPrivateKey, rng: &mut SplitMix64| {
+        sk.sign(digest, baseline_msg, rng).unwrap().to_der()
     };
 
-    let ed_seed = [0x61u8; 32];
-    let ed_pk = ed25519::public_from_secret(&ed_seed).to_vec();
-    let ed_sig = ed25519::sign(&ed_seed, baseline_msg).to_vec();
+    let ed_sk = Ed25519PrivateKey::from_bytes([0x61u8; 32]);
+    let ed_pk = ed_sk.public_key().to_bytes().to_vec();
+    let ed_sig = ed_sk.sign(baseline_msg).as_bytes().to_vec();
 
     let rsa = shared_rsa2048();
     let rsa_pss_256 = rsa
@@ -1520,20 +1512,17 @@ fn supported_sig_algs_reject_adversarial_inputs() {
         .sign_pkcs1v15_blinded(EvpHash::new_sha512 as HashFactory, baseline_msg, &mut rng)
         .unwrap();
 
-    let (mldsa44_pk_obj, mldsa44_sk) =
-        ml_dsa::keygen(MlDsaVariant::MlDsa44, &[0x44u8; 32]).unwrap();
-    let mldsa44_pk = mldsa44_pk_obj.to_bytes();
-    let mldsa44_sig = ml_dsa::sign(&mldsa44_sk, baseline_msg, b"", None).unwrap();
+    let mldsa44_sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &[0x44u8; 32]).unwrap();
+    let mldsa44_pk = mldsa44_sk.public_key().to_bytes();
+    let mldsa44_sig = mldsa44_sk.sign(baseline_msg, b"", None).unwrap();
 
-    let (mldsa65_pk_obj, mldsa65_sk) =
-        ml_dsa::keygen(MlDsaVariant::MlDsa65, &[0x65u8; 32]).unwrap();
-    let mldsa65_pk = mldsa65_pk_obj.to_bytes();
-    let mldsa65_sig = ml_dsa::sign(&mldsa65_sk, baseline_msg, b"", None).unwrap();
+    let mldsa65_sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &[0x65u8; 32]).unwrap();
+    let mldsa65_pk = mldsa65_sk.public_key().to_bytes();
+    let mldsa65_sig = mldsa65_sk.sign(baseline_msg, b"", None).unwrap();
 
-    let (mldsa87_pk_obj, mldsa87_sk) =
-        ml_dsa::keygen(MlDsaVariant::MlDsa87, &[0x87u8; 32]).unwrap();
-    let mldsa87_pk = mldsa87_pk_obj.to_bytes();
-    let mldsa87_sig = ml_dsa::sign(&mldsa87_sk, baseline_msg, b"", None).unwrap();
+    let mldsa87_sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa87, &[0x87u8; 32]).unwrap();
+    let mldsa87_pk = mldsa87_sk.public_key().to_bytes();
+    let mldsa87_sig = mldsa87_sk.sign(baseline_msg, b"", None).unwrap();
 
     const RSA_PKCS1_SHA256_ABSENT: PkiAlgId = PkiAlgId::from_slice(&[
         0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b,
@@ -1585,42 +1574,33 @@ fn supported_sig_algs_reject_adversarial_inputs() {
     for &alg in SUPPORTED_SIG_ALGS.all {
         let (valid_pk, valid_sig): (&[u8], Vec<u8>) =
             match (alg.public_key_alg_id(), alg.signature_alg_id()) {
-                (pk, sig) if pk == alg_id::ECDSA_P256 && sig == alg_id::ECDSA_SHA256 => (
-                    &p256_pk,
-                    ecdsa_sig(CurveId::P256, DigestId::Sha256, &p256_sk, &mut rng),
-                ),
-                (pk, sig) if pk == alg_id::ECDSA_P256 && sig == alg_id::ECDSA_SHA384 => (
-                    &p256_pk,
-                    ecdsa_sig(CurveId::P256, DigestId::Sha384, &p256_sk, &mut rng),
-                ),
-                (pk, sig) if pk == alg_id::ECDSA_P256 && sig == alg_id::ECDSA_SHA512 => (
-                    &p256_pk,
-                    ecdsa_sig(CurveId::P256, DigestId::Sha512, &p256_sk, &mut rng),
-                ),
-                (pk, sig) if pk == alg_id::ECDSA_P384 && sig == alg_id::ECDSA_SHA256 => (
-                    &p384_pk,
-                    ecdsa_sig(CurveId::P384, DigestId::Sha256, &p384_sk, &mut rng),
-                ),
-                (pk, sig) if pk == alg_id::ECDSA_P384 && sig == alg_id::ECDSA_SHA384 => (
-                    &p384_pk,
-                    ecdsa_sig(CurveId::P384, DigestId::Sha384, &p384_sk, &mut rng),
-                ),
-                (pk, sig) if pk == alg_id::ECDSA_P384 && sig == alg_id::ECDSA_SHA512 => (
-                    &p384_pk,
-                    ecdsa_sig(CurveId::P384, DigestId::Sha512, &p384_sk, &mut rng),
-                ),
-                (pk, sig) if pk == alg_id::ECDSA_P521 && sig == alg_id::ECDSA_SHA256 => (
-                    &p521_pk,
-                    ecdsa_sig(CurveId::P521, DigestId::Sha256, &p521_sk, &mut rng),
-                ),
-                (pk, sig) if pk == alg_id::ECDSA_P521 && sig == alg_id::ECDSA_SHA384 => (
-                    &p521_pk,
-                    ecdsa_sig(CurveId::P521, DigestId::Sha384, &p521_sk, &mut rng),
-                ),
-                (pk, sig) if pk == alg_id::ECDSA_P521 && sig == alg_id::ECDSA_SHA512 => (
-                    &p521_pk,
-                    ecdsa_sig(CurveId::P521, DigestId::Sha512, &p521_sk, &mut rng),
-                ),
+                (pk, sig) if pk == alg_id::ECDSA_P256 && sig == alg_id::ECDSA_SHA256 => {
+                    (&p256_pk, ecdsa_sig(DigestId::Sha256, &p256_sk, &mut rng))
+                }
+                (pk, sig) if pk == alg_id::ECDSA_P256 && sig == alg_id::ECDSA_SHA384 => {
+                    (&p256_pk, ecdsa_sig(DigestId::Sha384, &p256_sk, &mut rng))
+                }
+                (pk, sig) if pk == alg_id::ECDSA_P256 && sig == alg_id::ECDSA_SHA512 => {
+                    (&p256_pk, ecdsa_sig(DigestId::Sha512, &p256_sk, &mut rng))
+                }
+                (pk, sig) if pk == alg_id::ECDSA_P384 && sig == alg_id::ECDSA_SHA256 => {
+                    (&p384_pk, ecdsa_sig(DigestId::Sha256, &p384_sk, &mut rng))
+                }
+                (pk, sig) if pk == alg_id::ECDSA_P384 && sig == alg_id::ECDSA_SHA384 => {
+                    (&p384_pk, ecdsa_sig(DigestId::Sha384, &p384_sk, &mut rng))
+                }
+                (pk, sig) if pk == alg_id::ECDSA_P384 && sig == alg_id::ECDSA_SHA512 => {
+                    (&p384_pk, ecdsa_sig(DigestId::Sha512, &p384_sk, &mut rng))
+                }
+                (pk, sig) if pk == alg_id::ECDSA_P521 && sig == alg_id::ECDSA_SHA256 => {
+                    (&p521_pk, ecdsa_sig(DigestId::Sha256, &p521_sk, &mut rng))
+                }
+                (pk, sig) if pk == alg_id::ECDSA_P521 && sig == alg_id::ECDSA_SHA384 => {
+                    (&p521_pk, ecdsa_sig(DigestId::Sha384, &p521_sk, &mut rng))
+                }
+                (pk, sig) if pk == alg_id::ECDSA_P521 && sig == alg_id::ECDSA_SHA512 => {
+                    (&p521_pk, ecdsa_sig(DigestId::Sha512, &p521_sk, &mut rng))
+                }
                 (pk, sig) if pk == alg_id::ED25519 && sig == alg_id::ED25519 => {
                     (&ed_pk, ed_sig.clone())
                 }

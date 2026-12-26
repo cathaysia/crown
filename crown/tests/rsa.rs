@@ -288,14 +288,14 @@ fn test_wycheproof_ed25519_verify() {
                 .or_else(|| group.key.as_ref().and_then(|k| k.pk.as_ref()))
                 .map(|k| hex::decode(k).unwrap());
             let Some(key) = key else { continue };
-            let Ok(key): Result<[u8; 32], _> = key.try_into() else {
+            let Ok(key) = crown::ed25519::Ed25519PublicKey::from_slice(&key) else {
                 continue;
             };
 
             for t in group.tests {
                 let msg = hex_or_empty(&t.msg);
                 let sig = hex_or_empty(&t.sig);
-                let Ok(sig): Result<[u8; 64], _> = sig.try_into() else {
+                let Ok(sig) = crown::ed25519::Ed25519Signature::from_slice(&sig) else {
                     // Wrong signature length: rejected unless the vector is
                     // itself negative.
                     assert!(matches!(
@@ -307,7 +307,7 @@ fn test_wycheproof_ed25519_verify() {
                     continue;
                 };
 
-                let ok = crown::ed25519::verify(&key, &sig, &msg);
+                let ok = key.verify(&msg, &sig).is_ok();
                 match t.result {
                     Some(EddsaTestVectorResult::Valid) => {
                         assert!(
@@ -352,7 +352,7 @@ fn test_pyca_ed25519_sign() {
         }
         // Secret key: 32-byte seed, sometimes with the public key appended.
         let sk = hex::decode(parts[0]).unwrap();
-        let sk: [u8; 32] = sk[..32].try_into().unwrap();
+        let sk = crown::ed25519::Ed25519PrivateKey::from_slice(&sk[..32]).unwrap();
         let public = hex::decode(parts[1]).unwrap();
         let msg = hex::decode(parts[2]).unwrap();
         // The last field is `sig || msg`.
@@ -361,20 +361,20 @@ fn test_pyca_ed25519_sign() {
         let sig = &sig_and_msg[..64];
 
         assert_eq!(
-            crown::ed25519::public_from_secret(&sk).to_vec(),
-            public,
+            sk.public_key().as_bytes().as_slice(),
+            public.as_slice(),
             "public key mismatch for seed {}",
             parts[0]
         );
         assert_eq!(
-            crown::ed25519::sign(&sk, &msg).to_vec(),
-            sig.to_vec(),
+            sk.sign(&msg).as_bytes().as_slice(),
+            sig,
             "signature mismatch for seed {}",
             parts[0]
         );
-        let public: [u8; 32] = public.try_into().unwrap();
-        let sig: [u8; 64] = sig.try_into().unwrap();
-        assert!(crown::ed25519::verify(&public, &sig, &msg));
+        let pk = crown::ed25519::Ed25519PublicKey::from_slice(&public).unwrap();
+        let sig = crown::ed25519::Ed25519Signature::from_slice(sig).unwrap();
+        assert!(pk.verify(&msg, &sig).is_ok());
         checked += 1;
     }
 

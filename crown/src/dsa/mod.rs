@@ -15,24 +15,225 @@ use alloc::vec;
 use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};
 /// DSA domain parameters: prime modulus `p`, subgroup order `q`, base `g`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DsaParams {
-    pub p: Bn,
-    pub q: Bn,
-    pub g: Bn,
+    pub(crate) p: Bn,
+    pub(crate) q: Bn,
+    pub(crate) g: Bn,
 }
 
-/// A DSA key pair: parameters plus private `x` and public `y = g^x mod p`.
+impl DsaParams {
+    /// 2048-bit DSA parameters with a 256-bit subgroup order (FIPS 186-4
+    /// L = 2048, N = 256). The published parameter set used in RFC 6979
+    /// A.2.2 (originating from the NIST DSA parameter validation set).
+    pub fn dsa_2048_256() -> Self {
+        Self {
+            p: bn_hex(
+                "9DB6FB5951B66BB6FE1E140F1D2CE5502374161FD6538DF1648218642F0B5C48
+             C8F7A41AADFA187324B87674FA1822B00F1ECF8136943D7C55757264E5A1A44F
+             FE012E9936E00C1D3E9310B01C7D179805D3058B2A9F4BB6F9716BFE6117C6B5
+             B3CC4D9BE341104AD4A80AD6C94E005F4B993E14F091EB51743BF33050C38DE2
+             35567E1B34C3D6A5C0CEAA1A0F368213C3D19843D0B4B09DCB9FC72D39C8DE41
+             F1BF14D4BB4563CA28371621CAD3324B6A2D392145BEBFAC748805236F5CA2FE
+             92B871CD8F9C36D3292B5509CA8CAA77A2ADFC7BFD77DDA6F71125A7456FEA15
+             3E433256A2261C6A06ED3693797E7995FAD5AABBCFBE3EDA2741E375404AE25B",
+            ),
+            q: bn_hex("F2C3119374CE76C9356990B465374A17F23F9ED35089BD969F61C6DDE9998C1F"),
+            g: bn_hex(
+                "5C7FF6B06F8F143FE8288433493E4769C4D988ACE5BE25A0E24809670716C613
+             D7B0CEE6932F8FAA7C44D2CB24523DA53FBE4F6EC3595892D1AA58C4328A06C4
+             6A15662E7EAA703A1DECF8BBB2D05DBE2EB956C142A338661D10461C0D135472
+             085057F3494309FFA73C611F78B32ADBB5740C361C9F35BE90997DB2014E2EF5
+             AA61782F52ABEB8BD6432C4DD097BC5423B285DAFB60DC364E8161F4A2A35ACA
+             3A10B1C4D203CC76A470A33AFDCBDD92959859ABD8B56E1725252D78EAC66E71
+             BA9AE3F1DD2487199874393CD4D832186800654760E1E34C09E4D155179F9EC0
+             DC4473F996BDCE6EED1CABED8B6F116F7AD9CF505DF0F998E34AB27514B0FFE7",
+            ),
+        }
+    }
+
+    /// Construct domain parameters from big-endian `(p, q, g)` bytes.
+    pub fn from_components(p: &[u8], q: &[u8], g: &[u8]) -> CryptoResult<Self> {
+        Self::from_bn(
+            Bn::from_be_bytes(p),
+            Bn::from_be_bytes(q),
+            Bn::from_be_bytes(g),
+        )
+    }
+
+    pub(crate) fn from_bn(p: Bn, q: Bn, g: Bn) -> CryptoResult<Self> {
+        if !p.is_odd() || p.bit_len() < 2 {
+            return Err(CryptoError::InvalidParameterStr("dsa: invalid modulus p"));
+        }
+        if !q.is_odd() || q.bit_len() < 2 || !q.lt(&p) {
+            return Err(CryptoError::InvalidParameterStr(
+                "dsa: invalid subgroup order q",
+            ));
+        }
+        if g.is_zero() || g.is_one() || !g.lt(&p) {
+            return Err(CryptoError::InvalidParameterStr("dsa: invalid generator g"));
+        }
+        Ok(Self { p, q, g })
+    }
+
+    /// Minimal big-endian bytes of `p`.
+    pub fn p_bytes(&self) -> Vec<u8> {
+        self.p.to_be_bytes()
+    }
+
+    /// Minimal big-endian bytes of `q`.
+    pub fn q_bytes(&self) -> Vec<u8> {
+        self.q.to_be_bytes()
+    }
+
+    /// Minimal big-endian bytes of `g`.
+    pub fn g_bytes(&self) -> Vec<u8> {
+        self.g.to_be_bytes()
+    }
+
+    /// Generate DSA domain parameters `(p, q, g)` per FIPS 186-4 A.1.2.1.2
+    /// (probable primes, hash-based), matching OpenSSL's
+    /// `ffc_params_generate`. Supported pairs: `(2048, 224)`, `(2048, 256)`
+    /// and `(3072, 256)`. The generator is the canonical small-base search
+    /// of A.2.3 starting at `h = 2`.
+    #[cfg(feature = "alloc")]
+    pub fn generate(l: usize, n: usize, rng: &mut impl Rng) -> CryptoResult<Self> {
+        generate_params_inner(l, n, rng)
+    }
+}
+
+/// DSA digital signature `(r, s)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DsaSignature {
+    r: Bn,
+    s: Bn,
+}
+
+impl DsaSignature {
+    /// Construct a signature from big-endian `(r, s)` component bytes.
+    pub fn from_components(r: &[u8], s: &[u8]) -> CryptoResult<Self> {
+        if r.is_empty() || s.is_empty() {
+            return Err(CryptoError::InvalidParameterStr(
+                "dsa: empty signature component",
+            ));
+        }
+        Self::from_bn(Bn::from_be_bytes(r), Bn::from_be_bytes(s))
+    }
+
+    pub(crate) fn from_bn(r: Bn, s: Bn) -> CryptoResult<Self> {
+        if r.is_zero() || s.is_zero() {
+            return Err(CryptoError::InvalidParameterStr(
+                "dsa: signature component is zero",
+            ));
+        }
+        Ok(Self { r, s })
+    }
+
+    /// Minimal big-endian bytes of `r`.
+    pub fn r_bytes(&self) -> Vec<u8> {
+        self.r.to_be_bytes()
+    }
+
+    /// Minimal big-endian bytes of `s`.
+    pub fn s_bytes(&self) -> Vec<u8> {
+        self.s.to_be_bytes()
+    }
+
+    /// Encode as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
+    pub fn to_der(&self) -> Vec<u8> {
+        crate::ec::encode_der_sig(&self.r, &self.s)
+    }
+
+    /// Decode from ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
+    pub fn from_der(der: &[u8]) -> CryptoResult<Self> {
+        let (r, s) = crate::ec::decode_der_sig(der)?;
+        Self::from_bn(r, s)
+    }
+}
+
+/// DSA public key bound to its [`DsaParams`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DsaPublicKey {
+    params: DsaParams,
+    y: Bn,
+}
+
+impl DsaPublicKey {
+    /// Parse a big-endian public key `y` under `params`, validating `1 < y < p`.
+    pub fn from_bytes(params: DsaParams, y: &[u8]) -> CryptoResult<Self> {
+        Self::from_bn(params, Bn::from_be_bytes(y))
+    }
+
+    pub(crate) fn from_bn(params: DsaParams, y: Bn) -> CryptoResult<Self> {
+        if y.is_zero() || y.is_one() || !y.lt(&params.p) {
+            return Err(CryptoError::InvalidParameterStr(
+                "dsa: public key out of range",
+            ));
+        }
+        Ok(Self { params, y })
+    }
+
+    /// Domain parameters bound to this public key.
+    pub fn params(&self) -> &DsaParams {
+        &self.params
+    }
+
+    /// Minimal big-endian bytes of `y`.
+    pub fn y_bytes(&self) -> Vec<u8> {
+        self.y.to_be_bytes()
+    }
+
+    /// Verify a DSA signature over `msg` digested with `hash`.
+    ///
+    /// `w = s^{-1}`, `u1 = H w`, `u2 = r w`, `v = (g^{u1} y^{u2} mod p) mod q`,
+    /// accept iff `v == r`. Rejects `r, s` outside `[1, q-1]`.
+    pub fn verify(&self, hash: DigestId, msg: &[u8], sig: &DsaSignature) -> CryptoResult<()> {
+        let p = &self.params.p;
+        let q = &self.params.q;
+        if sig.r.is_zero() || !sig.r.lt(q) || sig.s.is_zero() || !sig.s.lt(q) {
+            return Err(CryptoError::AuthenticationFailed);
+        }
+        if self.y.is_zero() || self.y.is_one() || !self.y.lt(p) {
+            return Err(CryptoError::AuthenticationFailed);
+        }
+        let h = hash_to_int(&digest(hash, msg), q);
+
+        let w = sig
+            .s
+            .mod_inverse(q)
+            .map_err(|_| CryptoError::AuthenticationFailed)?;
+        let u1 = h.modmul(&w, q);
+        let u2 = sig.r.modmul(&w, q);
+
+        let gu1 = self
+            .params
+            .g
+            .mod_pow_odd_consttime(&u1, p)
+            .map_err(|_| CryptoError::StrError("dsa: verify exponentiation failed"))?;
+        let yu2 = self
+            .y
+            .mod_pow_odd_consttime(&u2, p)
+            .map_err(|_| CryptoError::StrError("dsa: verify exponentiation failed"))?;
+        let v = gu1.modmul(&yu2, p).modulus(q);
+        if v == sig.r {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
+    }
+}
+
+/// DSA private key bound to its [`DsaParams`]: private `x` and public `y = g^x mod p`.
 #[derive(Clone)]
-pub struct DsaKeyPair {
-    pub params: DsaParams,
-    pub x: Bn,
-    pub y: Bn,
+pub struct DsaPrivateKey {
+    params: DsaParams,
+    x: Bn,
+    y: Bn,
 }
 
-impl core::fmt::Debug for DsaKeyPair {
+impl core::fmt::Debug for DsaPrivateKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DsaKeyPair")
+        f.debug_struct("DsaPrivateKey")
             .field("params", &self.params)
             .field("x", &"<redacted>")
             .field("y", &self.y)
@@ -40,15 +241,147 @@ impl core::fmt::Debug for DsaKeyPair {
     }
 }
 
-impl DsaKeyPair {
-    fn zeroize_secrets(&mut self) {
-        self.x.zeroize();
+impl Drop for DsaPrivateKey {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
-impl Drop for DsaKeyPair {
-    fn drop(&mut self) {
-        self.zeroize_secrets();
+impl PartialEq for DsaPrivateKey {
+    fn eq(&self, other: &Self) -> bool {
+        if self.params != other.params {
+            return false;
+        }
+        let a = self.to_bytes();
+        let b = other.to_bytes();
+        let x_eq = crate::utils::subtle::constant_time_eq(&a, &b);
+        x_eq & (self.y == other.y)
+    }
+}
+
+impl Eq for DsaPrivateKey {}
+
+impl DsaPrivateKey {
+    fn zeroize_secrets(&mut self) {
+        self.x.zeroize();
+    }
+
+    /// Generate a DSA private key from `params`.
+    pub fn generate(params: DsaParams, rng: &mut impl Rng) -> CryptoResult<Self> {
+        let mut x = sample_k(&params.q, rng)
+            .map_err(|_| CryptoError::StrError("dsa: failed to sample private key"))?;
+        let y = match params.g.mod_pow_odd_consttime(&x, &params.p) {
+            Ok(y) => y,
+            Err(_) => {
+                x.zeroize();
+                return Err(CryptoError::StrError(
+                    "dsa: public key exponentiation failed",
+                ));
+            }
+        };
+        Ok(Self { params, x, y })
+    }
+
+    /// Parse a big-endian private key `x` under `params`, validating `1 <= x < q`
+    /// and computing `y = g^x mod p`.
+    pub fn from_bytes(params: DsaParams, x: &[u8]) -> CryptoResult<Self> {
+        let mut x = Bn::from_be_bytes(x);
+        if !x.ct_in_range_1_to(&params.q) {
+            x.zeroize();
+            return Err(CryptoError::StrError("dsa: private key out of range"));
+        }
+        let y = match params.g.mod_pow_odd_consttime(&x, &params.p) {
+            Ok(y) => y,
+            Err(_) => {
+                x.zeroize();
+                return Err(CryptoError::StrError(
+                    "dsa: public key exponentiation failed",
+                ));
+            }
+        };
+        Ok(Self { params, x, y })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_bn(params: DsaParams, mut x: Bn, y: Bn) -> CryptoResult<Self> {
+        if !x.ct_in_range_1_to(&params.q) {
+            x.zeroize();
+            return Err(CryptoError::StrError("dsa: private key out of range"));
+        }
+        if y.is_zero() || y.is_one() || !y.lt(&params.p) {
+            x.zeroize();
+            return Err(CryptoError::InvalidParameterStr(
+                "dsa: public key out of range",
+            ));
+        }
+        Ok(Self { params, x, y })
+    }
+
+    /// Domain parameters bound to this private key.
+    pub fn params(&self) -> &DsaParams {
+        &self.params
+    }
+
+    /// Export the private key `x` as big-endian bytes padded to `q.byte_len()`.
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let len = self.params.q.byte_len();
+        let mut out = Zeroizing::new(vec![0u8; len]);
+        for i in 0..len {
+            let limb = self.x.limbs.get(i / 8).copied().unwrap_or(0);
+            out[len - 1 - i] = (limb >> ((i % 8) * 8)) as u8;
+        }
+        out
+    }
+
+    /// Derive the corresponding [`DsaPublicKey`].
+    pub fn public_key(&self) -> DsaPublicKey {
+        DsaPublicKey {
+            params: self.params.clone(),
+            y: self.y.clone(),
+        }
+    }
+
+    /// Sign `msg` digested with `hash`.
+    ///
+    /// `r = (g^k mod p) mod q`, `s = k^{-1} (H(m) + x r) mod q` with `k`
+    /// random in `[1, q-1]`.
+    pub fn sign(
+        &self,
+        hash: DigestId,
+        msg: &[u8],
+        rng: &mut impl Rng,
+    ) -> CryptoResult<DsaSignature> {
+        let params = &self.params;
+        let p = &params.p;
+        let q = &params.q;
+        if !self.x.ct_in_range_1_to(q) {
+            return Err(CryptoError::StrError("dsa: private key out of range"));
+        }
+        let h = hash_to_int(&digest(hash, msg), q);
+
+        for _ in 0..128 {
+            let k = Zeroizing::new(sample_k(q, rng)?);
+            let gk = Zeroizing::new(
+                params
+                    .g
+                    .mod_pow_odd_consttime(&k, p)
+                    .map_err(|_| CryptoError::StrError("dsa: r exponentiation failed"))?,
+            );
+            let r = gk.mod_mul_odd_consttime(&Bn::one(), q)?;
+            if r.is_zero() {
+                continue;
+            }
+            // s = k^{-1} (H + x r) mod q
+            let kinv = Zeroizing::new(k.mod_inv_prime_consttime(q)?);
+            let xr = Zeroizing::new(self.x.mod_mul_odd_consttime(&r, q)?);
+            let e_plus = Zeroizing::new(h.add_mod_consttime(&xr, q));
+            let s = kinv.mod_mul_odd_consttime(&e_plus, q)?;
+            if s.is_zero() {
+                continue;
+            }
+            return Ok(DsaSignature { r, s });
+        }
+        Err(CryptoError::StrError("dsa: failed to produce signature"))
     }
 }
 
@@ -63,35 +396,6 @@ fn hex_to_bytes(s: &str) -> Vec<u8> {
 
 fn bn_hex(s: &str) -> Bn {
     Bn::from_be_bytes(&hex_to_bytes(s))
-}
-
-/// 2048-bit DSA parameters with a 256-bit subgroup order (FIPS 186-4
-/// L = 2048, N = 256). The published parameter set used in RFC 6979
-/// A.2.2 (originating from the NIST DSA parameter validation set).
-pub fn dsa_2048_256() -> DsaParams {
-    DsaParams {
-        p: bn_hex(
-            "9DB6FB5951B66BB6FE1E140F1D2CE5502374161FD6538DF1648218642F0B5C48
-             C8F7A41AADFA187324B87674FA1822B00F1ECF8136943D7C55757264E5A1A44F
-             FE012E9936E00C1D3E9310B01C7D179805D3058B2A9F4BB6F9716BFE6117C6B5
-             B3CC4D9BE341104AD4A80AD6C94E005F4B993E14F091EB51743BF33050C38DE2
-             35567E1B34C3D6A5C0CEAA1A0F368213C3D19843D0B4B09DCB9FC72D39C8DE41
-             F1BF14D4BB4563CA28371621CAD3324B6A2D392145BEBFAC748805236F5CA2FE
-             92B871CD8F9C36D3292B5509CA8CAA77A2ADFC7BFD77DDA6F71125A7456FEA15
-             3E433256A2261C6A06ED3693797E7995FAD5AABBCFBE3EDA2741E375404AE25B",
-        ),
-        q: bn_hex("F2C3119374CE76C9356990B465374A17F23F9ED35089BD969F61C6DDE9998C1F"),
-        g: bn_hex(
-            "5C7FF6B06F8F143FE8288433493E4769C4D988ACE5BE25A0E24809670716C613
-             D7B0CEE6932F8FAA7C44D2CB24523DA53FBE4F6EC3595892D1AA58C4328A06C4
-             6A15662E7EAA703A1DECF8BBB2D05DBE2EB956C142A338661D10461C0D135472
-             085057F3494309FFA73C611F78B32ADBB5740C361C9F35BE90997DB2014E2EF5
-             AA61782F52ABEB8BD6432C4DD097BC5423B285DAFB60DC364E8161F4A2A35ACA
-             3A10B1C4D203CC76A470A33AFDCBDD92959859ABD8B56E1725252D78EAC66E71
-             BA9AE3F1DD2487199874393CD4D832186800654760E1E34C09E4D155179F9EC0
-             DC4473F996BDCE6EED1CABED8B6F116F7AD9CF505DF0F998E34AB27514B0FFE7",
-        ),
-    }
 }
 
 /// FIPS 186-4 B.2: leftmost `min(N, outlen)` bits of the hash as an
@@ -129,26 +433,6 @@ fn sample_k(q: &Bn, rng: &mut impl Rng) -> CryptoResult<Bn> {
     Err(CryptoError::StrError("dsa: failed to sample nonce"))
 }
 
-/// Generate a DSA key pair from `params`.
-pub fn generate(params: &DsaParams, rng: &mut impl Rng) -> CryptoResult<DsaKeyPair> {
-    let mut x = sample_k(&params.q, rng)
-        .map_err(|_| CryptoError::StrError("dsa: failed to sample private key"))?;
-    let y = match params.g.mod_pow_odd_consttime(&x, &params.p) {
-        Ok(y) => y,
-        Err(_) => {
-            x.zeroize();
-            return Err(CryptoError::StrError(
-                "dsa: public key exponentiation failed",
-            ));
-        }
-    };
-    Ok(DsaKeyPair {
-        params: params.clone(),
-        x,
-        y,
-    })
-}
-
 /// Miller-Rabin rounds for `l`-bit candidates (mirrors rsa::prime policy).
 #[cfg(feature = "alloc")]
 fn mr_rounds(l: usize) -> usize {
@@ -170,13 +454,8 @@ fn inc_be(buf: &mut [u8]) {
     }
 }
 
-/// Generate DSA domain parameters `(p, q, g)` per FIPS 186-4 A.1.2.1.2
-/// (probable primes, hash-based), matching OpenSSL's
-/// `ffc_params_generate`. Supported pairs: `(2048, 224)`, `(2048, 256)`
-/// and `(3072, 256)`. The generator is the canonical small-base search
-/// of A.2.3 starting at `h = 2`.
 #[cfg(feature = "alloc")]
-pub fn generate_params(l: usize, n: usize, rng: &mut impl Rng) -> CryptoResult<DsaParams> {
+fn generate_params_inner(l: usize, n: usize, rng: &mut impl Rng) -> CryptoResult<DsaParams> {
     let hash: fn(&[u8]) -> Vec<u8>;
     let seedlen: usize;
     match (l, n) {
@@ -271,99 +550,6 @@ pub fn generate_params(l: usize, n: usize, rng: &mut impl Rng) -> CryptoResult<D
     }
 }
 
-/// DSA sign over SHA-256. Returns `(r, s)`.
-pub fn sign_sha256(key: &DsaKeyPair, msg: &[u8], rng: &mut impl Rng) -> CryptoResult<(Bn, Bn)> {
-    sign(key, DigestId::Sha256, msg, rng)
-}
-
-/// DSA verify over SHA-256. Returns `true` iff the signature is valid.
-pub fn verify_sha256(params: &DsaParams, y: &Bn, msg: &[u8], r: &Bn, s: &Bn) -> CryptoResult<bool> {
-    verify(params, y, DigestId::Sha256, msg, r, s)
-}
-
-/// DSA sign with an explicit digest. Returns `(r, s)`.
-///
-/// `r = (g^k mod p) mod q`, `s = k^{-1} (H(m) + x r) mod q` with `k`
-/// random in `[1, q-1]`.
-pub fn sign(
-    key: &DsaKeyPair,
-    hash: DigestId,
-    msg: &[u8],
-    rng: &mut impl Rng,
-) -> CryptoResult<(Bn, Bn)> {
-    let params = &key.params;
-    let p = &params.p;
-    let q = &params.q;
-    if !key.x.ct_in_range_1_to(q) {
-        return Err(CryptoError::StrError("dsa: private key out of range"));
-    }
-    let h = hash_to_int(&digest(hash, msg), q);
-
-    for _ in 0..128 {
-        let k = Zeroizing::new(sample_k(q, rng)?);
-        let gk = Zeroizing::new(
-            params
-                .g
-                .mod_pow_odd_consttime(&k, p)
-                .map_err(|_| CryptoError::StrError("dsa: r exponentiation failed"))?,
-        );
-        let r = gk.mod_mul_odd_consttime(&Bn::one(), q)?;
-        if r.is_zero() {
-            continue;
-        }
-        // s = k^{-1} (H + x r) mod q
-        let kinv = Zeroizing::new(k.mod_inv_prime_consttime(q)?);
-        let xr = Zeroizing::new(key.x.mod_mul_odd_consttime(&r, q)?);
-        let e_plus = Zeroizing::new(h.add_mod_consttime(&xr, q));
-        let s = kinv.mod_mul_odd_consttime(&e_plus, q)?;
-        if s.is_zero() {
-            continue;
-        }
-        return Ok((r, s));
-    }
-    Err(CryptoError::StrError("dsa: failed to produce signature"))
-}
-
-/// DSA verify with an explicit digest. Returns `true` iff the signature is
-/// valid.
-///
-/// `w = s^{-1}`, `u1 = H w`, `u2 = r w`, `v = (g^{u1} y^{u2} mod p) mod q`,
-/// accept iff `v == r`. Rejects `r, s` outside `[1, q-1]`.
-pub fn verify(
-    params: &DsaParams,
-    y: &Bn,
-    hash: DigestId,
-    msg: &[u8],
-    r: &Bn,
-    s: &Bn,
-) -> CryptoResult<bool> {
-    let p = &params.p;
-    let q = &params.q;
-    // Reject r, s outside [1, q-1].
-    if r.is_zero() || !r.lt(q) || s.is_zero() || !s.lt(q) {
-        return Ok(false);
-    }
-    // Public key must be in [1, p-1] (and ideally in the order-q subgroup).
-    if y.is_zero() || !y.lt(p) {
-        return Ok(false);
-    }
-    let h = hash_to_int(&digest(hash, msg), q);
-
-    let w = s.mod_inverse(q)?;
-    let u1 = h.modmul(&w, q);
-    let u2 = r.modmul(&w, q);
-
-    let gu1 = params
-        .g
-        .mod_pow_odd_consttime(&u1, p)
-        .map_err(|_| CryptoError::StrError("dsa: verify exponentiation failed"))?;
-    let yu2 = y
-        .mod_pow_odd_consttime(&u2, p)
-        .map_err(|_| CryptoError::StrError("dsa: verify exponentiation failed"))?;
-    let v = gu1.modmul(&yu2, p).modulus(q);
-    Ok(v.eq(r))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,7 +569,7 @@ mod tests {
     /// Parameter sanity: sizes, `1 < g < p`, and `g^q ≡ 1 (mod p)`.
     #[test]
     fn params_sanity() {
-        let params = dsa_2048_256();
+        let params = DsaParams::dsa_2048_256();
         assert_eq!(params.p.bit_len(), 2048, "p is 2048-bit");
         assert_eq!(params.q.bit_len(), 256, "q is 256-bit");
         assert!(params.q.lt(&params.p));
@@ -395,6 +581,28 @@ mod tests {
             .mod_pow_odd_consttime(&params.q, &params.p)
             .unwrap();
         assert!(gq.is_one(), "g^q must be 1 mod p");
+
+        let rt =
+            DsaParams::from_components(&params.p_bytes(), &params.q_bytes(), &params.g_bytes())
+                .unwrap();
+        assert_eq!(rt, params);
+
+        assert_eq!(
+            DsaParams::from_components(&[2], &[3], &[2]).unwrap_err(),
+            CryptoError::InvalidParameterStr("dsa: invalid modulus p")
+        );
+        assert_eq!(
+            DsaParams::from_components(&[23], &[2], &[2]).unwrap_err(),
+            CryptoError::InvalidParameterStr("dsa: invalid subgroup order q")
+        );
+        assert_eq!(
+            DsaParams::from_components(&[23], &[11], &[1]).unwrap_err(),
+            CryptoError::InvalidParameterStr("dsa: invalid generator g")
+        );
+        assert_eq!(
+            DsaParams::from_components(&[23], &[11], &[23]).unwrap_err(),
+            CryptoError::InvalidParameterStr("dsa: invalid generator g")
+        );
     }
 
     /// Rng that yields a single pre-chosen nonce.
@@ -427,7 +635,7 @@ mod tests {
     /// the published `k`.
     #[test]
     fn rfc6979_dsa2048_sha256_sample() {
-        let params = dsa_2048_256();
+        let params = DsaParams::dsa_2048_256();
         let x = test_bn_hex("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC");
         let expect_y = test_bn_hex(
             "667098C654426C78D7F8201EAC6C203EF030D43605032C2F1FA937E5237DBD94
@@ -439,12 +647,12 @@ mod tests {
              23AC35FD977219597AA7D15C1A9A428E59194F75C721EBCBCFAE44696A499AFA
              74E04299F132026601638CB87AB79190D4A0986315DA8EEC6561C938996BEADF",
         );
-        // y = g^x mod p
-        let y = params.g.mod_pow_odd_consttime(&x, &params.p).unwrap();
-        assert!(!y.is_zero());
-        let yb = y.to_be_bytes_padded(256).unwrap();
+        let key = DsaPrivateKey::from_bytes(params.clone(), &x.to_be_bytes()).unwrap();
+        let pk = key.public_key();
+        let yb = pk.y.to_be_bytes_padded(256).unwrap();
         let eb = expect_y.to_be_bytes_padded(256).unwrap();
         assert_eq!(yb, eb, "published y");
+        assert_eq!(DsaPublicKey::from_bytes(params, &pk.y_bytes()).unwrap(), pk);
 
         let k = test_bn_hex("8926A27C40484216F052F4427CFD5647338B7B3939BC6573AF4333569D597C52");
         let expect_r =
@@ -452,66 +660,66 @@ mod tests {
         let expect_s =
             test_bn_hex("7081E175455F9247B812B74583E9E94F9EA79BD640DC962533B0680793A38D53");
 
-        let key = DsaKeyPair {
-            params: params.clone(),
-            x: x.clone(),
-            y,
-        };
         let msg = b"sample";
         let mut rng = FixedK {
             k: k.to_be_bytes_padded(32).unwrap(),
             used: false,
         };
-        let (r, s) = sign_sha256(&key, msg, &mut rng).unwrap();
+        let sig = key.sign(DigestId::Sha256, msg, &mut rng).unwrap();
         assert_eq!(
-            r.to_be_bytes_padded(32).unwrap(),
+            sig.r.to_be_bytes_padded(32).unwrap(),
             expect_r.to_be_bytes_padded(32).unwrap(),
             "r"
         );
         assert_eq!(
-            s.to_be_bytes_padded(32).unwrap(),
+            sig.s.to_be_bytes_padded(32).unwrap(),
             expect_s.to_be_bytes_padded(32).unwrap(),
             "s"
         );
+        let der = sig.to_der();
+        assert_eq!(DsaSignature::from_der(&der).unwrap(), sig);
+        assert_eq!(
+            DsaSignature::from_components(&sig.r_bytes(), &sig.s_bytes()).unwrap(),
+            sig
+        );
 
-        assert!(verify_sha256(&params, &key.y, msg, &r, &s).unwrap());
-        assert!(!verify_sha256(&params, &key.y, b"taste", &r, &s).unwrap());
+        assert_eq!(pk.verify(DigestId::Sha256, msg, &sig), Ok(()));
+        assert_eq!(
+            pk.verify(DigestId::Sha256, b"taste", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 
     /// RFC 6979 A.2.2 — DSA 2048-bit with SHA-256, message "test".
     #[test]
     fn rfc6979_dsa2048_sha256_test() {
-        let params = dsa_2048_256();
+        let params = DsaParams::dsa_2048_256();
         let x = test_bn_hex("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC");
-        let y = params.g.mod_pow_odd_consttime(&x, &params.p).unwrap();
         let k = test_bn_hex("1D6CE6DDA1C5D37307839CD03AB0A5CBB18E60D800937D67DFB4479AAC8DEAD7");
         let expect_r =
             test_bn_hex("8190012A1969F9957D56FCCAAD223186F423398D58EF5B3CEFD5A4146A4476F0");
         let expect_s =
             test_bn_hex("7452A53F7075D417B4B013B278D1BB8BBD21863F5E7B1CEE679CF2188E1AB19E");
 
-        let key = DsaKeyPair {
-            params: params.clone(),
-            x,
-            y,
-        };
+        let key = DsaPrivateKey::from_bytes(params, &x.to_be_bytes()).unwrap();
+        let pk = key.public_key();
         let msg = b"test";
         let mut rng = FixedK {
             k: k.to_be_bytes_padded(32).unwrap(),
             used: false,
         };
-        let (r, s) = sign_sha256(&key, msg, &mut rng).unwrap();
+        let sig = key.sign(DigestId::Sha256, msg, &mut rng).unwrap();
         assert_eq!(
-            r.to_be_bytes_padded(32).unwrap(),
+            sig.r.to_be_bytes_padded(32).unwrap(),
             expect_r.to_be_bytes_padded(32).unwrap(),
             "r"
         );
         assert_eq!(
-            s.to_be_bytes_padded(32).unwrap(),
+            sig.s.to_be_bytes_padded(32).unwrap(),
             expect_s.to_be_bytes_padded(32).unwrap(),
             "s"
         );
-        assert!(verify_sha256(&params, &key.y, msg, &r, &s).unwrap());
+        assert_eq!(pk.verify(DigestId::Sha256, msg, &sig), Ok(()));
     }
 
     /// Key generation + random-nonce sign/verify roundtrip.
@@ -527,31 +735,108 @@ mod tests {
             }
         }
         let mut rng = CounterRng(0x0123_4567_89ab_cdef);
-        let params = dsa_2048_256();
-        let key = generate(&params, &mut rng).unwrap();
+        let params = DsaParams::dsa_2048_256();
+        let key = DsaPrivateKey::generate(params.clone(), &mut rng).unwrap();
         assert!(!key.y.is_zero());
         assert!(key.x.lt(&params.q) && !key.x.is_zero());
+        assert_eq!(key.params(), &params);
+
+        let key_rt = DsaPrivateKey::from_bytes(params.clone(), &key.to_bytes()).unwrap();
+        assert_eq!(key, key_rt);
+
+        let pk = key.public_key();
+        assert_eq!(pk.params(), &params);
 
         let msg = b"dsa sign/verify roundtrip";
-        let (r, s) = sign_sha256(&key, msg, &mut rng).unwrap();
-        assert!(verify_sha256(&params, &key.y, msg, &r, &s).unwrap());
-        assert!(!verify_sha256(&params, &key.y, b"other", &r, &s).unwrap());
+        let sig = key.sign(DigestId::Sha256, msg, &mut rng).unwrap();
+        assert_eq!(pk.verify(DigestId::Sha256, msg, &sig), Ok(()));
+        assert_eq!(
+            pk.verify(DigestId::Sha256, b"other", &sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
 
         // Tampered signature components must fail.
-        let bad_r = r.add(&Bn::one()).modulus(&params.q);
-        assert!(!verify_sha256(&params, &key.y, msg, &bad_r, &s).unwrap());
+        let mut bad_r = sig.r.add(&Bn::one()).modulus(&params.q);
+        if bad_r.is_zero() {
+            bad_r = Bn::one();
+        }
+        let bad_sig = DsaSignature::from_bn(bad_r, sig.s.clone()).unwrap();
+        assert_eq!(
+            pk.verify(DigestId::Sha256, msg, &bad_sig),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 
-    /// r or s outside [1, q-1] is rejected.
+    /// r or s outside [1, q-1], malformed DER signatures, and invalid public keys are rejected.
     #[test]
-    fn reject_out_of_range_rs() {
-        let params = dsa_2048_256();
-        let y = params.g.clone();
-        assert!(!verify_sha256(&params, &y, b"m", &Bn::zero(), &Bn::one()).unwrap());
-        assert!(!verify_sha256(&params, &y, b"m", &Bn::one(), &Bn::zero()).unwrap());
-        assert!(!verify_sha256(&params, &y, b"m", &params.q, &Bn::one()).unwrap());
-        assert!(!verify_sha256(&params, &y, b"m", &Bn::one(), &params.q).unwrap());
+    fn reject_out_of_range_rs_and_public_keys() {
+        let params = DsaParams::dsa_2048_256();
+        let pk = DsaPublicKey::from_bn(params.clone(), params.g.clone()).unwrap();
+
+        assert_eq!(
+            DsaSignature::from_components(&[], &[1]).unwrap_err(),
+            CryptoError::InvalidParameterStr("dsa: empty signature component")
+        );
+        assert_eq!(
+            DsaSignature::from_components(&[1], &[]).unwrap_err(),
+            CryptoError::InvalidParameterStr("dsa: empty signature component")
+        );
+        assert_eq!(
+            DsaSignature::from_components(&[0], &[1]).unwrap_err(),
+            CryptoError::InvalidParameterStr("dsa: signature component is zero")
+        );
+        assert_eq!(
+            DsaSignature::from_components(&[1], &[0]).unwrap_err(),
+            CryptoError::InvalidParameterStr("dsa: signature component is zero")
+        );
+
+        // Negative DER parsing: empty, zero r, zero s, negative int, non-minimal leading zero, trailing byte.
+        assert_eq!(
+            DsaSignature::from_der(&[]).unwrap_err(),
+            CryptoError::InvalidParameterStr("der: invalid tag")
+        );
+        assert_eq!(
+            DsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01]).unwrap_err(),
+            CryptoError::InvalidParameterStr("dsa: signature component is zero")
+        );
+        assert_eq!(
+            DsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00]).unwrap_err(),
+            CryptoError::InvalidParameterStr("dsa: signature component is zero")
+        );
+        assert_eq!(
+            DsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01]).unwrap_err(),
+            CryptoError::InvalidParameterStr("der: invalid unsigned integer")
+        );
+        assert_eq!(
+            DsaSignature::from_der(&[0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01])
+                .unwrap_err(),
+            CryptoError::InvalidParameterStr("der: non-canonical integer")
+        );
+        assert_eq!(
+            DsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00])
+                .unwrap_err(),
+            CryptoError::InvalidParameterStr("der: trailing bytes")
+        );
+
+        let sig_r_eq_q = DsaSignature::from_bn(params.q.clone(), Bn::one()).unwrap();
+        let sig_s_eq_q = DsaSignature::from_bn(Bn::one(), params.q.clone()).unwrap();
+        assert_eq!(
+            pk.verify(DigestId::Sha256, b"m", &sig_r_eq_q),
+            Err(CryptoError::AuthenticationFailed)
+        );
+        assert_eq!(
+            pk.verify(DigestId::Sha256, b"m", &sig_s_eq_q),
+            Err(CryptoError::AuthenticationFailed)
+        );
+
+        for bad_y in [&[][..], &[0][..], &[1][..], &params.p_bytes()[..]] {
+            assert_eq!(
+                DsaPublicKey::from_bytes(params.clone(), bad_y).unwrap_err(),
+                CryptoError::InvalidParameterStr("dsa: public key out of range")
+            );
+        }
     }
+
     /// The full FIPS 186-4 A.1.2.1.2 parameter generation (release-mode
     /// cost ~1s; slow in debug builds, so it is ignored by default).
     #[cfg(feature = "alloc")]
@@ -568,15 +853,21 @@ mod tests {
             }
         }
         let mut rng = R(0x1234_5678_9abc_def0);
-        let params = generate_params(2048, 256, &mut rng).unwrap();
+        let params = DsaParams::generate(2048, 256, &mut rng).unwrap();
         assert_eq!(params.p.bit_len(), 2048);
         assert_eq!(params.q.bit_len(), 256);
         // g^q mod p == 1 and keygen + sign/verify roundtrip.
         assert!(params.g.mod_pow(&params.q, &params.p).unwrap().is_one());
         let mut rng2 = R(42);
-        let key = generate(&params, &mut rng2).unwrap();
-        let (r, s) = sign_sha256(&key, b"paramgen test", &mut rng2).unwrap();
-        assert!(verify_sha256(&params, &key.y, b"paramgen test", &r, &s).unwrap());
+        let key = DsaPrivateKey::generate(params, &mut rng2).unwrap();
+        let sig = key
+            .sign(DigestId::Sha256, b"paramgen test", &mut rng2)
+            .unwrap();
+        assert_eq!(
+            key.public_key()
+                .verify(DigestId::Sha256, b"paramgen test", &sig),
+            Ok(())
+        );
     }
 
     /// (p, q, g) produced by `generate_params` and validated for
@@ -592,7 +883,7 @@ mod tests {
         };
         assert_eq!(params.p.bit_len(), 2048);
         assert!(params.g.mod_pow(&params.q, &params.p).unwrap().is_one());
-        assert!(generate(&params, &mut test_rng()).is_ok());
+        assert!(DsaPrivateKey::generate(params, &mut test_rng()).is_ok());
     }
 
     #[cfg(feature = "alloc")]
@@ -629,7 +920,7 @@ mod tests {
 
     #[test]
     fn broken_rng_returns_error_on_keygen_and_sign() {
-        let params = dsa_2048_256();
+        let params = DsaParams::dsa_2048_256();
         let keygen_err = CryptoError::StrError("dsa: failed to sample private key");
         let sign_err = CryptoError::StrError("dsa: failed to sample nonce");
 
@@ -640,7 +931,10 @@ mod tests {
                 valid_byte: 0x01,
                 calls: 0,
             };
-            assert_eq!(generate(&params, &mut rng).unwrap_err(), keygen_err);
+            assert_eq!(
+                DsaPrivateKey::generate(params.clone(), &mut rng).unwrap_err(),
+                keygen_err
+            );
             assert_eq!(rng.calls, 128);
         }
 
@@ -651,7 +945,7 @@ mod tests {
             valid_byte: 0x01,
             calls: 0,
         };
-        let key = generate(&params, &mut boundary_gen).unwrap();
+        let key = DsaPrivateKey::generate(params, &mut boundary_gen).unwrap();
         assert_eq!(boundary_gen.calls, 128);
 
         for bad_byte in [0x00u8, 0xffu8] {
@@ -661,7 +955,10 @@ mod tests {
                 valid_byte: 0x01,
                 calls: 0,
             };
-            assert_eq!(sign_sha256(&key, b"msg", &mut rng).unwrap_err(), sign_err);
+            assert_eq!(
+                key.sign(DigestId::Sha256, b"msg", &mut rng).unwrap_err(),
+                sign_err
+            );
             assert_eq!(rng.calls, 128);
         }
 
@@ -671,25 +968,27 @@ mod tests {
             valid_byte: 0x01,
             calls: 0,
         };
-        let (r, s) = sign_sha256(&key, b"msg", &mut boundary_sign).unwrap();
+        let sig = key
+            .sign(DigestId::Sha256, b"msg", &mut boundary_sign)
+            .unwrap();
         assert_eq!(boundary_sign.calls, 128);
-        assert!(verify_sha256(&key.params, &key.y, b"msg", &r, &s).unwrap());
+        assert_eq!(
+            key.public_key().verify(DigestId::Sha256, b"msg", &sig),
+            Ok(())
+        );
     }
 
     #[test]
-    fn keypair_debug_redacts_private_key_and_zeroize_clears_x() {
-        let params = dsa_2048_256();
+    fn private_key_debug_redacts_x_and_zeroize_clears_x() {
+        assert!(core::mem::needs_drop::<DsaPrivateKey>());
+        let params = DsaParams::dsa_2048_256();
         let x = test_bn_hex("69C7548C21D0DFEA6B9A51C9EAD4E27C33D3B3F180316E5BCAB92C933F0E4DBC");
         let y = params.g.mod_pow_odd_consttime(&x, &params.p).unwrap();
-        let mut key = DsaKeyPair {
-            params: params.clone(),
-            x: x.clone(),
-            y: y.clone(),
-        };
+        let mut key = DsaPrivateKey::from_bn(params.clone(), x.clone(), y.clone()).unwrap();
 
         let formatted = alloc::format!("{key:?}");
         let expected =
-            alloc::format!("DsaKeyPair {{ params: {params:?}, x: \"<redacted>\", y: {y:?} }}");
+            alloc::format!("DsaPrivateKey {{ params: {params:?}, x: \"<redacted>\", y: {y:?} }}");
         assert_eq!(formatted, expected);
         for &limb in &x.limbs {
             assert!(!formatted.contains(&alloc::format!("{limb}")));
@@ -703,7 +1002,7 @@ mod tests {
 
     #[test]
     fn sign_rejects_invalid_private_key_range() {
-        let params = dsa_2048_256();
+        let params = DsaParams::dsa_2048_256();
         let q = &params.q;
         let expected_err = CryptoError::StrError("dsa: private key out of range");
 
@@ -724,7 +1023,16 @@ mod tests {
             q.mul(&Bn::from_u64(3)),
         ];
         for bad_x in invalid_keys {
-            let key = DsaKeyPair {
+            assert_eq!(
+                DsaPrivateKey::from_bytes(params.clone(), &bad_x.to_be_bytes()).unwrap_err(),
+                expected_err
+            );
+            assert_eq!(
+                DsaPrivateKey::from_bn(params.clone(), bad_x.clone(), params.g.clone())
+                    .unwrap_err(),
+                expected_err
+            );
+            let key = DsaPrivateKey {
                 params: params.clone(),
                 x: bad_x,
                 y: params.g.clone(),
@@ -734,7 +1042,7 @@ mod tests {
                 used: false,
             };
             assert_eq!(
-                sign_sha256(&key, b"msg", &mut rng).unwrap_err(),
+                key.sign(DigestId::Sha256, b"msg", &mut rng).unwrap_err(),
                 expected_err
             );
             assert!(!rng.used, "invalid key must fail before polling RNG");
@@ -757,7 +1065,7 @@ mod tests {
             }
         }
 
-        let params = dsa_2048_256();
+        let params = DsaParams::dsa_2048_256();
         let p = &params.p;
         let q = &params.q;
         let q_minus_1 = q.sub(&Bn::one()).unwrap();
@@ -799,16 +1107,13 @@ mod tests {
             (q_minus_1.clone(), q_minus_1.clone()),
         ] {
             let y = params.g.mod_pow(&x, p).unwrap();
-            let key = DsaKeyPair {
-                params: params.clone(),
-                x: x.clone(),
-                y: y.clone(),
-            };
+            let key = DsaPrivateKey::from_bn(params.clone(), x.clone(), y).unwrap();
+            let pk = key.public_key();
             let mut rng = FixedK {
                 k: k.to_be_bytes_padded(32).unwrap(),
                 used: false,
             };
-            let (r, s) = sign_sha256(&key, msg, &mut rng).unwrap();
+            let sig = key.sign(DigestId::Sha256, msg, &mut rng).unwrap();
 
             let expect_r = params.g.mod_pow(&k, p).unwrap().modulus(q);
             let xr = x.modmul(&expect_r, q);
@@ -821,10 +1126,13 @@ mod tests {
                 saw_wrap_carry = true;
             }
             let expect_s = k.mod_inverse(q).unwrap().modmul(&sum.modulus(q), q);
-            assert_eq!(r, expect_r);
-            assert_eq!(s, expect_s);
-            assert!(verify_sha256(&params, &y, msg, &r, &s).unwrap());
-            assert!(!verify_sha256(&params, &y, b"tampered", &r, &s).unwrap());
+            assert_eq!(sig.r, expect_r);
+            assert_eq!(sig.s, expect_s);
+            assert_eq!(pk.verify(DigestId::Sha256, msg, &sig), Ok(()));
+            assert_eq!(
+                pk.verify(DigestId::Sha256, b"tampered", &sig),
+                Err(CryptoError::AuthenticationFailed)
+            );
         }
         assert!(saw_nowrap, "expected h + xr < q no-wrap case");
         assert!(saw_wrap_nocarry, "expected q <= h + xr < 2^256 wrap case");
@@ -834,11 +1142,7 @@ mod tests {
         // by exact h + x*r == q => s == 0 retry, finally succeeding on k_second.
         let x_zero_s = q.sub(&h).unwrap().modmul(&r_ref_inv, q);
         let y_zero_s = params.g.mod_pow(&x_zero_s, p).unwrap();
-        let key_zero_s = DsaKeyPair {
-            params: params.clone(),
-            x: x_zero_s,
-            y: y_zero_s,
-        };
+        let key_zero_s = DsaPrivateKey::from_bn(params.clone(), x_zero_s, y_zero_s).unwrap();
         let k_second = Bn::from_u64(3);
         let mut seq_rng = SequenceRng {
             draws: alloc::vec![
@@ -848,7 +1152,9 @@ mod tests {
             ],
             idx: 0,
         };
-        let (r2, s2) = sign_sha256(&key_zero_s, msg, &mut seq_rng).unwrap();
+        let sig2 = key_zero_s
+            .sign(DigestId::Sha256, msg, &mut seq_rng)
+            .unwrap();
         assert_eq!(
             seq_rng.idx, 3,
             "must reject k == q in sample_k and skip s == 0 nonce before succeeding"
@@ -858,9 +1164,12 @@ mod tests {
             .mod_inverse(q)
             .unwrap()
             .modmul(&h.add(&key_zero_s.x.modmul(&expect_r2, q)).modulus(q), q);
-        assert_eq!(r2, expect_r2);
-        assert_eq!(s2, expect_s2);
-        assert!(verify_sha256(&params, &key_zero_s.y, msg, &r2, &s2).unwrap());
+        assert_eq!(sig2.r, expect_r2);
+        assert_eq!(sig2.s, expect_s2);
+        assert_eq!(
+            key_zero_s.public_key().verify(DigestId::Sha256, msg, &sig2),
+            Ok(())
+        );
 
         // Retry exhaustion: 128 consecutive s == 0 nonces must return the outer sign error.
         struct RepeatingRng {
@@ -880,7 +1189,9 @@ mod tests {
             calls: 0,
         };
         assert_eq!(
-            sign_sha256(&key_zero_s, msg, &mut repeat_zero_s).unwrap_err(),
+            key_zero_s
+                .sign(DigestId::Sha256, msg, &mut repeat_zero_s)
+                .unwrap_err(),
             CryptoError::StrError("dsa: failed to produce signature")
         );
         assert_eq!(repeat_zero_s.calls, 128);

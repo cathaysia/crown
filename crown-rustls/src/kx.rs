@@ -1,17 +1,15 @@
 use alloc::boxed::Box;
-use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
 
-use crown::bn::Bn;
-use crown::ec::{self, CurveId, Point};
-use crown::ecdh;
-use crown::rng::fill_os_random;
-use crown::x25519;
+use crown::ec::CurveId;
+use crown::ecdh::{EcdhPrivateKey, EcdhPublicKey};
+use crown::x25519::{X25519PrivateKey, X25519PublicKey};
 use rustls::crypto::{ActiveKeyExchange, GetRandomFailed, SharedSecret, SupportedKxGroup};
 use rustls::ffdhe_groups::FfdheGroup;
 use rustls::{Error, NamedGroup, PeerMisbehaved};
-use zeroize::{Zeroize, Zeroizing};
+
+use crate::CheckedOsRng;
 
 /// Ephemeral ECDH on Curve25519 (RFC 7748).
 pub static X25519: &dyn SupportedKxGroup = &X25519Group;
@@ -38,9 +36,10 @@ impl fmt::Debug for X25519Group {
 
 impl SupportedKxGroup for X25519Group {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let mut private = Zeroizing::new([0u8; x25519::PRIVATE_KEY_SIZE]);
-        fill_os_random(&mut *private).map_err(|_| GetRandomFailed)?;
-        let pub_key = x25519::public_from_private(&private);
+        let mut rng = CheckedOsRng::new();
+        let private = X25519PrivateKey::generate(&mut rng);
+        rng.check()?;
+        let pub_key = private.public_key();
         Ok(Box::new(X25519KeyExchange { private, pub_key }))
     }
 
@@ -54,25 +53,23 @@ impl SupportedKxGroup for X25519Group {
 }
 
 struct X25519KeyExchange {
-    private: Zeroizing<[u8; x25519::PRIVATE_KEY_SIZE]>,
-    pub_key: [u8; x25519::PUBLIC_KEY_SIZE],
+    private: X25519PrivateKey,
+    pub_key: X25519PublicKey,
 }
 
 impl ActiveKeyExchange for X25519KeyExchange {
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-        let peer: &[u8; x25519::PUBLIC_KEY_SIZE] = peer_pub_key
-            .try_into()
+        let peer = X25519PublicKey::from_slice(peer_pub_key)
             .map_err(|_| Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
-
-        let mut secret = x25519::x25519(&self.private, peer)
-            .ok_or(Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
-        let out = SharedSecret::from(secret.as_slice());
-        secret.zeroize();
-        Ok(out)
+        let secret = self
+            .private
+            .diffie_hellman(&peer)
+            .map_err(|_| Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
+        Ok(SharedSecret::from(secret.as_slice()))
     }
 
     fn pub_key(&self) -> &[u8] {
-        &self.pub_key
+        self.pub_key.as_bytes()
     }
 
     fn ffdhe_group(&self) -> Option<FfdheGroup<'static>> {
@@ -97,13 +94,14 @@ impl fmt::Debug for EcdheGroup {
 
 impl SupportedKxGroup for EcdheGroup {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, Error> {
-        let curve = ec::curve(self.curve_id);
-        let private = sample_ec_scalar(&curve)?;
-        let pub_key = ec::mul_base(&curve, &private).to_bytes_with(&curve);
+        let mut rng = CheckedOsRng::new();
+        let res = EcdhPrivateKey::generate(self.curve_id, &mut rng);
+        rng.check()?;
+        let private = res.map_err(|_| GetRandomFailed)?;
+        let pub_key = private.public_key().to_sec1_bytes();
 
         Ok(Box::new(EcdheKeyExchange {
             name: self.name,
-            curve_id: self.curve_id,
             private,
             pub_key,
         }))
@@ -120,20 +118,19 @@ impl SupportedKxGroup for EcdheGroup {
 
 struct EcdheKeyExchange {
     name: NamedGroup,
-    curve_id: CurveId,
-    private: Zeroizing<Bn>,
+    private: EcdhPrivateKey,
     pub_key: Vec<u8>,
 }
 
 impl ActiveKeyExchange for EcdheKeyExchange {
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-        let peer_point = parse_uncompressed_ec_point(self.curve_id, peer_pub_key)
-            .ok_or(Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
-
-        let secret = ecdh::agree(self.curve_id, &self.private, &peer_point)
+        let peer = EcdhPublicKey::from_sec1_bytes(self.private.curve(), peer_pub_key)
             .map_err(|_| Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
-
-        Ok(SharedSecret::from(secret))
+        let secret = self
+            .private
+            .diffie_hellman(&peer)
+            .map_err(|_| Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
+        Ok(SharedSecret::from(secret.as_bytes()))
     }
 
     fn pub_key(&self) -> &[u8] {
@@ -149,57 +146,12 @@ impl ActiveKeyExchange for EcdheKeyExchange {
     }
 }
 
-fn sample_ec_scalar(curve: &ec::Curve) -> Result<Zeroizing<Bn>, Error> {
-    let buf_len = ec::field_bytes(curve);
-    let n_bits = curve.n.bit_len();
-    let excess_bits = buf_len * 8 - n_bits;
-    let mut buf = Zeroizing::new(vec![0u8; buf_len]);
-
-    for _ in 0..128 {
-        fill_os_random(&mut buf).map_err(|_| GetRandomFailed)?;
-        if excess_bits > 0 {
-            buf[0] &= 0xffu8 >> excess_bits;
-        }
-        let candidate = Zeroizing::new(Bn::from_be_bytes(&buf));
-        if !candidate.is_zero() && candidate.lt(&curve.n) {
-            return Ok(candidate);
-        }
-    }
-
-    Err(GetRandomFailed.into())
-}
-
-/// Parse an uncompressed SEC1 point (`0x04 || x || y`) and strictly verify
-/// canonical field coordinates (`x < p`, `y < p`), curve membership, and
-/// non-infinity (RFC 8446 Section 4.2.8.2).
-pub(crate) fn parse_uncompressed_ec_point(curve_id: CurveId, bytes: &[u8]) -> Option<Point> {
-    let curve = ec::curve(curve_id);
-    let n = ec::field_bytes(&curve);
-    if bytes.len() != 1 + 2 * n || bytes[0] != 0x04 {
-        return None;
-    }
-
-    let x = Bn::from_be_bytes(&bytes[1..1 + n]);
-    let y = Bn::from_be_bytes(&bytes[1 + n..]);
-    if !x.lt(&curve.p) || !y.lt(&curve.p) {
-        return None;
-    }
-
-    let point = Point {
-        x,
-        y,
-        infinity: false,
-    };
-    if !point.is_on_curve(&curve) {
-        return None;
-    }
-
-    Some(point)
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::format;
+
+    use crown::bn::Bn;
+    use crown::ec;
 
     use super::*;
 
@@ -311,5 +263,31 @@ mod tests {
                 Some(INVALID)
             );
         }
+    }
+
+    #[test]
+    fn cross_group_peer_share_mismatch_rejected() {
+        const INVALID: Error = Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare);
+
+        let p256_pub = SECP256R1.start().unwrap().pub_key().to_vec();
+        let p384_pub = SECP384R1.start().unwrap().pub_key().to_vec();
+        let x25519_pub = X25519.start().unwrap().pub_key().to_vec();
+
+        assert_eq!(
+            SECP384R1.start().unwrap().complete(&p256_pub).err(),
+            Some(INVALID)
+        );
+        assert_eq!(
+            SECP256R1.start().unwrap().complete(&p384_pub).err(),
+            Some(INVALID)
+        );
+        assert_eq!(
+            SECP256R1.start().unwrap().complete(&x25519_pub).err(),
+            Some(INVALID)
+        );
+        assert_eq!(
+            X25519.start().unwrap().complete(&p256_pub).err(),
+            Some(INVALID)
+        );
     }
 }

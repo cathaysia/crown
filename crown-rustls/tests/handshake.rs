@@ -7,10 +7,11 @@ use crown::asn1::oid::{self, ObjectIdentifier};
 use crown::asn1::time::Asn1Time;
 #[cfg(feature = "std")]
 use crown::bn::Bn;
-use crown::ec::{self, CurveId};
-use crown::ecdh;
+use crown::ec::CurveId;
+use crown::ecdsa::EcdsaPrivateKey;
+use crown::ed25519::Ed25519PrivateKey;
 #[cfg(feature = "std")]
-use crown::ml_dsa::{self, MlDsaVariant};
+use crown::ml_dsa::{MlDsaPrivateKey, MlDsaVariant};
 use crown::rng::Rng;
 #[cfg(feature = "std")]
 use crown::rsa::der as rsa_der;
@@ -170,17 +171,17 @@ impl GeneratedKey {
 }
 
 fn gen_ed25519(rng: &mut TestRng) -> GeneratedKey {
-    let mut seed = [0u8; 32];
-    rng.fill_bytes(&mut seed);
+    let sk = Ed25519PrivateKey::generate(rng);
+    let seed = sk.to_bytes();
     let pkcs8 = PrivateKeyInfo {
         algorithm: AlgorithmIdentifier::new(ObjectIdentifier::new(oid::OID_ED25519).unwrap(), None),
-        private_key: der::octet_string(&seed),
+        private_key: der::octet_string(&*seed),
         attributes: None,
         public_key: None,
     }
     .encode();
     GeneratedKey {
-        private: PrivateKey::Ed25519(seed),
+        private: PrivateKey::Ed25519(sk),
         pkcs8_der: pkcs8,
         #[cfg(feature = "std")]
         alt_der: None,
@@ -189,15 +190,22 @@ fn gen_ed25519(rng: &mut TestRng) -> GeneratedKey {
 }
 
 fn gen_ecdsa(curve: CurveId, rng: &mut TestRng) -> GeneratedKey {
-    let (scalar, pub_point) = ecdh::generate(curve, rng).unwrap();
+    let sk = EcdsaPrivateKey::generate(curve, rng).unwrap();
     let (curve_oid, sig_alg) = match curve {
         CurveId::P256 => (oid::OID_SECP256R1, SignatureAlgorithm::Ecdsa(Hash::Sha256)),
         CurveId::P384 => (oid::OID_SECP384R1, SignatureAlgorithm::Ecdsa(Hash::Sha384)),
         CurveId::P521 => (oid::OID_SECP521R1, SignatureAlgorithm::Ecdsa(Hash::Sha512)),
     };
-    let pub_bytes = pub_point.to_bytes_with(&ec::curve(curve));
-    let sec1 =
-        crown::x509::keys::encode_ec_private_key(curve_oid, &scalar, Some(&pub_bytes)).unwrap();
+    let pub_bytes = sk.public_key().to_sec1_bytes();
+    let scalar_bytes = sk.to_bytes();
+    let mut sec1_content = der::integer(&[1]);
+    sec1_content.extend_from_slice(&der::octet_string(&scalar_bytes));
+    sec1_content.extend_from_slice(&der::explicit(
+        0,
+        &der::oid(&ObjectIdentifier::new(curve_oid).unwrap()),
+    ));
+    sec1_content.extend_from_slice(&der::explicit(1, &der::bit_string(0, &pub_bytes)));
+    let sec1 = der::sequence(&sec1_content);
     let pkcs8 = PrivateKeyInfo {
         algorithm: AlgorithmIdentifier::new(
             ObjectIdentifier::new(oid::OID_EC_PUBLIC_KEY).unwrap(),
@@ -209,7 +217,7 @@ fn gen_ecdsa(curve: CurveId, rng: &mut TestRng) -> GeneratedKey {
     }
     .encode();
     GeneratedKey {
-        private: PrivateKey::Ec { curve, scalar },
+        private: PrivateKey::Ec(sk),
         pkcs8_der: pkcs8,
         #[cfg(feature = "std")]
         alt_der: Some(AltKeyDer::Sec1(sec1)),
@@ -219,9 +227,7 @@ fn gen_ecdsa(curve: CurveId, rng: &mut TestRng) -> GeneratedKey {
 
 #[cfg(feature = "std")]
 fn gen_ml_dsa_65(rng: &mut TestRng) -> GeneratedKey {
-    let mut seed = [0u8; 32];
-    rng.fill_bytes(&mut seed);
-    let (_pk, sk) = ml_dsa::keygen(MlDsaVariant::MlDsa65, &seed).unwrap();
+    let sk = MlDsaPrivateKey::generate(MlDsaVariant::MlDsa65, rng).unwrap();
     let pkcs8 = PrivateKeyInfo {
         algorithm: AlgorithmIdentifier::new(
             ObjectIdentifier::new(oid::OID_ML_DSA_65).unwrap(),

@@ -7,10 +7,12 @@ mod wycheproof;
 
 use crown::block::aes::Aes;
 use crown::block::BlockCipher;
+use crown::core::Update;
 use crown::envelope::EvpMac;
+use crown::error::CryptoError;
 use crown::hash::HashUser;
 use crown::mac::cmac::Cmac as CmacMac;
-use crown::mac::{cmac::Cmac, gmac::Gmac, kmac::Kmac128, kmac::Kmac256, siphash};
+use crown::mac::{cmac::Cmac, gmac::Gmac, kmac::Kmac128, kmac::Kmac256, siphash, Mac};
 use utils::{parse_vectors, read_pyca};
 use wycheproof::mac::with_iv::MacWithIvTestVectorResult;
 use wycheproof::mac::*;
@@ -20,19 +22,32 @@ fn hex_to_bytes(s: &Option<String>) -> Vec<u8> {
 }
 
 /// CMAC over a 128-bit block cipher; `None` when the key is rejected.
-fn cmac_tag<C: BlockCipher>(
-    cipher: Result<C, crown::error::CryptoError>,
+/// When `verify_full` is set, also exercises `Mac::verify` against `expected`.
+fn cmac_tag_and_verify<C: BlockCipher>(
+    make_cipher: impl Fn() -> Result<C, CryptoError>,
     msg: &[u8],
-) -> Option<Vec<u8>> {
-    let cipher = cipher.ok()?;
-    let mut mac = Cmac::<C, 16>::new(cipher).ok()?;
-    mac.write(msg);
-    Some(mac.sum().to_vec())
+    expected: &[u8],
+    verify_full: bool,
+) -> Option<(Vec<u8>, Option<Result<(), CryptoError>>)> {
+    let mut mac = Cmac::<C, 16>::new(make_cipher().ok()?).ok()?;
+    mac.update(msg);
+    let tag = mac.finalize().to_vec();
+
+    let verified = if verify_full {
+        let mut verifier = Cmac::<C, 16>::new(make_cipher().ok()?).ok()?;
+        verifier.update(msg);
+        Some(verifier.verify(expected))
+    } else {
+        None
+    };
+
+    Some((tag, verified))
 }
 
 #[test]
 fn test_wycheproof_cmac() {
-    let mut checked = 0usize;
+    let mut valid_checked = 0usize;
+    let mut invalid_checked = 0usize;
 
     for file in CMAC_TESTS {
         let test = get_mac_test(file);
@@ -45,28 +60,36 @@ fn test_wycheproof_cmac() {
                 let key = hex_to_bytes(&t.key);
                 let msg = hex_to_bytes(&t.msg);
                 let expected = hex_to_bytes(&t.tag);
+                let verify_full = tag_size == 16;
 
                 // The AES/ARIA/Camellia key schedule rejects the short and
                 // oversized keys of the negative cases, which is itself the
                 // required behaviour.
-                let tag = match algorithm.as_str() {
-                    "AES-CMAC" => cmac_tag::<Aes>(Aes::new(&key), &msg),
-                    "ARIA-CMAC" => cmac_tag::<crown::block::aria::Aria>(
-                        crown::block::aria::Aria::new(&key),
+                let result = match algorithm.as_str() {
+                    "AES-CMAC" => {
+                        cmac_tag_and_verify(|| Aes::new(&key), &msg, &expected, verify_full)
+                    }
+                    "ARIA-CMAC" => cmac_tag_and_verify(
+                        || crown::block::aria::Aria::new(&key),
                         &msg,
+                        &expected,
+                        verify_full,
                     ),
-                    "CAMELLIA-CMAC" => cmac_tag::<crown::block::camellia::Camellia>(
-                        crown::block::camellia::Camellia::new(&key, None),
+                    "CAMELLIA-CMAC" => cmac_tag_and_verify(
+                        || crown::block::camellia::Camellia::new(&key, None),
                         &msg,
+                        &expected,
+                        verify_full,
                     ),
                     other => panic!("unexpected algorithm {other}"),
                 };
 
-                let Some(tag) = tag else {
+                let Some((tag, verified)) = result else {
                     assert!(
-                        matches!(t.result, Some(MacTestVectorResult::Invalid) | None),
-                        "{file}: {algorithm} accepted key {}",
-                        hex::encode(&key)
+                        matches!(t.result, Some(MacTestVectorResult::Invalid)),
+                        "{file}: {algorithm} rejected key {} on non-invalid tc {}",
+                        hex::encode(&key),
+                        t.tc_id.unwrap_or_default()
                     );
                     continue;
                 };
@@ -80,7 +103,15 @@ fn test_wycheproof_cmac() {
                             "{file}: {algorithm} tc {}",
                             t.tc_id.unwrap_or_default()
                         );
-                        checked += 1;
+                        if let Some(v) = verified {
+                            assert_eq!(
+                                v,
+                                Ok(()),
+                                "{file}: {algorithm} verify tc {}",
+                                t.tc_id.unwrap_or_default()
+                            );
+                        }
+                        valid_checked += 1;
                     }
                     Some(MacTestVectorResult::Invalid) => {
                         assert_ne!(
@@ -89,7 +120,15 @@ fn test_wycheproof_cmac() {
                             "{file}: {algorithm} accepted a bad tag (tc {})",
                             t.tc_id.unwrap_or_default()
                         );
-                        checked += 1;
+                        if let Some(v) = verified {
+                            assert_eq!(
+                                v,
+                                Err(CryptoError::AuthenticationFailed),
+                                "{file}: {algorithm} verify accepted a bad tag (tc {})",
+                                t.tc_id.unwrap_or_default()
+                            );
+                        }
+                        invalid_checked += 1;
                     }
                     Some(MacTestVectorResult::Acceptable) | None => {}
                 }
@@ -97,12 +136,19 @@ fn test_wycheproof_cmac() {
         }
     }
 
-    assert!(checked > 500, "only {checked} CMAC vectors were verified");
+    assert!(valid_checked > 0, "no valid CMAC vectors were verified");
+    assert!(invalid_checked > 0, "no invalid CMAC vectors were verified");
+    assert!(
+        valid_checked + invalid_checked > 500,
+        "only {} CMAC vectors were verified",
+        valid_checked + invalid_checked
+    );
 }
 
 #[test]
 fn test_wycheproof_gmac() {
-    let mut checked = 0usize;
+    let mut valid_checked = 0usize;
+    let mut invalid_checked = 0usize;
 
     for file in GMAC_TESTS {
         let test = get_mac_with_iv_test(file);
@@ -123,9 +169,13 @@ fn test_wycheproof_gmac() {
                     assert!(matches!(t.result, Some(MacWithIvTestVectorResult::Invalid)));
                     continue;
                 };
-                let mut mac = Gmac::new(cipher, &iv).unwrap();
-                mac.write(&msg);
-                let tag = mac.sum();
+                let mut mac = Gmac::new(cipher.clone(), &iv).unwrap();
+                mac.update(&msg);
+                let tag = mac.finalize();
+
+                let mut verifier = Gmac::new(cipher, &iv).unwrap();
+                verifier.update(&msg);
+                let verified = verifier.verify(&expected);
 
                 match t.result {
                     Some(MacWithIvTestVectorResult::Valid) => {
@@ -135,7 +185,13 @@ fn test_wycheproof_gmac() {
                             "{file}: GMAC tc {}",
                             t.tc_id.unwrap_or_default()
                         );
-                        checked += 1;
+                        assert_eq!(
+                            verified,
+                            Ok(()),
+                            "{file}: GMAC verify tc {}",
+                            t.tc_id.unwrap_or_default()
+                        );
+                        valid_checked += 1;
                     }
                     Some(MacWithIvTestVectorResult::Invalid) => {
                         assert_ne!(
@@ -144,7 +200,13 @@ fn test_wycheproof_gmac() {
                             "{file}: GMAC accepted a bad tag (tc {})",
                             t.tc_id.unwrap_or_default()
                         );
-                        checked += 1;
+                        assert_eq!(
+                            verified,
+                            Err(CryptoError::AuthenticationFailed),
+                            "{file}: GMAC verify accepted a bad tag (tc {})",
+                            t.tc_id.unwrap_or_default()
+                        );
+                        invalid_checked += 1;
                     }
                     Some(MacWithIvTestVectorResult::Acceptable) | None => {}
                 }
@@ -152,12 +214,19 @@ fn test_wycheproof_gmac() {
         }
     }
 
-    assert!(checked > 200, "only {checked} GMAC vectors were verified");
+    assert!(valid_checked > 0, "no valid GMAC vectors were verified");
+    assert!(invalid_checked > 0, "no invalid GMAC vectors were verified");
+    assert!(
+        valid_checked + invalid_checked > 200,
+        "only {} GMAC vectors were verified",
+        valid_checked + invalid_checked
+    );
 }
 
 #[test]
 fn test_wycheproof_kmac() {
-    let mut checked = 0usize;
+    let mut valid_checked = 0usize;
+    let mut invalid_checked = 0usize;
 
     for file in KMAC_TESTS {
         let test = get_mac_test(file);
@@ -171,26 +240,31 @@ fn test_wycheproof_kmac() {
                 let msg = hex_to_bytes(&t.msg);
                 let expected = hex_to_bytes(&t.tag);
 
-                let mut out = match algorithm.as_str() {
+                let (out, verified) = match algorithm.as_str() {
                     "KMAC128" => {
                         let mut mac = Kmac128::new(&key, b"")
                             .unwrap_or_else(|_| panic!("{file}: {algorithm} key rejected"));
-                        mac.write(&msg);
-                        let mut out = vec![0u8; tag_size];
-                        mac.sum(&mut out);
-                        out
+                        mac.update(&msg);
+                        let out = mac.finalize_vec(tag_size);
+
+                        let mut verifier = Kmac128::new(&key, b"")
+                            .unwrap_or_else(|_| panic!("{file}: {algorithm} key rejected"));
+                        verifier.update(&msg);
+                        (out, verifier.verify(&expected))
                     }
                     "KMAC256" => {
                         let mut mac = Kmac256::new(&key, b"")
                             .unwrap_or_else(|_| panic!("{file}: {algorithm} key rejected"));
-                        mac.write(&msg);
-                        let mut out = vec![0u8; tag_size];
-                        mac.sum(&mut out);
-                        out
+                        mac.update(&msg);
+                        let out = mac.finalize_vec(tag_size);
+
+                        let mut verifier = Kmac256::new(&key, b"")
+                            .unwrap_or_else(|_| panic!("{file}: {algorithm} key rejected"));
+                        verifier.update(&msg);
+                        (out, verifier.verify(&expected))
                     }
                     other => panic!("unexpected algorithm {other}"),
                 };
-                out.truncate(tag_size);
 
                 match t.result {
                     Some(MacTestVectorResult::Valid) => {
@@ -200,7 +274,13 @@ fn test_wycheproof_kmac() {
                             "{file}: {algorithm} tc {}",
                             t.tc_id.unwrap_or_default()
                         );
-                        checked += 1;
+                        assert_eq!(
+                            verified,
+                            Ok(()),
+                            "{file}: {algorithm} verify tc {}",
+                            t.tc_id.unwrap_or_default()
+                        );
+                        valid_checked += 1;
                     }
                     Some(MacTestVectorResult::Invalid) => {
                         assert_ne!(
@@ -209,7 +289,13 @@ fn test_wycheproof_kmac() {
                             "{file}: {algorithm} accepted a bad tag (tc {})",
                             t.tc_id.unwrap_or_default()
                         );
-                        checked += 1;
+                        assert_eq!(
+                            verified,
+                            Err(CryptoError::AuthenticationFailed),
+                            "{file}: {algorithm} verify accepted a bad tag (tc {})",
+                            t.tc_id.unwrap_or_default()
+                        );
+                        invalid_checked += 1;
                     }
                     Some(MacTestVectorResult::Acceptable) | None => {}
                 }
@@ -217,12 +303,19 @@ fn test_wycheproof_kmac() {
         }
     }
 
-    assert!(checked > 100, "only {checked} KMAC vectors were verified");
+    assert!(valid_checked > 0, "no valid KMAC vectors were verified");
+    assert!(invalid_checked > 0, "no invalid KMAC vectors were verified");
+    assert!(
+        valid_checked + invalid_checked > 100,
+        "only {} KMAC vectors were verified",
+        valid_checked + invalid_checked
+    );
 }
 
 #[test]
 fn test_wycheproof_siphash() {
-    let mut checked = 0usize;
+    let mut valid_checked = 0usize;
+    let mut invalid_checked = 0usize;
 
     for file in SIPHASH_TESTS {
         let test = get_mac_test(file);
@@ -236,9 +329,24 @@ fn test_wycheproof_siphash() {
                 let msg = hex_to_bytes(&t.msg);
                 let expected = hex_to_bytes(&t.tag);
 
-                let tag = match (algorithm.as_str(), tag_size) {
-                    ("SipHash-2-4", 8) => siphash::sum(&msg, &key).to_vec(),
-                    ("SipHashX-2-4", 16) => siphash::sum128(&msg, &key).to_vec(),
+                let (tag, verified) = match (algorithm.as_str(), tag_size) {
+                    ("SipHash-2-4", 8) => {
+                        let mut verifier = siphash::SipHash::new(&key, siphash::TAG_SIZE).unwrap();
+                        verifier.update(&msg);
+                        (
+                            siphash::sum(&msg, &key).to_vec(),
+                            verifier.verify(&expected),
+                        )
+                    }
+                    ("SipHashX-2-4", 16) => {
+                        let mut verifier =
+                            siphash::SipHash::new(&key, siphash::TAG_SIZE_128).unwrap();
+                        verifier.update(&msg);
+                        (
+                            siphash::sum128(&msg, &key).to_vec(),
+                            verifier.verify(&expected),
+                        )
+                    }
                     (alg, size) => panic!("unexpected {alg} with a {size}-byte tag"),
                 };
 
@@ -250,15 +358,28 @@ fn test_wycheproof_siphash() {
                             "{file}: {algorithm} tc {}",
                             t.tc_id.unwrap_or_default()
                         );
-                        checked += 1;
+                        assert_eq!(
+                            verified,
+                            Ok(()),
+                            "{file}: {algorithm} verify tc {}",
+                            t.tc_id.unwrap_or_default()
+                        );
+                        valid_checked += 1;
                     }
                     Some(MacTestVectorResult::Invalid) => {
                         assert_ne!(
                             hex::encode(&tag),
                             hex::encode(&expected),
-                            "{file}: {algorithm} accepted a bad tag"
+                            "{file}: {algorithm} accepted a bad tag (tc {})",
+                            t.tc_id.unwrap_or_default()
                         );
-                        checked += 1;
+                        assert_eq!(
+                            verified,
+                            Err(CryptoError::AuthenticationFailed),
+                            "{file}: {algorithm} verify accepted a bad tag (tc {})",
+                            t.tc_id.unwrap_or_default()
+                        );
+                        invalid_checked += 1;
                     }
                     Some(MacTestVectorResult::Acceptable) | None => {}
                 }
@@ -266,16 +387,21 @@ fn test_wycheproof_siphash() {
         }
     }
 
+    assert!(valid_checked > 0, "no valid SipHash vectors were verified");
     assert!(
-        checked >= 80,
-        "only {checked} SipHash vectors were verified"
+        invalid_checked > 0,
+        "no invalid SipHash vectors were verified"
+    );
+    assert!(
+        valid_checked + invalid_checked >= 80,
+        "only {} SipHash vectors were verified",
+        valid_checked + invalid_checked
     );
 }
 
 /// HMAC variants that only exist as wycheproof v1 files.
 #[test]
 fn test_wycheproof_hmac_extra() {
-    use crown::core::Update;
     use crown::envelope::EvpHash;
     use crown::mac::hmac;
 
@@ -354,16 +480,16 @@ fn test_pyca_cmac() {
                 {
                     let cipher = crown::block::des::TripleDes::new(&key).unwrap();
                     let mut mac = CmacMac::<_, 8>::new(cipher).unwrap();
-                    mac.write(message);
-                    mac.sum().to_vec()
+                    mac.update(message);
+                    mac.finalize().to_vec()
                 }
                 #[cfg(not(feature = "legacy"))]
                 unreachable!()
             } else {
                 let cipher = Aes::new(&key).unwrap();
                 let mut mac = CmacMac::<_, 16>::new(cipher).unwrap();
-                mac.write(message);
-                mac.sum().to_vec()
+                mac.update(message);
+                mac.finalize().to_vec()
             };
 
             assert_eq!(
@@ -418,13 +544,11 @@ fn test_evp_mac_siphash_output_len() {
     let key = [0x42u8; 16];
     let msg = b"fuzz regression: the envelope tag must honor output_len";
 
-    let short = EvpMac::new_siphash(&key, 8).unwrap();
-    let mut short = short;
-    short.write(msg);
-    assert_eq!(short.sum(), siphash::sum(msg, &key).to_vec());
+    let mut short = EvpMac::new_siphash(&key, 8).unwrap();
+    short.update(msg);
+    assert_eq!(short.finalize(), siphash::sum(msg, &key).to_vec());
 
-    let long = EvpMac::new_siphash(&key, 16).unwrap();
-    let mut long = long;
-    long.write(msg);
-    assert_eq!(long.sum(), siphash::sum128(msg, &key).to_vec());
+    let mut long = EvpMac::new_siphash(&key, 16).unwrap();
+    long.update(msg);
+    assert_eq!(long.finalize(), siphash::sum128(msg, &key).to_vec());
 }

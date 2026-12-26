@@ -3,23 +3,15 @@ use std::hint::black_box;
 
 use crown::bn::Bn;
 use crown::ec::CurveId;
+use crown::ecdh::EcdhPrivateKey;
+use crown::ecdsa::{DigestId, EcdsaPrivateKey};
 
 struct BenchRng;
 
-impl crown::rsa::Rng for BenchRng {
+impl crown::rng::Rng for BenchRng {
     fn fill_bytes(&mut self, out: &mut [u8]) {
         rand::fill(out);
     }
-}
-
-/// r||s big-endian, each padded to 32 bytes.
-fn sig64(r: &Bn, s: &Bn) -> [u8; 64] {
-    let mut out = [0u8; 64];
-    for (i, v) in [r, s].into_iter().enumerate() {
-        let b = v.to_be_bytes();
-        out[i * 32 + 32 - b.len()..(i + 1) * 32].copy_from_slice(&b);
-    }
-    out
 }
 
 /// Random scalar below 2^253 (fits the P-256/P-384 group order).
@@ -52,18 +44,17 @@ fn bench_p256_mul_base(c: &mut Criterion) {
 }
 
 fn bench_p256_ecdh(c: &mut Criterion) {
-    let curve = crown::ec::curve(CurveId::P256);
-    let priv_key = rand_scalar();
-    let peer = crown::ec::mul_base(&curve, &rand_scalar());
-    let peer_sec1 = peer.to_bytes_with(&curve);
+    let priv_key = EcdhPrivateKey::generate(CurveId::P256, &mut BenchRng).unwrap();
+    let peer = EcdhPrivateKey::generate(CurveId::P256, &mut BenchRng)
+        .unwrap()
+        .public_key();
+    let peer_sec1 = peer.to_sec1_bytes();
 
     let mut group = c.benchmark_group("p256");
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_agree", |b| {
-        b.iter(|| {
-            black_box(crown::ecdh::agree(CurveId::P256, black_box(&priv_key), &peer).unwrap())
-        })
+        b.iter(|| black_box(black_box(&priv_key).diffie_hellman(&peer).unwrap()))
     });
     group.bench_function("rustcrypto_diffie_hellman", |b| {
         use p256::ecdh::EphemeralSecret;
@@ -79,21 +70,29 @@ fn bench_p256_ecdh(c: &mut Criterion) {
 
 fn bench_p256_ecdsa(c: &mut Criterion) {
     let msg: [u8; 32] = core::array::from_fn(|i| i as u8);
-    let d = rand_scalar();
-    let pub_point = crown::ec::mul_base(&crown::ec::curve(CurveId::P256), &d);
-    let (r, s) = crown::ecdsa::sign_sha256(&d, &msg, &mut BenchRng).unwrap();
-    let sig_bytes = sig64(&r, &s);
+    let sk = EcdsaPrivateKey::generate(CurveId::P256, &mut BenchRng).unwrap();
+    let sk_bytes = sk.to_bytes();
+    let pk = sk.public_key();
+    let sig = sk.sign(DigestId::Sha256, &msg, &mut BenchRng).unwrap();
+    let sig_bytes = sig.to_fixed_bytes(CurveId::P256).unwrap();
 
     let mut group = c.benchmark_group("p256");
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_sign", |b| {
-        b.iter(|| black_box(crown::ecdsa::sign_sha256(black_box(&d), &msg, &mut BenchRng).unwrap()))
+        b.iter(|| {
+            black_box(
+                black_box(&sk)
+                    .sign(DigestId::Sha256, &msg, &mut BenchRng)
+                    .unwrap(),
+            )
+        })
     });
     group.bench_function("crown_verify", |b| {
         b.iter(|| {
             black_box(
-                crown::ecdsa::verify_sha256(black_box(&pub_point), &msg, black_box(&r), &s)
+                black_box(&pk)
+                    .verify(DigestId::Sha256, &msg, black_box(&sig))
                     .unwrap(),
             )
         })
@@ -101,7 +100,7 @@ fn bench_p256_ecdsa(c: &mut Criterion) {
     group.bench_function("rustcrypto_sign", |b| {
         use p256::ecdsa::signature::Signer;
         use p256::ecdsa::SigningKey;
-        let sk = SigningKey::from_slice(&d.to_be_bytes()).unwrap();
+        let sk = SigningKey::from_slice(sk_bytes.as_slice()).unwrap();
         b.iter(|| {
             let sig: p256::ecdsa::Signature = sk.sign(black_box(&msg));
             black_box(sig)
@@ -110,7 +109,7 @@ fn bench_p256_ecdsa(c: &mut Criterion) {
     group.bench_function("rustcrypto_verify", |b| {
         use p256::ecdsa::signature::Verifier;
         use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
-        let sk = SigningKey::from_slice(&d.to_be_bytes()).unwrap();
+        let sk = SigningKey::from_slice(sk_bytes.as_slice()).unwrap();
         let vk = VerifyingKey::from(&sk);
         let sig = Signature::from_slice(&sig_bytes).unwrap();
         b.iter(|| black_box(vk.verify(black_box(&msg), &sig).is_ok()))

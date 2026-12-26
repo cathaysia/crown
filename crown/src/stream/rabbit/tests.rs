@@ -7,7 +7,7 @@ fn test_rabbit_keystream() {
     let mut rabbit = Rabbit::new(&key, Some(&iv)).unwrap();
 
     let mut output = [0u8; 32];
-    rabbit.xor_key_stream(&mut output).unwrap();
+    rabbit.apply_keystream(&mut output).unwrap();
 
     let expected = [
         0xED, 0xB7, 0x05, 0x67, 0x37, 0x5D, 0xCD, 0x7C, 0xD8, 0x95, 0x54, 0xF8, 0x5E, 0x27, 0xA7,
@@ -25,7 +25,7 @@ fn test_rabbit_vector_2_with_iv() {
     let mut rabbit = Rabbit::new(&key, Some(&iv)).unwrap();
 
     let mut output = [0u8; 16];
-    rabbit.xor_key_stream(&mut output).unwrap();
+    rabbit.apply_keystream(&mut output).unwrap();
 
     // RFC 4503 A.2 Vector 2
     // S[0]: 1F CD 4E B9 58 00 12 E2 E0 DC CC 92 22 01 7D 6D
@@ -44,7 +44,7 @@ fn test_rabbit_vector_3_with_iv() {
     let mut rabbit = Rabbit::new(&key, Some(&iv)).unwrap();
 
     let mut output = [0u8; 16];
-    rabbit.xor_key_stream(&mut output).unwrap();
+    rabbit.apply_keystream(&mut output).unwrap();
 
     // RFC 4503 A.2 Vector 3
     // S[0]: 44 5A D8 C8 05 85 8D BF 70 B6 AF 23 A1 51 10 4D
@@ -62,7 +62,7 @@ fn test_rabbit_no_iv() {
     let mut rabbit = Rabbit::new(&key, None).unwrap();
 
     let mut output = [0u8; 16];
-    rabbit.xor_key_stream(&mut output).unwrap();
+    rabbit.apply_keystream(&mut output).unwrap();
 
     // RFC 4503 A.1 Vector 1
     // S[0]: B1 57 54 F0 36 A5 D6 EC F5 6B 45 26 1C 4A F7 02
@@ -82,7 +82,7 @@ fn test_rabbit_incremental() {
 
     let mut output = [0u8; 32];
     for i in 0..32 {
-        rabbit.xor_key_stream(&mut output[i..i + 1]).unwrap();
+        rabbit.apply_keystream(&mut output[i..i + 1]).unwrap();
     }
 
     let expected = [

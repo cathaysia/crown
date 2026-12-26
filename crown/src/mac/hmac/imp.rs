@@ -191,6 +191,12 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> Hash<N> for HMAC<N, H> {
     }
 }
 
+impl<const N: usize, H: Hash<N> + MaybeMarshalable> crate::mac::Mac<N> for HMAC<N, H> {
+    fn finalize(self) -> [u8; N] {
+        Hash::finalize(self)
+    }
+}
+
 impl<const N: usize, H: Hash<N> + MaybeMarshalable> Drop for HMAC<N, H> {
     fn drop(&mut self) {
         self.zeroize_secrets();
@@ -250,5 +256,32 @@ mod zeroize_tests {
             assert_eq!(mac_m.inner.sum(), empty_hash);
             assert_eq!(mac_m.outer.sum(), empty_hash);
         }
+    }
+
+    #[test]
+    fn hmac_implements_mac_trait() {
+        use crate::error::CryptoError;
+        use crate::mac::Mac;
+
+        let mut expected_mac = HMAC::new(new256, b"mac-trait-key");
+        expected_mac.update(b"hello hmac");
+        let expected = expected_mac.sum();
+
+        let mut m1 = HMAC::new(new256, b"mac-trait-key");
+        m1.update(b"hello hmac");
+        assert_eq!(Mac::finalize(m1), expected);
+
+        let mut m2 = HMAC::new(new256, b"mac-trait-key");
+        m2.update(b"hello hmac");
+        assert_eq!(Mac::verify(m2, &expected), Ok(()));
+
+        let mut bad = expected;
+        bad[0] ^= 1;
+        let mut m3 = HMAC::new(new256, b"mac-trait-key");
+        m3.update(b"hello hmac");
+        assert_eq!(
+            Mac::verify(m3, &bad),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 }

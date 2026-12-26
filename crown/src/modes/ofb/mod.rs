@@ -92,7 +92,7 @@ impl<B: BlockCipher> OfbImpl<B> {
 }
 
 impl<B: BlockCipher> StreamCipher for OfbImpl<B> {
-    fn xor_key_stream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
+    fn apply_keystream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
         while !inout.is_empty() {
             if self.out_used >= self.out.len().saturating_sub(self.b.block_size()) {
                 self.refill();
@@ -126,7 +126,7 @@ mod zeroize_tests {
         };
 
         let mut data = [0x55u8; 24];
-        ofb.xor_key_stream(&mut data).unwrap();
+        ofb.apply_keystream(&mut data).unwrap();
         assert!(ofb.cipher.iter().any(|&b| b != 0));
         assert!(!ofb.out.is_empty());
         assert!(ofb.out.iter().any(|&b| b != 0));

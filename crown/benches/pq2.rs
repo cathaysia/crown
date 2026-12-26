@@ -1,11 +1,9 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
-use crown::ml_dsa::{self, MlDsaVariant};
-// The rustcrypto `ml-kem` crate is used below as well, so crown's module is
-// aliased to keep the bare `ml_kem` name free.
-use crown::ml_kem::{self as crown_ml_kem, MlKemVariant};
-use crown::slh_dsa::{self, SlhDsaVariant};
+use crown::ml_dsa::{MlDsaPrivateKey, MlDsaVariant};
+use crown::ml_kem::{MlKemPrivateKey, MlKemVariant};
+use crown::slh_dsa::{SlhDsaPrivateKey, SlhDsaVariant};
 
 fn bench_ml_kem_all(c: &mut Criterion) {
     let seed = [0x42u8; 64];
@@ -18,29 +16,35 @@ fn bench_ml_kem_all(c: &mut Criterion) {
         let mut group = c.benchmark_group(name);
         group.throughput(Throughput::Elements(1));
 
-        let (pk, sk) = crown_ml_kem::keygen(variant, &seed).unwrap();
-        let (ct, ss) = crown_ml_kem::encapsulate(&pk, &m).unwrap();
+        let sk = MlKemPrivateKey::from_seed(variant, &seed).unwrap();
+        let pk = sk.public_key();
+        let (ct, ss) = pk.encapsulate_deterministic(&m).unwrap();
 
         group.bench_function("keygen", |b| {
             b.iter(|| {
-                black_box(crown_ml_kem::keygen(black_box(variant), black_box(&seed)).unwrap())
+                black_box(MlKemPrivateKey::from_seed(black_box(variant), black_box(&seed)).unwrap())
             })
         });
         group.bench_function("encapsulate", |b| {
-            b.iter(|| black_box(crown_ml_kem::encapsulate(black_box(&pk), black_box(&m)).unwrap()))
+            b.iter(|| {
+                black_box(
+                    black_box(&pk)
+                        .encapsulate_deterministic(black_box(&m))
+                        .unwrap(),
+                )
+            })
         });
         group.bench_function("decapsulate", |b| {
-            b.iter(|| black_box(crown_ml_kem::decapsulate(black_box(&sk), black_box(&ct)).unwrap()))
+            b.iter(|| black_box(black_box(&sk).decapsulate(black_box(&ct)).unwrap()))
         });
-        assert_eq!(ss, crown_ml_kem::decapsulate(&sk, &ct).unwrap());
+        assert_eq!(ss, sk.decapsulate(&ct).unwrap());
         group.finish();
     }
 }
 
 fn bench_ml_kem768_rustcrypto(c: &mut Criterion) {
     use kem::Decapsulate;
-    // `ml_kem` is the rustcrypto crate: crown's own module is bound as
-    // `crown_ml_kem` above.
+    // `ml_kem` is the rustcrypto crate.
     use ml_kem::{EncapsulateDeterministic, KemCore, MlKem768, B32};
 
     let d = B32::from([0x42u8; 32]);
@@ -83,21 +87,22 @@ fn bench_ml_dsa_all(c: &mut Criterion) {
         let mut group = c.benchmark_group(name);
         group.throughput(Throughput::Elements(1));
 
-        let (pk, sk) = ml_dsa::keygen(variant, &seed).unwrap();
-        let sig = ml_dsa::sign(&sk, &msg, &[], None).unwrap();
+        let sk = MlDsaPrivateKey::from_seed(variant, &seed).unwrap();
+        let pk = sk.public_key();
+        let sig = sk.sign(&msg, &[], None).unwrap();
 
         group.bench_function("keygen", |b| {
-            b.iter(|| black_box(ml_dsa::keygen(black_box(variant), black_box(&seed)).unwrap()))
-        });
-        group.bench_function("sign", |b| {
-            b.iter(|| black_box(ml_dsa::sign(black_box(&sk), &msg, &[], None).unwrap()))
-        });
-        group.bench_function("verify", |b| {
             b.iter(|| {
-                black_box(ml_dsa::verify(black_box(&pk), &msg, &[], black_box(&sig)).unwrap())
+                black_box(MlDsaPrivateKey::from_seed(black_box(variant), black_box(&seed)).unwrap())
             })
         });
-        assert!(ml_dsa::verify(&pk, &msg, &[], &sig).unwrap());
+        group.bench_function("sign", |b| {
+            b.iter(|| black_box(black_box(&sk).sign(&msg, &[], None).unwrap()))
+        });
+        group.bench_function("verify", |b| {
+            b.iter(|| black_box(black_box(&pk).verify(&msg, &[], black_box(&sig)).unwrap()))
+        });
+        pk.verify(&msg, &[], &sig).unwrap();
         group.finish();
     }
 }
@@ -113,23 +118,30 @@ fn bench_slh_dsa_more(c: &mut Criterion) {
         let mut group = c.benchmark_group(name);
         group.throughput(Throughput::Elements(1));
 
-        let (pk, sk) = slh_dsa::keygen(variant, &seed).unwrap();
-        let sig = slh_dsa::sign(&sk, &msg, &[], false).unwrap();
+        let sk = SlhDsaPrivateKey::from_seed(variant, &seed).unwrap();
+        let pk = sk.public_key();
+        let sig = sk.sign(&msg, &[], false).unwrap();
 
         group.bench_function("keygen", |b| {
-            b.iter(|| black_box(slh_dsa::keygen(black_box(variant), black_box(&seed)).unwrap()))
+            b.iter(|| {
+                black_box(
+                    SlhDsaPrivateKey::from_seed(black_box(variant), black_box(&seed)).unwrap(),
+                )
+            })
         });
         group.bench_function("sign", |b| {
-            b.iter(|| black_box(slh_dsa::sign(black_box(&sk), &msg, &[], false).unwrap()))
+            b.iter(|| black_box(black_box(&sk).sign(&msg, &[], false).unwrap()))
         });
         group.bench_function("verify", |b| {
             b.iter(|| {
                 black_box(
-                    slh_dsa::verify(black_box(&pk), &msg, &[], black_box(&sig), false).unwrap(),
+                    black_box(&pk)
+                        .verify(&msg, &[], black_box(&sig), false)
+                        .unwrap(),
                 )
             })
         });
-        assert!(slh_dsa::verify(&pk, &msg, &[], &sig, false).unwrap());
+        pk.verify(&msg, &[], &sig, false).unwrap();
         group.finish();
     }
 }
