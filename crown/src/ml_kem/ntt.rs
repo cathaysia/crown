@@ -16,7 +16,7 @@ const ZETA: u16 = 17;
 const BARRETT_MULTIPLIER: u32 = 5039;
 const BARRETT_SHIFT: u32 = 24;
 /// 128^{-1} mod q, applied at the end of the inverse NTT.
-const INVERSE_DEGREE: u16 = Q - 2 * 13; // 3303
+pub(super) const INVERSE_DEGREE: u16 = Q - 2 * 13; // 3303
 
 const fn bitrev7(mut x: u16) -> u16 {
     let mut r = 0u16;
@@ -46,7 +46,7 @@ const fn pow_mod(mut base: u16, mut exp: u16) -> u16 {
 }
 
 /// `ZETAS[k] = ζ^{brv₇(k)} mod q` (FIPS 203 App. A). Index 0 is unused.
-const ZETAS: [u16; 128] = {
+pub(super) const ZETAS: [u16; 128] = {
     let mut z = [0u16; 128];
     let mut i = 0;
     while i < 128 {
@@ -57,7 +57,7 @@ const ZETAS: [u16; 128] = {
 };
 
 /// Pointwise-multiply twiddles `γ_i = ζ^{2·brv₇(i)+1} mod q`.
-const GAMMAS: [u16; 128] = {
+pub(super) const GAMMAS: [u16; 128] = {
     let mut g = [0u16; 128];
     let mut i = 0;
     while i < 128 {
@@ -69,7 +69,7 @@ const GAMMAS: [u16; 128] = {
 
 /// Inverse-NTT twiddles in consumption order: inverses of `ZETAS[64..128]`,
 /// then `ZETAS[32..64]`, …, then `ZETAS[1..2]`.
-const INV_ZETAS: [u16; 127] = {
+pub(super) const INV_ZETAS: [u16; 127] = {
     let mut out = [0u16; 127];
     let mut n = 0;
     let mut start = 64usize;
@@ -117,6 +117,16 @@ pub(crate) fn sub(a: u16, b: u16) -> u16 {
 
 /// In-place forward NTT (FIPS 203 Algorithm 9).
 pub(crate) fn ntt(f: &mut Poly) {
+    #[cfg(all(feature = "asm", any(target_arch = "aarch64", target_arch = "x86_64")))]
+    if super::ntt_intrinsics::supported() {
+        super::ntt_intrinsics::ntt(f);
+        return;
+    }
+    ntt_scalar(f);
+}
+
+/// Portable scalar forward NTT (FIPS 203 Algorithm 9).
+pub(super) fn ntt_scalar(f: &mut Poly) {
     let mut k = 1usize;
     let mut len = N / 2;
     while len >= 2 {
@@ -137,6 +147,16 @@ pub(crate) fn ntt(f: &mut Poly) {
 
 /// In-place inverse NTT (Gentleman–Sande form, FIPS 203 Algorithm 10).
 pub(crate) fn intt(f: &mut Poly) {
+    #[cfg(all(feature = "asm", any(target_arch = "aarch64", target_arch = "x86_64")))]
+    if super::ntt_intrinsics::supported() {
+        super::ntt_intrinsics::intt(f);
+        return;
+    }
+    intt_scalar(f);
+}
+
+/// Portable scalar inverse NTT (Gentleman–Sande form, FIPS 203 Algorithm 10).
+pub(super) fn intt_scalar(f: &mut Poly) {
     let mut ri = 0usize;
     let mut offset = 2usize;
     while offset < N {
@@ -161,6 +181,15 @@ pub(crate) fn intt(f: &mut Poly) {
 
 /// Multiply two NTT-domain polynomials coefficient-wise (FIPS 203 BaseCaseMultiply).
 pub(crate) fn mul_pointwise(a: &Poly, b: &Poly) -> Poly {
+    #[cfg(all(feature = "asm", any(target_arch = "aarch64", target_arch = "x86_64")))]
+    if super::ntt_intrinsics::supported() {
+        return super::ntt_intrinsics::mul_pointwise(a, b);
+    }
+    mul_pointwise_scalar(a, b)
+}
+
+/// Portable scalar pointwise NTT multiplication (FIPS 203 BaseCaseMultiply).
+pub(super) fn mul_pointwise_scalar(a: &Poly, b: &Poly) -> Poly {
     let mut c = [0u16; N];
     for i in 0..N / 2 {
         let a0 = a[2 * i] as u32;
