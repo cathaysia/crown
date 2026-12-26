@@ -5,6 +5,8 @@
 //! Scalars are little-endian 57-byte strings. Reduction walks the input
 //! bit by bit with a conditional subtract, mirroring [`crate::ed25519::sc`].
 
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+
 /// The group order `L`, little-endian (57 bytes).
 pub const L: [u8; 57] = [
     0xf3, 0x44, 0x58, 0xab, 0x92, 0xc2, 0x78, 0x23, 0x55, 0x8f, 0xc5, 0x8d, 0x72, 0xc2, 0x6c, 0x21,
@@ -13,26 +15,25 @@ pub const L: [u8; 57] = [
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x3f, 0x00,
 ];
 
-/// 1 if `x >= L` (branch-free borrow chain).
-fn ct_ge_l(x: &[u8; 57]) -> u8 {
+/// Constant-time predicate `x >= L` via branch-free borrow chain + `subtle` barrier.
+fn ct_ge_l(x: &[u8; 57]) -> Choice {
     let mut borrow = 0u8;
     for i in 0..57 {
         let (d1, b1) = x[i].overflowing_sub(L[i]);
         let (_, b2) = d1.overflowing_sub(borrow);
         borrow = (b1 as u8) | (b2 as u8);
     }
-    1 - borrow
+    borrow.ct_eq(&0u8)
 }
 
-/// `x -= L` when `set` is 1 (branch-free).
-fn ct_sub_l(x: &mut [u8; 57], set: u8) {
-    let mask = set.wrapping_neg();
+/// Constant-time conditional subtraction `x -= L` when `set` is true.
+fn ct_sub_l(x: &mut [u8; 57], set: Choice) {
     let mut borrow = 0u8;
     for i in 0..57 {
         let (d1, b1) = x[i].overflowing_sub(L[i]);
         let (d2, b2) = d1.overflowing_sub(borrow);
         borrow = (b1 as u8) | (b2 as u8);
-        x[i] = (x[i] & !mask) | (d2 & mask);
+        x[i] = u8::conditional_select(&x[i], &d2, set);
     }
 }
 
@@ -53,7 +54,8 @@ pub fn reduce_wide(wide: &[u8; 114]) -> [u8; 57] {
     acc
 }
 
-/// Multiply two 57-byte little-endian integers into 114 little-endian bytes.
+/// Multiply two 57-byte little-endian integers into 114 little-endian bytes
+/// with fixed-iteration constant-time carry propagation.
 fn mul_wide(a: &[u8; 57], b: &[u8; 57]) -> [u8; 114] {
     let mut r = [0u8; 114];
     for i in 0..57 {
@@ -63,13 +65,8 @@ fn mul_wide(a: &[u8; 57], b: &[u8; 57]) -> [u8; 114] {
             r[i + j] = t as u8;
             carry = t >> 8;
         }
-        let mut k = i + 57;
-        while carry != 0 {
-            let t = r[k] as u16 + carry;
-            r[k] = t as u8;
-            carry = t >> 8;
-            k += 1;
-        }
+        // r[i + 57] is always zero before row `i` finishes, and carry < 2^8.
+        r[i + 57] = carry as u8;
     }
     r
 }
@@ -81,12 +78,10 @@ fn add_wide(wide: &mut [u8; 114], addend: &[u8; 57]) {
         wide[i] = s as u8;
         carry = s >> 8;
     }
-    let mut i = 57;
-    while carry != 0 {
-        let s = wide[i] as u16 + carry;
-        wide[i] = s as u8;
+    for b in &mut wide[57..114] {
+        let s = *b as u16 + carry;
+        *b = s as u8;
         carry = s >> 8;
-        i += 1;
     }
 }
 

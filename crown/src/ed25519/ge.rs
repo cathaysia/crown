@@ -8,6 +8,7 @@ use super::fe::Fe;
 use crate::utils::subtle::constant_time_eq;
 #[cfg(feature = "std")]
 use alloc::boxed::Box;
+use subtle::{ConditionallySelectable, ConstantTimeEq};
 
 /// d = -121665/121666 as 51-bit limbs.
 pub const D: Fe = [
@@ -199,30 +200,20 @@ pub fn from_bytes_canonical(s: &[u8; 32]) -> Option<P3> {
     decode_point(s, true)
 }
 
-/// Branch-free selection from an 8-entry table.
+/// Branch-free selection from a 16-entry table using `subtle` so the compiler
+/// cannot convert the scan into a secret-dependent branch.
 fn ct_select_table(table: &[P3; 16], index: u8) -> P3 {
-    let mut out = [fe::ZERO; 4];
-    let fields = [&table[0].x, &table[0].y, &table[0].z, &table[0].t];
-    let _ = fields;
+    let mut out = P3::identity();
     for (i, entry) in table.iter().enumerate() {
-        // mask = all ones iff i == index.
-        let neq = ((index as i64) - (i as i64)) | ((i as i64) - (index as i64));
-        let mask = ((((neq >> 63) & 1) as u64) ^ 1).wrapping_neg();
-        for (k, f) in [&entry.x, &entry.y, &entry.z, &entry.t]
-            .into_iter()
-            .enumerate()
-        {
-            for j in 0..5 {
-                out[k][j] |= f[j] & mask;
-            }
+        let choice = index.ct_eq(&(i as u8));
+        for j in 0..5 {
+            out.x[j] = u64::conditional_select(&out.x[j], &entry.x[j], choice);
+            out.y[j] = u64::conditional_select(&out.y[j], &entry.y[j], choice);
+            out.z[j] = u64::conditional_select(&out.z[j], &entry.z[j], choice);
+            out.t[j] = u64::conditional_select(&out.t[j], &entry.t[j], choice);
         }
     }
-    P3 {
-        x: out[0],
-        y: out[1],
-        z: out[2],
-        t: out[3],
-    }
+    out
 }
 
 /// Constant-time fixed-base scalar multiplication.

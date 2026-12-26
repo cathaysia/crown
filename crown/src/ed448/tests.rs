@@ -40,6 +40,7 @@ fn rfc8032_ed448_blank() {
     let sig = sign(&secret, &msg, context);
     assert_eq!(sig[..], hex(expected)[..]);
     assert!(verify(&public, &sig, &msg, context));
+    assert!(verify_strict(&public, &sig, &msg, context));
 }
 
 // RFC 8032 §7.4 1 octet: 1-byte message.
@@ -66,6 +67,7 @@ fn rfc8032_ed448_t_1_octet() {
     let sig = sign(&secret, &msg, context);
     assert_eq!(sig[..], hex(expected)[..]);
     assert!(verify(&public, &sig, &msg, context));
+    assert!(verify_strict(&public, &sig, &msg, context));
 }
 
 // RFC 8032 §7.4 1 octet (with context): 1-byte message.
@@ -92,6 +94,7 @@ fn rfc8032_ed448_t_1_octet_with_context() {
     let sig = sign(&secret, &msg, context);
     assert_eq!(sig[..], hex(expected)[..]);
     assert!(verify(&public, &sig, &msg, context));
+    assert!(verify_strict(&public, &sig, &msg, context));
 }
 
 // RFC 8032 §7.4 11 octets: 11-byte message.
@@ -118,6 +121,7 @@ fn rfc8032_ed448_t_11_octets() {
     let sig = sign(&secret, &msg, context);
     assert_eq!(sig[..], hex(expected)[..]);
     assert!(verify(&public, &sig, &msg, context));
+    assert!(verify_strict(&public, &sig, &msg, context));
 }
 
 // RFC 8032 §7.4 12 octets: 12-byte message.
@@ -144,6 +148,7 @@ fn rfc8032_ed448_t_12_octets() {
     let sig = sign(&secret, &msg, context);
     assert_eq!(sig[..], hex(expected)[..]);
     assert!(verify(&public, &sig, &msg, context));
+    assert!(verify_strict(&public, &sig, &msg, context));
 }
 
 // RFC 8032 §7.4 13 octets: 13-byte message.
@@ -170,6 +175,7 @@ fn rfc8032_ed448_t_13_octets() {
     let sig = sign(&secret, &msg, context);
     assert_eq!(sig[..], hex(expected)[..]);
     assert!(verify(&public, &sig, &msg, context));
+    assert!(verify_strict(&public, &sig, &msg, context));
 }
 
 // RFC 8032 §7.4 64 octets: 64-byte message.
@@ -199,6 +205,7 @@ fn rfc8032_ed448_t_64_octets() {
     let sig = sign(&secret, &msg, context);
     assert_eq!(sig[..], hex(expected)[..]);
     assert!(verify(&public, &sig, &msg, context));
+    assert!(verify_strict(&public, &sig, &msg, context));
 }
 
 // RFC 8032 §7.4 256 octets: 256-byte message.
@@ -234,6 +241,7 @@ fn rfc8032_ed448_t_256_octets() {
     let sig = sign(&secret, &msg, context);
     assert_eq!(sig[..], hex(expected)[..]);
     assert!(verify(&public, &sig, &msg, context));
+    assert!(verify_strict(&public, &sig, &msg, context));
 }
 
 // RFC 8032 §7.4 1023 octets: 1023-byte message.
@@ -293,6 +301,7 @@ fn rfc8032_ed448_t_1023_octets() {
     let sig = sign(&secret, &msg, context);
     assert_eq!(sig[..], hex(expected)[..]);
     assert!(verify(&public, &sig, &msg, context));
+    assert!(verify_strict(&public, &sig, &msg, context));
 }
 
 /// A signature does not verify under a different context.
@@ -360,6 +369,7 @@ fn rfc8032_ed448ph_blank_context() {
     let sig = sign_ph(&secret, &ph, context);
     assert_eq!(sig[..], expected[..]);
     assert!(verify_ph(&public, &sig, &ph, context));
+    assert!(verify_ph_strict(&public, &sig, &ph, context));
 }
 
 // RFC 8032 §7.5 TEST abc (with context "foo").
@@ -387,9 +397,12 @@ fn rfc8032_ed448ph_foo_context() {
     let sig = sign_ph(&secret, &ph, context);
     assert_eq!(sig[..], expected[..]);
     assert!(verify_ph(&public, &sig, &ph, context));
+    assert!(verify_ph_strict(&public, &sig, &ph, context));
     // Context must match.
     assert!(!verify_ph(&public, &sig, &ph, b""));
+    assert!(!verify_ph_strict(&public, &sig, &ph, b""));
     assert!(!verify_ph(&public, &sig, &ph, b"bar"));
+    assert!(!verify_ph_strict(&public, &sig, &ph, b"bar"));
 }
 
 #[test]
@@ -412,4 +425,647 @@ fn ed448ph_prehash_matches_shake256() {
     assert_eq!(ph.len(), PREHASH_SIZE);
     // Determinism.
     assert_eq!(ph, prehash(msg));
+}
+
+struct TestRng(u64);
+
+impl TestRng {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+}
+
+impl Rng for TestRng {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        for chunk in out.chunks_mut(8) {
+            let bytes = self.next_u64().to_le_bytes();
+            chunk.copy_from_slice(&bytes[..chunk.len()]);
+        }
+    }
+}
+
+struct ZeroRng;
+
+impl Rng for ZeroRng {
+    fn fill_bytes(&mut self, out: &mut [u8]) {
+        out.fill(0);
+    }
+}
+
+/// Canonical little-endian encoding of `p = 2^448 - 2^224 - 1` (56 bytes).
+fn p_bytes() -> [u8; 56] {
+    let mut p = [0xffu8; 56];
+    p[28] = 0xfe;
+    p
+}
+
+/// All 4 canonical edwards448 small-order torsion points with their exact orders:
+/// - `(0, 1)` (order 1, identity)
+/// - `(0, -1) = (0, p - 1)` (order 2)
+/// - `(-1, 0) = (p - 1, 0)` (order 4; `p - 1` is even -> sign bit 0)
+/// - `(+1, 0)` (order 4; `1` is odd -> sign bit 1)
+fn small_order_points() -> [([u8; 57], u8); 4] {
+    let mut id = [0u8; 57];
+    id[0] = 1;
+
+    let mut ord2 = [0u8; 57];
+    ord2[..56].copy_from_slice(&p_bytes());
+    ord2[0] = 0xfe;
+
+    let ord4_neg_x = [0u8; 57];
+
+    let mut ord4_pos_x = [0u8; 57];
+    ord4_pos_x[56] = 0x80;
+
+    [(id, 1), (ord2, 2), (ord4_neg_x, 4), (ord4_pos_x, 4)]
+}
+
+fn add_le_456(a: &[u8; 57], b: &[u8; 57]) -> ([u8; 57], bool) {
+    let mut out = [0u8; 57];
+    let mut carry = 0u16;
+    for i in 0..57 {
+        let sum = a[i] as u16 + b[i] as u16 + carry;
+        out[i] = sum as u8;
+        carry = sum >> 8;
+    }
+    (out, carry != 0)
+}
+
+/// Craft `(sig, msg)` for a small-order public key `A` where `R = [1]B`,
+/// `S = 1`, and `k = SHAKE256(dom4 || R || A || msg) mod L` has `k % 4 == 0`
+/// so `[S]B == R + [k]A` holds exactly (passes non-strict `verify` / `verify_ph`).
+fn craft_forged_small_order_pk_sig(
+    small_pk: &[u8; 57],
+    phflag: u8,
+    context: &[u8],
+) -> ([u8; SIGNATURE_SIZE], [u8; PREHASH_SIZE]) {
+    let mut s = [0u8; 57];
+    s[0] = 1;
+    let r_bytes = ge::BASE_COMPRESSED;
+    let mut sig = [0u8; SIGNATURE_SIZE];
+    sig[..57].copy_from_slice(&r_bytes);
+    sig[57..].copy_from_slice(&s);
+    let dom_len = dom4_len_byte(phflag, context);
+
+    for ctr in 0u32..1024 {
+        let mut msg = [0u8; PREHASH_SIZE];
+        msg[..4].copy_from_slice(&ctr.to_le_bytes());
+        let k = sc::reduce_wide(&shake256(&[
+            b"SigEd448",
+            &dom_len,
+            context,
+            &r_bytes,
+            small_pk,
+            &msg,
+        ]));
+        if k[0] & 3 == 0 {
+            return (sig, msg);
+        }
+    }
+    panic!("failed to find k divisible by 4");
+}
+
+/// Craft `(mixed_pk, sig, msg)` for a small-order `R_tor` where `mixed_pk` is
+/// canonical and NOT small-order (`A = [a]B + T`), `S` is canonical, and
+/// `[S]B == R_tor + [k]A` holds exactly (passes non-strict `verify` / `verify_ph`).
+fn craft_forged_small_order_r_sig(
+    small_r: &[u8; 57],
+    phflag: u8,
+    context: &[u8],
+) -> (
+    [u8; PUBLIC_KEY_SIZE],
+    [u8; SIGNATURE_SIZE],
+    [u8; PREHASH_SIZE],
+) {
+    let secret = [0x21u8; SECRET_KEY_SIZE];
+    let (a_scalar, _) = expand_seed(&secret);
+    // Generator of the 4-torsion subgroup: (+1, 0).
+    let t_gen = ge::from_bytes_canonical(&small_order_points()[3].0).unwrap();
+
+    // A = [a]B + T has order 4*L, so [4]A = [4a]B != O (NOT small-order).
+    let mixed_a = ge::add(&ge::scalarmult_base(&a_scalar), &t_gen);
+    assert!(!mixed_a.is_small_order());
+    let mixed_pk = ge::to_bytes(&mixed_a);
+
+    // Find m in 0..4 such that [m]T == R_tor.
+    let mut m_match = None;
+    let mut acc = ge::P3::identity();
+    for m in 0u8..4 {
+        if ge::to_bytes(&acc) == *small_r {
+            m_match = Some(m);
+            break;
+        }
+        acc = ge::add(&acc, &t_gen);
+    }
+    let m = m_match.expect("small_r must lie in the 4-torsion subgroup generated by T");
+    let target_k_mod_4 = (4 - m) % 4;
+    let dom_len = dom4_len_byte(phflag, context);
+
+    for ctr in 0u32..1024 {
+        let mut msg = [0u8; PREHASH_SIZE];
+        msg[..4].copy_from_slice(&ctr.to_le_bytes());
+        let k = sc::reduce_wide(&shake256(&[
+            b"SigEd448",
+            &dom_len,
+            context,
+            small_r,
+            &mixed_pk,
+            &msg,
+        ]));
+        if (k[0] & 3) == target_k_mod_4 {
+            // S = k * a mod L => R_tor + [k]([a]B + T) = [k*a]B + [m + k]T = [S]B.
+            let s = sc::muladd(&k, &a_scalar, &[0u8; 57]);
+            let mut sig = [0u8; SIGNATURE_SIZE];
+            sig[..57].copy_from_slice(small_r);
+            sig[57..].copy_from_slice(&s);
+            return (mixed_pk, sig, msg);
+        }
+    }
+    panic!("failed to find matching challenge k mod 4");
+}
+
+#[test]
+fn verify_strict_rejects_all_four_small_order_public_keys() {
+    use crate::curve448::fe;
+
+    let points = small_order_points();
+    let mut seen = alloc::vec::Vec::new();
+    for (pk, expected_order) in points {
+        assert!(!seen.contains(&pk), "duplicate torsion point");
+        seen.push(pk);
+
+        let pt = ge::from_bytes_canonical(&pk).expect("torsion point must decode canonically");
+        assert_eq!(ge::to_bytes(&pt), pk);
+        assert!(pt.is_small_order());
+
+        // Algebraically verify point lies on x^2 + y^2 = 1 + d x^2 y^2 (d = -39081).
+        let x2 = fe::sq(&pt.x);
+        let y2 = fe::sq(&pt.y);
+        let lhs = fe::add(&x2, &y2);
+        let rhs = fe::add(&fe::ONE, &fe::mul(&ge::D, &fe::mul(&x2, &y2)));
+        assert_eq!(fe::to_bytes(&lhs), fe::to_bytes(&rhs));
+
+        // Confirm exact subgroup order (1, 2, 4, or 4).
+        let mut mult = ge::P3::identity();
+        let mut actual_order = 0u8;
+        for step in 1u8..=4 {
+            mult = ge::add(&mult, &pt);
+            if mult.is_identity() {
+                actual_order = step;
+                break;
+            }
+        }
+        assert_eq!(actual_order, expected_order);
+
+        // Pure Ed448: passes non-strict verify, MUST fail verify_strict.
+        let (forged_sig, msg) = craft_forged_small_order_pk_sig(&pk, 0, b"ctx");
+        assert!(verify(&pk, &forged_sig, &msg, b"ctx"));
+        assert!(!verify_strict(&pk, &forged_sig, &msg, b"ctx"));
+
+        // Ed448ph: passes non-strict verify_ph, MUST fail verify_ph_strict.
+        let (forged_ph_sig, ph) = craft_forged_small_order_pk_sig(&pk, 1, b"ctx");
+        assert!(verify_ph(&pk, &forged_ph_sig, &ph, b"ctx"));
+        assert!(!verify_ph_strict(&pk, &forged_ph_sig, &ph, b"ctx"));
+    }
+}
+
+#[test]
+fn verify_strict_rejects_all_four_small_order_r() {
+    let honest_secret = [0x33u8; SECRET_KEY_SIZE];
+    let honest_pk = public_from_secret(&honest_secret);
+    let (honest_a, _) = expand_seed(&honest_secret);
+    let honest_sig = sign(&honest_secret, b"hello", b"");
+
+    // R = identity with an honest prime-order key satisfies [S]B == O + [k]A
+    // when S = k * a mod L, so non-strict verify accepts it while verify_strict rejects.
+    let id_r = small_order_points()[0].0;
+    let dom0 = dom4_len_byte(0, b"");
+    let k = sc::reduce_wide(&shake256(&[
+        b"SigEd448",
+        &dom0,
+        b"",
+        &id_r,
+        &honest_pk,
+        b"id-r",
+    ]));
+    let s = sc::muladd(&k, &honest_a, &[0u8; 57]);
+    let mut id_sig = [0u8; SIGNATURE_SIZE];
+    id_sig[..57].copy_from_slice(&id_r);
+    id_sig[57..].copy_from_slice(&s);
+    assert!(verify(&honest_pk, &id_sig, b"id-r", b""));
+    assert!(!verify_strict(&honest_pk, &id_sig, b"id-r", b""));
+
+    for (small_r, _) in small_order_points() {
+        let (mixed_pk, forged_sig, msg) = craft_forged_small_order_r_sig(&small_r, 0, b"");
+        assert!(verify(&mixed_pk, &forged_sig, &msg, b""));
+        assert!(!verify_strict(&mixed_pk, &forged_sig, &msg, b""));
+
+        let (mixed_pk_ph, forged_ph_sig, ph) = craft_forged_small_order_r_sig(&small_r, 1, b"ph");
+        assert!(verify_ph(&mixed_pk_ph, &forged_ph_sig, &ph, b"ph"));
+        assert!(!verify_ph_strict(&mixed_pk_ph, &forged_ph_sig, &ph, b"ph"));
+
+        let mut swapped = honest_sig;
+        swapped[..57].copy_from_slice(&small_r);
+        assert!(!verify_strict(&honest_pk, &swapped, b"hello", b""));
+    }
+}
+
+#[test]
+fn verify_strict_rejects_non_canonical_encodings_and_off_curve() {
+    let secret = [0x44u8; SECRET_KEY_SIZE];
+    let valid_pk = public_from_secret(&secret);
+    let msg = b"canonical encoding checks";
+    let ph = prehash(msg);
+    let valid_sig = sign(&secret, msg, b"");
+    let valid_ph_sig = sign_ph(&secret, &ph, b"");
+
+    let (a_scalar, _) = expand_seed(&secret);
+
+    let mut bad_points: alloc::vec::Vec<[u8; 57]> = alloc::vec::Vec::new();
+
+    // 1. Non-canonical y >= p: y = p, p + 1, 2^448 - 2, 2^448 - 1 (both sign bits).
+    let mut y_eq_p = [0u8; 57];
+    y_eq_p[..56].copy_from_slice(&p_bytes());
+    let mut y_eq_p_plus_1 = [0u8; 57];
+    y_eq_p_plus_1[28..56].fill(0xff);
+    let mut y_max_minus_1 = [0xffu8; 57];
+    y_max_minus_1[0] = 0xfe;
+    y_max_minus_1[56] = 0x00;
+    let mut y_all_ff = [0xffu8; 57];
+    y_all_ff[56] = 0x00;
+
+    for base_bad in [y_eq_p, y_eq_p_plus_1, y_max_minus_1, y_all_ff] {
+        for sign_bit in [0x00u8, 0x80u8] {
+            let mut enc = base_bad;
+            enc[56] = sign_bit;
+            bad_points.push(enc);
+        }
+    }
+
+    // 2. Non-canonical -0: y = 1 and y = p - 1 with sign bit 1.
+    let mut neg_zero_1 = [0u8; 57];
+    neg_zero_1[0] = 1;
+    neg_zero_1[56] = 0x80;
+    bad_points.push(neg_zero_1);
+
+    let mut neg_zero_pm1 = [0u8; 57];
+    neg_zero_pm1[..56].copy_from_slice(&p_bytes());
+    neg_zero_pm1[0] = 0xfe;
+    neg_zero_pm1[56] = 0x80;
+    bad_points.push(neg_zero_pm1);
+
+    // 3. Non-zero unused padding bits in byte 56.
+    for pad in [0x01u8, 0x40, 0x7f, 0x81, 0xff] {
+        let mut padded = valid_pk;
+        padded[56] = pad;
+        bad_points.push(padded);
+    }
+
+    // 4. Canonical y < p that is off-curve (quadratic non-residue).
+    let off_curve = (2u8..=255)
+        .map(|y0| {
+            let mut enc = [0u8; 57];
+            enc[0] = y0;
+            enc
+        })
+        .find(|enc| ge::from_bytes_canonical(enc).is_none())
+        .expect("canonical off-curve y < p must exist");
+    bad_points.push(off_curve);
+
+    let mut rng = TestRng::new(0xbad_0448);
+    let valid_item = (&valid_pk, &valid_sig, msg.as_slice(), b"".as_slice());
+
+    let dom0 = dom4_len_byte(0, b"");
+    let dom1 = dom4_len_byte(1, b"");
+    for bad_enc in bad_points {
+        assert!(ge::from_bytes_canonical(&bad_enc).is_none());
+        assert!(!verify(&bad_enc, &valid_sig, msg, b""));
+        assert!(!verify_strict(&bad_enc, &valid_sig, msg, b""));
+        assert!(!verify_ph_strict(&bad_enc, &valid_ph_sig, &ph, b""));
+
+        // Recompute S = k * a mod L so identity-aliasing encodings (y = p + 1,
+        // neg_zero_1) satisfy [S]B == O + [k]A under non-canonical decoding,
+        // isolating canonical-R rejection.
+        let k_r = sc::reduce_wide(&shake256(&[
+            b"SigEd448",
+            &dom0,
+            b"",
+            &bad_enc,
+            &valid_pk,
+            msg,
+        ]));
+        let s_r = sc::muladd(&k_r, &a_scalar, &[0u8; 57]);
+        let mut bad_r_sig = [0u8; SIGNATURE_SIZE];
+        bad_r_sig[..57].copy_from_slice(&bad_enc);
+        bad_r_sig[57..].copy_from_slice(&s_r);
+        assert!(!verify_strict(&valid_pk, &bad_r_sig, msg, b""));
+
+        let k_r_ph = sc::reduce_wide(&shake256(&[
+            b"SigEd448",
+            &dom1,
+            b"",
+            &bad_enc,
+            &valid_pk,
+            &ph,
+        ]));
+        let s_r_ph = sc::muladd(&k_r_ph, &a_scalar, &[0u8; 57]);
+        let mut bad_r_ph_sig = [0u8; SIGNATURE_SIZE];
+        bad_r_ph_sig[..57].copy_from_slice(&bad_enc);
+        bad_r_ph_sig[57..].copy_from_slice(&s_r_ph);
+        assert!(!verify_ph_strict(&valid_pk, &bad_r_ph_sig, &ph, b""));
+
+        assert!(!verify_batch(
+            &[valid_item, (&bad_enc, &valid_sig, msg.as_slice(), b"")],
+            &mut rng
+        ));
+        assert!(!verify_batch(
+            &[valid_item, (&valid_pk, &bad_r_sig, msg.as_slice(), b"")],
+            &mut rng
+        ));
+    }
+
+    // 5. Non-canonical S >= L (S == L, S + L, and S[56] = 0xff) rejected by both
+    // verify_strict and multi-item verify_batch.
+    let mut s_eq_l = valid_sig;
+    s_eq_l[57..].copy_from_slice(&sc::L);
+
+    let s_orig: [u8; 57] = valid_sig[57..].try_into().unwrap();
+    let (s_plus_l, overflow) = add_le_456(&s_orig, &sc::L);
+    assert!(!overflow);
+    let mut sig_s_plus_l = valid_sig;
+    sig_s_plus_l[57..].copy_from_slice(&s_plus_l);
+
+    let mut s_top_ff = valid_sig;
+    s_top_ff[113] = 0xff;
+
+    for bad_s_sig in [&s_eq_l, &sig_s_plus_l, &s_top_ff] {
+        assert!(!verify_strict(&valid_pk, bad_s_sig, msg, b""));
+        assert!(!verify_batch(
+            &[valid_item, (&valid_pk, bad_s_sig, msg.as_slice(), b"")],
+            &mut rng
+        ));
+    }
+
+    // 6. Cofactored-valid malleable signature: R = [r]B + T (mixed-order,
+    // NOT small-order), S = r + k * a mod L. [4]([S]B - R - [k]A) == O, yet
+    // cofactorless verify_strict and verify_batch reject.
+    let a_pt = ge::from_bytes_canonical(&valid_pk).unwrap();
+    let mut r_scalar = [0u8; 57];
+    r_scalar[0] = 7;
+    for (t_enc, _) in &small_order_points()[1..] {
+        let t = ge::from_bytes_canonical(t_enc).unwrap();
+        let r_mixed_pt = ge::add(&ge::scalarmult_base(&r_scalar), &t);
+        assert!(!r_mixed_pt.is_small_order());
+        let r_mixed = ge::to_bytes(&r_mixed_pt);
+        let k = sc::reduce_wide(&shake256(&[
+            b"SigEd448",
+            &dom0,
+            b"",
+            &r_mixed,
+            &valid_pk,
+            msg,
+        ]));
+        let s_mal = sc::muladd(&k, &a_scalar, &r_scalar);
+        let mut mal_sig = [0u8; SIGNATURE_SIZE];
+        mal_sig[..57].copy_from_slice(&r_mixed);
+        mal_sig[57..].copy_from_slice(&s_mal);
+
+        // Confirm [4]([S]B - R - [k]A) == O while [S]B != R + [k]A.
+        let rhs = ge::add(&r_mixed_pt, &ge::scalarmult(&a_pt, &k));
+        let neg_rhs = ge::P3 {
+            x: crate::curve448::fe::neg(&rhs.x),
+            y: rhs.y,
+            z: rhs.z,
+            t: crate::curve448::fe::neg(&rhs.t),
+        };
+        let diff = ge::add(&ge::scalarmult_base(&s_mal), &neg_rhs);
+        assert!(!diff.is_identity());
+        assert!(diff.mul_by_cofactor().is_identity());
+
+        assert!(!verify_strict(&valid_pk, &mal_sig, msg, b""));
+        assert!(!verify_batch(
+            &[valid_item, (&valid_pk, &mal_sig, msg.as_slice(), b"")],
+            &mut rng
+        ));
+    }
+
+    // 7. Oversized context (256 bytes) rejected by strict and batch variants.
+    let big_ctx = alloc::vec![0u8; MAX_CONTEXT_SIZE + 1];
+    assert!(!verify_strict(&valid_pk, &valid_sig, msg, &big_ctx));
+    assert!(!verify_ph_strict(&valid_pk, &valid_ph_sig, &ph, &big_ctx));
+    assert!(!verify_batch(
+        &[
+            valid_item,
+            (&valid_pk, &valid_sig, msg.as_slice(), &big_ctx)
+        ],
+        &mut rng
+    ));
+}
+
+#[test]
+fn verify_batch_empty_and_single() {
+    let mut rng = TestRng::new(0x1234_5678);
+    assert!(verify_batch(&[], &mut rng));
+    assert!(verify_batch(&[], &mut ZeroRng));
+
+    let secret = [0x55u8; SECRET_KEY_SIZE];
+    let public = public_from_secret(&secret);
+    let msg = b"single ed448 item";
+    let ctx = b"ctx1";
+    let sig = sign(&secret, msg, ctx);
+
+    assert!(verify_batch(
+        &[(&public, &sig, msg.as_slice(), ctx.as_slice())],
+        &mut rng
+    ));
+
+    let mut bad_sig = sig;
+    bad_sig[113] ^= 1;
+    assert!(!verify_batch(
+        &[(&public, &bad_sig, msg.as_slice(), ctx.as_slice())],
+        &mut rng
+    ));
+
+    let small_pk = small_order_points()[0].0;
+    let (forged_sig, forged_msg) = craft_forged_small_order_pk_sig(&small_pk, 0, b"");
+    assert!(!verify_batch(
+        &[(&small_pk, &forged_sig, forged_msg.as_slice(), b"")],
+        &mut rng
+    ));
+}
+
+#[test]
+fn verify_batch_multi_item_mixed_contexts_and_forgeries() {
+    const N: usize = 6;
+    let mut keygen_rng = TestRng::new(0xfeed_face_0448_babe);
+
+    let max_ctx = [0x9au8; MAX_CONTEXT_SIZE];
+    let contexts: [&[u8]; N] = [b"", b"a", b"foo", b"\x00\xff\x10", b"domain-sep", &max_ctx];
+
+    let mut pks = [[0u8; PUBLIC_KEY_SIZE]; N];
+    let mut sigs = [[0u8; SIGNATURE_SIZE]; N];
+    let mut msgs = [[0u8; 20]; N];
+
+    for i in 0..N {
+        let mut secret = [0u8; SECRET_KEY_SIZE];
+        keygen_rng.fill_bytes(&mut secret);
+        keygen_rng.fill_bytes(&mut msgs[i]);
+        pks[i] = public_from_secret(&secret);
+        sigs[i] = sign(&secret, &msgs[i], contexts[i]);
+        assert!(verify_strict(&pks[i], &sigs[i], &msgs[i], contexts[i]));
+    }
+
+    let items: alloc::vec::Vec<(&[u8; PUBLIC_KEY_SIZE], &[u8; SIGNATURE_SIZE], &[u8], &[u8])> = (0
+        ..N)
+        .map(|i| (&pks[i], &sigs[i], msgs[i].as_slice(), contexts[i]))
+        .collect();
+
+    let mut batch_rng = TestRng::new(0x0102_0304_0506_0708);
+    assert!(verify_batch(&items, &mut batch_rng));
+    // All-zero RNG exercises the non-zero weight guard (z_i = 1).
+    assert!(verify_batch(&items, &mut ZeroRng));
+
+    // Single-bit flips in message, context, R, S, and pk at first, middle, and last slots.
+    for target in [0usize, 2, N - 1] {
+        // Message bit flip
+        let mut bad_msg = msgs[target];
+        bad_msg[target % bad_msg.len()] ^= 0x01;
+        let mut bad_items = items.clone();
+        bad_items[target] = (
+            &pks[target],
+            &sigs[target],
+            bad_msg.as_slice(),
+            contexts[target],
+        );
+        assert!(!verify_batch(&bad_items, &mut batch_rng));
+
+        // Wrong context
+        let mut bad_items = items.clone();
+        bad_items[target] = (
+            &pks[target],
+            &sigs[target],
+            msgs[target].as_slice(),
+            b"wrong",
+        );
+        assert!(!verify_batch(&bad_items, &mut batch_rng));
+
+        // R bit flip
+        let mut bad_sig_r = sigs[target];
+        bad_sig_r[target % 56] ^= 0x04;
+        let mut bad_items = items.clone();
+        bad_items[target] = (
+            &pks[target],
+            &bad_sig_r,
+            msgs[target].as_slice(),
+            contexts[target],
+        );
+        assert!(!verify_batch(&bad_items, &mut batch_rng));
+
+        // S bit flip
+        let mut bad_sig_s = sigs[target];
+        bad_sig_s[57 + target] ^= 0x08;
+        let mut bad_items = items.clone();
+        bad_items[target] = (
+            &pks[target],
+            &bad_sig_s,
+            msgs[target].as_slice(),
+            contexts[target],
+        );
+        assert!(!verify_batch(&bad_items, &mut batch_rng));
+
+        // Public key bit flip
+        let mut bad_pk = pks[target];
+        bad_pk[target % 56] ^= 0x02;
+        let mut bad_items = items.clone();
+        bad_items[target] = (
+            &bad_pk,
+            &sigs[target],
+            msgs[target].as_slice(),
+            contexts[target],
+        );
+        assert!(!verify_batch(&bad_items, &mut batch_rng));
+    }
+
+    // Swapped valid public key exercises the batch equation itself.
+    let mut swapped = items.clone();
+    swapped[1] = (&pks[2], &sigs[1], msgs[1].as_slice(), contexts[1]);
+    assert!(!verify_batch(&swapped, &mut batch_rng));
+
+    // Mutually cancelling forged scalars: S_0' = S_0 + 1 (mod L),
+    // S_1' = S_1 - 1 (mod L). Under constant weights (ZeroRng -> z_i = 1)
+    // the errors cancel out and pass; under randomized weights (TestRng),
+    // verify_batch MUST reject, proving per-item RNG blinding is active.
+    let mut one = [0u8; 57];
+    one[0] = 1;
+    let mut l_minus_1 = sc::L;
+    l_minus_1[0] -= 1;
+
+    let mut sig0_plus = sigs[0];
+    let s0: [u8; 57] = sig0_plus[57..].try_into().unwrap();
+    sig0_plus[57..].copy_from_slice(&sc::muladd(&one, &s0, &one));
+
+    let mut sig1_minus = sigs[1];
+    let s1: [u8; 57] = sig1_minus[57..].try_into().unwrap();
+    sig1_minus[57..].copy_from_slice(&sc::muladd(&one, &s1, &l_minus_1));
+
+    let forged_pair = [
+        (&pks[0], &sig0_plus, msgs[0].as_slice(), contexts[0]),
+        (&pks[1], &sig1_minus, msgs[1].as_slice(), contexts[1]),
+    ];
+    assert!(!verify_strict(&pks[0], &sig0_plus, &msgs[0], contexts[0]));
+    assert!(!verify_strict(&pks[1], &sig1_minus, &msgs[1], contexts[1]));
+    assert!(verify_batch(&forged_pair, &mut ZeroRng));
+    assert!(!verify_batch(&forged_pair, &mut batch_rng));
+
+    // Batches containing small-order A or R (passing non-strict verify) must fail.
+    let valid_item = items[0];
+    for (tor_enc, _) in small_order_points() {
+        let (forged_pk_sig, forged_pk_msg) = craft_forged_small_order_pk_sig(&tor_enc, 0, b"");
+        assert!(verify(&tor_enc, &forged_pk_sig, &forged_pk_msg, b""));
+        let bad_pk_item = (
+            &tor_enc,
+            &forged_pk_sig,
+            forged_pk_msg.as_slice(),
+            b"".as_slice(),
+        );
+        assert!(!verify_batch(&[valid_item, bad_pk_item], &mut batch_rng));
+        assert!(!verify_batch(&[bad_pk_item, valid_item], &mut batch_rng));
+
+        let (mixed_pk, forged_r_sig, forged_r_msg) =
+            craft_forged_small_order_r_sig(&tor_enc, 0, b"");
+        assert!(verify(&mixed_pk, &forged_r_sig, &forged_r_msg, b""));
+        let bad_r_item = (
+            &mixed_pk,
+            &forged_r_sig,
+            forged_r_msg.as_slice(),
+            b"".as_slice(),
+        );
+        assert!(!verify_batch(&[valid_item, bad_r_item], &mut batch_rng));
+        assert!(!verify_batch(&[bad_r_item, valid_item], &mut batch_rng));
+    }
+}
+
+#[test]
+#[should_panic(expected = "at most 255 octets")]
+fn sign_rejects_oversized_context() {
+    let secret = [1u8; SECRET_KEY_SIZE];
+    let oversized = [0u8; MAX_CONTEXT_SIZE + 1];
+    let _ = sign(&secret, b"msg", &oversized);
+}
+
+#[test]
+#[should_panic(expected = "at most 255 octets")]
+fn sign_ph_rejects_oversized_context() {
+    let secret = [1u8; SECRET_KEY_SIZE];
+    let ph = prehash(b"msg");
+    let oversized = [0u8; MAX_CONTEXT_SIZE + 1];
+    let _ = sign_ph(&secret, &ph, &oversized);
 }

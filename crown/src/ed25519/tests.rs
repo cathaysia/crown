@@ -865,6 +865,359 @@ fn verify_batch_rejects_small_order_and_non_canonical_items() {
     }
 }
 
+// RFC 8032 §7.2 Test Vectors for Ed25519ctx (foo, bar, foo2, foo3).
+#[test]
+fn rfc8032_ed25519ctx_vectors() {
+    let vectors: [(&str, &str, &str, &str, &str, &str); 4] = [
+        (
+            "foo",
+            "0305334e381af78f141cb666f6199f57bc3495335a256a95bd2a55bf546663f6",
+            "dfc9425e4f968f7f0c29f0259cf5f9aed6851c2bb4ad8bfb860cfee0ab248292",
+            "f726936d19c800494e3fdaff20b276a8",
+            "666f6f",
+            "55a4cc2f70a54e04288c5f4cd1e45a7bb520b36292911876cada7323198dd87a\
+             8b36950b95130022907a7fb7c4e9b2d5f6cca685a587b4b21f4b888e4e7edb0d",
+        ),
+        (
+            "bar",
+            "0305334e381af78f141cb666f6199f57bc3495335a256a95bd2a55bf546663f6",
+            "dfc9425e4f968f7f0c29f0259cf5f9aed6851c2bb4ad8bfb860cfee0ab248292",
+            "f726936d19c800494e3fdaff20b276a8",
+            "626172",
+            "fc60d5872fc46b3aa69f8b5b4351d5808f92bcc044606db097abab6dbcb1aee3\
+             216c48e8b3b66431b5b186d1d28f8ee15a5ca2df6668346291c2043d4eb3e90d",
+        ),
+        (
+            "foo2",
+            "0305334e381af78f141cb666f6199f57bc3495335a256a95bd2a55bf546663f6",
+            "dfc9425e4f968f7f0c29f0259cf5f9aed6851c2bb4ad8bfb860cfee0ab248292",
+            "508e9e6882b979fea900f62adceaca35",
+            "666f6f",
+            "8b70c1cc8310e1de20ac53ce28ae6e7207f33c3295e03bb5c0732a1d20dc6490\
+             8922a8b052cf99b7c4fe107a5abb5b2c4085ae75890d02df26269d8945f84b0b",
+        ),
+        (
+            "foo3",
+            "ab9c2853ce297ddab85c993b3ae14bcad39b2c682beabc27d6d4eb20711d6560",
+            "0f1d1274943b91415889152e893d80e93275a1fc0b65fd71b4b0dda10ad7d772",
+            "f726936d19c800494e3fdaff20b276a8",
+            "666f6f",
+            "21655b5f1aa965996b3f97b3c849eafba922a0a62992f73b3d1b73106a84ad85\
+             e9b86a7b6005ea868337ff2d20a7f5fbd4cd10b0be49a68da2b2e0dc0ad8960f",
+        ),
+    ];
+
+    for (name, sk_hex, pk_hex, msg_hex, ctx_hex, sig_hex) in vectors {
+        let secret = to32(sk_hex);
+        let public = to32(pk_hex);
+        let msg = hex_to_bytes(msg_hex);
+        let ctx = hex_to_bytes(ctx_hex);
+        let expected = hex_to_bytes(sig_hex);
+
+        assert_eq!(public_from_secret(&secret), public, "{name}: pk");
+        let sig = sign_ctx(&secret, &msg, &ctx);
+        assert_eq!(sig[..], expected[..], "{name}: sig");
+        assert!(verify_ctx(&public, &sig, &msg, &ctx), "{name}: verify_ctx");
+        assert!(
+            verify_ctx_strict(&public, &sig, &msg, &ctx),
+            "{name}: verify_ctx_strict"
+        );
+
+        // Wrong context must be rejected.
+        assert!(!verify_ctx(&public, &sig, &msg, b"wrong"));
+        assert!(!verify_ctx_strict(&public, &sig, &msg, b"wrong"));
+        assert!(!verify_ctx(&public, &sig, &msg, b""));
+        assert!(!verify_ctx_strict(&public, &sig, &msg, b""));
+
+        // Tampered message or signature must be rejected.
+        let mut bad_msg = msg.clone();
+        bad_msg[0] ^= 1;
+        assert!(!verify_ctx(&public, &sig, &bad_msg, &ctx));
+        assert!(!verify_ctx_strict(&public, &sig, &bad_msg, &ctx));
+
+        let mut bad_sig = sig;
+        bad_sig[0] ^= 1;
+        assert!(!verify_ctx(&public, &bad_sig, &msg, &ctx));
+        assert!(!verify_ctx_strict(&public, &bad_sig, &msg, &ctx));
+    }
+}
+
+// RFC 8032 §7.3 Test Vector for Ed25519ph (TEST abc).
+#[test]
+fn rfc8032_ed25519ph_test_abc() {
+    let secret = to32("833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42");
+    let public = to32("ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf");
+    let msg = b"abc";
+    let expected_ph = hex_to_bytes(
+        "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+         2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+    );
+    let expected_sig = hex_to_bytes(
+        "98a70222f0b8121aa9d30f813d683f809e462b469c7ff87639499bb94e6dae41\
+         31f85042463c2a355a2003d062adf5aaa10b8c61e636062aaad11c2a26083406",
+    );
+
+    assert_eq!(public_from_secret(&secret), public);
+    let ph = prehash(msg);
+    assert_eq!(ph[..], expected_ph[..]);
+
+    let sig = sign_ph(&secret, &ph, b"");
+    assert_eq!(sig[..], expected_sig[..]);
+    assert!(verify_ph(&public, &sig, &ph, b""));
+    assert!(verify_ph_strict(&public, &sig, &ph, b""));
+
+    // Wrong context fails.
+    assert!(!verify_ph(&public, &sig, &ph, b"foo"));
+    assert!(!verify_ph_strict(&public, &sig, &ph, b"foo"));
+
+    // Tampered prehash fails.
+    let mut bad_ph = ph;
+    bad_ph[0] ^= 1;
+    assert!(!verify_ph(&public, &sig, &bad_ph, b""));
+    assert!(!verify_ph_strict(&public, &sig, &bad_ph, b""));
+
+    // Non-empty context roundtrip.
+    let sig_ctx_foo = sign_ph(&secret, &ph, b"foo");
+    assert_ne!(sig_ctx_foo, sig);
+    assert!(verify_ph(&public, &sig_ctx_foo, &ph, b"foo"));
+    assert!(verify_ph_strict(&public, &sig_ctx_foo, &ph, b"foo"));
+    assert!(!verify_ph(&public, &sig_ctx_foo, &ph, b""));
+    assert!(!verify_ph_strict(&public, &sig_ctx_foo, &ph, b"bar"));
+}
+
+#[test]
+fn ed25519_domain_separation_and_context_limits() {
+    let secret = to32("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+    let public = public_from_secret(&secret);
+    let msg = b"domain separation message";
+    let ph = prehash(msg);
+
+    let sig_pure = sign(&secret, msg);
+    let sig_ctx_empty = sign_ctx(&secret, msg, b"");
+    let sig_ctx_of_ph = sign_ctx(&secret, &ph, b"");
+    let sig_ph_empty = sign_ph(&secret, &ph, b"");
+
+    // Pure Ed25519 must NOT verify under Ed25519ctx (even with empty context)
+    // and vice versa.
+    assert!(verify_strict(&public, &sig_pure, msg));
+    assert!(!verify_ctx(&public, &sig_pure, msg, b""));
+    assert!(!verify_ctx_strict(&public, &sig_pure, msg, b""));
+
+    assert!(verify_ctx_strict(&public, &sig_ctx_empty, msg, b""));
+    assert!(!verify(&public, &sig_ctx_empty, msg));
+    assert!(!verify_strict(&public, &sig_ctx_empty, msg));
+
+    // Ed25519ctx over prehash(msg) must NOT verify under Ed25519ph and vice versa.
+    assert!(verify_ctx_strict(&public, &sig_ctx_of_ph, &ph, b""));
+    assert!(!verify_ph(&public, &sig_ctx_of_ph, &ph, b""));
+    assert!(!verify_ph_strict(&public, &sig_ctx_of_ph, &ph, b""));
+
+    assert!(verify_ph_strict(&public, &sig_ph_empty, &ph, b""));
+    assert!(!verify_ctx(&public, &sig_ph_empty, &ph, b""));
+    assert!(!verify_ctx_strict(&public, &sig_ph_empty, &ph, b""));
+    assert!(!verify_ctx(&public, &sig_ph_empty, msg, b""));
+    assert!(!verify(&public, &sig_ph_empty, &ph));
+
+    // Max context length (255 bytes) succeeds for both ctx and ph, and flipping
+    // the final context byte breaks verification (all 255 bytes absorbed).
+    let max_ctx = [0x42u8; MAX_CONTEXT_SIZE];
+    let mut max_ctx_flipped = max_ctx;
+    max_ctx_flipped[MAX_CONTEXT_SIZE - 1] ^= 0x01;
+
+    let sig_max_ctx = sign_ctx(&secret, msg, &max_ctx);
+    assert!(verify_ctx(&public, &sig_max_ctx, msg, &max_ctx));
+    assert!(verify_ctx_strict(&public, &sig_max_ctx, msg, &max_ctx));
+    assert!(!verify_ctx(&public, &sig_max_ctx, msg, &max_ctx_flipped));
+    assert!(!verify_ctx_strict(
+        &public,
+        &sig_max_ctx,
+        msg,
+        &max_ctx_flipped
+    ));
+
+    let sig_max_ph = sign_ph(&secret, &ph, &max_ctx);
+    assert!(verify_ph(&public, &sig_max_ph, &ph, &max_ctx));
+    assert!(verify_ph_strict(&public, &sig_max_ph, &ph, &max_ctx));
+    assert!(!verify_ph(&public, &sig_max_ph, &ph, &max_ctx_flipped));
+    assert!(!verify_ph_strict(
+        &public,
+        &sig_max_ph,
+        &ph,
+        &max_ctx_flipped
+    ));
+
+    // Oversized context (256 bytes) is rejected cleanly with `false`.
+    let oversized_ctx = [0x42u8; MAX_CONTEXT_SIZE + 1];
+    assert!(!verify_ctx(&public, &sig_ctx_empty, msg, &oversized_ctx));
+    assert!(!verify_ctx_strict(
+        &public,
+        &sig_ctx_empty,
+        msg,
+        &oversized_ctx
+    ));
+    assert!(!verify_ph(&public, &sig_ph_empty, &ph, &oversized_ctx));
+    assert!(!verify_ph_strict(
+        &public,
+        &sig_ph_empty,
+        &ph,
+        &oversized_ctx
+    ));
+}
+
+#[test]
+#[should_panic(expected = "at most 255 octets")]
+fn sign_ctx_rejects_oversized_context() {
+    let secret = [1u8; SECRET_KEY_SIZE];
+    let oversized = [0u8; MAX_CONTEXT_SIZE + 1];
+    let _ = sign_ctx(&secret, b"msg", &oversized);
+}
+
+#[test]
+#[should_panic(expected = "at most 255 octets")]
+fn sign_ph_rejects_oversized_context() {
+    let secret = [1u8; SECRET_KEY_SIZE];
+    let ph = prehash(b"msg");
+    let oversized = [0u8; MAX_CONTEXT_SIZE + 1];
+    let _ = sign_ph(&secret, &ph, &oversized);
+}
+
+fn craft_forged_small_order_pk_sig_dom2(
+    small_pk: &[u8; 32],
+    phflag: u8,
+    context: &[u8],
+) -> ([u8; SIGNATURE_SIZE], [u8; PREHASH_SIZE]) {
+    let mut s = [0u8; 32];
+    s[0] = 1;
+    let r_bytes = ge::BASE_COMPRESSED;
+    let mut sig = [0u8; SIGNATURE_SIZE];
+    sig[..32].copy_from_slice(&r_bytes);
+    sig[32..].copy_from_slice(&s);
+
+    for ctr in 0u32..1024 {
+        let mut msg = [0u8; PREHASH_SIZE];
+        msg[..4].copy_from_slice(&ctr.to_le_bytes());
+        let k = sc::reduce_wide(&sha512_dom2(
+            Some((phflag, context)),
+            &[&r_bytes, small_pk, &msg],
+        ));
+        if k[0] & 7 == 0 {
+            return (sig, msg);
+        }
+    }
+    panic!("failed to find k divisible by 8");
+}
+
+#[test]
+fn verify_ctx_and_ph_strict_reject_small_order_and_non_canonical() {
+    let secret = to32("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+    let valid_pk = public_from_secret(&secret);
+    let honest_a = clamped_scalar_from_secret(&secret);
+    let ctx = b"strict-dom2";
+
+    // All 8 small-order public keys pass non-strict verify_ctx / verify_ph with
+    // crafted signatures, yet MUST be rejected by verify_ctx_strict / verify_ph_strict.
+    for &(hex, _) in &SMALL_ORDER_POINTS {
+        let small_pk = to32(hex);
+
+        let (forged_ctx_sig, forged_ctx_msg) =
+            craft_forged_small_order_pk_sig_dom2(&small_pk, 0, ctx);
+        assert!(verify_ctx(&small_pk, &forged_ctx_sig, &forged_ctx_msg, ctx));
+        assert!(!verify_ctx_strict(
+            &small_pk,
+            &forged_ctx_sig,
+            &forged_ctx_msg,
+            ctx
+        ));
+
+        let (forged_ph_sig, forged_ph) = craft_forged_small_order_pk_sig_dom2(&small_pk, 1, ctx);
+        assert!(verify_ph(&small_pk, &forged_ph_sig, &forged_ph, ctx));
+        assert!(!verify_ph_strict(
+            &small_pk,
+            &forged_ph_sig,
+            &forged_ph,
+            ctx
+        ));
+    }
+
+    // Small-order R = identity with an honest prime-order key passes non-strict
+    // verify_ctx / verify_ph when S = k * a mod L, yet fails strict variants.
+    let id_r = to32(SMALL_ORDER_POINTS[0].0);
+    let msg = b"small-order-r";
+    let ph = prehash(msg);
+
+    let k_ctx = sc::reduce_wide(&sha512_dom2(Some((0, ctx)), &[&id_r, &valid_pk, msg]));
+    let s_ctx = sc::muladd(&k_ctx, &honest_a, &[0u8; 32]);
+    let mut id_r_ctx_sig = [0u8; SIGNATURE_SIZE];
+    id_r_ctx_sig[..32].copy_from_slice(&id_r);
+    id_r_ctx_sig[32..].copy_from_slice(&s_ctx);
+    assert!(verify_ctx(&valid_pk, &id_r_ctx_sig, msg, ctx));
+    assert!(!verify_ctx_strict(&valid_pk, &id_r_ctx_sig, msg, ctx));
+
+    let k_ph = sc::reduce_wide(&sha512_dom2(Some((1, ctx)), &[&id_r, &valid_pk, &ph]));
+    let s_ph = sc::muladd(&k_ph, &honest_a, &[0u8; 32]);
+    let mut id_r_ph_sig = [0u8; SIGNATURE_SIZE];
+    id_r_ph_sig[..32].copy_from_slice(&id_r);
+    id_r_ph_sig[32..].copy_from_slice(&s_ph);
+    assert!(verify_ph(&valid_pk, &id_r_ph_sig, &ph, ctx));
+    assert!(!verify_ph_strict(&valid_pk, &id_r_ph_sig, &ph, ctx));
+
+    // Non-canonical y >= p (y = p + 1 aliasing identity O) and -0 rejected by
+    // strict variants in both public key and R positions. For R, S = k * a mod L
+    // satisfies [S]B == O + [k]A under non-canonical decoding so rejection
+    // isolates canonical-R enforcement.
+    let mut noncanon_id = [0xffu8; 32];
+    noncanon_id[0] = 0xee;
+    noncanon_id[31] = 0x7f;
+
+    let mut neg_zero = [0u8; 32];
+    neg_zero[0] = 1;
+    neg_zero[31] = 0x80;
+
+    let valid_ctx_sig = sign_ctx(&secret, msg, ctx);
+    let valid_ph_sig = sign_ph(&secret, &ph, ctx);
+
+    for bad_enc in [noncanon_id, neg_zero] {
+        let (forged_ctx_sig, forged_ctx_msg) =
+            craft_forged_small_order_pk_sig_dom2(&bad_enc, 0, ctx);
+        assert!(verify_ctx(&bad_enc, &forged_ctx_sig, &forged_ctx_msg, ctx));
+        assert!(!verify_ctx_strict(
+            &bad_enc,
+            &forged_ctx_sig,
+            &forged_ctx_msg,
+            ctx
+        ));
+
+        let (forged_ph_sig, forged_ph) = craft_forged_small_order_pk_sig_dom2(&bad_enc, 1, ctx);
+        assert!(verify_ph(&bad_enc, &forged_ph_sig, &forged_ph, ctx));
+        assert!(!verify_ph_strict(&bad_enc, &forged_ph_sig, &forged_ph, ctx));
+
+        let k_r_ctx = sc::reduce_wide(&sha512_dom2(Some((0, ctx)), &[&bad_enc, &valid_pk, msg]));
+        let s_r_ctx = sc::muladd(&k_r_ctx, &honest_a, &[0u8; 32]);
+        let mut bad_r_ctx = [0u8; SIGNATURE_SIZE];
+        bad_r_ctx[..32].copy_from_slice(&bad_enc);
+        bad_r_ctx[32..].copy_from_slice(&s_r_ctx);
+        assert!(!verify_ctx_strict(&valid_pk, &bad_r_ctx, msg, ctx));
+
+        let k_r_ph = sc::reduce_wide(&sha512_dom2(Some((1, ctx)), &[&bad_enc, &valid_pk, &ph]));
+        let s_r_ph = sc::muladd(&k_r_ph, &honest_a, &[0u8; 32]);
+        let mut bad_r_ph = [0u8; SIGNATURE_SIZE];
+        bad_r_ph[..32].copy_from_slice(&bad_enc);
+        bad_r_ph[32..].copy_from_slice(&s_r_ph);
+        assert!(!verify_ph_strict(&valid_pk, &bad_r_ph, &ph, ctx));
+    }
+
+    // Non-canonical S == L rejected.
+    let mut bad_s_ctx = valid_ctx_sig;
+    bad_s_ctx[32..].copy_from_slice(&sc::L);
+    assert!(!verify_ctx(&valid_pk, &bad_s_ctx, msg, ctx));
+    assert!(!verify_ctx_strict(&valid_pk, &bad_s_ctx, msg, ctx));
+
+    let mut bad_s_ph = valid_ph_sig;
+    bad_s_ph[32..].copy_from_slice(&sc::L);
+    assert!(!verify_ph(&valid_pk, &bad_s_ph, &ph, ctx));
+    assert!(!verify_ph_strict(&valid_pk, &bad_s_ph, &ph, ctx));
+}
+
 // x25519-x86_64.pl fe51 helpers vs the portable radix-2^51 arithmetic.
 #[cfg(crown_x86_64_asm)]
 mod asm_tests {
