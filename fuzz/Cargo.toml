@@ -19,6 +19,18 @@ paste = "1.0"
 path = "../crown"
 features = ["std", "alloc", "password", "legacy"]
 
+[dependencies.crown-rustls]
+path = "../crown-rustls"
+
+[dependencies.rustls]
+version = "0.23"
+default-features = false
+
+[dependencies.rustls-pki-types]
+version = "1"
+default-features = false
+features = ["alloc"]
+
 [[bin]]
 name = "envelope_fuzz"
 path = "fuzz_targets/envelope_fuzz.rs"
@@ -78,6 +90,13 @@ bench = false
 [[bin]]
 name = "pki_protocols_fuzz"
 path = "fuzz_targets/pki_protocols_fuzz.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rustls_fuzz"
+path = "fuzz_targets/rustls_fuzz.rs"
 test = false
 doc = false
 bench = false
