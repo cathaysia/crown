@@ -91,20 +91,20 @@ fn test_golden() {
 
             match j.cmp(&2) {
                 Ordering::Less => {
-                    c.write_all(test.input.as_bytes()).unwrap();
+                    c.update(test.input.as_bytes());
                 }
                 Ordering::Equal => {
                     let half = test.input.len() / 2;
-                    c.write_all(&test.input.as_bytes()[..half]).unwrap();
+                    c.update(&test.input.as_bytes()[..half]);
                     c.sum();
-                    c.write_all(&test.input.as_bytes()[half..]).unwrap();
+                    c.update(&test.input.as_bytes()[half..]);
                 }
                 _ => {
                     // Test unaligned write
                     buf = buf[1..].to_vec();
                     buf.resize(test.input.len() + 3, 0);
                     buf[..test.input.len()].copy_from_slice(test.input.as_bytes());
-                    c.write_all(&buf[..test.input.len()]).unwrap();
+                    c.update(&buf[..test.input.len()]);
                 }
             }
 
@@ -139,7 +139,7 @@ fn test_large() {
             let mut c = super::new_md5();
 
             for _ in 0..blocks {
-                c.write_all(b).unwrap();
+                c.update(b);
             }
 
             let result = c.sum();
@@ -174,7 +174,7 @@ fn test_extra_large() {
             let mut c = super::new_md5();
 
             for _ in 0..blocks {
-                c.write_all(b).unwrap();
+                c.update(b);
             }
 
             let result = c.sum();

@@ -14,7 +14,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::HashUser;
 use crate::kdf::{HashFactory, HmacFactory};
@@ -52,9 +52,9 @@ pub fn derive_hash(
     let mut counter = 1usize;
     while out.len() < key_len {
         let mut h = hash()?;
-        h.write(&be32(counter))?;
-        h.write(secret)?;
-        h.write(info)?;
+        h.update(&be32(counter));
+        h.update(secret);
+        h.update(info);
         let block = Zeroizing::new(h.sum());
         let remaining = key_len - out.len();
         out.extend_from_slice(&block[..core::cmp::min(remaining, block.len())]);
@@ -84,9 +84,9 @@ pub fn derive_hmac(
     let mut counter = 1usize;
     while out.len() < key_len {
         let mut h = hmac(&salt)?;
-        h.write(&be32(counter))?;
-        h.write(secret)?;
-        h.write(info)?;
+        h.update(&be32(counter));
+        h.update(secret);
+        h.update(info);
         let block = Zeroizing::new(h.sum());
         let remaining = key_len - out.len();
         out.extend_from_slice(&block[..core::cmp::min(remaining, block.len())]);
@@ -186,9 +186,9 @@ pub fn x963_derive_hash(
     let mut counter = 1usize;
     while out.len() < key_len {
         let mut h = hash()?;
-        h.write(secret)?;
-        h.write(&be32(counter))?;
-        h.write(info)?;
+        h.update(secret);
+        h.update(&be32(counter));
+        h.update(info);
         let block = Zeroizing::new(h.sum());
         let remaining = key_len - out.len();
         out.extend_from_slice(&block[..core::cmp::min(remaining, block.len())]);

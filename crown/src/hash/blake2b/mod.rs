@@ -8,9 +8,9 @@ pub use variable::*;
 #[cfg(test)]
 mod tests;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
-use crate::hash::{Hash, HashUser, HashVariable};
+use crate::hash::{DynHash, Hash, HashUser};
 use noasm::hash_blocks;
 
 const IV: [u64; 8] = [
@@ -67,20 +67,19 @@ impl<const N: usize> HashUser for Blake2b<N> {
     }
 }
 
-impl<const N: usize> CoreWrite for Blake2b<N> {
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        self.0.write(p)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        self.0.flush()
+impl<const N: usize> Update for Blake2b<N> {
+    fn update(&mut self, p: &[u8]) {
+        self.0.update(p);
     }
 }
 
 impl<const N: usize> Hash<N> for Blake2b<N> {
     fn sum(&mut self) -> [u8; N] {
         let mut hash = [0u8; SIZE];
-        let s = self.0.sum(&mut hash);
+        let s = self
+            .0
+            .finalize_into(&mut hash)
+            .expect("SIZE buffer always fits Blake2b digest");
         debug_assert_eq!(s, N);
 
         let mut ret = [0u8; N];
@@ -114,8 +113,8 @@ macro_rules! impl_sum_for {
             #[doc = "Compute the " $x " checksum of the input."]
             pub fn $name(data: &[u8]) -> [u8; $len] {
                 let mut digest = Blake2b::<$len>::new(None).unwrap();
-                digest.write_all(&data).unwrap();
-                digest.sum()
+                digest.update(data);
+                digest.finalize()
             }
         }
     };

@@ -1,6 +1,6 @@
 mod utils;
 
-use crown::{core::CoreWrite, envelope::EvpHash, error::CryptoResult};
+use crown::{core::Update, envelope::EvpHash, error::CryptoResult};
 
 #[test]
 fn test_pyca_hash_vectors() {
@@ -101,7 +101,7 @@ fn test_pyca_hash_vectors() {
 
                 if let (Some(msg), Some(expected_md)) = (msg, expected_md) {
                     let mut hash = hash_constructor().unwrap();
-                    hash.write_all(&msg).unwrap();
+                    hash.update(&msg);
                     let result = hash.sum();
 
                     assert_eq!(
@@ -119,10 +119,10 @@ fn test_pyca_hash_vectors() {
 }
 
 /// The `VariableOut` files drive SHAKE with a per-case output length, so they
-/// need the XOF interface (`CoreRead`) rather than `EvpHash`.
+/// use the XOF interface (`ExtendableOutput` / `XofReader`) rather than `EvpHash`.
 #[test]
 fn test_pyca_shake_variable_out() {
-    use crown::core::CoreRead;
+    use crown::core::{ExtendableOutput, XofReader};
     use crown::hash::sha3;
 
     const BASE_DIR: &str = "tests/cryptography/vectors/cryptography_vectors/hashes";
@@ -131,29 +131,34 @@ fn test_pyca_shake_variable_out() {
         ("SHAKE/SHAKE256VariableOut.rsp", false),
     ];
 
-    let mut checked = 0usize;
     for (filename, use_128) in files {
         let content = std::fs::read_to_string(format!("{BASE_DIR}/{filename}")).unwrap();
+        let mut file_checked = 0usize;
         for v in utils::parse_vectors(&content) {
-            let (Some(msg), Some(output), Some(out_len)) = (
+            let (Some(msg), Some(output), Some(out_len_bits)) = (
                 v.field(&["msg"]),
                 v.field(&["output"]),
                 v.int_field(&["outputlen"]),
             ) else {
                 continue;
             };
-            let out_len = out_len as usize / 8;
+            assert_eq!(
+                out_len_bits % 8,
+                0,
+                "{filename}: non-byte-aligned Outputlen {out_len_bits}"
+            );
+            let out_len = out_len_bits as usize / 8;
             assert_eq!(output.len(), out_len, "{filename}: Outputlen mismatch");
 
             let mut out = vec![0u8; out_len];
             if use_128 {
                 let mut h = sha3::new_shake128();
-                h.write_all(msg).unwrap();
-                h.read_exact(&mut out).unwrap();
+                h.update(msg);
+                h.finalize_xof().squeeze(&mut out);
             } else {
                 let mut h = sha3::new_shake256();
-                h.write_all(msg).unwrap();
-                h.read_exact(&mut out).unwrap();
+                h.update(msg);
+                h.finalize_xof().squeeze(&mut out);
             }
             assert_eq!(
                 hex::encode(&out),
@@ -161,9 +166,11 @@ fn test_pyca_shake_variable_out() {
                 "{filename}: SHAKE output for {}",
                 hex::encode(msg)
             );
-            checked += 1;
+            file_checked += 1;
         }
+        assert!(
+            file_checked > 1000,
+            "{filename}: only {file_checked} variable-output vectors verified"
+        );
     }
-
-    assert!(checked > 2000, "only {checked} variable-output vectors");
 }

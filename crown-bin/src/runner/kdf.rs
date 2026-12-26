@@ -46,11 +46,14 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
             length as u32,
         )?,
         crate::args::KdfAlgorithm::Hkdf => {
-            let prk =
-                crown::kdf::hkdf::extract(crown::hash::sha256::new256, password_bytes, salt_bytes);
-            let mut hkdf = crown::kdf::hkdf::expand(crown::hash::sha256::new256, &prk, &[]);
             let mut output = vec![0u8; length];
-            crown::core::CoreRead::read_exact(&mut hkdf, &mut output)?;
+            crown::kdf::hkdf::derive(
+                crown::hash::sha256::new256,
+                password_bytes,
+                salt_bytes,
+                &[],
+                &mut output,
+            )?;
             output
         }
         crate::args::KdfAlgorithm::Bcrypt => {

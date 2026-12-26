@@ -25,16 +25,15 @@ mod noasm;
 
 #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
 mod asm;
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::hash::HashUser;
-use digest::SpongeDirection;
 
 use noasm::*;
 
 #[cfg(test)]
 mod tests;
 
-pub use digest::Sha3;
+pub use digest::{Sha3, ShakeReader};
 
 use crate::hash::Hash;
 
@@ -66,7 +65,6 @@ macro_rules! impl_new_for {
                     n: 0,
                     rate: [<RATE_K $rate_len>],
                     dsbyte: DSBYTE_SHA3,
-                    state: SpongeDirection::Absorbing,
                 };
                 d.reset();
                 d
@@ -81,7 +79,6 @@ macro_rules! impl_new_for {
                     n: 0,
                     rate: [<RATE_K $rate_len>],
                     dsbyte: DSBYTE_SHA3,
-                    state: SpongeDirection::Absorbing,
                 };
                 d.reset();
                 d
@@ -90,9 +87,8 @@ macro_rules! impl_new_for {
             #[doc="Compute the SHA-" $output_len " checksum of the input."]
             pub fn [<sum $len3>](data: &[u8]) -> [u8; $output_len] {
                 let mut h = $name();
-                h.write_all(data).unwrap();
-
-                h.sum()
+                h.update(data);
+                h.finalize()
             }
         }
     };
@@ -111,7 +107,6 @@ fn new_legacy_keccak<const N: usize>(rate: usize) -> Sha3<N> {
         n: 0,
         rate,
         dsbyte: DSBYTE_KECCAK,
-        state: digest::SpongeDirection::Absorbing,
     }
 }
 
@@ -150,7 +145,6 @@ pub fn new_shake128() -> Shake<32> {
             n: 0,
             rate: RATE_K256,
             dsbyte: DSBYTE_SHAKE,
-            state: digest::SpongeDirection::Absorbing,
         },
         init_block: alloc::vec::Vec::new(),
     }
@@ -167,7 +161,6 @@ pub fn new_shake256() -> Shake<64> {
             n: 0,
             rate: RATE_K512,
             dsbyte: DSBYTE_SHAKE,
-            state: digest::SpongeDirection::Absorbing,
         },
         init_block: alloc::vec::Vec::new(),
     }
@@ -181,7 +174,7 @@ pub fn new_shake256() -> Shake<64> {
 /// empty-N/empty-S cSHAKE, which SP 800-185 defines to be SHAKE128.
 ///
 /// The default output length is 32 bytes; arbitrary lengths are available
-/// through [CoreRead](crate::core::CoreRead).
+/// through [`ExtendableOutput`](crate::core::ExtendableOutput) / [`XofReader`](crate::core::XofReader).
 #[cfg(feature = "alloc")]
 pub fn new_keccak_kmac128() -> Shake<32> {
     Shake {
@@ -190,7 +183,6 @@ pub fn new_keccak_kmac128() -> Shake<32> {
             n: 0,
             rate: RATE_K256,
             dsbyte: DSBYTE_CSHAKE,
-            state: digest::SpongeDirection::Absorbing,
         },
         init_block: alloc::vec::Vec::new(),
     }
@@ -204,7 +196,7 @@ pub fn new_keccak_kmac128() -> Shake<32> {
 /// empty-N/empty-S cSHAKE, which SP 800-185 defines to be SHAKE256.
 ///
 /// The default output length is 64 bytes; arbitrary lengths are available
-/// through [CoreRead](crate::core::CoreRead).
+/// through [`ExtendableOutput`](crate::core::ExtendableOutput) / [`XofReader`](crate::core::XofReader).
 #[cfg(feature = "alloc")]
 pub fn new_keccak_kmac256() -> Shake<64> {
     Shake {
@@ -213,7 +205,6 @@ pub fn new_keccak_kmac256() -> Shake<64> {
             n: 0,
             rate: RATE_K512,
             dsbyte: DSBYTE_CSHAKE,
-            state: digest::SpongeDirection::Absorbing,
         },
         init_block: alloc::vec::Vec::new(),
     }
@@ -252,11 +243,8 @@ macro_rules! impl_shakesum_for {
             #[cfg(feature = "alloc")]
             pub fn [<sum_shake $len>](data: &[u8]) -> [u8; $len / 8*2] {
                 let mut h = [<new_ shake $len>]();
-                h.write_all(data).unwrap();
-
-                let sum = h.sum();
-
-                sum
+                h.update(data);
+                h.finalize()
             }
         }
     };

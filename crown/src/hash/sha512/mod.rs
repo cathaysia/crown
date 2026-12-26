@@ -5,10 +5,11 @@
 //! [SHA-2](https://en.wikipedia.org/wiki/SHA-2) family of hash functions.
 
 #[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
+#[cfg(feature = "marshal")]
 use crate::mac::hmac::Marshalable;
 use crate::{
-    core::CoreWrite,
-    error::CryptoResult,
+    core::Update,
     hash::{Hash, HashUser},
 };
 
@@ -116,7 +117,7 @@ impl<const N: usize> Sha512<N> {
         let len_bytes = len_bits.to_be_bytes();
         padlen[t as usize + 8..t as usize + 16].copy_from_slice(&len_bytes);
 
-        self.write_all(padlen).unwrap();
+        self.update(padlen);
 
         if self.nx != 0 {
             panic!("d.nx != 0");
@@ -227,12 +228,9 @@ impl<const N: usize> Marshalable for Sha512<N> {
     }
 }
 
-impl<const N: usize> CoreWrite for Sha512<N> {
-    /// Write data to the digest
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        let nn = p.len();
-        self.len += nn as u64;
-        let mut p = p;
+impl<const N: usize> Update for Sha512<N> {
+    fn update(&mut self, mut p: &[u8]) {
+        self.len += p.len() as u64;
 
         if self.nx > 0 {
             let n = core::cmp::min(CHUNK - self.nx, p.len());
@@ -258,12 +256,6 @@ impl<const N: usize> CoreWrite for Sha512<N> {
             self.nx = p.len();
             self.x[..self.nx].copy_from_slice(p);
         }
-
-        Ok(nn)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -303,6 +295,13 @@ impl<const N: usize> Hash<N> for Sha512<N> {
         ret.copy_from_slice(&hash[..N]);
         ret
     }
+
+    fn finalize(mut self) -> [u8; N] {
+        let hash = self.check_sum();
+        let mut ret = [0u8; N];
+        ret.copy_from_slice(&hash[..N]);
+        ret
+    }
 }
 
 macro_rules! impl_new_for {
@@ -338,8 +337,8 @@ macro_rules! impl_sum_for {
             #[doc = "Compute the " $x " checksum of the input."]
             pub fn $name(input: &[u8]) -> [u8; $len] {
                 let mut d = $fn();
-                d.write_all(input).unwrap();
-                d.sum()
+                d.update(input);
+                d.finalize()
             }
         }
     };

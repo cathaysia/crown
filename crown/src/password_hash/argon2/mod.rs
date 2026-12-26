@@ -38,10 +38,10 @@ mod tests;
 mod noasm;
 use noasm::*;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::blake2b::SIZE as BLAKE2B_SIZE;
-use crate::hash::{HashUser, HashVariable};
+use crate::hash::{DynHash, HashUser};
 use alloc::vec;
 use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};
@@ -263,26 +263,25 @@ fn init_hash(
     params[16..20].copy_from_slice(&VERSION.to_le_bytes());
     params[20..24].copy_from_slice(&(mode as u32).to_le_bytes());
 
-    b2.0.write_all(&*params)?;
+    b2.0.update(&*params);
 
     tmp.copy_from_slice(&(password.len() as u32).to_le_bytes());
-    b2.0.write_all(&*tmp)?;
-    b2.0.write_all(password)?;
+    b2.0.update(&*tmp);
+    b2.0.update(password);
 
     tmp.copy_from_slice(&(salt.len() as u32).to_le_bytes());
-    b2.0.write_all(&*tmp)?;
-    b2.0.write_all(salt)?;
+    b2.0.update(&*tmp);
+    b2.0.update(salt);
 
     tmp.copy_from_slice(&(key.len() as u32).to_le_bytes());
-    b2.0.write_all(&*tmp)?;
-    b2.0.write_all(key)?;
+    b2.0.update(&*tmp);
+    b2.0.update(key);
 
     tmp.copy_from_slice(&(data.len() as u32).to_le_bytes());
-    b2.0.write_all(&*tmp)?;
-    b2.0.write_all(data)?;
+    b2.0.update(&*tmp);
+    b2.0.update(data);
 
-    let hash = Zeroizing::new(b2.0.sum_vec());
-    h0[..BLAKE2B_SIZE].copy_from_slice(&hash);
+    b2.0.finalize_into(&mut h0[..BLAKE2B_SIZE])?;
 
     Ok(h0)
 }

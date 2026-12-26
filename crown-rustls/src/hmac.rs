@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crown::core::CoreWrite;
+use crown::core::Update;
 use crown::hash::{sha256, sha512, Hash as CrownHash};
 use crown::mac::hmac::{MaybeMarshalable, HMAC};
 use rustls::crypto::hmac;
@@ -39,15 +39,12 @@ where
 {
     fn sign_concat(&self, first: &[u8], middle: &[&[u8]], last: &[u8]) -> hmac::Tag {
         let mut mac = HMAC::new(self.hash_fn, &self.key);
-        mac.write_all(first)
-            .expect("in-memory HMAC write cannot fail");
+        mac.update(first);
         for chunk in middle {
-            mac.write_all(chunk)
-                .expect("in-memory HMAC write cannot fail");
+            mac.update(chunk);
         }
-        mac.write_all(last)
-            .expect("in-memory HMAC write cannot fail");
-        let mut tag = mac.sum();
+        mac.update(last);
+        let mut tag = mac.finalize();
         let out = hmac::Tag::new(&tag);
         tag.zeroize();
         out

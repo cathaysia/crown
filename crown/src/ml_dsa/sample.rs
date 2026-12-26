@@ -7,7 +7,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::core::{CoreRead, CoreWrite};
+use crate::core::{ExtendableOutput, Update, XofReader};
 use crate::hash::sha3::{new_shake128, new_shake256};
 
 use super::ntt::{mod_sub, ntt};
@@ -50,12 +50,13 @@ fn coeff_from_nibble_2(nibble: u32) -> Option<u32> {
 /// FIPS 204 Algorithm 30 `RejNTTPoly` via SHAKE128. Variable time.
 fn rej_ntt_poly(seed: &[u8]) -> Poly {
     let mut shake = new_shake128();
-    shake.write_all(seed).expect("shake write");
+    shake.update(seed);
+    let mut reader = shake.finalize_xof();
     let mut out = Poly::zero();
     let mut j = 0;
     let mut block = [0u8; 168];
     loop {
-        shake.read_exact(&mut block).expect("shake read");
+        reader.squeeze(&mut block);
         for b in block.as_chunks::<3>().0 {
             if let Some(c) = coeff_from_three_bytes(b) {
                 out.coeff[j] = c;
@@ -71,12 +72,13 @@ fn rej_ntt_poly(seed: &[u8]) -> Poly {
 /// FIPS 204 Algorithm 31 `RejBoundedPoly` via SHAKE256. Variable time.
 fn rej_bounded_poly(eta: u32, seed: &[u8]) -> Poly {
     let mut shake = new_shake256();
-    shake.write_all(seed).expect("shake write");
+    shake.update(seed);
+    let mut reader = shake.finalize_xof();
     let mut out = Poly::zero();
     let mut j = 0;
     let mut block = [0u8; 136];
     loop {
-        shake.read_exact(&mut block).expect("shake read");
+        reader.squeeze(&mut block);
         for &byte in &block {
             for nibble in [byte & 0x0f, byte >> 4] {
                 let cand = if eta == ETA_4 {
@@ -145,8 +147,8 @@ pub(crate) fn expand_mask(seed: &[u8], gamma1: u32) -> Poly {
     };
     let mut buf = vec![0u8; buf_len];
     let mut shake = new_shake256();
-    shake.write_all(seed).expect("shake write");
-    shake.read_exact(&mut buf).expect("shake read");
+    shake.update(seed);
+    shake.finalize_xof().squeeze(&mut buf);
 
     decode_expand_mask(&buf, gamma1)
 }
@@ -212,9 +214,10 @@ pub(crate) fn expand_mask_vector(
 /// Variable time (the challenge is public once the signature is produced).
 pub(crate) fn sample_in_ball(seed: &[u8], tau: u32) -> Poly {
     let mut shake = new_shake256();
-    shake.write_all(seed).expect("shake write");
+    shake.update(seed);
+    let mut reader = shake.finalize_xof();
     let mut block = [0u8; 136];
-    shake.read_exact(&mut block).expect("shake read");
+    reader.squeeze(&mut block);
 
     let mut signs = u64::from_le_bytes(block[..8].try_into().unwrap());
     let mut offset = 8usize;
@@ -224,7 +227,7 @@ pub(crate) fn sample_in_ball(seed: &[u8], tau: u32) -> Poly {
         // Rejection-sample an index in 0..=end.
         let index = loop {
             if offset == block.len() {
-                shake.read_exact(&mut block).expect("shake read");
+                reader.squeeze(&mut block);
                 offset = 0;
             }
             let index = block[offset] as usize;

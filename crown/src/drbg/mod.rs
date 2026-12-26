@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! NIST SP 800-90A DRBGs: HMAC-DRBG and Hash-DRBG (SHA-256).
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha256::{new256, sum256};
 use crate::hash::Hash;
@@ -16,8 +16,8 @@ const RESEED_INTERVAL: u64 = 1 << 48;
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; SHA256_LEN] {
     let mut mac = HMAC::new(new256, key);
-    mac.write_all(data).expect("HMAC write should not fail");
-    mac.sum()
+    mac.update(data);
+    mac.finalize()
 }
 
 /// HMAC_DRBG_Update (SP 800-90A §10.1.2.2)

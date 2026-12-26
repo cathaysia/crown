@@ -6,15 +6,14 @@
 
 use bytes::BufMut;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 #[cfg(feature = "marshal")]
 use crate::error::CryptoError;
 #[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
+use crate::hash::{Hash, HashUser};
+#[cfg(feature = "marshal")]
 use crate::mac::hmac::Marshalable;
-use crate::{
-    error::CryptoResult,
-    hash::{Hash, HashUser},
-};
 
 #[cfg(test)]
 mod tests;
@@ -90,7 +89,7 @@ impl<const N: usize, const IS_224: bool> Sha256<N, IS_224> {
         let len_bits = len << 3;
         let padlen = &mut tmp[..t as usize + 8];
         padlen[t as usize..t as usize + 8].copy_from_slice(&len_bits.to_be_bytes());
-        self.write_all(padlen).unwrap();
+        self.update(padlen);
 
         if self.nx != 0 {
             panic!("nx != 0");
@@ -179,10 +178,9 @@ impl<const N: usize, const IS_224: bool> Marshalable for Sha256<N, IS_224> {
     }
 }
 
-impl<const N: usize, const IS_224: bool> CoreWrite for Sha256<N, IS_224> {
-    fn write(&mut self, mut p: &[u8]) -> CryptoResult<usize> {
-        let nn = p.len();
-        self.len += nn as u64;
+impl<const N: usize, const IS_224: bool> Update for Sha256<N, IS_224> {
+    fn update(&mut self, mut p: &[u8]) {
+        self.len += p.len() as u64;
 
         if self.nx > 0 {
             let n = core::cmp::min(CHUNK - self.nx, p.len());
@@ -211,12 +209,6 @@ impl<const N: usize, const IS_224: bool> CoreWrite for Sha256<N, IS_224> {
             self.nx = p.len();
             self.x[..self.nx].copy_from_slice(p);
         }
-
-        Ok(nn)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -249,6 +241,13 @@ impl<const N: usize, const IS_224: bool> Hash<N> for Sha256<N, IS_224> {
         let mut d0 = self.clone();
         let hash = d0.check_sum();
 
+        let mut ret = [0u8; N];
+        ret.copy_from_slice(&hash[..N]);
+        ret
+    }
+
+    fn finalize(mut self) -> [u8; N] {
+        let hash = self.check_sum();
         let mut ret = [0u8; N];
         ret.copy_from_slice(&hash[..N]);
         ret
@@ -311,27 +310,20 @@ pub fn new256_192() -> Sha256<SIZE_256_192, false> {
 /// Compute the SHA-256 checksum of the input.
 pub fn sum256(data: &[u8]) -> [u8; SIZE] {
     let mut h = new256();
-    h.write_all(data).unwrap();
-    // One-shot: finalize in place, skip the streaming `sum()` clone.
-    h.check_sum()
+    h.update(data);
+    h.finalize()
 }
 
 /// Compute the SHA-224 checksum of the input.
 pub fn sum224(data: &[u8]) -> [u8; SIZE224] {
     let mut h = new224();
-    h.write_all(data).unwrap();
-    let full = h.check_sum();
-    let mut ret = [0u8; SIZE224];
-    ret.copy_from_slice(&full[..SIZE224]);
-    ret
+    h.update(data);
+    h.finalize()
 }
 
 /// Compute the SHA2-256-192 checksum of the input.
 pub fn sum256_192(data: &[u8]) -> [u8; SIZE_256_192] {
     let mut h = new256_192();
-    h.write_all(data).unwrap();
-    let full = h.check_sum();
-    let mut ret = [0u8; SIZE_256_192];
-    ret.copy_from_slice(&full[..SIZE_256_192]);
-    ret
+    h.update(data);
+    h.finalize()
 }

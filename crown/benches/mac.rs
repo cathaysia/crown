@@ -2,8 +2,8 @@ use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
 use crown::block::aes::Aes;
-use crown::core::CoreWrite;
-use crown::hash::{Hash, HashUser};
+use crown::core::Update;
+use crown::hash::Hash;
 
 fn bench_kmac(c: &mut Criterion) {
     let key = [0x42u8; 32];
@@ -126,9 +126,8 @@ fn bench_hmac_sha256(c: &mut Criterion) {
         group.bench_function(format!("crown_{size}"), |b| {
             let mut mac = crown::mac::hmac::new::<32, _, _>(crown::hash::sha256::new256, &key);
             b.iter(|| {
-                mac.reset();
-                let _ = mac.write(black_box(&data));
-                black_box(mac.sum())
+                mac.update(black_box(&data));
+                black_box(mac.finalize_reset())
             })
         });
         group.bench_function(format!("rustcrypto_{size}"), |b| {

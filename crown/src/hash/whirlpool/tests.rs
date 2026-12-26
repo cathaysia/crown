@@ -73,7 +73,7 @@ fn million_a() {
         let mut h = new_whirlpool();
         let chunk = [b'a'; 1000];
         for _ in 0..1000 {
-            h.write_all(&chunk).unwrap();
+            h.update(&chunk);
         }
         h.sum()
     };
@@ -90,20 +90,20 @@ fn streaming_matches_oneshot() {
     let expected = sum_whirlpool(&data);
 
     let mut h = new_whirlpool();
-    h.write_all(&data[..13]).unwrap();
-    h.write_all(&data[13..127]).unwrap();
-    h.write_all(&data[127..]).unwrap();
+    h.update(&data[..13]);
+    h.update(&data[13..127]);
+    h.update(&data[127..]);
     assert_eq!(h.sum(), expected);
 }
 
 #[test]
 fn reset_reuses_state() {
     let mut h = new_whirlpool();
-    h.write_all(b"abc").unwrap();
+    h.update(b"abc");
     assert_eq!(h.sum(), sum_whirlpool(b"abc"));
 
     h.reset();
-    h.write_all(b"a").unwrap();
+    h.update(b"a");
     assert_eq!(h.sum(), sum_whirlpool(b"a"));
 }
 

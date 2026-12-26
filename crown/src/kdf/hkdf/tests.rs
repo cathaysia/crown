@@ -1,11 +1,10 @@
 #![allow(clippy::type_complexity)]
 
-use crate::core::CoreRead;
 use crate::hash::sha1;
 use std::sync::LazyLock;
 
-use super::expand;
-use super::extract;
+use super::{derive, expand, extract, extract_multi, Hkdf};
+use crate::error::CryptoError;
 use crate::hash::sha256;
 
 static SHA256_HKDF: LazyLock<[(fn() -> crate::hash::sha256::Sha256<32, false>, Vec<Vec<u8>>); 4]> =
@@ -256,14 +255,20 @@ fn test_hkdf() {
         let prk1 = extract(hash_fn, master, salt);
         assert_eq!(&prk1, prk.as_slice());
 
-        let mut hkdf = super::new(hash_fn, master, salt, info);
         let mut out1 = vec![0u8; out.len()];
-        hkdf.read_exact(&mut out1).unwrap();
+        derive(hash_fn, master, salt, info, &mut out1).unwrap();
         assert_eq!(out1, out.as_slice());
 
-        let mut hkdf = expand(hash_fn, prk, info);
-        hkdf.read_exact(&mut out1).unwrap();
-        assert_eq!(out1, out.as_slice());
+        let mut out2 = vec![0u8; out.len()];
+        expand(hash_fn, prk, info, &mut out2).unwrap();
+        assert_eq!(out2, out.as_slice());
+
+        let mut out3 = vec![0u8; out.len()];
+        let mut stream = Hkdf::from_prk(hash_fn, prk).into_stream(info);
+        let mid = out3.len() / 2;
+        stream.fill(&mut out3[..mid]).unwrap();
+        stream.fill(&mut out3[mid..]).unwrap();
+        assert_eq!(out3, out.as_slice());
     }
 
     for tt in SHA1_HKDF.iter() {
@@ -275,13 +280,80 @@ fn test_hkdf() {
         let prk1 = extract(hash_fn, master, salt);
         assert_eq!(&prk1, prk.as_slice());
 
-        let mut hkdf = super::new(hash_fn, master, salt, info);
         let mut out1 = vec![0u8; out.len()];
-        hkdf.read_exact(&mut out1).unwrap();
+        derive(hash_fn, master, salt, info, &mut out1).unwrap();
         assert_eq!(out1, out.as_slice());
 
-        let mut hkdf = expand(hash_fn, prk, info);
-        hkdf.read_exact(&mut out1).unwrap();
-        assert_eq!(out1, out.as_slice());
+        let mut out2 = vec![0u8; out.len()];
+        expand(hash_fn, prk, info, &mut out2).unwrap();
+        assert_eq!(out2, out.as_slice());
     }
+}
+
+#[test]
+fn test_hkdf_multi_slice_reuse_and_boundaries() {
+    let ikm = b"input-keying-material-split-across-chunks";
+    let salt = b"optional-salt";
+    let info1 = b"tls13 derived key";
+    let info2 = b"tls13 derived iv";
+
+    // extract_multi matches extract across arbitrary splits including empty slices.
+    let prk = extract(sha256::new256, ikm, salt);
+    assert_eq!(
+        extract_multi(
+            sha256::new256,
+            &[&ikm[..0], &ikm[..11], &[], &ikm[11..]],
+            salt
+        ),
+        prk
+    );
+    assert_eq!(
+        extract_multi(sha256::new256, &[], salt),
+        extract(sha256::new256, &[], salt)
+    );
+
+    // Reusable Hkdf::new must produce identical OKM across repeated expand calls
+    // with different info labels (verifying internal HMAC reset between calls).
+    let mut reusable = Hkdf::new(sha256::new256, ikm, salt);
+    let mut okm1 = [0u8; 48];
+    let mut okm2 = [0u8; 48];
+    reusable.expand(info1, &mut okm1).unwrap();
+    reusable.expand(info2, &mut okm2).unwrap();
+
+    let mut ref1 = [0u8; 48];
+    let mut ref2 = [0u8; 48];
+    derive(sha256::new256, ikm, salt, info1, &mut ref1).unwrap();
+    derive(sha256::new256, ikm, salt, info2, &mut ref2).unwrap();
+    assert_eq!(okm1, ref1);
+    assert_eq!(okm2, ref2);
+
+    // expand_multi_info matches expand across arbitrary splits including empty parts.
+    let mut multi = [0u8; 48];
+    reusable
+        .expand_multi_info(&[&[], &info1[..6], &[], &info1[6..]], &mut multi)
+        .unwrap();
+    assert_eq!(multi, ref1);
+
+    // Empty OKM succeeds as a no-op.
+    reusable.expand(info1, &mut []).unwrap();
+
+    // Oversized OKM (255 * 32 + 1) returns exact error and leaves buffer untouched.
+    let mut too_large = vec![0xCCu8; 255 * 32 + 1];
+    assert_eq!(
+        reusable.expand(info1, &mut too_large),
+        Err(CryptoError::StrError("hkdf: entropy limit reached"))
+    );
+    assert!(too_large.iter().all(|&b| b == 0xCC));
+
+    // HkdfStream: multiple small reads strictly within a single 32-byte block plus 0-byte reads.
+    let mut stream = Hkdf::from_prk(sha256::new256, &prk).into_stream(info1);
+    let mut streamed = [0u8; 48];
+    stream.fill(&mut []).unwrap();
+    stream.fill(&mut streamed[..1]).unwrap();
+    stream.fill(&mut streamed[1..4]).unwrap();
+    stream.fill(&mut streamed[4..17]).unwrap();
+    stream.fill(&mut []).unwrap();
+    stream.fill(&mut streamed[17..32]).unwrap();
+    stream.fill(&mut streamed[32..48]).unwrap();
+    assert_eq!(streamed, ref1);
 }

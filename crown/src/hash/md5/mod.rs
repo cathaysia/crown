@@ -19,9 +19,10 @@ use bytes::BufMut;
 #[cfg(feature = "marshal")]
 use crown_derive::Marshal;
 
+#[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
 use crate::{
-    core::CoreWrite,
-    error::CryptoResult,
+    core::Update,
     hash::{Hash, HashUser},
 };
 
@@ -53,7 +54,7 @@ impl Md5 {
 
         let pad = (55u64.wrapping_sub(self.len)) % 64;
         le_put_u64(&mut tmp[1 + pad as usize..], self.len << 3);
-        self.write_all(&tmp[..1 + pad as usize + 8]).unwrap();
+        self.update(&tmp[..1 + pad as usize + 8]);
 
         if self.nx != 0 {
             panic!("d.nx != 0");
@@ -71,10 +72,9 @@ impl Md5 {
     }
 }
 
-impl CoreWrite for Md5 {
-    fn write(&mut self, mut p: &[u8]) -> CryptoResult<usize> {
-        let nn = p.len();
-        self.len += nn as u64;
+impl Update for Md5 {
+    fn update(&mut self, mut p: &[u8]) {
+        self.len += p.len() as u64;
 
         if self.nx > 0 {
             let n = (Md5::BLOCK_SIZE - self.nx).min(p.len());
@@ -98,12 +98,6 @@ impl CoreWrite for Md5 {
             self.nx = p.len();
             self.x[..self.nx].copy_from_slice(p);
         }
-
-        Ok(nn)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -131,6 +125,10 @@ impl Hash<16> for Md5 {
         let mut d0 = self.clone();
         d0.check_sum()
     }
+
+    fn finalize(mut self) -> [u8; 16] {
+        self.check_sum()
+    }
 }
 
 fn le_put_u64(b: &mut [u8], v: u64) {
@@ -156,6 +154,6 @@ pub fn new_md5() -> Md5 {
 /// Compute the Md5 checksum of the input.
 pub fn sum_md5(data: &[u8]) -> [u8; Md5::SIZE] {
     let mut d = new_md5();
-    d.write_all(data).unwrap();
-    d.check_sum()
+    d.update(data);
+    d.finalize()
 }

@@ -4,8 +4,8 @@ use digest::Digest;
 
 use super::{new512, tests::data::HASHES, Blake2bVariable};
 use crate::{
-    core::CoreWrite,
-    hash::{Hash, HashUser, HashVariable},
+    core::Update,
+    hash::{DynHash, Hash, HashUser},
 };
 
 #[test]
@@ -18,13 +18,13 @@ fn test_hashes() {
 
     for (i, expected) in HASHES.iter().enumerate() {
         let mut h = new512(Some(&key)).unwrap();
-        h.write_all(&input[..i]).unwrap();
+        h.update(&input[..i]);
         let sum = h.sum();
         assert_eq!(&hex::encode(sum), expected);
         h.reset();
 
         for j in 0..i {
-            h.write_all(&input[j..j + 1]).unwrap();
+            h.update(&input[j..j + 1]);
         }
 
         let sum = h.sum();
@@ -34,10 +34,17 @@ fn test_hashes() {
 
 #[test]
 fn rustcrypto_blake2_interop() {
-    for _ in 0..1000 {
-        let s: usize = rand::random_range(100..1000);
+    use rand::{rngs::StdRng, Rng, RngCore, SeedableRng};
+
+    let mut rng = StdRng::seed_from_u64(0x5EED_B2B0);
+    for iter in 0..256 {
+        let s: usize = if iter < 8 {
+            [0, 1, 63, 64, 127, 128, 129, 256][iter]
+        } else {
+            rng.random_range(0..1000)
+        };
         let mut buf = vec![0u8; s];
-        rand::fill(buf.as_mut_slice());
+        rng.fill_bytes(&mut buf);
 
         let this = &super::sum512(&buf);
         let rustcrypto = {
@@ -46,28 +53,55 @@ fn rustcrypto_blake2_interop() {
             digest.finalize()
         };
 
-        assert_eq!(hex::encode(this), hex::encode(rustcrypto));
+        assert_eq!(
+            hex::encode(this),
+            hex::encode(rustcrypto),
+            "iter={iter} len={s}"
+        );
     }
 }
 
 #[test]
-fn rustcrypto_blake2_variable_interop() {
-    for _ in 0..1000 {
-        let s: usize = rand::random_range(100..1000);
-        let mut buf = vec![0u8; s];
-        rand::fill(buf.as_mut_slice());
+fn blake2b_variable_sizes_and_errors() {
+    use crate::error::CryptoError;
+    use digest::{Update as _, VariableOutput};
 
-        let this = {
-            let mut digest = Blake2bVariable::new(None, 64).unwrap();
-            digest.write_all(&buf).unwrap();
-            digest.sum_vec()
-        };
-        let rustcrypto = {
-            let mut digest = blake2::Blake2b512::new();
-            digest.update(&buf);
-            digest.finalize()
-        };
+    assert_eq!(
+        Blake2bVariable::new(None, 0).err(),
+        Some(CryptoError::InvalidHashSize(0))
+    );
+    assert_eq!(
+        Blake2bVariable::new(None, 65).err(),
+        Some(CryptoError::InvalidHashSize(65))
+    );
+    assert!(matches!(
+        Blake2bVariable::new(Some(&[0u8; 65]), 64),
+        Err(CryptoError::InvalidKeySize { actual: 65, .. })
+    ));
 
-        assert_eq!(hex::encode(this), hex::encode(rustcrypto));
+    for out_len in [1usize, 16, 20, 32, 48, 63, 64] {
+        for msg in [b"".as_slice(), b"abc", &[0x5Au8; 260]] {
+            let mut ref_h = blake2::Blake2bVar::new(out_len).unwrap();
+            ref_h.update(msg);
+            let mut expected = vec![0u8; out_len];
+            ref_h.finalize_variable(&mut expected).unwrap();
+
+            let mut h = Blake2bVariable::new(None, out_len).unwrap();
+            h.update(msg);
+
+            let mut small = vec![0xAAu8; out_len - 1];
+            assert_eq!(
+                h.finalize_into(&mut small),
+                Err(CryptoError::BufferTooSmall)
+            );
+            assert!(small.iter().all(|&b| b == 0xAA));
+
+            let mut big = vec![0xFFu8; out_len + 8];
+            assert_eq!(h.finalize_into(&mut big).unwrap(), out_len);
+            assert_eq!(&big[..out_len], expected.as_slice());
+            assert!(big[out_len..].iter().all(|&b| b == 0xFF));
+            #[cfg(feature = "alloc")]
+            assert_eq!(h.finalize_vec(), expected);
+        }
     }
 }

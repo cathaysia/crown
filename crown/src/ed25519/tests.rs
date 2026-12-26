@@ -1057,13 +1057,13 @@ fn ed25519_domain_separation_and_context_limits() {
     let r_big_bytes = ge::to_bytes(&ge::scalarmult_base(&r_big));
     let wrapped_hash = |phflag: u8, payload: &[u8]| -> [u8; 64] {
         let mut h = new512();
-        h.write_all(DOM2_PREFIX).unwrap();
-        h.write_all(&[phflag, oversized_ctx.len() as u8]).unwrap();
-        h.write_all(&oversized_ctx).unwrap();
-        h.write_all(&r_big_bytes).unwrap();
-        h.write_all(&public).unwrap();
-        h.write_all(payload).unwrap();
-        h.sum()
+        h.update(DOM2_PREFIX);
+        h.update(&[phflag, oversized_ctx.len() as u8]);
+        h.update(&oversized_ctx);
+        h.update(&r_big_bytes);
+        h.update(&public);
+        h.update(payload);
+        h.finalize()
     };
 
     let k_big_ctx = sc::reduce_wide(&wrapped_hash(0, msg));

@@ -275,7 +275,7 @@ fn test_wycheproof_siphash() {
 /// HMAC variants that only exist as wycheproof v1 files.
 #[test]
 fn test_wycheproof_hmac_extra() {
-    use crown::core::CoreWrite;
+    use crown::core::Update;
     use crown::envelope::EvpHash;
     use crown::mac::hmac;
 
@@ -303,7 +303,7 @@ fn test_wycheproof_hmac_extra() {
                 if tag_size != h.size() {
                     continue;
                 }
-                h.write_all(&msg).unwrap();
+                h.update(&msg);
                 let tag = h.sum();
 
                 match t.result {

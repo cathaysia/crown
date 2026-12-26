@@ -16,7 +16,9 @@
 #[cfg(test)]
 mod tests;
 
-use crate::{block::BlockCipher, error::CryptoResult, utils::subtle::constant_time_eq};
+use crate::{
+    block::BlockCipher, core::Update, error::CryptoResult, utils::subtle::constant_time_eq,
+};
 use zeroize::Zeroize;
 
 /// CMAC structure computing an authentication tag of all data written to it.
@@ -250,6 +252,12 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         self.buf.zeroize();
         self.pos = 0;
         self.finalized = false;
+    }
+}
+
+impl<T: BlockCipher, const BLOCK_SIZE: usize> Update for Cmac<T, BLOCK_SIZE> {
+    fn update(&mut self, data: &[u8]) {
+        self.write(data);
     }
 }
 

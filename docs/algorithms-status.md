@@ -377,7 +377,7 @@ All four are registered in `envelope::EvpHash` (`new_ripemd160`, `new_whirlpool`
 | algorithm | openssl source | crown status |
 |---|---|---|
 | Keccak-224 / Keccak-384 | `providers/implementations/digests/sha3_prov.c` (`\x01` pad) | implemented (`hash/sha3::new_legacy_keccak224/384`); the 224/256/384/512 widths are registered in `envelope::EvpHash` as `new_keccak224/…/new_keccak512` |
-| KECCAK-KMAC-128 / KECCAK-KMAC-256 | `sha3_prov.c` (`IMPLEMENT_KMAC_functions`, `\x04` pad, XOF) | implemented (`hash/sha3::new_keccak_kmac128/256`); plain Keccak sponge with KMAC's padding, default 32/64-byte output plus arbitrary squeeze via `CoreRead`; registered as `new_keccak_kmac_128/256` |
+| KECCAK-KMAC-128 / KECCAK-KMAC-256 | `sha3_prov.c` (`IMPLEMENT_KMAC_functions`, `\x04` pad, XOF) | implemented (`hash/sha3::new_keccak_kmac128/256`); plain Keccak sponge with KMAC's padding, default 32/64-byte output plus arbitrary squeeze via `ExtendableOutput` / `XofReader`; registered as `new_keccak_kmac_128/256` |
 | SHA2-256-192 | `crypto/sha/sha256.c` (`ossl_sha256_192_init`, truncated output) | implemented (`hash/sha256::new256_192` / `sum256_192`): standard SHA-256 truncated to its leftmost 192 bits (RFC 8554 SHA-256/192); registered as `new_sha2_256_192` |
 
 Verified against the locally built OpenSSL 3.5.8 CLI
@@ -646,7 +646,7 @@ which the unit tests pin against OpenSSL's EVP vectors instead.
 | PBES2 (PKCS #5 v2.1 / RFC 8018 §6.2) | `crown/src/password_hash/pbes2` | done — PBKDF2+AES-128/256-CBC + 3DES-EDE-CBC, IV from KDF output prepended to CT; tests: roundtrips, wrong-password reject, PBKDF2 split KAT. HKDF variant returns `InvalidParameterStr` (not implemented). |
 
 Notes:
-- `HMAC::new(hash_fn, key)` + `CoreWrite::write_all` + `Hash::sum` is the
+- `HMAC::new(hash_fn, key)` + `Update::update` + `Hash::sum` is the
   one-shot MAC pattern; PBES2 IV = `dk[key_len..key_len+block_size]` and is
   prepended to the CBC of PKCS#7-padded plaintext (output = `iv || ct`).
 - Crown CBC decrypters follow the Go `BlockMode` convention: the processing

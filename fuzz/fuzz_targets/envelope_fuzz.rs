@@ -1,7 +1,7 @@
 #![no_main]
 
 use arbitrary::Arbitrary;
-use crown::core::CoreWrite;
+use crown::core::Update;
 use crown::envelope::{EvpAeadCipher, EvpBlockCipher, EvpHash, EvpStreamCipher};
 use libfuzzer_sys::fuzz_target;
 
@@ -160,7 +160,7 @@ macro_rules! define_fuzz_actions {
                     $(
                         FuzzAction::[<Hash $hash>] { data } => {
                             if let Ok(mut hasher) = EvpHash::[<new_ $hash:lower>]() {
-                                let _ = hasher.write(&data);
+                                hasher.update(&data);
                                 let _ = hasher.sum();
                             }
                         }
@@ -173,10 +173,10 @@ macro_rules! define_fuzz_actions {
                                 EvpHash::[<new_ $hash:lower>](),
                                 EvpHash::[<new_ $hash:lower>](),
                             ) {
-                                let _ = whole.write(&data);
+                                whole.update(&data);
                                 let at = (split as usize) % (data.len() + 1);
-                                let _ = part.write(&data[..at]);
-                                let _ = part.write(&data[at..]);
+                                part.update(&data[..at]);
+                                part.update(&data[at..]);
                                 assert_eq!(whole.sum(), part.sum(), "chunked digest mismatch");
                             }
                         }
@@ -185,7 +185,7 @@ macro_rules! define_fuzz_actions {
                         FuzzAction::[<Hash $hash_var>] { data, key, key_len } => {
                             let k = key.as_deref();
                             if let Ok(mut hasher) = EvpHash::[<new_ $hash_var:lower>](k, key_len as usize) {
-                                let _ = hasher.write(&data);
+                                hasher.update(&data);
                                 let _ = hasher.sum();
                             }
                         }
@@ -197,10 +197,10 @@ macro_rules! define_fuzz_actions {
                                 EvpHash::[<new_ $hash_var:lower>](k, key_len as usize),
                                 EvpHash::[<new_ $hash_var:lower>](k, key_len as usize),
                             ) {
-                                let _ = whole.write(&data);
+                                whole.update(&data);
                                 let at = (split as usize) % (data.len() + 1);
-                                let _ = part.write(&data[..at]);
-                                let _ = part.write(&data[at..]);
+                                part.update(&data[..at]);
+                                part.update(&data[at..]);
                                 assert_eq!(whole.sum(), part.sum(), "chunked keyed digest mismatch");
                             }
                         }

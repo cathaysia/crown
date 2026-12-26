@@ -3,8 +3,6 @@ use bytes::BufMut;
 #[cfg(feature = "marshal")]
 use crown_derive::Marshal;
 
-use crate::core::CoreRead;
-
 use super::*;
 
 #[derive(Clone)]
@@ -23,6 +21,9 @@ pub struct Blake2sVariable {
 impl Blake2sVariable {
     pub fn new(key: Option<&[u8]>, hash_size: usize) -> CryptoResult<Self> {
         let key_slice = key.unwrap_or(&[]);
+        if !(1..=SIZE).contains(&hash_size) {
+            return Err(CryptoError::InvalidHashSize(hash_size));
+        }
         if key_slice.len() > SIZE {
             return Err(CryptoError::InvalidKeySize {
                 expected: "< 32",
@@ -119,13 +120,9 @@ impl Blake2sVariable {
     }
 }
 
-impl CoreWrite for Blake2sVariable {
-    fn write(&mut self, data: &[u8]) -> CryptoResult<usize> {
-        Ok(self.write_impl(data))
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
+impl Update for Blake2sVariable {
+    fn update(&mut self, data: &[u8]) {
+        self.write_impl(data);
     }
 }
 
@@ -143,15 +140,13 @@ impl HashUser for Blake2sVariable {
     }
 }
 
-impl HashVariable for Blake2sVariable {
-    fn sum(&mut self, sum: &mut [u8]) -> usize {
+impl DynHash for Blake2sVariable {
+    fn finalize_into(&mut self, out: &mut [u8]) -> CryptoResult<usize> {
+        if out.len() < self.size {
+            return Err(CryptoError::BufferTooSmall);
+        }
         let v = self.sum_impl();
-        copy(sum, &v)
-    }
-}
-
-impl CoreRead for Blake2sVariable {
-    fn read(&mut self, p: &mut [u8]) -> CryptoResult<usize> {
-        Ok(self.sum(p))
+        out[..self.size].copy_from_slice(&v[..self.size]);
+        Ok(self.size)
     }
 }

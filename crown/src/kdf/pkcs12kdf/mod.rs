@@ -14,7 +14,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::HashUser;
 use crate::kdf::HashFactory;
@@ -73,13 +73,13 @@ pub fn derive(
         // A = Hash(D || I) where D is v copies of id, hashed iter times.
         h.reset();
         for _ in 0..v {
-            h.write(&[id])?;
+            h.update(&[id]);
         }
-        h.write(&i)?;
+        h.update(&i);
         let mut a = Zeroizing::new(h.sum());
         for _ in 1..iter {
             let mut h = hash()?;
-            h.write(&a)?;
+            h.update(&a);
             a = Zeroizing::new(h.sum());
         }
 

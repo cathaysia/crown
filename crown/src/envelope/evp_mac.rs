@@ -1,6 +1,7 @@
 //! Unified MAC interface (SipHash, KMAC128/256, CMAC-AES, GMAC-AES).
 
 use crate::block::aes::Aes;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::mac::cmac::Cmac;
 use crate::mac::gmac::Gmac;
@@ -114,5 +115,11 @@ impl EvpMac {
 
     pub fn sum(&mut self) -> Vec<u8> {
         self.0.sum()
+    }
+}
+
+impl Update for EvpMac {
+    fn update(&mut self, data: &[u8]) {
+        self.write(data);
     }
 }

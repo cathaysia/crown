@@ -1,4 +1,4 @@
-use crate::{core::CoreWrite, mac::hmac::Marshalable};
+use crate::{core::Update, hash::Hash, mac::hmac::Marshalable};
 
 #[test]
 fn test_sm3_openssl() {
@@ -72,7 +72,7 @@ pub fn parse_response_line(line: &str) -> (String, Vec<u8>) {
 #[test]
 fn test_marsh_unmarsh() {
     let mut x = super::new_sm3();
-    x.write_all(b"xxxxx").unwrap();
+    x.update(b"xxxxx");
 
     let status = x.marshal_binary().unwrap();
 

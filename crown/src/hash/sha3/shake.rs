@@ -1,9 +1,10 @@
 use super::*;
 #[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
+#[cfg(feature = "marshal")]
 use crate::mac::hmac::Marshalable;
 use crate::{
-    core::{CoreRead, CoreWrite},
-    error::CryptoResult,
+    core::{ExtendableOutput, Update},
     hash::{Hash, HashUser},
 };
 use alloc::vec;
@@ -11,7 +12,7 @@ use alloc::vec::Vec;
 
 #[derive(Clone)]
 pub struct Shake<const N: usize> {
-    pub(crate) d: Sha3<N>, // SHA-3 state context and Read/Write operations
+    pub(crate) d: Sha3<N>,
 
     // initBlock is the cSHAKE specific initialization set of bytes. It is initialized
     // by newCShake function and stores concatenation of N followed by S, encoded
@@ -58,7 +59,6 @@ pub(crate) fn new_cshake<const N: usize>(n: &[u8], s: &[u8], rate: usize, dsbyte
             n: 0,
             rate,
             dsbyte,
-            state: digest::SpongeDirection::Absorbing,
         },
         init_block: Vec::with_capacity(9 + n.len() + 9 + s.len()), // leftEncode returns max 9 bytes
     };
@@ -71,7 +71,7 @@ pub(crate) fn new_cshake<const N: usize>(n: &[u8], s: &[u8], rate: usize, dsbyte
     c.init_block.extend_from_slice(s);
 
     let padded = bytepad(&c.init_block, c.d.rate);
-    c.d.write_all(&padded).unwrap();
+    c.d.update(&padded);
     c
 }
 
@@ -106,56 +106,17 @@ impl<const N: usize> Marshalable for Shake<N> {
     }
 }
 
-impl<const N: usize> CoreWrite for Shake<N> {
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        self.d.write(p)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        self.d.flush()
+impl<const N: usize> Update for Shake<N> {
+    fn update(&mut self, p: &[u8]) {
+        self.d.update(p);
     }
 }
 
-impl<const N: usize> CoreRead for Shake<N> {
-    fn read(&mut self, out: &mut [u8]) -> CryptoResult<usize> {
-        // Note that read is not exposed on Digest since SHA-3 does not offer
-        // variable output length. It is only used internally by Sum.
+impl<const N: usize> ExtendableOutput for Shake<N> {
+    type Reader = ShakeReader;
 
-        // If we're still absorbing, pad and apply the permutation.
-        if self.d.state == digest::SpongeDirection::Absorbing {
-            // Pad with this instance's domain-separator bits. We know that there's
-            // at least one byte of space in the sponge because, if it were full,
-            // permute would have been called to empty it. dsbyte also contains the
-            // first one bit for the padding. See the comment in the state struct.
-            self.d.a[self.d.n] ^= self.d.dsbyte;
-            // This adds the final one bit for the padding. Because of the way that
-            // bits are numbered from the LSB upwards, the final bit is the MSB of
-            // the last byte.
-            self.d.a[self.d.rate - 1] ^= 0x80;
-            // Apply the permutation
-            keccak_f1600(&mut self.d.a);
-            self.d.n = 0;
-            self.d.state = digest::SpongeDirection::Squeezing;
-        }
-
-        let n = out.len();
-        let mut remaining = out;
-
-        // Now, do the squeezing.
-        while !remaining.is_empty() {
-            // Apply the permutation if we've squeezed the sponge dry.
-            if self.d.n == self.d.rate {
-                keccak_f1600(&mut self.d.a);
-                self.d.n = 0;
-            }
-
-            let x = core::cmp::min(remaining.len(), self.d.rate - self.d.n);
-            remaining[..x].copy_from_slice(&self.d.a[self.d.n..self.d.n + x]);
-            self.d.n += x;
-            remaining = &mut remaining[x..];
-        }
-
-        Ok(n)
+    fn finalize_xof(self) -> ShakeReader {
+        self.d.into_reader()
     }
 }
 
@@ -168,21 +129,23 @@ impl<const N: usize> HashUser for Shake<N> {
         self.d.size()
     }
 
-    // Reset resets the hash to initial state.
     fn reset(&mut self) {
         self.d.reset();
         if !self.init_block.is_empty() {
             let padded = bytepad(&self.init_block, self.d.rate);
-            self.d.write_all(&padded).unwrap();
+            self.d.update(&padded);
         }
     }
 }
+
 impl<const N: usize> Hash<N> for Shake<N> {
-    // Sum appends a portion of output to b and returns the resulting slice. The
-    // output length is selected to provide full-strength generic security: 32 bytes
-    // for SHAKE128 and 64 bytes for SHAKE256. It does not change the underlying
-    // state. It panics if any output has already been read.
+    /// Compute the default-length digest (32 bytes for SHAKE128, 64 bytes for
+    /// SHAKE256) without modifying the absorbing state.
     fn sum(&mut self) -> [u8; N] {
         self.d.sum()
+    }
+
+    fn finalize(self) -> [u8; N] {
+        self.d.finalize()
     }
 }

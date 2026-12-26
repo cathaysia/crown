@@ -3,14 +3,14 @@ use bytes::BufMut;
 #[cfg(feature = "marshal")]
 use crown_derive::Marshal;
 
-use crate::{core::CoreRead, hash::HashVariable, utils::copy};
+use crate::hash::DynHash;
 
 use super::*;
 
 /// BLAKE2b hash implementation with variable-length output.
 ///
 /// This struct provides a BLAKE2b hasher that can generate checksums of
-/// variable length between 1 and 64 bytes. It implements the [HashVariable]
+/// variable length between 1 and 64 bytes. It implements the [`DynHash`]
 /// trait and supports keying for MAC (Message Authentication Code) generation.
 #[derive(Clone)]
 #[cfg_attr(feature = "marshal", derive(Marshal))]
@@ -26,7 +26,7 @@ pub struct Blake2bVariable {
 }
 
 impl Blake2bVariable {
-    /// Create a [HashVariable] hasher allow generate checksum between [0, 64].
+    /// Create a [`DynHash`] hasher generating digests between 1 and 64 bytes.
     ///
     /// # Arguments
     ///
@@ -85,12 +85,15 @@ impl Blake2bVariable {
     }
 }
 
-impl HashVariable for Blake2bVariable {
-    fn sum(&mut self, sum: &mut [u8]) -> usize {
+impl DynHash for Blake2bVariable {
+    fn finalize_into(&mut self, out: &mut [u8]) -> CryptoResult<usize> {
+        if out.len() < self.hash_size {
+            return Err(CryptoError::BufferTooSmall);
+        }
         let mut hash = [0u8; SIZE];
         self.finalize(&mut hash);
-
-        copy(sum, &hash[..self.hash_size])
+        out[..self.hash_size].copy_from_slice(&hash[..self.hash_size]);
+        Ok(self.hash_size)
     }
 }
 
@@ -116,18 +119,15 @@ impl HashUser for Blake2bVariable {
     }
 }
 
-impl CoreWrite for Blake2bVariable {
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        let n = p.len();
-        let mut p = p;
-
+impl Update for Blake2bVariable {
+    fn update(&mut self, mut p: &[u8]) {
         if self.offset > 0 {
             let remaining = BLOCK_SIZE - self.offset;
-            if n <= remaining {
+            if p.len() <= remaining {
                 let len = p.len();
                 self.block[self.offset..self.offset + len].copy_from_slice(p);
                 self.offset += len;
-                return Ok(n);
+                return;
             }
             self.block[self.offset..].copy_from_slice(&p[..remaining]);
             hash_blocks(&mut self.h, &mut self.c, 0, &self.block);
@@ -149,17 +149,5 @@ impl CoreWrite for Blake2bVariable {
             self.block[..len].copy_from_slice(p);
             self.offset += len;
         }
-
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
-    }
-}
-
-impl CoreRead for Blake2bVariable {
-    fn read(&mut self, p: &mut [u8]) -> CryptoResult<usize> {
-        Ok(self.sum(p))
     }
 }

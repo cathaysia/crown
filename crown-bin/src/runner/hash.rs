@@ -1,6 +1,6 @@
 use crate::args::{ArgsHash, HashAlgorithm};
 use crate::utils::read_file;
-use crown::{core::CoreWrite, envelope::EvpHash};
+use crown::{core::Update, envelope::EvpHash};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 
@@ -125,7 +125,7 @@ pub(crate) fn calc_and_output_hash(
                     let mut hasher = create_hasher(algorithm, use_hmac, key, length)
                         .unwrap_or_else(|| panic!("unknown hash algorithm: {algorithm}"));
 
-                    hasher.write_all(content).unwrap();
+                    hasher.update(content);
                     let sum = hasher.sum();
                     tx.send((i, path, hex::encode(sum))).unwrap();
                 });

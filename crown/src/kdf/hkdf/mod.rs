@@ -1,115 +1,189 @@
 //! Package hkdf implements the HMAC-based Extract-and-Expand Key Derivation
 //! Function (HKDF) as defined in RFC 5869.
 //!
-//! HKDF is a cryptographic key derivation function (KDF) with the goal of
-//! expanding limited input keying material into one or more cryptographically
-//! strong secret keys.
+//! This module is completely allocation-free (`no_std`, no `alloc` required):
+//! - [`extract`] / [`extract_multi`] compute `PRK = HMAC(salt, ikm)`.
+//! - [`Hkdf`] holds a keyed PRK HMAC and derives arbitrary-length OKM directly
+//!   into a caller buffer via [`Hkdf::expand`] and [`Hkdf::expand_multi_info`].
+//! - [`HkdfStream`] provides incremental streaming derivation over a borrowed
+//!   `info` slice via [`HkdfStream::fill`].
+//! - Free helpers [`expand`] and [`derive`] cover single-shot derivations.
 
 #[cfg(test)]
 mod tests;
 
-use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    core::{CoreRead, CoreWrite},
-    hash::Hash,
-    mac::hmac::{self},
+    core::Update,
+    error::{CryptoError, CryptoResult},
+    hash::{Hash, HashUser},
+    mac::hmac::{self, MaybeMarshalable, HMAC},
     utils::copy,
 };
 
-/// Extract a pseudorandom key from input keying material.
+/// Extract a pseudorandom key from input keying material (RFC 5869 §2.2).
 ///
-/// This is the "extract" step of HKDF as defined in RFC 5869.
-/// It takes optional salt and input keying material (IKM) and produces
-/// a pseudorandom key (PRK) of fixed length.
+/// Computes `PRK = HMAC(salt, secret)`. An empty `salt` behaves as a string of
+/// `N` zero bytes, matching RFC 5869.
 pub fn extract<const N: usize, H, F>(hash_fn: F, secret: &[u8], salt: &[u8]) -> [u8; N]
 where
-    H: Hash<N> + crate::mac::hmac::MaybeMarshalable,
+    H: Hash<N> + MaybeMarshalable,
+    F: Fn() -> H,
+{
+    extract_multi(hash_fn, &[secret], salt)
+}
+
+/// Extract a pseudorandom key from multiple concatenated input slices without
+/// allocating an intermediate buffer.
+pub fn extract_multi<const N: usize, H, F>(hash_fn: F, secrets: &[&[u8]], salt: &[u8]) -> [u8; N]
+where
+    H: Hash<N> + MaybeMarshalable,
     F: Fn() -> H,
 {
     // RFC 5869 sets a missing salt to HashLen zero bytes. As an HMAC key that
     // pads to the same zero block as an empty key, so pass `salt` through.
     let mut extractor = hmac::new(hash_fn, salt);
-    extractor
-        .write_all(secret)
-        .expect("HMAC write should not fail");
-
-    extractor.sum()
+    for &part in secrets {
+        extractor.update(part);
+    }
+    extractor.finalize()
 }
 
-pub struct Hkdf<const N: usize, H: Hash<N>> {
-    expander: H,
-    info: Vec<u8>,
-    counter: u8,
-    /// T(i-1). `prev_len` is 0 until the first block is generated, so the
-    /// first HMAC sees T(0) as the empty string (RFC 5869).
+/// Reusable, allocation-free HKDF expander holding a keyed PRK HMAC instance.
+pub struct Hkdf<const N: usize, H: Hash<N> + MaybeMarshalable> {
+    expander: HMAC<N, H>,
+}
+
+impl<const N: usize, H: Hash<N> + MaybeMarshalable> Hkdf<N, H> {
+    /// Construct an expander from an already-extracted pseudorandom key (`PRK`).
+    pub fn from_prk<F>(hash_fn: F, prk: &[u8]) -> Self
+    where
+        F: Fn() -> H,
+    {
+        Self {
+            expander: hmac::new(hash_fn, prk),
+        }
+    }
+
+    /// Run HKDF-Extract on `(secret, salt)` and return a reusable expander.
+    pub fn new<F>(hash_fn: F, secret: &[u8], salt: &[u8]) -> Self
+    where
+        F: Fn() -> H,
+    {
+        let prk = Zeroizing::new(extract(&hash_fn, secret, salt));
+        Self::from_prk(hash_fn, &*prk)
+    }
+
+    /// Expand output keying material into `okm` for the given `info` context.
+    ///
+    /// Returns an error if `okm.len() > 255 * N` (RFC 5869 §2.3 limit).
+    pub fn expand(&mut self, info: &[u8], okm: &mut [u8]) -> CryptoResult<()> {
+        self.expand_multi_info(&[info], okm)
+    }
+
+    /// Expand output keying material into `okm` using multiple concatenated
+    /// `info` slices (avoiding heap allocation for protocol labels such as
+    /// TLS 1.3 or HPKE `LabeledExpand`).
+    ///
+    /// Returns an error if `okm.len() > 255 * N` (RFC 5869 §2.3 limit).
+    pub fn expand_multi_info(&mut self, info: &[&[u8]], okm: &mut [u8]) -> CryptoResult<()> {
+        if okm.is_empty() {
+            return Ok(());
+        }
+        let max_len = 255usize.saturating_mul(N);
+        if okm.len() > max_len {
+            return Err(CryptoError::StrError("hkdf: entropy limit reached"));
+        }
+
+        let mut prev = Zeroizing::new([0u8; N]);
+        let mut remaining = okm;
+
+        for counter in 1u8..=255 {
+            if remaining.is_empty() {
+                break;
+            }
+            self.expander.reset();
+            if counter > 1 {
+                self.expander.update(&*prev);
+            }
+            for &part in info {
+                self.expander.update(part);
+            }
+            self.expander.update(&[counter]);
+
+            *prev = self.expander.sum();
+            let take = copy(remaining, &*prev);
+            remaining = &mut remaining[take..];
+        }
+
+        self.expander.reset();
+        Ok(())
+    }
+
+    /// Convert this expander into an incremental [`HkdfStream`] bound to `info`.
+    pub fn into_stream<'a>(self, info: &'a [u8]) -> HkdfStream<'a, N, H> {
+        HkdfStream {
+            expander: self.expander,
+            info,
+            counter: 1,
+            prev: [0; N],
+            prev_len: 0,
+            buf: [0; N],
+            buf_pos: 0,
+            buf_len: 0,
+        }
+    }
+}
+
+/// Incremental, allocation-free HKDF-Expand stream over a borrowed `info` slice.
+pub struct HkdfStream<'a, const N: usize, H: Hash<N> + MaybeMarshalable> {
+    expander: HMAC<N, H>,
+    info: &'a [u8],
+    /// Next RFC 5869 block counter in `1..=256` (`256` means all 255 blocks have been generated).
+    counter: u16,
+    /// `T(i-1)`. `prev_len` is 0 until the first block is generated.
     prev: [u8; N],
     prev_len: usize,
-    /// Last generated block, with a read cursor for partial consumption.
+    /// Last generated block with a read cursor for partial consumption.
     buf: [u8; N],
     buf_pos: usize,
     buf_len: usize,
 }
 
-impl<const N: usize, H: Hash<N>> Hkdf<N, H> {
+impl<'a, const N: usize, H: Hash<N> + MaybeMarshalable> HkdfStream<'a, N, H> {
     #[inline]
     fn buf_remain(&self) -> usize {
         self.buf_len - self.buf_pos
     }
-}
 
-impl<const N: usize, H: Hash<N>> Zeroize for Hkdf<N, H> {
-    fn zeroize(&mut self) {
-        self.expander.reset();
-        core::hint::black_box(&self.expander);
-        self.info.as_mut_slice().zeroize();
-        self.counter.zeroize();
-        self.prev.zeroize();
-        self.prev_len.zeroize();
-        self.buf.zeroize();
-        self.buf_pos.zeroize();
-        self.buf_len.zeroize();
-    }
-}
-
-impl<const N: usize, H: Hash<N>> Drop for Hkdf<N, H> {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
-}
-
-impl<const N: usize, H: Hash<N>> CoreRead for Hkdf<N, H> {
-    fn read(&mut self, p: &mut [u8]) -> crate::error::CryptoResult<usize> {
-        let need = p.len();
-        let remains = self.buf_remain() + (255 - self.counter + 1) as usize * N;
+    /// Fill `out` completely with the next bytes from the HKDF-Expand stream.
+    ///
+    /// Fails without partial output if filling `out` would exceed the RFC 5869
+    /// `255 * N` byte entropy limit.
+    pub fn fill(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+        let need = out.len();
+        let blocks_left = 256usize.saturating_sub(self.counter as usize);
+        let remains = self
+            .buf_remain()
+            .saturating_add(blocks_left.saturating_mul(N));
         if remains < need {
-            return Err(crate::error::CryptoError::StrError(
-                "hkdf: entropy limit reached",
-            ));
+            return Err(CryptoError::StrError("hkdf: entropy limit reached"));
         }
 
-        let mut n = copy(p, &self.buf[self.buf_pos..self.buf_len]);
+        let mut n = copy(out, &self.buf[self.buf_pos..self.buf_len]);
         self.buf_pos += n;
-        let mut p = &mut p[n..];
+        let mut p = &mut out[n..];
 
         while !p.is_empty() {
-            if self.counter > 1 {
-                self.expander.reset();
-            }
-            self.expander
-                .write_all(&self.prev[..self.prev_len])
-                .expect("HMAC write should not fail");
-            self.expander
-                .write_all(&self.info)
-                .expect("HMAC write should not fail");
-            self.expander
-                .write_all(&[self.counter])
-                .expect("HMAC write should not fail");
+            self.expander.reset();
+            self.expander.update(&self.prev[..self.prev_len]);
+            self.expander.update(self.info);
+            self.expander.update(&[self.counter as u8]);
             let mut block = self.expander.sum();
             self.prev = block;
             self.prev_len = N;
-            (self.counter, _) = self.counter.overflowing_add(1);
+            self.counter += 1;
 
             self.buf = block;
             block.zeroize();
@@ -120,51 +194,56 @@ impl<const N: usize, H: Hash<N>> CoreRead for Hkdf<N, H> {
             p = &mut p[n..];
         }
 
-        Ok(need)
+        Ok(())
     }
 }
 
-/// Expand a pseudorandom key to the desired length.
-///
-/// This is the "expand" step of HKDF as defined in RFC 5869.
-/// It takes a pseudorandom key (PRK), optional context info, and desired
-/// output length, and produces the output keying material (OKM).
+impl<const N: usize, H: Hash<N> + MaybeMarshalable> Zeroize for HkdfStream<'_, N, H> {
+    fn zeroize(&mut self) {
+        self.expander.reset();
+        core::hint::black_box(&self.expander);
+        self.counter.zeroize();
+        self.prev.zeroize();
+        self.prev_len.zeroize();
+        self.buf.zeroize();
+        self.buf_pos.zeroize();
+        self.buf_len.zeroize();
+    }
+}
+
+impl<const N: usize, H: Hash<N> + MaybeMarshalable> Drop for HkdfStream<'_, N, H> {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+/// One-shot HKDF-Expand (RFC 5869 §2.3) directly into `okm`.
 pub fn expand<const N: usize, H, F>(
     hash_fn: F,
     pseudorandom_key: &[u8],
     info: &[u8],
-) -> impl CoreRead
+    okm: &mut [u8],
+) -> CryptoResult<()>
 where
-    H: Hash<N> + crate::mac::hmac::MaybeMarshalable,
+    H: Hash<N> + MaybeMarshalable,
     F: Fn() -> H,
 {
-    let expander = crate::mac::hmac::new(hash_fn, pseudorandom_key);
-    Hkdf {
-        expander,
-        info: info.to_vec(),
-        counter: 1,
-        prev: [0; N],
-        prev_len: 0,
-        buf: [0; N],
-        buf_pos: 0,
-        buf_len: 0,
-    }
+    Hkdf::from_prk(hash_fn, pseudorandom_key).expand(info, okm)
 }
 
-// New returns a Reader, from which keys can be read, using the given hash,
-// secret, salt and context info. Salt and info can be nil.
-pub fn new<const N: usize, F, H>(
+/// One-shot HKDF-Extract + Expand (RFC 5869) directly into `okm`.
+pub fn derive<const N: usize, H, F>(
     hash_fn: F,
     secret: &[u8],
     salt: &[u8],
     info: &[u8],
-) -> impl CoreRead
+    okm: &mut [u8],
+) -> CryptoResult<()>
 where
-    H: Hash<N> + crate::mac::hmac::MaybeMarshalable,
-    F: Fn() -> H + Copy,
+    H: Hash<N> + MaybeMarshalable,
+    F: Fn() -> H,
 {
-    let prk = Zeroizing::new(extract(hash_fn, secret, salt));
-    expand(hash_fn, &*prk, info)
+    Hkdf::new(hash_fn, secret, salt).expand(info, okm)
 }
 
 #[cfg(test)]
@@ -173,28 +252,18 @@ mod zeroize_tests {
     use crate::hash::sha256::new256;
 
     #[test]
-    fn hkdf_zeroize_clears_state() {
+    fn hkdf_stream_zeroize_clears_state() {
         let prk = extract(new256, b"ikm-secret-material", b"salt-bytes");
         let info = b"hkdf-context-info";
-        let mut hkdf = Hkdf {
-            expander: crate::mac::hmac::new(new256, &prk),
-            info: info.to_vec(),
-            counter: 1,
-            prev: [0u8; 32],
-            prev_len: 0,
-            buf: [0u8; 32],
-            buf_pos: 0,
-            buf_len: 0,
-        };
+        let mut hkdf = Hkdf::from_prk(new256, &prk).into_stream(info);
 
-        let reset_expander_sum = crate::mac::hmac::new(new256, &prk).sum();
+        let reset_expander_sum = hmac::new(new256, &prk).sum();
 
-        // Read 40 bytes (> 1 block, partial 2nd block) so prev, buf, cursors,
-        // counter, expander, and info are all populated with non-zero state.
+        // Fill 40 bytes (> 1 block, partial 2nd block) so prev, buf, cursors,
+        // counter, and expander are all populated with non-zero state.
         let mut okm = [0u8; 40];
-        hkdf.read_exact(&mut okm).unwrap();
+        hkdf.fill(&mut okm).unwrap();
         assert_ne!(hkdf.expander.sum(), reset_expander_sum);
-        assert!(hkdf.info.iter().any(|&b| b != 0));
         assert!(hkdf.prev.iter().any(|&b| b != 0));
         assert!(hkdf.buf.iter().any(|&b| b != 0));
         assert_eq!(hkdf.prev_len, 32);
@@ -204,13 +273,50 @@ mod zeroize_tests {
 
         hkdf.zeroize();
         assert_eq!(hkdf.expander.sum(), reset_expander_sum);
-        assert_eq!(hkdf.info.len(), info.len());
-        assert!(hkdf.info.iter().all(|&b| b == 0));
         assert_eq!(hkdf.prev, [0u8; 32]);
         assert_eq!(hkdf.buf, [0u8; 32]);
         assert_eq!(hkdf.prev_len, 0);
         assert_eq!(hkdf.buf_len, 0);
         assert_eq!(hkdf.buf_pos, 0);
         assert_eq!(hkdf.counter, 0);
+    }
+
+    #[test]
+    fn hkdf_stream_enforces_255_block_limit_without_counter_wrap() {
+        let prk = extract(new256, b"ikm", b"salt");
+        let info = b"info";
+        const MAX_LEN: usize = 255 * 32;
+
+        let mut expected_max = alloc::vec![0u8; MAX_LEN];
+        Hkdf::from_prk(new256, &prk)
+            .expand(info, &mut expected_max)
+            .unwrap();
+
+        let mut stream = Hkdf::from_prk(new256, &prk).into_stream(info);
+        let mut head = alloc::vec![0u8; MAX_LEN - 5];
+        stream.fill(&mut head).unwrap();
+        assert_eq!(head, expected_max[..MAX_LEN - 5]);
+
+        // Requesting 6 bytes when only 5 remain must fail atomically without
+        // modifying `overshoot` or consuming the remaining buffered bytes.
+        let mut overshoot = [0xAAu8; 6];
+        assert_eq!(
+            stream.fill(&mut overshoot),
+            Err(CryptoError::StrError("hkdf: entropy limit reached"))
+        );
+        assert_eq!(overshoot, [0xAAu8; 6]);
+
+        let mut tail = [0u8; 5];
+        stream.fill(&mut tail).unwrap();
+        assert_eq!(tail, expected_max[MAX_LEN - 5..]);
+
+        // Zero-length fill at exhaustion is a no-op; 1 more byte fails cleanly.
+        stream.fill(&mut []).unwrap();
+        let mut extra = [0xBBu8; 1];
+        assert_eq!(
+            stream.fill(&mut extra),
+            Err(CryptoError::StrError("hkdf: entropy limit reached"))
+        );
+        assert_eq!(extra, [0xBBu8; 1]);
     }
 }

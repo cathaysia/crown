@@ -9,7 +9,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::kdf::HashFactory;
 use alloc::vec::Vec;
@@ -62,10 +62,10 @@ pub fn derive(
 
     let mut out = Zeroizing::new(Vec::with_capacity(key_len));
     let mut h = hash()?;
-    h.write(key)?;
-    h.write(xcghash)?;
-    h.write(&[ty.as_char()])?;
-    h.write(session_id)?;
+    h.update(key);
+    h.update(xcghash);
+    h.update(&[ty.as_char()]);
+    h.update(session_id);
     let mut block = Zeroizing::new(h.sum());
     let dsize = block.len();
 
@@ -73,9 +73,9 @@ pub fn derive(
     let mut have = out.len();
     while have < key_len {
         let mut h = hash()?;
-        h.write(key)?;
-        h.write(xcghash)?;
-        h.write(&block)?;
+        h.update(key);
+        h.update(xcghash);
+        h.update(&block);
         block = Zeroizing::new(h.sum());
 
         let take = core::cmp::min(dsize, key_len - have);

@@ -20,9 +20,10 @@ use bytes::BufMut;
 #[cfg(feature = "marshal")]
 use crown_derive::Marshal;
 
+#[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
 use crate::{
-    core::CoreWrite,
-    error::CryptoResult,
+    core::Update,
     hash::{
         md5::{self, Md5},
         sha1::{self, Sha1},
@@ -43,18 +44,10 @@ pub struct Md5Sha1 {
     sha1: Sha1,
 }
 
-impl CoreWrite for Md5Sha1 {
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        let md5 = self.md5.write(p)?;
-        let sha1 = self.sha1.write(p)?;
-        debug_assert_eq!(md5, sha1);
-        Ok(md5)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        self.md5.flush()?;
-        self.sha1.flush()?;
-        Ok(())
+impl Update for Md5Sha1 {
+    fn update(&mut self, p: &[u8]) {
+        self.md5.update(p);
+        self.sha1.update(p);
     }
 }
 
@@ -86,6 +79,19 @@ impl Hash<36> for Md5Sha1 {
         }
         result
     }
+
+    fn finalize(self) -> [u8; 36] {
+        let md5 = self.md5.finalize();
+        let sha1 = self.sha1.finalize();
+
+        let mut result = [0u8; 36];
+        {
+            let mut result = result.as_mut_slice();
+            result.put_slice(&md5);
+            result.put_slice(&sha1);
+        }
+        result
+    }
 }
 
 /// Create a new [Hash] computing the MD5+SHA1 composite digest.
@@ -99,6 +105,6 @@ pub fn new_md5_sha1() -> Md5Sha1 {
 /// Compute the MD5+SHA1 composite digest of the input.
 pub fn sum_md5_sha1(input: &[u8]) -> [u8; 36] {
     let mut h = new_md5_sha1();
-    h.write_all(input).unwrap();
-    h.sum()
+    h.update(input);
+    h.finalize()
 }

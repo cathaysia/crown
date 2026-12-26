@@ -16,9 +16,10 @@ use crown_derive::Marshal;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
 use crate::{
-    core::CoreWrite,
-    error::CryptoResult,
+    core::Update,
     hash::{Hash, HashUser},
 };
 
@@ -62,7 +63,7 @@ impl Sha1 {
         let padlen = &mut tmp[..t as usize + 8];
         padlen[t as usize..].copy_from_slice(&len_bits.to_be_bytes());
 
-        self.write_all(padlen).unwrap();
+        self.update(padlen);
 
         if self.nx != 0 {
             panic!("d.nx != 0");
@@ -152,11 +153,9 @@ impl Sha1 {
     }
 }
 
-impl CoreWrite for Sha1 {
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        let nn = p.len();
-        self.len += nn as u64;
-        let mut p = p;
+impl Update for Sha1 {
+    fn update(&mut self, mut p: &[u8]) {
+        self.len += p.len() as u64;
 
         if self.nx > 0 {
             let n = core::cmp::min(CHUNK - self.nx, p.len());
@@ -182,12 +181,6 @@ impl CoreWrite for Sha1 {
             self.nx = p.len();
             self.x[..self.nx].copy_from_slice(p);
         }
-
-        Ok(nn)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -216,6 +209,10 @@ impl Hash<20> for Sha1 {
         let mut d0 = self.clone();
         d0.check_sum()
     }
+
+    fn finalize(mut self) -> [u8; 20] {
+        self.check_sum()
+    }
 }
 
 /// Create a new [Hash] computing the SHA1 checksum.
@@ -230,9 +227,9 @@ pub fn new() -> Sha1 {
     d
 }
 
-/// Compute the SHA-384 checksum of the data.
+/// Compute the SHA-1 checksum of the data.
 pub fn sum(data: &[u8]) -> [u8; Sha1::SIZE] {
     let mut d = new();
-    d.write_all(data).unwrap();
-    d.check_sum()
+    d.update(data);
+    d.finalize()
 }

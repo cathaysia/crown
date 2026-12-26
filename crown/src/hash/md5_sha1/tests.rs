@@ -35,19 +35,19 @@ fn streaming_matches_oneshot() {
     let expected = sum_md5_sha1(&data);
 
     let mut h = new_md5_sha1();
-    h.write_all(&data[..13]).unwrap();
-    h.write_all(&data[13..97]).unwrap();
-    h.write_all(&data[97..]).unwrap();
+    h.update(&data[..13]);
+    h.update(&data[13..97]);
+    h.update(&data[97..]);
     assert_eq!(h.sum(), expected);
 }
 
 #[test]
 fn reset_reuses_state() {
     let mut h = new_md5_sha1();
-    h.write_all(b"abc").unwrap();
+    h.update(b"abc");
     assert_eq!(h.sum(), sum_md5_sha1(b"abc"));
 
     h.reset();
-    h.write_all(b"").unwrap();
+    h.update(b"");
     assert_eq!(h.sum(), sum_md5_sha1(b""));
 }

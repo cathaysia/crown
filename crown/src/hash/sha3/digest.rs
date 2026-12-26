@@ -1,20 +1,75 @@
-use crate::{core::CoreWrite, error::CryptoResult, hash::HashUser, utils::subtle::xor::xor_bytes};
+use crate::{
+    core::{Update, XofReader},
+    hash::HashUser,
+    utils::subtle::xor::xor_bytes,
+};
+use zeroize::Zeroize;
 
 #[cfg(feature = "marshal")]
-use crate::error::CryptoError;
+use crate::error::{CryptoError, CryptoResult};
 #[cfg(feature = "marshal")]
 use crate::mac::hmac::Marshalable;
 
 use super::*;
 
-/// spongeDirection indicates the direction bytes are flowing through the sponge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub(super) enum SpongeDirection {
-    /// spongeAbsorbing indicates that the sponge is absorbing input.
-    Absorbing = 0,
-    /// spongeSqueezing indicates that the sponge is being squeezed.
-    Squeezing = 1,
+/// Squeezing-phase reader for SHAKE128/256, cSHAKE, and KECCAK-KMAC XOFs.
+///
+/// Obtained by consuming an absorbing [`Shake`] via
+/// [`ExtendableOutput::finalize_xof`](crate::core::ExtendableOutput::finalize_xof).
+/// Once in this state, additional input can no longer be absorbed at compile time.
+#[derive(Clone)]
+pub struct ShakeReader {
+    a: [u8; 1600 / 8],
+    n: usize,
+    rate: usize,
+}
+
+impl ShakeReader {
+    fn permute(&mut self) {
+        keccak_f1600(&mut self.a);
+        self.n = 0;
+    }
+}
+
+impl XofReader for ShakeReader {
+    fn squeeze(&mut self, mut out: &mut [u8]) {
+        // `SHA3_squeeze` copies whole blocks, permuting between them; it wants
+        // a freshly permuted state, so drain first. The remaining partial block
+        // is left to the loop below.
+        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+        {
+            if self.n == self.rate {
+                self.permute();
+            }
+            if self.n == 0 {
+                let blocks = out.len() / self.rate;
+                if blocks > 0 {
+                    super::asm::squeeze(&mut self.a, &mut out[..blocks * self.rate], self.rate);
+                    out = &mut out[blocks * self.rate..];
+                    self.n = self.rate;
+                }
+            }
+        }
+
+        while !out.is_empty() {
+            if self.n == self.rate {
+                self.permute();
+            }
+
+            let x = core::cmp::min(out.len(), self.rate - self.n);
+            out[..x].copy_from_slice(&self.a[self.n..self.n + x]);
+            self.n += x;
+            out = &mut out[x..];
+        }
+    }
+}
+
+impl Drop for ShakeReader {
+    fn drop(&mut self) {
+        self.a.zeroize();
+        self.n.zeroize();
+        self.rate.zeroize();
+    }
 }
 
 /// [Sha3] is a SHA-3 hash implementation.
@@ -23,9 +78,8 @@ pub struct Sha3<const N: usize> {
     /// main state of the hash
     pub(super) a: [u8; 1600 / 8], // 200 bytes
 
-    /// a[n:rate] is the buffer. If absorbing, it's the remaining space to XOR
-    /// into before running the permutation. If squeezing, it's the remaining
-    /// output to produce before running the permutation.
+    /// a[n:rate] is the remaining buffer space to XOR into before running the
+    /// permutation.
     pub(super) n: usize,
     pub(super) rate: usize,
 
@@ -42,9 +96,6 @@ pub struct Sha3<const N: usize> {
     ///     "Draft FIPS 202: SHA-3 Standard: Permutation-Based Hash and
     ///      Extendable-Output Functions (May 2014)"
     pub(super) dsbyte: u8,
-
-    /// whether the sponge is absorbing or squeezing
-    pub(super) state: SpongeDirection,
 }
 
 impl<const N: usize> Sha3<N> {
@@ -54,89 +105,22 @@ impl<const N: usize> Sha3<N> {
         self.n = 0;
     }
 
-    /// padAndPermute appends the domain separation bits in dsbyte, applies
-    /// the multi-bitrate 10..1 padding rule, and permutes the state.
-    fn pad_and_permute(&mut self) {
-        // Pad with this instance's domain-separator bits. We know that there's
-        // at least one byte of space in the sponge because, if it were full,
-        // permute would have been called to empty it. dsbyte also contains the
-        // first one bit for the padding. See the comment in the state struct.
+    /// Append domain separation bits in `dsbyte`, apply the multi-bitrate
+    /// `10*1` padding rule, permute once, and transition to [`ShakeReader`].
+    pub(crate) fn into_reader(mut self) -> ShakeReader {
         self.a[self.n] ^= self.dsbyte;
-        // This adds the final one bit for the padding. Because of the way that
-        // bits are numbered from the LSB upwards, the final bit is the MSB of
-        // the last byte.
         self.a[self.rate - 1] ^= 0x80;
-        // Apply the permutation
         self.permute();
-        self.state = SpongeDirection::Squeezing;
-    }
-
-    /// read squeezes an arbitrary number of bytes from the sponge.
-    pub(crate) fn read_generic(&mut self, out: &mut [u8]) -> CryptoResult<usize> {
-        // If we're still absorbing, pad and apply the permutation.
-        if self.state == SpongeDirection::Absorbing {
-            self.pad_and_permute();
+        ShakeReader {
+            a: self.a,
+            n: self.n,
+            rate: self.rate,
         }
-
-        let n = out.len();
-        let mut out = out;
-
-        // `SHA3_squeeze` copies whole blocks, permuting between them; it wants
-        // a freshly permuted state, so drain first. The remaining partial block
-        // is left to the loop below.
-        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
-        {
-            if self.n == self.rate {
-                self.permute();
-            }
-            let blocks = out.len() / self.rate;
-            if blocks > 0 {
-                super::asm::squeeze(&mut self.a, &mut out[..blocks * self.rate], self.rate);
-                out = &mut out[blocks * self.rate..];
-                self.n = self.rate;
-            }
-        }
-
-        // Now, do the squeezing.
-        while !out.is_empty() {
-            // Apply the permutation if we've squeezed the sponge dry.
-            if self.n == self.rate {
-                self.permute();
-            }
-
-            let x = core::cmp::min(out.len(), self.rate - self.n);
-            out[..x].copy_from_slice(&self.a[self.n..self.n + x]);
-            self.n += x;
-            out = &mut out[x..];
-        }
-
-        Ok(n)
-    }
-
-    fn sum_generic(&self) -> [u8; N] {
-        if self.state != SpongeDirection::Absorbing {
-            panic!("sha3: Sum after Read");
-        }
-
-        // Make a copy of the original hash so that caller can keep writing
-        // and summing.
-        let mut dup = self.clone();
-        let mut hash = [0u8; N];
-        dup.read_generic(&mut hash).unwrap();
-
-        hash
     }
 }
 
-impl<const N: usize> CoreWrite for Sha3<N> {
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        if self.state != SpongeDirection::Absorbing {
-            panic!("sha3: Write after Read");
-        }
-
-        let n = p.len();
-        let mut p = p;
-
+impl<const N: usize> Update for Sha3<N> {
+    fn update(&mut self, mut p: &[u8]) {
         // `SHA3_absorb` needs a block-aligned state and whole blocks; it fuses
         // the block XORs with the permutation and hands back the remainder.
         #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
@@ -155,12 +139,6 @@ impl<const N: usize> CoreWrite for Sha3<N> {
                 self.permute();
             }
         }
-
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -178,19 +156,19 @@ impl<const N: usize> HashUser for Sha3<N> {
     /// Reset resets the Digest to its initial state.
     fn reset(&mut self) {
         // Zero the permutation's state.
-        for i in 0..self.a.len() {
-            self.a[i] = 0;
-        }
-        self.state = SpongeDirection::Absorbing;
+        self.a.fill(0);
         self.n = 0;
     }
 }
 
 impl<const N: usize> crate::hash::Hash<N> for Sha3<N> {
-    /// Sum appends the current hash to b and returns the resulting slice.
-    /// It does not change the underlying hash state.
+    /// Compute the digest without mutating the absorbing state.
     fn sum(&mut self) -> [u8; N] {
-        self.sum_generic()
+        self.clone().into_reader().squeeze_array()
+    }
+
+    fn finalize(self) -> [u8; N] {
+        self.into_reader().squeeze_array()
     }
 }
 
@@ -203,7 +181,7 @@ const MAGIC_SHAKE: &str = "sha\x09";
 const MAGIC_CSHAKE: &str = "sha\x0a";
 #[cfg(feature = "marshal")]
 const MAGIC_KECCAK: &str = "sha\x0b";
-// magic || rate || main state || n || sponge direction
+// magic || rate || main state || n || sponge direction (0 = absorbing)
 #[cfg(feature = "marshal")]
 pub(crate) const MARSHALED_SIZE: usize = 4 + 1 + 200 + 1 + 1;
 
@@ -231,13 +209,11 @@ impl<const N: usize> Marshalable for Sha3<N> {
         b.put_u8(self.rate as u8);
         b.put_slice(&self.a);
         b.put_u8(self.n as u8);
-        b.put_u8(self.state as u8);
+        b.put_u8(0);
         Ok(len - b.len())
     }
 
     fn unmarshal_binary(&mut self, b: &[u8]) -> CryptoResult<()> {
-        use crate::error::CryptoError;
-
         if b.len() != MARSHALED_SIZE {
             return Err(CryptoError::InvalidHashState);
         }
@@ -263,15 +239,13 @@ impl<const N: usize> Marshalable for Sha3<N> {
             return Err(CryptoError::InvalidHashState);
         }
 
+        let n = b[1600 / 8] as usize;
+        let dir = b[1600 / 8 + 1];
+        if n >= self.rate || dir != 0 {
+            return Err(CryptoError::InvalidHashState);
+        }
         self.a.copy_from_slice(&b[..1600 / 8]);
-        let b = &b[1600 / 8..];
-        self.n = b[0] as usize;
-        let b = &b[1..];
-        self.state = match b[0] {
-            0 => SpongeDirection::Absorbing,
-            1 => SpongeDirection::Squeezing,
-            _ => return Err(CryptoError::InvalidHashState),
-        };
+        self.n = n;
         Ok(())
     }
 }

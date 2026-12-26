@@ -7,7 +7,7 @@ use arbitrary::Arbitrary;
 use crown::block::aes::Aes;
 use crown::block::sm4::Sm4;
 use crown::block::twofish::Twofish;
-use crown::core::CoreWrite;
+use crown::core::Update;
 use crown::envelope::{
     aes_key_unwrap, aes_key_unwrap_padded, aes_key_wrap, aes_key_wrap_padded, ff1_decrypt,
     ff1_encrypt, EvpHash, EvpMac, EvpXts,
@@ -203,10 +203,10 @@ fuzz_target!(|action: Action| {
                 _ => EvpHash::new_sha512_hmac,
             };
             if let (Ok(mut whole), Ok(mut part)) = (factory(&key), factory(&key)) {
-                let _ = whole.write(&data);
+                whole.update(&data);
                 let at = (split as usize) % (data.len() + 1);
-                let _ = part.write(&data[..at]);
-                let _ = part.write(&data[at..]);
+                part.update(&data[..at]);
+                part.update(&data[at..]);
                 assert_eq!(whole.sum(), part.sum(), "hmac chunked mismatch");
             }
         }

@@ -12,7 +12,7 @@
 //! used with any curve.
 
 use crate::bn::Bn;
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::ec::{curve, generator, mul_base, Curve, CurveId, Point};
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha256::sum256;
@@ -157,9 +157,9 @@ where
 {
     let mut mac = HMAC::new(hash_fn, key);
     for piece in pieces {
-        mac.write_all(piece).expect("HMAC write should not fail");
+        mac.update(piece);
     }
-    mac.sum()
+    mac.finalize()
 }
 
 /// RFC 6979 §3.2 deterministic ECDSA signing over an already-computed digest.

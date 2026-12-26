@@ -17,7 +17,7 @@ mod tests;
 mod sum;
 pub use sum::*;
 
-use crate::utils::subtle::constant_time_eq;
+use crate::{core::Update, utils::subtle::constant_time_eq};
 use zeroize::Zeroize;
 
 /// Sum generates an authenticator for msg using a one-time key and puts the
@@ -102,6 +102,12 @@ impl Poly1305 {
         let mac = self.mac.sum();
         self.finalized = true;
         constant_time_eq(&mac, expected)
+    }
+}
+
+impl Update for Poly1305 {
+    fn update(&mut self, data: &[u8]) {
+        self.write(data);
     }
 }
 

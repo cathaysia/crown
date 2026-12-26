@@ -6,7 +6,6 @@
 
 use arbitrary::Arbitrary;
 use crown::block::aes::Aes;
-use crown::core::CoreRead;
 use crown::envelope::EvpHash;
 use crown::kdf::kbkdf::{FixedInput, Mode};
 use crown::kdf::sshkdf::SshKdfType;
@@ -175,10 +174,9 @@ fuzz_target!(|action: Action| {
             info,
             len,
         } => {
-            let mut okm =
-                crown::kdf::hkdf::new::<32, _, _>(crown::hash::sha256::new256, &ikm, &salt, &info);
             let mut out = vec![0u8; (len as usize % 64) + 1];
-            okm.read(&mut out).unwrap();
+            crown::kdf::hkdf::derive(crown::hash::sha256::new256, &ikm, &salt, &info, &mut out)
+                .unwrap();
         }
         Action::Pbkdf2 {
             pass,

@@ -27,9 +27,10 @@ use crown_derive::Marshal;
 #[allow(unused_imports)]
 use bytes::BufMut;
 
+#[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
 use crate::{
-    core::CoreWrite,
-    error::CryptoResult,
+    core::Update,
     hash::{Hash, HashUser},
 };
 
@@ -108,11 +109,9 @@ fn block_soft(h: &mut [u64; 8], p: &[u8]) {
     }
 }
 
-impl CoreWrite for Whirlpool {
-    fn write(&mut self, p: &[u8]) -> CryptoResult<usize> {
-        let nn = p.len();
-        self.len = self.len.wrapping_add(nn as u64);
-        let mut p = p;
+impl Update for Whirlpool {
+    fn update(&mut self, mut p: &[u8]) {
+        self.len = self.len.wrapping_add(p.len() as u64);
 
         if self.num > 0 {
             let n = core::cmp::min(p.len(), CHUNK - self.num);
@@ -136,12 +135,6 @@ impl CoreWrite for Whirlpool {
             self.data[..p.len()].copy_from_slice(p);
             self.num = p.len();
         }
-
-        Ok(nn)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -162,38 +155,46 @@ impl HashUser for Whirlpool {
     }
 }
 
-impl Hash<64> for Whirlpool {
-    fn sum(&mut self) -> [u8; 64] {
-        // Make a copy of self, so that caller can keep writing and summing.
-        let mut d = self.clone();
-
+impl Whirlpool {
+    fn check_sum(&mut self) -> [u8; 64] {
         // Append the 0x80 byte, zero-fill, and store the 256-bit big-endian
         // bit length in the last 32 bytes (only the low 128 bits are
         // representable through the byte-oriented API).
-        let bits = (d.len as u128).wrapping_mul(8);
+        let bits = (self.len as u128).wrapping_mul(8);
 
-        d.data[d.num] = 0x80;
-        let mut off = d.num + 1;
+        self.data[self.num] = 0x80;
+        let mut off = self.num + 1;
 
         if off > CHUNK - COUNTER {
-            d.data[off..CHUNK].fill(0);
-            let buf = d.data;
-            block(&mut d.h, &buf);
+            self.data[off..CHUNK].fill(0);
+            let buf = self.data;
+            block(&mut self.h, &buf);
             off = 0;
         }
 
-        d.data[off..CHUNK - COUNTER].fill(0);
-        d.data[CHUNK - COUNTER..CHUNK - 16].fill(0);
-        d.data[CHUNK - 16..].copy_from_slice(&bits.to_be_bytes());
+        self.data[off..CHUNK - COUNTER].fill(0);
+        self.data[CHUNK - COUNTER..CHUNK - 16].fill(0);
+        self.data[CHUNK - 16..].copy_from_slice(&bits.to_be_bytes());
 
-        let buf = d.data;
-        block(&mut d.h, &buf);
+        let buf = self.data;
+        block(&mut self.h, &buf);
 
         let mut out = [0u8; 64];
-        for (i, w) in d.h.iter().enumerate() {
+        for (i, w) in self.h.iter().enumerate() {
             out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
         }
         out
+    }
+}
+
+impl Hash<64> for Whirlpool {
+    fn sum(&mut self) -> [u8; 64] {
+        let mut d = self.clone();
+        d.check_sum()
+    }
+
+    fn finalize(mut self) -> [u8; 64] {
+        self.check_sum()
     }
 }
 
@@ -212,8 +213,8 @@ pub fn new_whirlpool() -> Whirlpool {
 /// Compute the Whirlpool checksum of the input.
 pub fn sum_whirlpool(input: &[u8]) -> [u8; 64] {
     let mut h = new_whirlpool();
-    h.write_all(input).unwrap();
-    h.sum()
+    h.update(input);
+    h.finalize()
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ mod tests;
 mod ge;
 mod sc;
 
-use crate::core::{CoreRead, CoreWrite};
+use crate::core::{ExtendableOutput, Update, XofReader};
 use crate::hash::sha3::new_shake256;
 use crate::rng::Rng;
 use crate::utils::subtle::constant_time_eq;
@@ -46,11 +46,9 @@ pub const MAX_CONTEXT_SIZE: usize = 255;
 fn shake256(parts: &[&[u8]]) -> [u8; 114] {
     let mut h = new_shake256();
     for part in parts {
-        h.write_all(part).expect("hash write cannot fail");
+        h.update(part);
     }
-    let mut out = [0u8; 114];
-    h.read_exact(&mut out).expect("shake read cannot fail");
-    out
+    h.finalize_xof().squeeze_array()
 }
 
 /// `dom4(phflag, context) = "SigEd448" || phflag || context_len || context`.
@@ -94,10 +92,8 @@ pub fn public_from_secret(secret: &[u8; SECRET_KEY_SIZE]) -> [u8; PUBLIC_KEY_SIZ
 /// SHAKE256(msg) squeezed to 64 bytes — the Ed448ph prehash PH(M).
 pub fn prehash(msg: &[u8]) -> [u8; PREHASH_SIZE] {
     let mut h = new_shake256();
-    h.write_all(msg).expect("hash write cannot fail");
-    let mut out = [0u8; PREHASH_SIZE];
-    h.read_exact(&mut out).expect("shake read cannot fail");
-    out
+    h.update(msg);
+    h.finalize_xof().squeeze_array()
 }
 
 fn sign_inner(

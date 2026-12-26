@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use zeroize::Zeroize;
 
-use crate::core::{CoreRead, CoreWrite};
+use crate::core::{ExtendableOutput, Update, XofReader};
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::sha3::{new_shake256, Shake};
 use crate::utils::subtle::constant_time_eq;
@@ -27,9 +27,9 @@ use super::sample::{expand_a, expand_mask_vector, expand_s, sample_in_ball_ntt};
 fn shake256_xof(parts: &[&[u8]], out: &mut [u8]) {
     let mut h: Shake<64> = new_shake256();
     for p in parts {
-        h.write_all(p).expect("shake write");
+        h.update(p);
     }
-    h.read_exact(out).expect("shake read");
+    h.finalize_xof().squeeze(out);
 }
 
 fn zeroize_polys(polys: &mut [Poly]) {

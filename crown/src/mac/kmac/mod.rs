@@ -21,10 +21,10 @@ use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 use crate::{
-    core::{CoreRead, CoreWrite},
+    core::{ExtendableOutput, Update, XofReader},
     error::CryptoResult,
     hash::{
-        sha3::{new_cshake128, new_cshake256, Shake},
+        sha3::{new_cshake128, new_cshake256, Shake, ShakeReader},
         HashUser,
     },
     utils::subtle::constant_time_eq,
@@ -91,7 +91,7 @@ fn encode_string(s: &[u8]) -> Vec<u8> {
 fn absorb_key<const N: usize>(shake: &mut Shake<N>, key: &[u8], rate: usize) {
     let mut key_str = encode_string(key);
     let mut encoded = bytepad(&key_str, rate);
-    shake.write_all(&encoded).unwrap();
+    shake.update(&encoded);
     key_str.zeroize();
     encoded.zeroize();
 }
@@ -129,7 +129,7 @@ impl Kmac128 {
         if self.finalized {
             panic!("kmac: write to MAC after Sum or Verify");
         }
-        self.shake.write_all(p).unwrap();
+        self.shake.update(p);
     }
 
     /// Sum computes the tag of all data written, filling `out` entirely.
@@ -140,8 +140,8 @@ impl Kmac128 {
             panic!("kmac: Sum called twice");
         }
         self.finalized = true;
-        self.shake.write_all(&right_encode(out.len() * 8)).unwrap();
-        self.shake.read(out).unwrap();
+        self.shake.update(&right_encode(out.len() * 8));
+        self.shake.d.clone().into_reader().squeeze(out);
     }
 
     /// Verify returns whether the tag matches the expected value, in
@@ -159,7 +159,23 @@ impl Kmac128 {
             panic!("kmac: Sum called twice");
         }
         self.finalized = true;
-        self.shake.read(out).unwrap();
+        self.shake.d.clone().into_reader().squeeze(out);
+    }
+}
+
+impl Update for Kmac128 {
+    fn update(&mut self, data: &[u8]) {
+        self.write(data);
+    }
+}
+
+impl ExtendableOutput for Kmac128 {
+    type Reader = ShakeReader;
+
+    fn finalize_xof(mut self) -> ShakeReader {
+        assert!(!self.finalized, "kmac: finalize_xof called twice");
+        self.finalized = true;
+        self.shake.d.clone().into_reader()
     }
 }
 
@@ -202,7 +218,7 @@ impl Kmac256 {
         if self.finalized {
             panic!("kmac: write to MAC after Sum or Verify");
         }
-        self.shake.write_all(p).unwrap();
+        self.shake.update(p);
     }
 
     /// Sum computes the tag of all data written, filling `out` entirely.
@@ -213,8 +229,8 @@ impl Kmac256 {
             panic!("kmac: Sum called twice");
         }
         self.finalized = true;
-        self.shake.write_all(&right_encode(out.len() * 8)).unwrap();
-        self.shake.read(out).unwrap();
+        self.shake.update(&right_encode(out.len() * 8));
+        self.shake.d.clone().into_reader().squeeze(out);
     }
 
     /// Verify returns whether the tag matches the expected value, in
@@ -232,7 +248,23 @@ impl Kmac256 {
             panic!("kmac: Sum called twice");
         }
         self.finalized = true;
-        self.shake.read(out).unwrap();
+        self.shake.d.clone().into_reader().squeeze(out);
+    }
+}
+
+impl Update for Kmac256 {
+    fn update(&mut self, data: &[u8]) {
+        self.write(data);
+    }
+}
+
+impl ExtendableOutput for Kmac256 {
+    type Reader = ShakeReader;
+
+    fn finalize_xof(mut self) -> ShakeReader {
+        assert!(!self.finalized, "kmac: finalize_xof called twice");
+        self.finalized = true;
+        self.shake.d.clone().into_reader()
     }
 }
 
@@ -282,8 +314,8 @@ mod encode_tests {
         mac128.sum_xof(&mut squeezed);
         let mut expected = [0u8; 32];
         crate::hash::sha3::new_keccak_kmac128()
-            .read(&mut expected)
-            .unwrap();
+            .finalize_xof()
+            .squeeze(&mut expected);
         assert_eq!(squeezed, expected);
 
         let mut mac256 = Kmac256::new(b"secret-key", b"custom").unwrap();
@@ -295,8 +327,8 @@ mod encode_tests {
         mac256.sum_xof(&mut squeezed);
         let mut expected = [0u8; 64];
         crate::hash::sha3::new_keccak_kmac256()
-            .read(&mut expected)
-            .unwrap();
+            .finalize_xof()
+            .squeeze(&mut expected);
         assert_eq!(squeezed, expected);
     }
 }

@@ -22,7 +22,7 @@ pub(crate) mod prime;
 mod tests;
 
 use crate::bn::Bn;
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::{Hash, HashUser};
 use crate::kdf::HashFactory;
@@ -42,7 +42,7 @@ impl Rng for dyn FnMut(&mut [u8]) + '_ {
 fn digest(hash: HashFactory, parts: &[&[u8]]) -> CryptoResult<Vec<u8>> {
     let mut h = hash()?;
     for part in parts {
-        h.write_all(part)?;
+        h.update(part);
     }
     Ok(h.sum())
 }
@@ -309,10 +309,10 @@ impl RsaPrivateKey {
                 if attempt > 0 || block_idx > 0 {
                     mac.reset();
                 }
-                mac.write_all(DOMAIN)?;
-                mac.write_all(&attempt.to_be_bytes())?;
-                mac.write_all(&block_idx.to_be_bytes())?;
-                mac.write_all(c)?;
+                mac.update(DOMAIN);
+                mac.update(&attempt.to_be_bytes());
+                mac.update(&block_idx.to_be_bytes());
+                mac.update(c);
                 let mut tag = Hash::sum(&mut mac);
                 let take = core::cmp::min(tag.len(), k - off);
                 buf[off..off + take].copy_from_slice(&tag[..take]);
@@ -713,7 +713,7 @@ fn digestinfo_prefix(hash: HashFactory) -> CryptoResult<Option<&'static [u8]>> {
 /// (matching OpenSSL's `RSA-MD5-SHA1`).
 fn emsa_pkcs1_encode(hash: HashFactory, msg: &[u8], em_len: usize) -> CryptoResult<Vec<u8>> {
     let mut h = hash()?;
-    h.write_all(msg)?;
+    h.update(msg);
     let digest = h.sum();
 
     let prefix = digestinfo_prefix(hash)?;
@@ -745,7 +745,7 @@ fn emsa_pss_encode(
     rng: &mut impl Rng,
 ) -> CryptoResult<Vec<u8>> {
     let mut h = hash()?;
-    h.write_all(msg)?;
+    h.update(msg);
     let m_hash = h.sum();
     let h_len = m_hash.len();
     let em_len = em_bits.div_ceil(8);
@@ -795,7 +795,7 @@ fn emsa_pss_verify(
     salt_len: usize,
 ) -> CryptoResult<bool> {
     let mut h = hash()?;
-    h.write_all(msg)?;
+    h.update(msg);
     let m_hash = h.sum();
     let h_len = m_hash.len();
     let em_len = em_bits.div_ceil(8);

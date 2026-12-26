@@ -1,6 +1,7 @@
+#[cfg(feature = "marshal")]
+use crate::error::CryptoResult;
 use crate::{
-    core::CoreWrite,
-    error::CryptoResult,
+    core::Update,
     hash::{Hash, HashUser},
 };
 use bytes::{Buf, BufMut};
@@ -294,7 +295,7 @@ impl Sm3 {
         }
     }
 
-    pub fn finalize(&self) -> [u8; 32] {
+    fn write_digest(&self) -> [u8; 32] {
         let mut ret = [0u8; 32];
         {
             let mut ret = ret.as_mut_slice();
@@ -329,8 +330,8 @@ impl HashUser for Sm3 {
     }
 }
 
-impl CoreWrite for Sm3 {
-    fn write(&mut self, buf: &[u8]) -> CryptoResult<usize> {
+impl Update for Sm3 {
+    fn update(&mut self, buf: &[u8]) {
         let len = buf.len();
         let mut input_offset = 0;
         let mut remaining = len;
@@ -367,7 +368,7 @@ impl CoreWrite for Sm3 {
                     self.data[byte_idx] |= (buf[input_offset + i] as u32) << bit_shift;
                 }
                 self.num += remaining;
-                return Ok(len);
+                return;
             }
         }
 
@@ -386,12 +387,6 @@ impl CoreWrite for Sm3 {
             }
             self.num = remaining;
         }
-
-        Ok(len)
-    }
-
-    fn flush(&mut self) -> CryptoResult<()> {
-        Ok(())
     }
 }
 
@@ -399,7 +394,12 @@ impl Hash<32> for Sm3 {
     fn sum(&mut self) -> [u8; 32] {
         let mut copy = self.clone();
         copy.finalize_with_padding();
-        copy.finalize()
+        copy.write_digest()
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        self.finalize_with_padding();
+        self.write_digest()
     }
 }
 
@@ -461,6 +461,6 @@ pub fn new_sm3() -> Sm3 {
 
 pub fn sum_sm3(input: &[u8]) -> [u8; 32] {
     let mut x = new_sm3();
-    x.write_all(input).unwrap();
-    x.sum()
+    x.update(input);
+    x.finalize()
 }

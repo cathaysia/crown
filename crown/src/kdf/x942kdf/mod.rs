@@ -19,7 +19,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::core::CoreWrite;
+use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::kdf::HashFactory;
 use alloc::vec::Vec;
@@ -117,8 +117,8 @@ pub fn derive(
             counter,
         ));
         let mut h = hash()?;
-        h.write(secret)?;
-        h.write(&other_info)?;
+        h.update(secret);
+        h.update(&other_info);
         let block = Zeroizing::new(h.sum());
         let remaining = key_len - out.len();
         out.extend_from_slice(&block[..core::cmp::min(remaining, block.len())]);
