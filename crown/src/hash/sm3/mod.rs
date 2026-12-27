@@ -12,7 +12,7 @@ use crate::{
 #[cfg(test)]
 mod test;
 
-#[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
+#[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp, crown_riscv64_asm))]
 mod asm;
 
 const SM3_A: u32 = 0x7380166f;
@@ -143,7 +143,7 @@ impl Sm3 {
     }
 
     pub fn block_data_order(&mut self, data: &[u8], num_blocks: usize) {
-        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
+        #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp, crown_riscv64_asm))]
         {
             if asm::sm3_supported() {
                 asm::block_data_order(self, data, num_blocks);

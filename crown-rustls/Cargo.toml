@@ -10,12 +10,13 @@ keywords = ["rustls", "tls", "cryptography", "post-quantum", "x509"]
 categories = ["cryptography", "network-programming"]
 
 [features]
-default = ["std", "tls12"]
+default = ["std", "tls12", "asm"]
 std = ["alloc", "rustls/std", "rustls-pki-types/std", "crown/std"]
 alloc = []
 tls12 = ["rustls/tls12"]
 logging = ["rustls/logging"]
 asm = ["crown/asm"]
+asm-experimental = ["asm", "crown/asm-experimental"]
 
 [dependencies]
 crown = { path = "../crown", version = "0.34.0", default-features = false, features = [

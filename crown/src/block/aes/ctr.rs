@@ -145,37 +145,25 @@ pub(crate) fn ctr_blocks(
         if n >= 1 && n <= u32::MAX as usize {
             let lo32 = ivlo as u32;
             if lo32.checked_add(n as u32).is_some() {
-                let mut ivec = [0u8; 16];
-                ivec[..8].copy_from_slice(&ivhi.to_be_bytes());
-                ivec[8..].copy_from_slice(&ivlo.to_be_bytes());
                 let (key, is_aesni_sched) = b.enc_schedule();
-                let n16 = n * 16;
                 if is_aesni_sched {
+                    let mut ivec = [0u8; 16];
+                    ivec[..8].copy_from_slice(&ivhi.to_be_bytes());
+                    ivec[8..].copy_from_slice(&ivlo.to_be_bytes());
+                    let n16 = n * 16;
                     crate::block::aes::aesni::ctr32_encrypt_blocks_in_place(
                         &mut inout[..n16],
                         n,
                         &key,
                         &ivec,
                     );
-                } else if crate::block::aes::bsaes::supported() {
-                    crate::block::aes::bsaes::ctr32_encrypt_blocks_in_place(
-                        &mut inout[..n16],
-                        &key,
-                        &ivec,
-                    );
-                } else {
-                    // no accelerator: fall through
-                }
-                if is_aesni_sched || crate::block::aes::bsaes::supported() {
                     let tail = &mut inout[n16..];
                     if !tail.is_empty() {
                         // finish the partial block in software
                         let (nlo, nhi) = add128(ivlo, ivhi, n as u64);
                         let mut mask = [0u8; 16];
-                        let ivlo2 = nlo;
-                        let ivhi2 = nhi;
-                        mask[..8].copy_from_slice(&ivhi2.to_be_bytes());
-                        mask[8..].copy_from_slice(&ivlo2.to_be_bytes());
+                        mask[..8].copy_from_slice(&nhi.to_be_bytes());
+                        mask[8..].copy_from_slice(&nlo.to_be_bytes());
                         b.encrypt_block(&mut mask)?;
                         let k = tail.len();
                         for i in 0..k {

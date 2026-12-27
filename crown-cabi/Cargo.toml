@@ -18,6 +18,7 @@ name = "crown"
 default = ["asm"]
 cbindgen = []
 asm = ["crown/asm"]
+asm-experimental = ["asm", "crown/asm-experimental"]
 
 [dependencies]
 crown = { workspace = true, features = ["legacy", "unstable"] }

@@ -1,5 +1,4 @@
 #![allow(clippy::needless_range_loop)]
-#![cfg_attr(not(any(feature = "asm", feature = "unstable")), forbid(unsafe_code))]
 //! # crown Cryptographic Library
 //!
 //! A comprehensive cryptographic library designed to provide first-class documentation,

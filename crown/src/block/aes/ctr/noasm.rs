@@ -13,45 +13,34 @@ fn ctr32_xor(b: &Aes, inout: &mut [u8], ivlo: u64, ivhi: u64, n: usize) -> bool 
     if lo32.checked_add(n as u32).is_none() {
         return false;
     }
+    let (key, sched_ok) = b.enc_schedule();
+    if !sched_ok {
+        return false;
+    }
     let mut ivec = [0u8; 16];
     ivec[..8].copy_from_slice(&ivhi.to_be_bytes());
     ivec[8..].copy_from_slice(&ivlo.to_be_bytes());
-    let (key, sched_ok) = b.enc_schedule();
     let len = n * 16;
     let buf = &mut inout[..len];
 
     #[cfg(crown_x86_64_asm)]
     {
-        if sched_ok {
-            crate::block::aes::aesni::ctr32_encrypt_blocks_in_place(buf, n, &key, &ivec);
-            return true;
-        }
-        if crate::block::aes::bsaes::supported() {
-            crate::block::aes::bsaes::ctr32_encrypt_blocks_in_place(buf, &key, &ivec);
-            return true;
-        }
+        crate::block::aes::aesni::ctr32_encrypt_blocks_in_place(buf, n, &key, &ivec);
+        true
     }
 
     #[cfg(crown_aarch64_asm)]
     {
-        if sched_ok {
-            crate::block::aes::aesv8::ctr32_encrypt_blocks_in_place(buf, n, &key, &ivec);
-            return true;
-        }
+        crate::block::aes::aesv8::ctr32_encrypt_blocks_in_place(buf, n, &key, &ivec);
+        true
     }
 
     #[cfg(crown_riscv64_asm)]
     {
         // The Zvkb+Zvkned CTR32 routine; the other tiers have no bulk CTR
         // body and stay on the portable path.
-        if sched_ok
-            && crate::block::aes::riscv64::ctr32_encrypt_blocks_in_place(buf, n, &key, &ivec)
-        {
-            return true;
-        }
+        crate::block::aes::riscv64::ctr32_encrypt_blocks_in_place(buf, n, &key, &ivec)
     }
-
-    false
 }
 
 pub fn ctr_blocks_1(block: &Aes, inout: &mut [u8], iv_low: u64, iv_high: u64) -> CryptoResult<()> {

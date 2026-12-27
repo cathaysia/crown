@@ -95,13 +95,6 @@ MODULES: tuple[Module, ...] = (
         "AES bitsliced constant-time implementation (ARMv8 NEON)",
     ),
     Module(
-        "bsaes",
-        "crypto/aes/asm/bsaes-armv8.pl",
-        "bsaes-armv8",
-        "jsasm/src/block/aes/bsaes/aarch64.ts",
-        "AES bit-sliced bulk CBC/CTR/ECB (ARMv8 NEON)",
-    ),
-    Module(
         "ghash",
         "crypto/modes/asm/ghashv8-armx.pl",
         "ghashv8-armx",

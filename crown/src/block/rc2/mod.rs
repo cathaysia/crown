@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 #![cfg_attr(not(feature = "legacy"), allow(dead_code))]
 //! Module rc2 implements the RC2 cipher
 //! <https://www.ietf.org/rfc/rfc2268.txt>

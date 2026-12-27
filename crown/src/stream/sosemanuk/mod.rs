@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! SOSEMANUK stream cipher implementation.
 //! Based on libtomcrypt's implementation.
 

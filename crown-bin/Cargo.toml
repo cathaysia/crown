@@ -10,8 +10,9 @@ categories.workspace = true
 repository.workspace = true
 
 [features]
-default = []
+default = ["asm"]
 asm = ["crown/asm"]
+asm-experimental = ["asm", "crown/asm-experimental"]
 
 [[bin]]
 name = "crown"

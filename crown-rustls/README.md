@@ -2,18 +2,19 @@
 
 `rustls` 0.23 `CryptoProvider` and `crown::x509`-backed certificate verifiers built on `crown`.
 
-- `#![forbid(unsafe_code)]`
 - `no_std + alloc` compatible (`default-features = false`)
 - Post-quantum hybrid key exchange enabled by default (`X25519MLKEM768`)
+- Vetted hardware acceleration (`asm`) enabled by default
 
 ## Features
 
-- `default = ["std", "tls12"]`
+- `default = ["std", "tls12", "asm"]`
 - `std`: enables `std` support in `crown`, `rustls`, and `rustls-pki-types`
 - `alloc`: explicit `alloc` feature flag (works with `--no-default-features`)
 - `tls12`: enables TLS 1.2 cipher suites (`ECDHE-ECDSA` and `ECDHE-RSA`)
 - `logging`: enables `rustls/logging`
-- `asm`: enables `crown/asm` acceleration
+- `asm`: enables vetted `crown/asm` hardware acceleration (enabled by default)
+- `asm-experimental`: enables opt-in `crown/asm-experimental` assembly backends (P-256 `nistz256`, `ed25519`/`x25519`, Montgomery/RSAZ `bn`, ML-DSA NTT, `riscv64`)
 
 ## Supported Cryptography
 

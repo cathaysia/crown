@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! SOBER-128 stream cipher implementation.
 //! Based on LibTomCrypt's implementation.
 

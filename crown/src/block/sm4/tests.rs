@@ -58,7 +58,7 @@ fn test_sm4_gloden() {
 }
 
 #[test]
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 fn test_sm4_asm_matches_soft() {
     if !super::asm::sm4_supported() {
         return;

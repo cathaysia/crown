@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! PKCS#12 personal information exchange (`PFX`).
 //!
 //! Parsing, MAC verification, bag decoding and creation of the key/certificate

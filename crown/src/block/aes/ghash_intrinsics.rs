@@ -1,9 +1,6 @@
 //! Cross-OS `core::arch` hardware-accelerated GHASH (PMULL on `aarch64`,
 //! PCLMULQDQ on `x86_64`).
 //!
-//! Kept in a sibling module to [`super::ghash`] so `ghash.rs` retains
-//! `#![forbid(unsafe_code)]`.
-
 /// Returns `true` when hardware carryless multiplication for GHASH is
 /// available on this CPU.
 #[inline]

@@ -2188,7 +2188,7 @@ pub(crate) fn scalar_mul_soft(c: &StaticCurve, pt: &AffinePoint, k: &Limbs) -> A
 /// Routes P-256 to `nistz256` assembly when available, otherwise runs the
 /// constant-time pure-stack ladder [`scalar_mul_soft`].
 pub(crate) fn scalar_mul(c: &StaticCurve, pt: &AffinePoint, k: &Limbs) -> AffinePoint {
-    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+    #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
     if matches!(c.id, Some(CurveId::P256)) {
         let px = [pt.x[0], pt.x[1], pt.x[2], pt.x[3]];
         let py = [pt.y[0], pt.y[1], pt.y[2], pt.y[3]];
@@ -2212,7 +2212,7 @@ pub(crate) fn scalar_mul(c: &StaticCurve, pt: &AffinePoint, k: &Limbs) -> Affine
 /// Routes P-256 to the precomputed `nistz256` generator table when available,
 /// otherwise starts directly from the precomputed domain coordinates `(gx_domain, gy_domain)`.
 pub(crate) fn scalar_mul_base(c: &StaticCurve, k: &Limbs) -> AffinePoint {
-    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+    #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
     if matches!(c.id, Some(CurveId::P256)) {
         let mut kl = [k[0], k[1], k[2], k[3]];
         let (rx, ry, inf) = super::nistz256::driver::mul_base_limbs(&kl);

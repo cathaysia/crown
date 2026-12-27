@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! # High-Level Cryptographic Interface
 //!
 //! This module provides a unified, high-level interface for cryptographic operations,

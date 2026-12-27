@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes are applied to the `master` branch and released on the current `0.x` minor release line (`0.32.x`). Older minor releases are not backported.
+Security fixes are applied to the `master` branch and released on the current `0.x` minor release line (`0.34.x`). Older minor releases are not backported.
 
 | Version | Supported |
 | --- | --- |
-| `0.32.x` (`master`) | Yes |
-| `< 0.32.0` | No |
+| `0.34.x` (`master`) | Yes |
+| `< 0.34.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -22,7 +22,7 @@ Report vulnerabilities privately using GitHub Security Advisories:
 To help us reproduce and assess the issue quickly, please include:
 
 - Affected crate(s) (`crown`, `crown-rustls`, `crown-bin`, `crown-cabi`, `crown-wasm`, or `crown-derive`) and version or commit SHA.
-- Enabled Cargo features (e.g. default features, `asm`, `tls12`, `--no-default-features`) and target architecture/OS.
+- Enabled Cargo features (e.g. default features, `asm-experimental`, `tls12`, `--no-default-features`) and target architecture/OS.
 - A concise description of the issue and its security impact (e.g. key recovery, signature forgery, authentication bypass, side channel, panic/DoS on untrusted input).
 - A minimal proof of concept, test vector, or fuzzing crash artifact demonstrating the bug.
 - Any suggested mitigation or patch, if available.
@@ -43,8 +43,8 @@ As an open-source project maintained on a best-effort basis, we aim to meet the 
 
 Within its design, the workspace applies the following defense-in-depth engineering safeguards:
 
-- **Memory safety by default**: `crown` enforces `#![forbid(unsafe_code)]` whenever the opt-in `asm` and `unstable` features are disabled, and `crown-rustls` enforces `#![forbid(unsafe_code)]` unconditionally.
-- **Constant-time pure-Rust implementations**: pure-Rust code paths avoid secret-dependent branches and secret-indexed table lookups, including bitsliced AES (`aes_ct`), Karatsuba carryless GHASH (`ghash_ctmul64`), `subtle` constant-time comparisons, constant-time big-integer / elliptic-curve / ECDSA / SM2 scalar arithmetic, and RSA multiplicative blinding with Bellcore CRT verification.
+- **Tiered hardware acceleration & scoped `unsafe`**: default builds (`feature = "asm"`) restrict `unsafe` code to cross-OS `core::arch` SIMD intrinsics and vetted Tier-1 flat-buffer ELF symmetric/hash/AEAD kernels, while complex variable-limb, elliptic-curve, wide-vector, and `riscv64` assembly backends require explicit opt-in via `feature = "asm-experimental"` (and pure-Rust builds remain selectable via `default-features = false`).
+- **Constant-time software & hardware fallbacks**: pure-Rust code paths avoid secret-dependent branches and secret-indexed table lookups — including bitsliced AES (`aes_ct`), Karatsuba carryless GHASH (`ghash_ctmul64`), `subtle` constant-time comparisons, constant-time big-integer / elliptic-curve / ECDSA / SM2 scalar arithmetic, and RSA multiplicative blinding with Bellcore CRT verification — and non-constant-time T-table AES assembly is excluded so CPUs without hardware AES instructions fall back to constant-time bitsliced AES.
 - **Hardened signature defaults**: RFC 6979 deterministic ECDSA signing avoids nonce-reuse pitfalls, and `crown::ed25519` provides strict signature verification (`verify_strict`, rejecting non-canonical encodings and small-order torsion points) alongside randomized batch verification (`verify_batch`).
 - **Secret zeroization**: secret keys, cipher/MAC schedules, and DRBG internal state are scrubbed on drop via `zeroize`.
 - **Legacy isolation**: cryptographically weak or broken algorithms are excluded by default and require explicit opt-in via `feature = "legacy"`.

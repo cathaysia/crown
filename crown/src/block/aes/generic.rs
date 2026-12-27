@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 #![allow(dead_code)] // software AES path: fallback and test oracle
 
 //! Constant-time bitsliced pure Rust AES-128/192/256 implementation.
@@ -11,7 +10,10 @@
 //! There are zero secret-dependent memory lookups and zero secret-dependent
 //! branches across key expansion, encryption, and decryption.
 
-use crate::block::aes::{BlockExpanded, POWX};
+use crate::block::aes::{
+    BlockExpanded, AES128_KEY_SIZE, AES128_ROUNDS, AES192_KEY_SIZE, AES192_ROUNDS, AES256_KEY_SIZE,
+    AES256_ROUNDS, POWX,
+};
 use zeroize::Zeroize;
 
 /// Involutive 4 × (8×8) bit-matrix transposition between byte-packed columns
@@ -363,6 +365,46 @@ fn inv_mix_column_word(w: u32) -> u32 {
     q[0].swap_bytes()
 }
 
+/// Constant-time FIPS-197 forward key expansion in little-endian word order
+/// (`rd_key[j] == u32::from_le_bytes(round_key_bytes[4*j..4*j+4])`), matching
+/// the `AES_KEY` memory layout consumed by hardware AES instructions (such as
+/// RISC-V `Zvkned` AES-192) without any secret-indexed S-box table lookup.
+pub(crate) fn expand_fips197_le_words(key: &[u8]) -> ([u32; 60], u32) {
+    let rounds = match key.len() {
+        AES128_KEY_SIZE => AES128_ROUNDS,
+        AES192_KEY_SIZE => AES192_ROUNDS,
+        AES256_KEY_SIZE => AES256_ROUNDS,
+        _ => unreachable!(),
+    };
+    let nk = key.len() / 4;
+    let n = (rounds + 1) * 4;
+    let mut enc_be = [0u32; 60];
+
+    for j in 0..nk {
+        enc_be[j] =
+            u32::from_be_bytes([key[4 * j], key[4 * j + 1], key[4 * j + 2], key[4 * j + 3]]);
+    }
+
+    let mut i = nk;
+    while i < n {
+        let mut t = enc_be[i - 1];
+        if i.is_multiple_of(nk) {
+            t = subw(rotw(t)) ^ ((POWX[i / nk - 1] as u32) << 24);
+        } else if nk > 6 && i % nk == 4 {
+            t = subw(t);
+        }
+        enc_be[i] = enc_be[i - nk] ^ t;
+        i += 1;
+    }
+
+    let mut rd_key = [0u32; 60];
+    for idx in 0..n {
+        rd_key[idx] = enc_be[idx].swap_bytes();
+    }
+    enc_be.zeroize();
+    (rd_key, rounds as u32)
+}
+
 impl BlockExpanded {
     pub(crate) fn expand_key_generic(&mut self, key: &[u8]) {
         let nk = key.len() / 4;
@@ -435,4 +477,50 @@ pub(super) fn inv_sbox_byte(x: u8) -> u8 {
     inv_sub_bytes(&mut q);
     ortho(&mut q);
     q[0] as u8
+}
+
+#[cfg(test)]
+mod fips197_schedule_tests {
+    use super::expand_fips197_le_words;
+
+    #[test]
+    fn fips197_appendix_a_key_expansion_vectors() {
+        // FIPS 197 Appendix A.1 (AES-128): final round key w[40..44]
+        let k128 = [
+            0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf,
+            0x4f, 0x3c,
+        ];
+        let (rk128, r128) = expand_fips197_le_words(&k128);
+        assert_eq!(r128, 10);
+        assert_eq!(rk128[0].swap_bytes(), 0x2b7e_1516);
+        assert_eq!(rk128[40].swap_bytes(), 0xd014_f9a8);
+        assert_eq!(rk128[41].swap_bytes(), 0xc9ee_2589);
+        assert_eq!(rk128[42].swap_bytes(), 0xe13f_0cc8);
+        assert_eq!(rk128[43].swap_bytes(), 0xb663_0ca6);
+
+        // FIPS 197 Appendix A.2 (AES-192): final round key w[48..52]
+        let k192 = [
+            0x8e, 0x73, 0xb0, 0xf7, 0xda, 0x0e, 0x64, 0x52, 0xc8, 0x10, 0xf3, 0x2b, 0x80, 0x90,
+            0x79, 0xe5, 0x62, 0xf8, 0xea, 0xd2, 0x52, 0x2c, 0x6b, 0x7b,
+        ];
+        let (rk192, r192) = expand_fips197_le_words(&k192);
+        assert_eq!(r192, 12);
+        assert_eq!(rk192[48].swap_bytes(), 0xe98b_a06f);
+        assert_eq!(rk192[49].swap_bytes(), 0x448c_773c);
+        assert_eq!(rk192[50].swap_bytes(), 0x8ecc_7204);
+        assert_eq!(rk192[51].swap_bytes(), 0x0100_2202);
+
+        // FIPS 197 Appendix A.3 (AES-256): final round key w[56..60]
+        let k256 = [
+            0x60, 0x3d, 0xeb, 0x10, 0x15, 0xca, 0x71, 0xbe, 0x2b, 0x73, 0xae, 0xf0, 0x85, 0x7d,
+            0x77, 0x81, 0x1f, 0x35, 0x2c, 0x07, 0x3b, 0x61, 0x08, 0xd7, 0x2d, 0x98, 0x10, 0xa3,
+            0x09, 0x14, 0xdf, 0xf4,
+        ];
+        let (rk256, r256) = expand_fips197_le_words(&k256);
+        assert_eq!(r256, 14);
+        assert_eq!(rk256[56].swap_bytes(), 0xfe48_90d1);
+        assert_eq!(rk256[57].swap_bytes(), 0xe618_8d0b);
+        assert_eq!(rk256[58].swap_bytes(), 0x046d_f344);
+        assert_eq!(rk256[59].swap_bytes(), 0x706c_631e);
+    }
 }

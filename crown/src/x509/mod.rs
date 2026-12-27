@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! X.509 certificates, CSRs, CRLs, PKCS#8 keys and PBE.
 //!
 //! Parsing, encoding, signing and signature verification for the PKI

@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 #![cfg_attr(not(feature = "legacy"), allow(dead_code))]
 pub(crate) mod block;
 pub(crate) mod consts;

@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 #![cfg_attr(not(feature = "legacy"), allow(dead_code))]
 //! Module blowfish implements Bruce Schneier's Blowfish encryption algorithm.
 //!

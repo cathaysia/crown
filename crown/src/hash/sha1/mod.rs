@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Module sha1 implements the SHA-1 hash algorithm as defined in RFC 3174.
 //!
 //! # WARNING

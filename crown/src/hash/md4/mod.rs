@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Module md4 implements the MD4 hash algorithm as defined in RFC 1320.
 //!
 //! MD4 is a widely-used cryptographic hash algorithm that produces a

@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Constant-time GHASH field arithmetic over GF(2¹²⁸) shared by GCM and GMAC.
 //!
 //! In NIST SP 800-38D, a 16-byte block represents a polynomial over GF(2) in

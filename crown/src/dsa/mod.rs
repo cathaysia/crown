@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! DSA (FIPS 186-4) with SHA-256.
 //!
 //! Signature is `(r, s)` over the multiplicative subgroup of order `q`

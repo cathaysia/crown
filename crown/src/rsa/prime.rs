@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! RSA prime generation, following OpenSSL `crypto/bn/bn_prime.c`
 //! (`BN_generate_prime_ex2`) and the RSA key generator's checks:
 //!

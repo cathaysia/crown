@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! RFC 9180 HPKE Known-Answer Tests, validation checks, and edge-case tests.
 
 use alloc::format;

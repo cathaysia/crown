@@ -6,7 +6,7 @@
 //! the same ABI as `aesni_xts_encrypt`/`aesni_xts_decrypt`, with ciphertext
 //! stealing handled inside.
 
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -17,7 +17,7 @@ core::arch::global_asm!(
     options(att_syntax, raw)
 );
 
-pub use super::ttable::AesKey;
+pub use super::key::AesKey;
 
 extern "C" {
     /// Non-zero when the CPU has the VAES/AVX512 feature set the bodies need.

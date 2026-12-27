@@ -11,21 +11,24 @@ dual-licensed under the CRYPTOGAMS license for the perlasm modules).
 
 ## 1. x86_64 perlasm → jsasm porting status
 
-The `crown_x86_64_asm` cfg (emitted by `crown/build.rs` for
-`feature = "asm"` + `target_arch = "x86_64"` on ELF / System V AMD64 OS
-targets — Linux, Android, and ELF BSDs — alongside `crown_aarch64_asm` and
-`crown_riscv64_asm` for Linux/Android) gates every x86_64 assembly module and
-dispatch site. Non-ELF / non-SysV targets (macOS, Windows, WASM, etc.)
-automatically fall back to the constant-time pure-Rust implementations even
-when `feature = "asm"` is enabled.
+`crown/build.rs` splits ELF assembly backends into two feature tiers:
+
+- **Tier 1 (`feature = "asm"`, enabled by default)**: emits `crown_x86_64_asm`
+  (ELF / System V AMD64 OSes: Linux, Android, and ELF BSDs) and
+  `crown_aarch64_asm` (Linux/Android) for vetted flat-buffer symmetric, hash,
+  MAC, and AEAD kernels, while macOS and Windows `x86_64`/`aarch64` use
+  cross-OS `core::arch` SIMD intrinsics.
+- **Tier 2 (`feature = "asm-experimental"`, opt-in, implies `asm`)**:
+  additionally emits `crown_x86_64_asm_exp`, `crown_aarch64_asm_exp`, and
+  `crown_riscv64_asm` (Linux/Android) for variable-limb Montgomery/RSAZ `bn`,
+  P-256 `nistz256`, `ed25519`/`x25519`, `ml_dsa` AVX2 NTT, `sm3`, `sm4`,
+  `xts_avx512`, and RISC-V assembly modules.
 
 ### Done (wired into crown, symbol parity with perl re-verified)
 
 | OpenSSL script | crown file |
 |---|---|
-| `crypto/aes/asm/aes-x86_64.pl` | `crown/src/block/aes/ttable.ts` |
-| `crypto/aes/asm/aesni-x86_64.pl` | `crown/src/block/aes/aesni/x86_64.ts` (+ NOTES.md) |
-| `crypto/aes/asm/bsaes-x86_64.pl` | `crown/src/block/aes/bsaes/x86_64.ts` (+ NOTES.md) |
+| `crypto/aes/asm/aesni-x86_64.pl` | `jsasm/src/block/aes/aesni/x86_64.ts` (+ NOTES.md) |
 | `crypto/aes/asm/vpaes-x86_64.pl` | `crown/src/block/aes/vpaes/x86_64.ts` |
 | `crypto/bn/asm/x86_64-mont.pl` | `crown/src/bn/x86_64.ts` (`bn_mul_mont`; byte-identical reassembly verified) |
 | `crypto/bn/asm/x86_64-mont5.pl` | `crown/src/bn/mont5_x86_64.ts` (`bn_power5`/gather5 + the `bn_sqr8x_internal`/`bn_sqrx8x_internal` continuations mont.pl needs) |
@@ -71,6 +74,7 @@ crown has no binary-curve EC consumer):
 - `wp-x86_64.pl` (`hash::whirlpool`)
 - `cmll-x86_64.pl` (`block::camellia`)
 - `x86_64-gf2m.pl` (`bn::gf2m`)
+- `aes-x86_64.pl`, `aes-riscv64.pl`, `bsaes-x86_64.pl`, `bsaes-armv8.pl` (non-constant-time T-table AES and T-table-coupled `bsaes`; CPUs without hardware AES instructions use `vpaes` on SSSE3 x86_64 or constant-time bitsliced `aes_ct` in `block::aes::generic`)
 
 ### Remaining, by bucket
 
@@ -110,7 +114,7 @@ All of the Tier 1 asm is wired: `bn_mul_mont`
 and the mont5 `bn_power5`/gather5 family drive `Montgomery::pow_consttime`
 (RSA private-key paths); fe51/fe64 feed ed25519 and x25519; the
 chacha20-poly1305 and aesni-gcm stitches back their AEADs; ghash's
-`gcm_ghash_avx` is live; vpaes/bsaes sit in the AES block/CBC/XTS dispatch;
+`gcm_ghash_avx` is live; vpaes sits in the x86_64 SSSE3 AES block dispatch (with constant-time `aes_ct` below it);
 and aes-ctr32 is live.
 
 The AES-NI bulk routines that only had Rust per-block loops behind them are
@@ -157,9 +161,9 @@ Unlike the x86_64 ports, which re-run the x86_64-xlate emulation at build
 time, the perl itself is not re-run here: the aarch64 perlasm body is already
 GNU-as syntax and only needs cpp.
 
-The `crown_aarch64_asm` cfg (emitted by `crown/build.rs` for
-`asm` + `target_arch="aarch64"` + Linux/Android) replaces the four-part
-`feature`/`target_arch`/`target_os` test at every dispatch site.
+The `crown_aarch64_asm` (Tier 1 `asm`) and `crown_aarch64_asm_exp` (Tier 2
+`asm-experimental`) cfgs emitted by `crown/build.rs` for `target_arch="aarch64"`
+on Linux/Android gate every aarch64 assembly module and dispatch site.
 
 | OpenSSL script | crown file | entry points wired |
 |---|---|---|
@@ -195,7 +199,7 @@ suite twice.
 Translated but not wired, because the consumer is missing or the portable
 path already covers it (`--lint` still assembles them):
 
-- `vpaes-armv8.pl`, `bsaes-armv8.pl` — bitsliced AES for CPUs *without*
+- `vpaes-armv8.pl` — bitsliced AES for CPUs *without*
   `ARMV8_AES`; crown's portable AES covers those, and no QEMU CPU model can
   drop the AES extension, so the dispatch could not be tested either.
 - `vpsm4-armv8.pl`, `vpsm4_ex-armv8.pl` — vector-permute SM4 bulk routines;
@@ -224,9 +228,8 @@ integrated assembler (the one `jsasm_file!`/`global_asm!` uses), and
 labels when it merges them.
 
 The `crown_riscv64_asm` cfg (emitted by `crown/build.rs` for
-`asm` + `target_arch="riscv64"` + Linux/Android) gates every riscv64 assembly
-module and dispatch site, parallel to `crown_x86_64_asm` and
-`crown_aarch64_asm`.
+`asm-experimental` + `target_arch="riscv64"` + Linux/Android) gates every
+riscv64 assembly module and dispatch site.
 
 Three generator behaviours are worth recording:
 
@@ -270,7 +273,6 @@ implementations already). Two additions to the upstream model:
 
 | OpenSSL script | crown file | entry points wired |
 |---|---|---|
-| `crypto/aes/asm/aes-riscv64.pl` | `crown/src/block/aes/riscv64/aes_ttable.ts` | `AES_set_{encrypt,decrypt}_key`, `AES_{encrypt,decrypt}` (the `AES_ASM` implementation riscv64 builds always install) |
 | `crypto/aes/asm/aes-riscv64-zkn.pl` | `crown/src/block/aes/riscv64/zkn.ts` | `rv64i_zkne_set_encrypt_key`, `rv64i_zknd_set_decrypt_key`, `rv64i_zk{ne,nd}_{encrypt,decrypt}` (behind `RISCV_HAS_ZKND_AND_ZKNE()`) |
 | `crypto/aes/asm/aes-riscv64-zvkned.pl` | `crown/src/block/aes/riscv64/zvkned.ts` | `rv64i_zvkned_set_{encrypt,decrypt}_key`, `rv64i_zvkned_{encrypt,decrypt}`, `rv64i_zvkned_cbc_{encrypt,decrypt}`, `rv64i_zvkned_ecb_{encrypt,decrypt}` (behind `RISCV_HAS_ZVKNED() && vlen >= 128`) |
 | `crypto/aes/asm/aes-riscv64-zvkb-zvkned.pl` | `crown/src/block/aes/riscv64/zvkb_zvkned_ctr32.ts` | `rv64i_zvkb_zvkned_ctr32_encrypt_blocks` (CTR, Zvkb too) |
@@ -342,9 +344,9 @@ the baseline bits). The three configurations the CI job runs:
 | `CPU` | `CAPS` | tiers exercised |
 |---|---|---|
 | `max` | full ISA string (`v`, `zbc`, `zbkb`, `zk*`, `zv*`) | Zvkned AES with its CBC/ECB/CTR/XTS bodies, Zvkg GHASH, the AES-GCM stitch, SHA-256/512, SM3, SM4, the Zvkb ChaCha20 body |
-| `rv64` + `zbb,zbc,zbkb,zk*` | `rv64gc_zbb_zbc_zknd_zkne_zknh_zksed_zksh` | Zkn AES, the Zbc GHASH tier (`__zbb` table + body), T-table AES |
-| `rv64` + `v,zvbb,zvbc` | `rv64gc_v_zvbb_zvbc` | the Zvkb+Zvbc GHASH tier (portable AES/hashes there) |
-| `rv64` | empty (probe only) | portable paths + T-table AES |
+| `rv64` + `zbb,zbc,zbkb,zk*` | `rv64gc_zbb_zbc_zknd_zkne_zknh_zksed_zksh` | Zkn AES, the Zbc GHASH tier (`__zbb` table + body) |
+| `rv64` + `v,zvbb,zvbc` | `rv64gc_v_zvbb_zvbc` | the Zvkb+Zvbc GHASH tier (constant-time bitsliced software AES/hashes there) |
+| `rv64` | empty (probe only) | portable paths + constant-time bitsliced software AES |
 
 `brev8` is a Zbkb instruction, so the scalar CPU model must enable `zbkb` in
 addition to `zbb` and `zbc`; otherwise the GHASH initializer faults when

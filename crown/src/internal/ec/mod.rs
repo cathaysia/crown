@@ -6,7 +6,7 @@
 
 pub(crate) mod field;
 
-#[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+#[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
 pub mod nistz256;
 
 /// Supported curve identifiers.
@@ -31,7 +31,7 @@ impl CurveId {
 #[cfg(feature = "alloc")]
 #[allow(dead_code)]
 mod bn_ec {
-    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+    #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
     use super::nistz256;
     use super::CurveId;
     use crate::error::{CryptoError, CryptoResult};
@@ -573,7 +573,7 @@ mod bn_ec {
         /// P-256 uses the nistz256 windowed assembly when the `asm` feature is
         /// on; every other curve uses the portable 4-bit fixed window below.
         pub fn mul_with(&self, c: &Curve, k: &Bn) -> Point {
-            #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+            #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
             if nistz256::driver::is_p256(c) {
                 if let Some(point) = nistz256::driver::mul(self, k, &c.n) {
                     return point;
@@ -1152,7 +1152,7 @@ mod bn_ec {
     /// P-256 uses the precomputed nistz256 generator table when the `asm`
     /// feature is on.
     pub fn mul_base(c: &Curve, k: &Bn) -> Point {
-        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+        #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
         if nistz256::driver::is_p256(c) {
             if let Some(point) = nistz256::driver::mul_base(k, &c.n) {
                 return point;
@@ -2233,7 +2233,7 @@ mod bn_ec {
             );
         }
 
-        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+        #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
         #[test]
         fn p256_soft_matches_dispatch_and_nistz256() {
             let c = p256();

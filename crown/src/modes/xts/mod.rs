@@ -88,12 +88,12 @@ impl XtsCipher for Aes {
             } else {
                 let k1 = key1.bulk_schedule(enc);
                 let k2 = key2.bulk_schedule(true);
+                #[cfg(crown_x86_64_asm_exp)]
                 if crate::block::aes::xts_avx512::xts_crypt(inout, k1, k2, iv, enc) {
-                    true
-                } else {
-                    crate::block::aes::aesni::xts_crypt(inout, k1, k2, iv, enc);
-                    true
+                    return true;
                 }
+                crate::block::aes::aesni::xts_crypt(inout, k1, k2, iv, enc);
+                true
             }
         }
 

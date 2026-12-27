@@ -1,7 +1,6 @@
 //! AES-NI implementation for x86_64 (aesni-x86_64.pl).
 //!
-//! Consumes the standard FIPS-197 schedule in [`AesKey`] (same layout as
-//! [`super::ttable::AesKey`]).
+//! Consumes the standard `AES_KEY` schedule in [`AesKey`] ([`super::key::AesKey`]).
 
 #[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
@@ -12,7 +11,7 @@ core::arch::global_asm!(
     options(att_syntax)
 );
 
-pub use super::ttable::AesKey;
+pub use super::key::AesKey;
 use crate::utils::cpuid::ia32cap;
 
 extern "C" {
@@ -97,10 +96,7 @@ pub fn supported() -> bool {
 }
 
 pub fn set_encrypt_key(user_key: &[u8]) -> AesKey {
-    let mut key = AesKey {
-        rd_key: [0; 60],
-        rounds: 0,
-    };
+    let mut key = AesKey::default();
     let rc =
         unsafe { aesni_set_encrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key) };
     debug_assert_eq!(rc, 0, "aesni_set_encrypt_key failed: {rc}");
@@ -108,10 +104,7 @@ pub fn set_encrypt_key(user_key: &[u8]) -> AesKey {
 }
 
 pub fn set_decrypt_key(user_key: &[u8]) -> AesKey {
-    let mut key = AesKey {
-        rd_key: [0; 60],
-        rounds: 0,
-    };
+    let mut key = AesKey::default();
     let rc =
         unsafe { aesni_set_decrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key) };
     debug_assert_eq!(rc, 0, "aesni_set_decrypt_key failed: {rc}");

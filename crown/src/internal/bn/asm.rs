@@ -20,7 +20,7 @@
 
 use alloc::vec::Vec;
 
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 core::arch::global_asm!(
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/asm/bn/x86_64.s")),
     options(att_syntax)
@@ -28,7 +28,7 @@ core::arch::global_asm!(
 
 // x86_64-mont5.pl: bn_sqr8x_internal/bn_sqrx8x_internal continue
 // bn_sqr8x_mont from x86_64-mont.pl; the power5 family is the modexp core.
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -39,14 +39,14 @@ core::arch::global_asm!(
 
 // armv8-mont.pl: the ARMv8 Montgomery multiplication, including the NEON 8x
 // body that CPUs advertising `OPENSSL_armv8_rsa_neonized` enter.
-#[cfg(crown_aarch64_asm)]
+#[cfg(crown_aarch64_asm_exp)]
 core::arch::global_asm!(
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/asm/bn/aarch64.s")),
     // The aarch64 operands carry `{v0.16b}`-style lane braces.
     options(raw)
 );
 
-#[cfg(crown_aarch64_asm)]
+#[cfg(crown_aarch64_asm_exp)]
 extern "C" {
     fn bn_mul_mont(
         rp: *mut u64,
@@ -58,7 +58,7 @@ extern "C" {
     ) -> i32;
 }
 
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 extern "C" {
     fn bn_mul_mont(
         rp: *mut u64,
@@ -94,7 +94,7 @@ extern "C" {
 pub const GATHER5_STRIDE: usize = 256;
 
 /// Store `inp` (num limbs) as table entry `idx` in the scattered power table.
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 pub fn scatter5(inp: &[u64], tbl: &mut [u64], idx: usize) {
     let num = inp.len() as i32;
     unsafe {
@@ -103,7 +103,7 @@ pub fn scatter5(inp: &[u64], tbl: &mut [u64], idx: usize) {
 }
 
 /// Load table entry `idx` into `out` (num limbs).
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 pub fn gather5(out: &mut [u64], tbl: &[u64], idx: usize) {
     let num = out.len() as i32;
     unsafe {
@@ -113,7 +113,7 @@ pub fn gather5(out: &mut [u64], tbl: &[u64], idx: usize) {
 
 /// `rp = ap * table[idx]` (Montgomery). Returns false when the limb count
 /// is rejected.
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 pub fn mul_mont_gather5(
     ap: &[u64],
     tbl: &[u64],
@@ -149,7 +149,7 @@ pub fn mul_mont_gather5(
 }
 
 /// `rp = ap^32 * table[pwr]` (Montgomery), the mont5 constant-time primitive.
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 pub fn power5(ap: &[u64], tbl: &[u64], n: &[u64], n0: u64, pwr: usize) -> Option<Vec<u64>> {
     let num = n.len();
     if ap.len() != num {
@@ -183,7 +183,7 @@ pub fn power5(ap: &[u64], tbl: &[u64], n: &[u64], n0: u64, pwr: usize) -> Option
 /// (`bn_mont.c` zeroes `n0[1]` on 64-bit platforms). The scalar and NEON
 /// bodies cover every limb count, so unlike the x86_64 routine this cannot
 /// reject one.
-#[cfg(crown_aarch64_asm)]
+#[cfg(crown_aarch64_asm_exp)]
 pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
     let num = n.len();
     if num == 0 || a.len() != num || b.len() != num {
@@ -218,7 +218,7 @@ pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
 /// Montgomery multiplication of `a` by `b` modulo `n` using the assembly
 /// routine. `n0` is `-n^-1 mod 2^64`. Returns `None` when `bn_mul_mont`
 /// rejects the limb count.
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
     let num = n.len();
     if a.len() != num || b.len() != num {

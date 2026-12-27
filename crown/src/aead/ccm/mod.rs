@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 use crate::{
     aead::{Aead, AeadUser},
     block::{BlockCipher, BlockCipherMarker},

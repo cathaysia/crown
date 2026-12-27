@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! AES-SIV (synthetic IV) authenticated encryption, ported from OpenSSL
 //! `crypto/modes/siv128.c` and `cipher_aes_siv.c`.
 //!

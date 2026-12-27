@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Hybrid Public Key Encryption (HPKE, RFC 9180).
 //!
 //! Implements RFC 9180 Base Mode (`mode_base = 0x00`), stateful encryption/decryption

@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Module rc5 implements the RC5 cipher
 //!
 //! RC5 is a symmetric-key block cipher.

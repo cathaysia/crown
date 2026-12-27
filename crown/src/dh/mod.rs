@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Finite-field Diffie-Hellman (RFC 3526 MODP and RFC 7919 ffdhe groups).
 //!
 //! [`DhPublicKey::from_bytes`] and [`DhPrivateKey::diffie_hellman`] reject

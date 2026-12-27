@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Module twofish implements Bruce Schneier's Twofish encryption algorithm.
 //!
 //! # WARNING
