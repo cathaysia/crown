@@ -44,6 +44,36 @@ pub struct CrownServerCertVerifier {
 }
 
 impl CrownServerCertVerifier {
+    /// Create a server certificate verifier backed by the operating system's
+    /// certificate store or platform verifier ([`Store::system`]).
+    #[cfg(feature = "platform-cert")]
+    pub fn system() -> Result<Self, Error> {
+        let store = Store::system().map_err(|err| {
+            Error::General(alloc::format!(
+                "failed to load system root certificates: {err}"
+            ))
+        })?;
+        Ok(Self::new(store))
+    }
+
+    /// Create a server certificate verifier backed by [`Store::system`] plus
+    /// additional custom trust anchors (for example, private enterprise or
+    /// post-quantum ML-DSA CAs).
+    #[cfg(feature = "platform-cert")]
+    pub fn system_with_extra_roots(
+        extra_roots: impl IntoIterator<Item = Certificate>,
+    ) -> Result<Self, Error> {
+        let mut store = Store::system().map_err(|err| {
+            Error::General(alloc::format!(
+                "failed to load system root certificates: {err}"
+            ))
+        })?;
+        for cert in extra_roots {
+            store.add_trusted_certificate(cert);
+        }
+        Ok(Self::new(store))
+    }
+
     /// Create a server certificate verifier using the trust anchors (and any
     /// CRLs) in `store`.
     ///
@@ -83,8 +113,10 @@ impl CrownServerCertVerifier {
 
 impl Debug for CrownServerCertVerifier {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CrownServerCertVerifier")
-            .field("trusted_roots", &self.store.trusted_certificates().len())
+        let mut s = f.debug_struct("CrownServerCertVerifier");
+        #[cfg(feature = "platform-cert")]
+        s.field("system_pool", &self.store.is_system_pool());
+        s.field("trusted_roots", &self.store.trusted_certificates().len())
             .field("crls", &self.store.crls().len())
             .field("flags", &self.flags)
             .finish()
@@ -216,8 +248,10 @@ impl CrownClientCertVerifier {
 
 impl Debug for CrownClientCertVerifier {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CrownClientCertVerifier")
-            .field("trusted_roots", &self.store.trusted_certificates().len())
+        let mut s = f.debug_struct("CrownClientCertVerifier");
+        #[cfg(feature = "platform-cert")]
+        s.field("system_pool", &self.store.is_system_pool());
+        s.field("trusted_roots", &self.store.trusted_certificates().len())
             .field("crls", &self.store.crls().len())
             .field("mandatory", &self.mandatory)
             .field("flags", &self.flags)

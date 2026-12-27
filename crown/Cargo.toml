@@ -33,6 +33,8 @@ asymmetric = []
 pqc = ["alloc"]
 ## Enable PKI and ASN.1 stack (ASN.1, X.509, PKCS#7, PKCS#12, CMS, OCSP, CMP, CRMF, RFC 3161 TS)
 pki = ["alloc", "asymmetric", "pqc"]
+## Enable OS certificate verification and system root store loading (`x509::Store::system`), modeled after Go's `crypto/x509.SystemCertPool`.
+platform-cert = ["std", "pki"]
 ## Enable vetted hardware acceleration (cross-OS `core::arch` SIMD intrinsics on `x86_64`/`aarch64`, plus Tier-1 ELF assembly on Linux/Android/BSD `x86_64` and Linux/Android `aarch64`).
 asm = []
 ## Enable experimental hardware assembly backends (Montgomery/RSAZ `bn`, `ec`/`nistz256`, `ed25519`/`x25519`, `ml_dsa` NTT, `sm3`, `sm4`, `xts_avx512`, and `riscv64` assembly).

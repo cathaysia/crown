@@ -795,3 +795,569 @@ fn subject_directory_attributes_roundtrip() {
     );
     assert_eq!(parsed.encode(), attributes.encode());
 }
+
+#[test]
+fn append_certs_from_pem_handles_bom_unclosed_blocks_non_utf8_headers_and_dedup() {
+    use crate::ed25519::Ed25519PrivateKey;
+    use crate::x509::{
+        CertificateBuilder, Name, PrivateKey, SignatureAlgorithm, Store, SubjectPublicKeyInfo,
+    };
+
+    let mut rng = TestRng(0x5045_4d31);
+    let make_ca = |cn: &str, seed: u8, rng: &mut TestRng| -> Certificate {
+        let sk = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([seed; 32]));
+        let spki = SubjectPublicKeyInfo::from_public_key(&sk.public_key().unwrap()).unwrap();
+        let dn = Name::from_common_name(cn);
+        CertificateBuilder::new(dn.clone(), spki, SignatureAlgorithm::Ed25519)
+            .serial(alloc::vec![seed])
+            .validity(
+                crate::asn1::time::Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap(),
+                crate::asn1::time::Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap(),
+            )
+            .issuer(dn)
+            .sign(&sk, rng)
+            .unwrap()
+    };
+
+    let ca1 = make_ca("Crown Test Root 1", 0x11, &mut rng);
+    let ca2 = make_ca("Crown Test Root 2", 0x22, &mut rng);
+    let ca3 = make_ca("Crown Test Root 3", 0x33, &mut rng);
+
+    // Leading UTF-8 BOM right before `-----BEGIN CERTIFICATE-----` must not skip ca1.
+    let mut bom_single = alloc::vec![0xef, 0xbb, 0xbf];
+    bom_single.extend_from_slice(ca1.to_pem().as_bytes());
+    let mut bom_store = Store::new();
+    assert!(bom_store.append_certs_from_pem(&bom_single));
+    assert_eq!(bom_store.trusted_certificates().len(), 1);
+
+    let mut bundle = Vec::new();
+    // Non-UTF-8 Latin-1 comment bytes before first PEM block.
+    bundle.extend_from_slice(b"# Operator: \xff\xfe R\xe9seau Root CA\r\n");
+    bundle.extend_from_slice(ca1.to_pem().as_bytes());
+    // Block with RFC 1421 headers must be skipped (Go `len(block.Headers) != 0`).
+    bundle.extend_from_slice(
+        b"-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\nYWJjZA==\n-----END CERTIFICATE-----\n",
+    );
+    // Non-certificate PEM block must be skipped.
+    bundle.extend_from_slice(b"-----BEGIN PUBLIC KEY-----\nYWJjZA==\n-----END PUBLIC KEY-----\n");
+    // Corrupt base64 / truncated DER CERTIFICATE block must be skipped without aborting.
+    bundle.extend_from_slice(b"-----BEGIN CERTIFICATE-----\nYWJjZA==\n-----END CERTIFICATE-----\n");
+    // Unclosed PEM blocks (missing `-----END ...-----`) must NOT swallow the next valid block.
+    bundle.extend_from_slice(b"-----BEGIN CERTIFICATE-----\nYWJjZA==\n");
+    bundle.extend_from_slice(ca2.to_pem().replace('\n', "\r\n").as_bytes());
+    bundle.extend_from_slice(b"-----BEGIN PUBLIC KEY-----\nYWJjZA==\n");
+    bundle.extend_from_slice(ca3.to_pem().as_bytes());
+    // Trailing unclosed BEGIN at EOF.
+    bundle.extend_from_slice(b"-----BEGIN CERTIFICATE-----\nYWJjZA==");
+
+    let mut store = Store::new();
+    assert!(!store.append_certs_from_pem(b"not a pem block"));
+    assert!(store.append_certs_from_pem(&bundle));
+    assert_eq!(store.trusted_certificates().len(), 3);
+    // Appending or adding duplicates keeps deduplicated count at 3.
+    assert!(store.append_certs_from_pem(ca1.to_pem().as_bytes()));
+    store.add_trusted_certificate(ca2.clone());
+    assert_eq!(store.trusted_certificates().len(), 3);
+}
+
+#[test]
+fn root_and_self_issued_name_constraints_empty_subject_and_system_fallback() {
+    use crate::asn1::oid::{self, ObjectIdentifier};
+    use crate::asn1::time::Asn1Time;
+    use crate::ed25519::Ed25519PrivateKey;
+    use crate::x509::extensions::{
+        basic_constraints, encode_general_names, name_constraints, Extension, GeneralName,
+        GeneralSubtree,
+    };
+    use crate::x509::verify::{
+        fallback_after_system_verify_err, post_check_system_chain, verify_certificate, Purpose,
+        Store, VerifyError, VerifyOptions,
+    };
+    use crate::x509::{
+        CertificateBuilder, Name, PrivateKey, SignatureAlgorithm, SubjectPublicKeyInfo,
+    };
+
+    let mut rng = TestRng(0x4e43_5254);
+    let t_before = Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap();
+    let t_after = Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap();
+    let now = 1_781_481_600i64;
+
+    // 1. Self-signed Root CA with NameConstraints (`Permitted: DNS:.corp.test`,
+    //    `DirectoryName: CN=Allowed Org`, `Excluded: DNS:blocked.sub.corp.test`).
+    let root_sk = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([0x61; 32]));
+    let root_spki = SubjectPublicKeyInfo::from_public_key(&root_sk.public_key().unwrap()).unwrap();
+    let root_dn = Name::from_common_name("Constrained Root CA");
+    let allowed_dir = Name::from_common_name("Allowed Org");
+    let root = CertificateBuilder::new(root_dn.clone(), root_spki, SignatureAlgorithm::Ed25519)
+        .serial(alloc::vec![0x01])
+        .validity(t_before, t_after)
+        .issuer(root_dn.clone())
+        .extension(basic_constraints(true, None))
+        .extension(name_constraints(
+            &[
+                GeneralSubtree {
+                    base: GeneralName::DnsName(".corp.test".into()),
+                    minimum: 0,
+                    maximum: None,
+                },
+                GeneralSubtree {
+                    base: GeneralName::DirectoryName(allowed_dir.clone()),
+                    minimum: 0,
+                    maximum: None,
+                },
+            ],
+            &[GeneralSubtree {
+                base: GeneralName::DnsName("blocked.sub.corp.test".into()),
+                minimum: 0,
+                maximum: None,
+            }],
+        ))
+        .sign(&root_sk, &mut rng)
+        .unwrap();
+
+    // Intermediate 1 has `subject = Allowed Org` (satisfies root DirectoryName constraint).
+    let inter1_sk = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([0x62; 32]));
+    let inter1_spki =
+        SubjectPublicKeyInfo::from_public_key(&inter1_sk.public_key().unwrap()).unwrap();
+    let inter1 = CertificateBuilder::new(
+        allowed_dir.clone(),
+        inter1_spki,
+        SignatureAlgorithm::Ed25519,
+    )
+    .serial(alloc::vec![0x02])
+    .validity(t_before, t_after)
+    .issuer(root_dn)
+    .extension(basic_constraints(true, None))
+    .sign(&root_sk, &mut rng)
+    .unwrap();
+
+    // Self-issued Intermediate 2 (`subject == issuer == Allowed Org`) narrows DNS to
+    // `.sub.corp.test`. Its own NameConstraints MUST be enforced on leaves below it.
+    let inter2_sk = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([0x63; 32]));
+    let inter2_spki =
+        SubjectPublicKeyInfo::from_public_key(&inter2_sk.public_key().unwrap()).unwrap();
+    let inter2 = CertificateBuilder::new(
+        allowed_dir.clone(),
+        inter2_spki,
+        SignatureAlgorithm::Ed25519,
+    )
+    .serial(alloc::vec![0x03])
+    .validity(t_before, t_after)
+    .issuer(allowed_dir)
+    .extension(basic_constraints(true, None))
+    .extension(name_constraints(
+        &[GeneralSubtree {
+            base: GeneralName::DnsName(".sub.corp.test".into()),
+            minimum: 0,
+            maximum: None,
+        }],
+        &[],
+    ))
+    .sign(&inter1_sk, &mut rng)
+    .unwrap();
+
+    let issue_san_only_leaf = |dns: &str, seed: u8, rng: &mut TestRng| -> Certificate {
+        let sk = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([seed; 32]));
+        let spki = SubjectPublicKeyInfo::from_public_key(&sk.public_key().unwrap()).unwrap();
+        // Empty Subject DN (`rdns: []`) with critical SAN (RFC 5280 4.1.2.6).
+        let empty_subject = Name { rdns: Vec::new() };
+        CertificateBuilder::new(empty_subject, spki, SignatureAlgorithm::Ed25519)
+            .serial(alloc::vec![seed])
+            .validity(t_before, t_after)
+            .issuer(inter2.subject().clone())
+            .extension(Extension::new(
+                ObjectIdentifier::new(oid::OID_SUBJECT_ALT_NAME).unwrap(),
+                true,
+                encode_general_names(&[GeneralName::DnsName(dns.into())]),
+            ))
+            .sign(&inter2_sk, rng)
+            .unwrap()
+    };
+
+    let mut store = Store::new();
+    store.add_trusted_certificate(root.clone());
+    let opts = VerifyOptions {
+        time: Some(now),
+        untrusted: alloc::vec![inter1.clone(), inter2.clone()],
+        ..VerifyOptions::default()
+    };
+
+    // Valid SAN-only leaf under `.sub.corp.test` with empty Subject DN succeeds even
+    // though `root` constrains `DirectoryName`.
+    let good_leaf = issue_san_only_leaf("api.sub.corp.test", 0x64, &mut rng);
+    assert!(verify_certificate(&store, &good_leaf, &opts).is_ok());
+
+    // Leaf outside root's `.corp.test` constraint is rejected with PermittedViolation.
+    let outside_root_leaf = issue_san_only_leaf("api.other.test", 0x65, &mut rng);
+    assert_eq!(
+        verify_certificate(&store, &outside_root_leaf, &opts).unwrap_err(),
+        VerifyError::PermittedViolation
+    );
+
+    // Leaf inside root's `.corp.test` but outside self-issued inter2's `.sub.corp.test`.
+    let outside_self_issued_leaf = issue_san_only_leaf("api.other.corp.test", 0x66, &mut rng);
+    assert_eq!(
+        verify_certificate(&store, &outside_self_issued_leaf, &opts).unwrap_err(),
+        VerifyError::PermittedViolation
+    );
+
+    // Leaf matching root's excluded subtree `blocked.sub.corp.test`.
+    let excluded_leaf = issue_san_only_leaf("blocked.sub.corp.test", 0x67, &mut rng);
+    assert_eq!(
+        verify_certificate(&store, &excluded_leaf, &opts).unwrap_err(),
+        VerifyError::ExcludedViolation
+    );
+
+    // 2. `post_check_system_chain` enforces `max_depth`.
+    let full_chain = alloc::vec![
+        good_leaf.clone(),
+        inter2.clone(),
+        inter1.clone(),
+        root.clone()
+    ];
+    assert!(post_check_system_chain(&store, &full_chain, Some(now), &opts).is_ok());
+    let shallow_opts = VerifyOptions {
+        max_depth: 2,
+        ..opts.clone()
+    };
+    assert_eq!(
+        post_check_system_chain(&store, &full_chain, Some(now), &shallow_opts).unwrap_err(),
+        VerifyError::PathLengthExceeded
+    );
+
+    // 3. `fallback_after_system_verify_err` preserves specific platform errors (e.g. Expired /
+    //    Revoked / InvalidPurpose) when extra roots do not anchor an unrelated public cert,
+    //    while still reporting `check_chain` errors for certs anchored in extra roots.
+    let unanchored_sk = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([0x68; 32]));
+    let unanchored_spki =
+        SubjectPublicKeyInfo::from_public_key(&unanchored_sk.public_key().unwrap()).unwrap();
+    let unanchored_leaf = CertificateBuilder::new(
+        Name::from_common_name("public-expired.corp.test"),
+        unanchored_spki,
+        SignatureAlgorithm::Ed25519,
+    )
+    .serial(alloc::vec![0x68])
+    .validity(t_before, t_after)
+    .issuer(Name::from_common_name("Some Public Root CA"))
+    .sign(&unanchored_sk, &mut rng)
+    .unwrap();
+
+    for preserved_err in [
+        VerifyError::CertificateExpired,
+        VerifyError::CertificateNotYetValid,
+        VerifyError::CertificateRevoked,
+        VerifyError::CertificateUntrusted,
+        VerifyError::InvalidPurpose,
+    ] {
+        assert_eq!(
+            fallback_after_system_verify_err(
+                &store,
+                &unanchored_leaf,
+                &VerifyOptions::at(now).purpose(Purpose::SslServer),
+                preserved_err.clone(),
+            )
+            .unwrap_err(),
+            preserved_err
+        );
+    }
+
+    let expired_time = Asn1Time::new(2036, 1, 1, 0, 0, 0, true).unwrap().to_unix();
+    let expired_opts = VerifyOptions {
+        time: Some(expired_time),
+        ..opts
+    };
+    assert_eq!(
+        fallback_after_system_verify_err(
+            &store,
+            &good_leaf,
+            &expired_opts,
+            VerifyError::UnableToGetIssuerCertificateLocally,
+        )
+        .unwrap_err(),
+        VerifyError::CertificateExpired
+    );
+}
+#[cfg(feature = "platform-cert")]
+#[test]
+fn system_roots_on_disk_loader_and_system_store_isolation() {
+    use crate::asn1::oid::{self, ObjectIdentifier};
+    use crate::asn1::time::Asn1Time;
+    use crate::ed25519::Ed25519PrivateKey;
+    use crate::ml_dsa::{MlDsaPrivateKey, MlDsaVariant};
+    use crate::x509::extensions::{BasicConstraints, Extension};
+    use crate::x509::{
+        verify_certificate, CertificateBuilder, Name, PrivateKey, Purpose, SignatureAlgorithm,
+        Store, SubjectPublicKeyInfo, VerifyError, VerifyOptions,
+    };
+
+    let mut rng = TestRng(0x5359_5352);
+    let tmp = std::env::temp_dir().join(format!("crown_x509_sys_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let dir_a = tmp.join("certs_a");
+    let dir_b = tmp.join("certs_b");
+    let ext_dir = tmp.join("external");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    std::fs::create_dir_all(&ext_dir).unwrap();
+
+    let make_ed_ca = |cn: &str, seed: u8, rng: &mut TestRng| -> (PrivateKey, Certificate) {
+        let sk = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([seed; 32]));
+        let spki = SubjectPublicKeyInfo::from_public_key(&sk.public_key().unwrap()).unwrap();
+        let dn = Name::from_common_name(cn);
+        let cert = CertificateBuilder::new(dn.clone(), spki, SignatureAlgorithm::Ed25519)
+            .serial(alloc::vec![seed])
+            .validity(
+                Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap(),
+                Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap(),
+            )
+            .issuer(dn)
+            .extension(Extension::new(
+                ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).unwrap(),
+                true,
+                BasicConstraints {
+                    ca: true,
+                    path_len: None,
+                }
+                .encode(),
+            ))
+            .sign(&sk, rng)
+            .unwrap();
+        (sk, cert)
+    };
+
+    let (_ca1_sk, ca1) = make_ed_ca("Disk Root 1", 0x31, &mut rng);
+    let (_ca2_sk, ca2) = make_ed_ca("Disk Root 2", 0x32, &mut rng);
+    let (ca3_sk, ca3) = make_ed_ca("Disk Root 3", 0x33, &mut rng);
+
+    let bundle_file = tmp.join("bundle.pem");
+    std::fs::write(&bundle_file, ca1.to_pem()).unwrap();
+    std::fs::write(dir_a.join("ca2.pem"), ca2.to_pem()).unwrap();
+    std::fs::write(ext_dir.join("ca3.pem"), ca3.to_pem()).unwrap();
+
+    #[cfg(unix)]
+    {
+        // Same-directory OpenSSL c_rehash symlink (`12345678.0 -> ca2.pem`) is skipped,
+        // while cross-directory symlink (`ca3_link.pem -> ../external/ca3.pem`) is followed.
+        std::os::unix::fs::symlink("ca2.pem", dir_a.join("12345678.0")).unwrap();
+        std::os::unix::fs::symlink("../external/ca3.pem", dir_b.join("ca3_link.pem")).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(dir_b.join("ca3.pem"), ca3.to_pem()).unwrap();
+    }
+
+    let joined_dirs = std::env::join_paths([&dir_a, &dir_b]).unwrap();
+    let loaded =
+        super::system::load_on_disk_roots(Some(bundle_file.as_os_str()), Some(&joined_dirs))
+            .unwrap();
+    assert_eq!(loaded.trusted_certificates().len(), 3);
+
+    // Issue a leaf signed by ca3 and verify against the loaded on-disk store.
+    let leaf_sk = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([0x44; 32]));
+    let leaf_spki = SubjectPublicKeyInfo::from_public_key(&leaf_sk.public_key().unwrap()).unwrap();
+    let leaf = CertificateBuilder::new(
+        Name::from_common_name("leaf.crown.internal"),
+        leaf_spki,
+        SignatureAlgorithm::Ed25519,
+    )
+    .serial(alloc::vec![0x99])
+    .validity(
+        Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap(),
+        Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap(),
+    )
+    .issuer(ca3.subject().clone())
+    .sign(&ca3_sk, &mut rng)
+    .unwrap();
+
+    let opts = VerifyOptions::at(1_781_481_600).purpose(Purpose::SslServer);
+    assert!(verify_certificate(&loaded, &leaf, &opts).is_ok());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    // Verify `Store::system()` loads cleanly, isolates mutations across clones,
+    // and supports custom post-quantum ML-DSA-65 roots appended on top of system roots.
+    let mut sys_store = Store::system().unwrap();
+    #[cfg(target_os = "linux")]
+    if std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").exists() {
+        assert!(!sys_store.is_system_pool());
+        assert!(sys_store.trusted_certificates().len() >= 10);
+    }
+
+    let pqc_ca_sk =
+        PrivateKey::MlDsa(MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &[0x77; 32]).unwrap());
+    let pqc_ca_spki =
+        SubjectPublicKeyInfo::from_public_key(&pqc_ca_sk.public_key().unwrap()).unwrap();
+    let pqc_ca_dn = Name::from_common_name("Crown PQC Enterprise Root");
+    let pqc_ca = CertificateBuilder::new(
+        pqc_ca_dn.clone(),
+        pqc_ca_spki,
+        SignatureAlgorithm::MlDsa(MlDsaVariant::MlDsa65),
+    )
+    .serial(alloc::vec![0x71])
+    .validity(
+        Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap(),
+        Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap(),
+    )
+    .issuer(pqc_ca_dn.clone())
+    .extension(Extension::new(
+        ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).unwrap(),
+        true,
+        BasicConstraints {
+            ca: true,
+            path_len: None,
+        }
+        .encode(),
+    ))
+    .sign(&pqc_ca_sk, &mut rng)
+    .unwrap();
+
+    let pqc_leaf_sk =
+        PrivateKey::MlDsa(MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &[0x78; 32]).unwrap());
+    let pqc_leaf_spki =
+        SubjectPublicKeyInfo::from_public_key(&pqc_leaf_sk.public_key().unwrap()).unwrap();
+    let pqc_leaf = CertificateBuilder::new(
+        Name::from_common_name("pqc.crown.internal"),
+        pqc_leaf_spki,
+        SignatureAlgorithm::MlDsa(MlDsaVariant::MlDsa65),
+    )
+    .serial(alloc::vec![0x72])
+    .validity(
+        Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap(),
+        Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap(),
+    )
+    .issuer(pqc_ca_dn)
+    .sign(&pqc_ca_sk, &mut rng)
+    .unwrap();
+
+    // Without adding pqc_ca, system store rejects the unknown PQC leaf.
+    assert_eq!(
+        verify_certificate(&sys_store, &pqc_leaf, &opts).unwrap_err(),
+        VerifyError::UnableToGetIssuerCertificateLocally
+    );
+
+    // Adding pqc_ca to `sys_store` enables verification without mutating fresh `Store::system()` copies.
+    sys_store.add_trusted_certificate(pqc_ca);
+    assert!(verify_certificate(&sys_store, &pqc_leaf, &opts).is_ok());
+
+    let fresh_sys_store = Store::system().unwrap();
+    assert_eq!(
+        verify_certificate(&fresh_sys_store, &pqc_leaf, &opts).unwrap_err(),
+        VerifyError::UnableToGetIssuerCertificateLocally
+    );
+}
+
+#[cfg(feature = "platform-cert")]
+#[test]
+fn platform_error_mappings_and_windows_filetime_saturation() {
+    use crate::asn1::time::Asn1Time;
+    use crate::ed25519::Ed25519PrivateKey;
+    use crate::x509::system::{
+        map_darwin_error, map_windows_trust_status, unix_secs_to_filetime, Filetime,
+    };
+    use crate::x509::{
+        CertificateBuilder, Name, PrivateKey, SignatureAlgorithm, SubjectPublicKeyInfo, VerifyError,
+    };
+
+    let mut rng = TestRng(0x504c_4d50);
+    let make_cert = |cn: &str, nb_year: i32, na_year: i32, rng: &mut TestRng| -> Certificate {
+        let sk = PrivateKey::Ed25519(Ed25519PrivateKey::from_bytes([0x91; 32]));
+        let spki = SubjectPublicKeyInfo::from_public_key(&sk.public_key().unwrap()).unwrap();
+        let dn = Name::from_common_name(cn);
+        CertificateBuilder::new(dn.clone(), spki, SignatureAlgorithm::Ed25519)
+            .serial(alloc::vec![0x01])
+            .validity(
+                Asn1Time::new(nb_year, 1, 1, 0, 0, 0, true).unwrap(),
+                Asn1Time::new(na_year, 1, 1, 0, 0, 0, true).unwrap(),
+            )
+            .issuer(dn)
+            .sign(&sk, rng)
+            .unwrap()
+    };
+
+    let valid_leaf = make_cert("valid.corp.test", 2025, 2035, &mut rng);
+    let future_inter = make_cert("Future Intermediate", 2030, 2035, &mut rng);
+    let now_2026 = Asn1Time::new(2026, 6, 1, 0, 0, 0, true).unwrap().to_unix();
+    let now_2036 = Asn1Time::new(2036, 6, 1, 0, 0, 0, true).unwrap().to_unix();
+
+    // macOS `SecBase.h` error codes, including SSL EKU (-67629), TrustSettingDeny (-67654),
+    // and intermediate `NotYetValid` disambiguation when `errSecCertificateExpired` (-67818) fires.
+    assert_eq!(
+        map_darwin_error(-67629, &valid_leaf, &[], Some(now_2026)),
+        VerifyError::InvalidPurpose
+    );
+    assert_eq!(
+        map_darwin_error(-67654, &valid_leaf, &[], Some(now_2026)),
+        VerifyError::CertificateUntrusted
+    );
+    assert_eq!(
+        map_darwin_error(-67591, &valid_leaf, &[], Some(now_2026)),
+        VerifyError::CertificateSignatureFailure
+    );
+    assert_eq!(
+        map_darwin_error(-67603, &valid_leaf, &[], Some(now_2026)),
+        VerifyError::UnhandledCriticalExtension
+    );
+    assert_eq!(
+        map_darwin_error(-67611, &valid_leaf, &[], Some(now_2026)),
+        VerifyError::PathLengthExceeded
+    );
+    assert_eq!(
+        map_darwin_error(-67900, &valid_leaf, &[], Some(now_2026)),
+        VerifyError::ExcludedViolation
+    );
+    assert_eq!(
+        map_darwin_error(-67818, &valid_leaf, &[future_inter.clone()], Some(now_2026)),
+        VerifyError::CertificateNotYetValid
+    );
+    assert_eq!(
+        map_darwin_error(-67818, &valid_leaf, &[], Some(now_2036)),
+        VerifyError::CertificateExpired
+    );
+
+    // Windows `CERT_TRUST_*` bitmasks: untrusted root + expired must report UnknownIssuer
+    // rather than Expired, while trusted-root time failure disambiguates intermediate NotYetValid.
+    assert_eq!(
+        map_windows_trust_status(0x0000_0020 | 0x0000_0001, &valid_leaf, &[], Some(now_2036)),
+        Err(VerifyError::UnableToGetIssuerCertificateLocally)
+    );
+    assert_eq!(
+        map_windows_trust_status(0x0000_0001, &valid_leaf, &[future_inter], Some(now_2026)),
+        Err(VerifyError::CertificateNotYetValid)
+    );
+    assert_eq!(
+        map_windows_trust_status(0x0000_0001, &valid_leaf, &[], Some(now_2036)),
+        Err(VerifyError::CertificateExpired)
+    );
+    assert_eq!(
+        map_windows_trust_status(0x0000_8000, &valid_leaf, &[], Some(now_2026)),
+        Err(VerifyError::ExcludedViolation)
+    );
+    assert_eq!(
+        map_windows_trust_status(0x0000_4000, &valid_leaf, &[], Some(now_2026)),
+        Err(VerifyError::PermittedViolation)
+    );
+    assert_eq!(
+        map_windows_trust_status(0x0100_0000, &valid_leaf, &[], Some(now_2026)),
+        Err(VerifyError::UnhandledCriticalExtension)
+    );
+
+    // `unix_secs_to_filetime` must clamp at `[0, u64::MAX]` instead of wrapping modulo 2^64.
+    assert_eq!(
+        unix_secs_to_filetime(i64::MIN),
+        Filetime {
+            low_date_time: 0,
+            high_date_time: 0,
+        }
+    );
+    assert_eq!(
+        unix_secs_to_filetime(i64::MAX),
+        Filetime {
+            low_date_time: u32::MAX,
+            high_date_time: u32::MAX,
+        }
+    );
+    let unix_epoch = unix_secs_to_filetime(0);
+    let epoch_ticks =
+        ((unix_epoch.high_date_time as u64) << 32) | (unix_epoch.low_date_time as u64);
+    assert_eq!(epoch_ticks, 116_444_736_000_000_000);
+}

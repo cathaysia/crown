@@ -15,6 +15,7 @@ std = ["alloc", "rustls/std", "rustls-pki-types/std", "crown/std"]
 alloc = []
 tls12 = ["rustls/tls12"]
 logging = ["rustls/logging"]
+platform-cert = ["std", "crown/platform-cert"]
 asm = ["crown/asm"]
 asm-experimental = ["asm", "crown/asm-experimental"]
 

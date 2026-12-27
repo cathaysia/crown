@@ -92,6 +92,8 @@ pub struct VerifyFlags {
 pub struct Store {
     trusted: Vec<Certificate>,
     crls: Vec<CertificateList>,
+    #[cfg(feature = "platform-cert")]
+    system_pool: bool,
 }
 
 impl Store {
@@ -100,9 +102,155 @@ impl Store {
         Store::default()
     }
 
-    /// Add a trust anchor.
+    #[cfg(all(
+        feature = "platform-cert",
+        any(target_os = "macos", target_os = "ios", target_os = "windows")
+    ))]
+    pub(super) fn new_system_pool() -> Self {
+        Store {
+            trusted: Vec::new(),
+            crls: Vec::new(),
+            system_pool: true,
+        }
+    }
+
+    /// Return a copy of the operating system certificate store, modeled after
+    /// Go's `crypto/x509.SystemCertPool`.
+    ///
+    /// - On Unix-like platforms (Linux, BSD, Solaris, Android), loads trust
+    ///   anchors from `SSL_CERT_FILE` / `SSL_CERT_DIR` or standard OS bundle
+    ///   locations.
+    /// - On macOS, iOS, and Windows, delegates path validation to the OS
+    ///   platform verifier APIs (`Security.framework` / `crypt32.dll`), unless
+    ///   `SSL_CERT_FILE` or `SSL_CERT_DIR` is set to override the platform
+    ///   store. Additional roots added via [`Self::add_trusted_certificate`] or
+    ///   [`Self::append_certs_from_pem`] are checked by `crown`'s pure-Rust
+    ///   verifier if the platform verifier does not accept a chain.
+    ///
+    /// Mutations to the returned [`Store`] only affect that instance.
+    #[cfg(feature = "platform-cert")]
+    pub fn system() -> crate::error::CryptoResult<Self> {
+        super::system::system_store()
+    }
+
+    /// Report whether this store delegates to the OS platform verifier on
+    /// macOS, iOS, and Windows.
+    #[cfg(feature = "platform-cert")]
+    pub fn is_system_pool(&self) -> bool {
+        self.system_pool
+    }
+
+    /// Add a trust anchor (deduplicating byte-identical certificates).
     pub fn add_trusted_certificate(&mut self, certificate: Certificate) {
-        self.trusted.push(certificate);
+        self.add_trusted_certificate_dedup(certificate);
+    }
+
+    pub(super) fn add_trusted_certificate_dedup(&mut self, certificate: Certificate) {
+        let already_present = self.trusted.iter().any(|existing| {
+            same_certificate(existing, &certificate)
+                && existing.signature_algorithm() == certificate.signature_algorithm()
+                && existing.signature() == certificate.signature()
+        });
+        if !already_present {
+            self.trusted.push(certificate);
+        }
+    }
+
+    /// Parse a series of PEM-encoded `CERTIFICATE` blocks from `pem_certs`,
+    /// append all valid certificates to this store (deduplicating identical
+    /// certificates), and report whether at least one certificate was parsed.
+    ///
+    /// Malformed or unclosed blocks, leading UTF-8 BOMs, blocks carrying
+    /// RFC 1421 headers, non-certificate PEM blocks, non-UTF-8 surrounding
+    /// comments, and certificates that fail X.509 parsing are skipped without
+    /// aborting the remaining input, matching Go's
+    /// `CertPool.AppendCertsFromPEM`.
+    pub fn append_certs_from_pem(&mut self, pem_certs: &[u8]) -> bool {
+        fn trim_ascii(mut line: &[u8]) -> &[u8] {
+            while let Some((&first, rest)) = line.split_first() {
+                if first.is_ascii_whitespace() {
+                    line = rest;
+                } else {
+                    break;
+                }
+            }
+            while let Some((&last, rest)) = line.split_last() {
+                if last.is_ascii_whitespace() {
+                    line = rest;
+                } else {
+                    break;
+                }
+            }
+            line
+        }
+
+        let pem_certs = pem_certs.strip_prefix(b"\xef\xbb\xbf").unwrap_or(pem_certs);
+        let mut ok = false;
+        let mut lines = pem_certs.split(|&b| b == b'\n');
+        while let Some(raw_line) = lines.next() {
+            let line = trim_ascii(raw_line);
+            let Some(rest) = line.strip_prefix(b"-----BEGIN ") else {
+                continue;
+            };
+            let Some(label) = rest.strip_suffix(b"-----") else {
+                continue;
+            };
+
+            let after_begin = lines.clone();
+            let mut b64 = Vec::new();
+            let mut has_headers = false;
+            let mut saw_valid_end = false;
+            let mut matched_end = false;
+
+            for inner_raw in lines.by_ref() {
+                let inner = trim_ascii(inner_raw);
+                if let Some(end_rest) = inner.strip_prefix(b"-----END ") {
+                    if let Some(end_label) = end_rest.strip_suffix(b"-----") {
+                        saw_valid_end = true;
+                        matched_end = end_label == label;
+                    }
+                    break;
+                }
+                if inner
+                    .strip_prefix(b"-----BEGIN ")
+                    .is_some_and(|r| r.ends_with(b"-----"))
+                {
+                    break;
+                }
+                if inner.contains(&b':') {
+                    has_headers = true;
+                    continue;
+                }
+                for &b in inner {
+                    if !b.is_ascii_whitespace() {
+                        b64.push(b);
+                    }
+                }
+            }
+
+            if !saw_valid_end {
+                // Mirrors Go's `pem.Decode`: when a `-----BEGIN` line has no
+                // closing `-----END` line, resume scanning immediately after
+                // that `-----BEGIN` line so subsequent valid blocks are preserved.
+                lines = after_begin;
+                continue;
+            }
+            if !matched_end || has_headers || label != b"CERTIFICATE" {
+                continue;
+            }
+            let Ok(b64_str) = core::str::from_utf8(&b64) else {
+                continue;
+            };
+            let Ok(der) = crate::asn1::pem::base64_decode(b64_str) else {
+                continue;
+            };
+            let Ok(cert) = Certificate::parse(&der) else {
+                continue;
+            };
+            self.add_trusted_certificate_dedup(cert);
+            ok = true;
+        }
+        ok
     }
 
     /// Add a CRL to the revocation set.
@@ -387,13 +535,105 @@ pub fn verify_certificate(
     certificate: &Certificate,
     options: &VerifyOptions,
 ) -> Result<VerifyResult, VerifyError> {
+    #[cfg(all(
+        feature = "platform-cert",
+        any(target_os = "macos", target_os = "ios", target_os = "windows")
+    ))]
+    if store.system_pool {
+        return match super::system::system_verify(store, certificate, options) {
+            Ok(chain) => Ok(VerifyResult { chain }),
+            Err(sys_err) => fallback_after_system_verify_err(store, certificate, options, sys_err),
+        };
+    }
+
     let now = options.time.or_else(system_time);
     let chain = build_chain(store, certificate, options)?;
     check_chain(store, &chain, now, options)?;
     Ok(VerifyResult { chain })
 }
 
-fn system_time() -> Option<i64> {
+#[cfg(any(
+    test,
+    all(
+        feature = "platform-cert",
+        any(target_os = "macos", target_os = "ios", target_os = "windows")
+    )
+))]
+pub(super) fn fallback_after_system_verify_err(
+    store: &Store,
+    certificate: &Certificate,
+    options: &VerifyOptions,
+    sys_err: VerifyError,
+) -> Result<VerifyResult, VerifyError> {
+    if store.trusted.is_empty() {
+        return Err(sys_err);
+    }
+    let now = options.time.or_else(system_time);
+    match build_chain(store, certificate, options) {
+        Ok(chain) => {
+            check_chain(store, &chain, now, options)?;
+            Ok(VerifyResult { chain })
+        }
+        // When caller-supplied extra roots cannot anchor `certificate`
+        // either, preserve the platform verifier's specific diagnosis
+        // (such as `CertificateExpired`, `CertificateRevoked`,
+        // `CertificateUntrusted`, or `InvalidPurpose`) rather than masking
+        // it with `UnableToGetIssuerCertificateLocally`.
+        Err(
+            VerifyError::UnableToGetIssuerCertificateLocally
+            | VerifyError::UnableToGetIssuerCertificate
+            | VerifyError::DepthZeroSelfSignedCertificate
+            | VerifyError::SelfSignedCertificateInChain,
+        ) => Err(sys_err),
+        Err(build_err) => Err(build_err),
+    }
+}
+
+#[cfg(any(
+    test,
+    all(
+        feature = "platform-cert",
+        any(target_os = "macos", target_os = "ios", target_os = "windows")
+    )
+))]
+pub(super) fn post_check_system_chain(
+    store: &Store,
+    chain: &[Certificate],
+    now: Option<i64>,
+    options: &VerifyOptions,
+) -> Result<(), VerifyError> {
+    if chain.is_empty() {
+        return Err(VerifyError::Other(CryptoError::PkiError(
+            "x509: platform verifier returned empty chain",
+        )));
+    }
+    if chain.len().saturating_sub(1) > options.max_depth {
+        return Err(VerifyError::PathLengthExceeded);
+    }
+    let required_eku = options.purpose.eku_oid();
+    for (index, certificate) in chain.iter().enumerate() {
+        check_certificate_time(certificate, now)?;
+        check_critical_extensions(certificate)?;
+        if index == 0 {
+            check_leaf_purpose(certificate, options)?;
+        }
+        if let Some(required) = required_eku {
+            if let Some(eku) = certificate.tbs().extended_key_usage() {
+                if !eku.contains(required) {
+                    return Err(VerifyError::InvalidPurpose);
+                }
+            }
+        }
+    }
+    check_name_constraints(chain)?;
+    if options.flags.policy_check {
+        check_policies(chain, options)?;
+    }
+    check_revocation(store, chain, now, options)?;
+    Ok(())
+}
+
+pub(super) fn system_time() -> Option<i64> {
     #[cfg(feature = "std")]
     {
         std::time::SystemTime::now()
@@ -737,13 +977,12 @@ fn check_authority_key_identifier(
 
 /// Apply every name constraint in the chain (RFC 5280 4.2.1.10).
 fn check_name_constraints(chain: &[Certificate]) -> Result<(), VerifyError> {
-    // Constraints from a CA apply to every certificate below it.
+    // Constraints from every CA (including trust anchors and self-issued CAs)
+    // apply to certificates below it; per RFC 5280 4.2.1.10 & 6.1.3 (b)-(c),
+    // non-leaf self-issued intermediate certificates are exempt from having
+    // upper CAs' name constraints checked against their own subject/SANs.
     for constraint_index in 1..chain.len() {
         let ca = &chain[constraint_index];
-        // Self-issued certificates do not add name constraints.
-        if ca.subject() == ca.issuer() {
-            continue;
-        }
         let Some(extension) = ca.tbs().extension(oid::OID_NAME_CONSTRAINTS) else {
             continue;
         };
@@ -751,7 +990,10 @@ fn check_name_constraints(chain: &[Certificate]) -> Result<(), VerifyError> {
         if !constraints.is_supported() {
             return Err(VerifyError::UnsupportedConstraintDistance);
         }
-        for certificate in chain.iter().take(constraint_index) {
+        for (cert_index, certificate) in chain.iter().take(constraint_index).enumerate() {
+            if cert_index > 0 && certificate.subject() == certificate.issuer() {
+                continue;
+            }
             for name in constrained_names(certificate)? {
                 if constraints.permits(&name) {
                     continue;
@@ -770,10 +1012,13 @@ fn check_name_constraints(chain: &[Certificate]) -> Result<(), VerifyError> {
     Ok(())
 }
 
-/// Every name a certificate is constrained by: its subject DN, the
-/// subjectAltName entries and any emailAddress attributes in the subject.
+/// Every name a certificate is constrained by: its non-empty subject DN, the
+/// subjectAltName entries, and any emailAddress attributes in the subject.
 fn constrained_names(certificate: &Certificate) -> Result<Vec<GeneralName>, VerifyError> {
-    let mut names = alloc::vec![GeneralName::DirectoryName(certificate.subject().clone())];
+    let mut names = Vec::new();
+    if !certificate.subject().rdns.is_empty() {
+        names.push(GeneralName::DirectoryName(certificate.subject().clone()));
+    }
     if let Some(alt_names) = certificate.tbs().subject_alt_names() {
         names.extend(alt_names);
     }
