@@ -13,6 +13,7 @@
 - `alloc`: explicit `alloc` feature flag (works with `--no-default-features`)
 - `tls12`: enables TLS 1.2 cipher suites (`ECDHE-ECDSA` and `ECDHE-RSA`)
 - `logging`: enables `rustls/logging`
+- `platform-cert`: enables opt-in OS certificate verification and system root store loading (`CrownServerCertVerifier::system` / `CrownServerCertVerifier::system_with_extra_roots`, backed by `crown/platform-cert`)
 - `asm`: enables vetted `crown/asm` hardware acceleration (enabled by default)
 - `asm-experimental`: enables opt-in `crown/asm-experimental` assembly backends (P-256 `nistz256`, `ed25519`/`x25519`, Montgomery/RSAZ `bn`, ML-DSA NTT, `riscv64`)
 
@@ -53,7 +54,7 @@ use crown::x509::Store;
 use crown_rustls::{CrownServerCertVerifier, default_provider};
 use rustls::ClientConfig;
 
-let store = Store::new(); // add trusted CA certificates and optional CRLs
+let store = Store::new(); // or `Store::system()?` / `CrownServerCertVerifier::system()?` with feature `platform-cert`
 let verifier = Arc::new(CrownServerCertVerifier::new(store));
 
 let _client_config = ClientConfig::builder_with_provider(Arc::new(default_provider()))

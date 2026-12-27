@@ -44,6 +44,8 @@ pub mod keys;
 pub mod matching;
 pub mod name;
 pub mod pbe;
+#[cfg(feature = "platform-cert")]
+mod system;
 pub mod verify;
 
 pub use ac::{

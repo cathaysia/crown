@@ -2022,4 +2022,81 @@ mod std_handshakes {
             );
         }
     }
+
+    #[cfg(feature = "platform-cert")]
+    #[test]
+    fn platform_cert_system_verifier_and_extra_pqc_roots_handshake() {
+        let mut rng = TestRng::seeded(0x504c_4154);
+        let chain = TestChain::build_with_keys(
+            gen_ml_dsa_65(&mut rng),
+            gen_ml_dsa_65(&mut rng),
+            gen_ml_dsa_65(&mut rng),
+            &[GeneralName::DnsName("pqc-sys.example.com".into())],
+            &[oid::OID_KP_SERVER_AUTH],
+            &mut rng,
+        );
+
+        let leaf_der = CertificateDer::from(chain.leaf.encode());
+        let inter_der = [CertificateDer::from(chain.intermediate.encode())];
+
+        // Plain OS system verifier rejects an unanchored private PQC chain as UnknownIssuer.
+        let sys_verifier = Arc::new(CrownServerCertVerifier::system().unwrap());
+        assert!(format!("{sys_verifier:?}").contains("system_pool"));
+        let untrusted_err = sys_verifier
+            .verify_server_cert(
+                &leaf_der,
+                &inter_der,
+                &ServerName::try_from("pqc-sys.example.com").unwrap(),
+                &[],
+                UnixTime::since_unix_epoch(core::time::Duration::from_secs(VALID_NOW_UNIX)),
+            )
+            .unwrap_err();
+        assert_eq!(
+            untrusted_err,
+            Error::InvalidCertificate(CertificateError::UnknownIssuer)
+        );
+
+        // System verifier augmented with custom PQC root deduplicates repeated roots
+        // and completes a full TLS 1.3 PQ handshake.
+        let base_count = sys_verifier.store().trusted_certificates().len();
+        let raw_verifier_with_extra =
+            CrownServerCertVerifier::system_with_extra_roots([chain.ca.clone(), chain.ca.clone()])
+                .unwrap();
+        assert_eq!(
+            raw_verifier_with_extra.store().trusted_certificates().len(),
+            base_count + 1
+        );
+        let verifier_with_extra = Arc::new(raw_verifier_with_extra);
+        let provider = Arc::new(default_provider());
+        let client_cfg = Arc::new(
+            ClientConfig::builder_with_details(provider.clone(), fixed_time(VALID_NOW_UNIX))
+                .with_protocol_versions(&[&version::TLS13])
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(verifier_with_extra)
+                .with_no_client_auth(),
+        );
+        let server_cfg = Arc::new(
+            ServerConfig::builder_with_details(provider, fixed_time(VALID_NOW_UNIX))
+                .with_protocol_versions(&[&version::TLS13])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(chain.server_cert_chain(), chain.leaf_key.pkcs8())
+                .unwrap(),
+        );
+
+        let mut client = ClientConnection::new(
+            client_cfg,
+            ServerName::try_from("pqc-sys.example.com").unwrap(),
+        )
+        .unwrap();
+        let mut server = ServerConnection::new(server_cfg).unwrap();
+        complete_handshake(&mut client, &mut server).unwrap();
+        assert_bidirectional_app_data(&mut client, &mut server);
+        assert_eq!(client.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+        assert_eq!(
+            client.negotiated_key_exchange_group().map(|g| g.name()),
+            Some(NamedGroup::X25519MLKEM768)
+        );
+    }
 }

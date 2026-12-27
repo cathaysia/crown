@@ -26,10 +26,11 @@ jobs:
         shell: bash
         run: |
           cargo clippy -p crown -- -Dwarnings
-          cargo clippy -p crown --features asm-experimental -- -Dwarnings
+          cargo clippy -p crown --features "asm-experimental,platform-cert" -- -Dwarnings
           cargo clippy -p crown --no-default-features -F asm -- -Dwarnings
           cargo clippy -p crown --no-default-features --features "std,password,marshal,asymmetric,pqc,pki" -- -Dwarnings
           cargo clippy -p crown-rustls -- -Dwarnings
+          cargo clippy -p crown-rustls --features platform-cert -- -Dwarnings
           cargo clippy -p crown-rustls --no-default-features --features "std,tls12" -- -Dwarnings
       - name: run unit tests
         shell: bash
@@ -43,4 +44,5 @@ jobs:
           cargo test -p crown --lib mac::poly1305
           cargo test -p crown --lib aead::
           cargo test -p crown --lib ml_kem::
-          cargo test -p crown-rustls
+          cargo test -p crown --features platform-cert --lib x509::
+          cargo test -p crown-rustls --features platform-cert
