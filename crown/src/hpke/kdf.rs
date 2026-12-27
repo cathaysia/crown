@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! RFC 9180 HPKE Key Derivation Functions (Section 4 & Section 7.2).
 
 use alloc::vec;

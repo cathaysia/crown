@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests;
 
-#[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
+#[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp, crown_riscv64_asm))]
 mod asm;
 
 use crate::aead::ocb3::Ocb3Marker;
@@ -18,9 +18,9 @@ pub struct Sm4 {
     pub dk: [u32; 32],
     /// ARMv8 and Zvksed schedules; those routines build and consume their
     /// own layout, so they are kept next to the software pair.
-    #[cfg(any(crown_aarch64_asm, crown_riscv64_asm))]
+    #[cfg(any(crown_aarch64_asm_exp, crown_riscv64_asm))]
     hw_ek: [u32; 32],
-    #[cfg(any(crown_aarch64_asm, crown_riscv64_asm))]
+    #[cfg(any(crown_aarch64_asm_exp, crown_riscv64_asm))]
     hw_dk: [u32; 32],
 }
 
@@ -31,7 +31,7 @@ impl Sm4 {
     fn zeroize_secrets(&mut self) {
         self.ek.zeroize();
         self.dk.zeroize();
-        #[cfg(any(crown_aarch64_asm, crown_riscv64_asm))]
+        #[cfg(any(crown_aarch64_asm_exp, crown_riscv64_asm))]
         {
             self.hw_ek.zeroize();
             self.hw_dk.zeroize();
@@ -45,12 +45,12 @@ impl Sm4 {
                 actual: key.len(),
             });
         }
-        #[cfg(not(any(crown_aarch64_asm, crown_riscv64_asm)))]
+        #[cfg(not(any(crown_aarch64_asm_exp, crown_riscv64_asm)))]
         let mut ret = Self {
             ek: [0; 32],
             dk: [0; 32],
         };
-        #[cfg(any(crown_aarch64_asm, crown_riscv64_asm))]
+        #[cfg(any(crown_aarch64_asm_exp, crown_riscv64_asm))]
         let mut ret = Self {
             ek: [0; 32],
             dk: [0; 32],
@@ -58,7 +58,7 @@ impl Sm4 {
             hw_dk: [0; 32],
         };
         ret.s_sm4_setkey(key);
-        #[cfg(any(crown_aarch64_asm, crown_riscv64_asm))]
+        #[cfg(any(crown_aarch64_asm_exp, crown_riscv64_asm))]
         {
             // The software pair above is the fallback and the test oracle;
             // the hardware schedules are only used when the extension is
@@ -94,14 +94,14 @@ impl BlockCipher for Sm4 {
         if inout.len() != self.block_size() {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
-        #[cfg(crown_x86_64_asm)]
+        #[cfg(crown_x86_64_asm_exp)]
         {
             if asm::sm4_supported() {
                 asm::encrypt_block(inout, &self.ek);
                 return Ok(());
             }
         }
-        #[cfg(crown_aarch64_asm)]
+        #[cfg(crown_aarch64_asm_exp)]
         {
             if asm::sm4_supported() {
                 asm::encrypt_block(inout, &self.hw_ek);
@@ -123,7 +123,7 @@ impl BlockCipher for Sm4 {
         if inout.len() != self.block_size() {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
-        #[cfg(crown_x86_64_asm)]
+        #[cfg(crown_x86_64_asm_exp)]
         {
             if asm::sm4_supported() {
                 // The SM4-NI path consumes the forward round-key schedule.
@@ -131,7 +131,7 @@ impl BlockCipher for Sm4 {
                 return Ok(());
             }
         }
-        #[cfg(crown_aarch64_asm)]
+        #[cfg(crown_aarch64_asm_exp)]
         {
             if asm::sm4_supported() {
                 asm::decrypt_block(inout, &self.hw_dk);
@@ -328,7 +328,7 @@ mod zeroize_tests {
         let mut cipher = Sm4::new(&[0x11u8; 16]).unwrap();
         assert_ne!(cipher.ek, [0u32; 32]);
         assert_ne!(cipher.dk, [0u32; 32]);
-        #[cfg(any(crown_aarch64_asm, crown_riscv64_asm))]
+        #[cfg(any(crown_aarch64_asm_exp, crown_riscv64_asm))]
         if asm::sm4_supported() {
             assert_ne!(cipher.hw_ek, [0u32; 32]);
             assert_ne!(cipher.hw_dk, [0u32; 32]);
@@ -337,7 +337,7 @@ mod zeroize_tests {
         cipher.zeroize_secrets();
         assert_eq!(cipher.ek, [0u32; 32]);
         assert_eq!(cipher.dk, [0u32; 32]);
-        #[cfg(any(crown_aarch64_asm, crown_riscv64_asm))]
+        #[cfg(any(crown_aarch64_asm_exp, crown_riscv64_asm))]
         {
             assert_eq!(cipher.hw_ek, [0u32; 32]);
             assert_eq!(cipher.hw_dk, [0u32; 32]);

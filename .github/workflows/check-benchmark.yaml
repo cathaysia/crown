@@ -1,9 +1,10 @@
 name: check-benchmark
 
 # Daily benchmark report: every benchmark target is measured twice, once with
-# the default features and once with `asm`, and the two runs are compared with
-# critcmp. The markdown report lands in the job summary of the `report` job and
-# is kept as an artifact together with the raw critcmp data.
+# pure-Rust implementations (`no-asm`) and once with full hardware acceleration
+# (`asm` + `asm-experimental`), and the two runs are compared with critcmp.
+# The markdown report lands in the job summary of the `report` job and is kept
+# as an artifact together with the raw critcmp data.
 on:
   schedule:
     # every day at 20:00 UTC
@@ -29,8 +30,8 @@ jobs:
       matrix:
         # The 28 benchmark targets hold around 410 benchmarks; they are split
         # into six groups of comparable size. Every group measures its targets
-        # twice on the same machine: once with the default features and once
-        # with `asm`, so that critcmp can compare the two.
+        # twice on the same machine: once without `asm` and once with
+        # `asm,asm-experimental`, so that critcmp can compare the two.
         include:
           - group: hash-core
             targets: md5,sha256,sha512,sha3
@@ -72,9 +73,9 @@ jobs:
       # No sccache here on purpose so benchmarks always measure freshly built
       # objects from the checked-out commit.
       - name: Benchmark without asm
-        run: cargo bench -p crown --features legacy $BENCH_ARGS -- --save-baseline no-asm
+        run: cargo bench -p crown --no-default-features --features "std,password,marshal,asymmetric,pqc,pki,legacy" $BENCH_ARGS -- --save-baseline no-asm
       - name: Benchmark with asm
-        run: cargo bench -p crown --features "asm,legacy" $BENCH_ARGS -- --save-baseline asm
+        run: cargo bench -p crown --features "asm,asm-experimental,legacy" $BENCH_ARGS -- --save-baseline asm
       - name: Export results
         if: always()
         run: |

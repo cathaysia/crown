@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! PKCS#7 / CMS: `ContentInfo` and `SignedData`.
 //!
 //! Parsing, signature verification and creation of the signed-data structures

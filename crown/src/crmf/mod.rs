@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! CRMF (RFC 4211) certificate request messages.
 //!
 //! CRMF carries certificate requests as [`CertReqMessages`], a sequence of

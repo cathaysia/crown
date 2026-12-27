@@ -146,6 +146,7 @@ pub fn xor_key_stream_blocks(d: &mut super::super::Chacha20, inout: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::super::super::Chacha20;
+    #[cfg(crown_riscv64_asm)]
     use super::*;
 
     /// The assembly body must produce the same keystream as the portable

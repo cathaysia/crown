@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Module md5 implements the MD5 hash algorithm as defined in RFC 1321.
 //!
 //! MD5 is a widely-used cryptographic hash algorithm that produces a

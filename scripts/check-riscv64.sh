@@ -12,7 +12,7 @@
 #                                                          # `max` and the
 #                                                          # full ISA string
 #   CPU=rv64 CAPS= scripts/check-riscv64.sh                # portable paths
-#                                                          # and T-table AES
+#                                                          # and bitsliced AES
 #   CPU=rv64,zbb=true,zbc=true,zbkb=true,zknd=true,zkne=true,zknh=true,zksed=true,zksh=true \
 #       CAPS=rv64gc_zbb_zbc_zknd_zkne_zknh_zksed_zksh \
 #       scripts/check-riscv64.sh                           # Zkn AES and Zbc
@@ -38,6 +38,7 @@ set -eu
 TARGET=riscv64gc-unknown-linux-gnu
 SYSROOT=${SYSROOT:-/usr/riscv64-linux-gnu}
 CPU=${CPU:-max}
+FEATURES=${FEATURES:-asm-experimental}
 QEMU_RISCV64=${QEMU_RISCV64:-$(command -v qemu-riscv64-static || command -v qemu-riscv64 || true)}
 
 if [ -z "$QEMU_RISCV64" ]; then
@@ -57,4 +58,4 @@ else
     unset OPENSSL_riscvcap
 fi
 
-exec cargo test -p crown --features asm --target "$TARGET" "$@"
+exec cargo test -p crown --features "$FEATURES" --target "$TARGET" "$@"

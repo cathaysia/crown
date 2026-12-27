@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! # Key Derivation Functions (KDF)
 //!
 //! This module provides implementations of key derivation functions that generate

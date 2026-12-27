@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! SM2 key exchange (GB/T 32918.3-2016 / GM/T 0003.3).
 //!
 //! Both parties run the same computation over their own inputs

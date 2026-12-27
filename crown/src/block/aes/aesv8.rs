@@ -1,7 +1,7 @@
 //! ARMv8 AES implementation (aesv8-armx.pl).
 //!
 //! The crypto-extension routines consume the standard `AES_KEY` schedule in
-//! [`AesKey`] (same FIPS-197 word order as [`super::ttable`]), like OpenSSL's
+//! [`AesKey`] ([`super::key::AesKey`]), like OpenSSL's
 //! `HWAES_*` dispatch in `crypto/include/internal/aes_platform.h`.
 
 #[cfg(crown_aarch64_asm)]

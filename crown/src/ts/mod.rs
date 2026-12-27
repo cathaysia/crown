@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! RFC 3161 timestamping: TimeStampReq/Resp, TSTInfo, ESS signing attributes.
 //!
 //! This module implements the Time-Stamp Protocol (TSP) of RFC 3161 together

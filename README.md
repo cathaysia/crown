@@ -36,7 +36,7 @@ Try Crown online without installation — encrypt, decrypt, hash and more in you
 
 ## Feature Flags
 
-`default = ["std", "password", "marshal", "asymmetric", "pqc", "pki"]`
+`default = ["std", "password", "marshal", "asymmetric", "pqc", "pki", "asm"]`
 
 | Feature | Default | Implies | Description |
 |---|---|---|---|
@@ -49,16 +49,17 @@ Try Crown online without installation — encrypt, decrypt, hash and more in you
 | `asymmetric` | Yes | — | Classical asymmetric cryptography (BN, RSA, EC/ECDH/ECDSA, Ed25519/Ed448, X25519/X448, SM2, DH) |
 | `pqc` | Yes | `alloc` | Post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA) |
 | `pki` | Yes | `alloc`, `asymmetric`, `pqc` | ASN.1, X.509, PKCS#7, PKCS#12, CMS, OCSP, CMP, CRMF, RFC 3161 TS |
-| `asm` | No | — | Optional assembly and `core::arch` hardware acceleration on supported platforms (see matrix below) |
+| `asm` | Yes | — | Vetted hardware acceleration: cross-OS `core::arch` SIMD intrinsics + Tier-1 ELF `x86_64`/`aarch64` assembly (see matrix below) |
+| `asm-experimental` | No | `asm` | Experimental assembly backends (Montgomery/RSAZ `bn`, `ec`/`nistz256`, `ed25519`/`x25519`, `ml_dsa` NTT, `sm3`, `sm4`, `xts_avx512`, and `riscv64` assembly) |
 | `legacy` | No | — | Legacy and cryptographically broken algorithms (MD2/MD4/MD5/Whirlpool/MDC-2, DES/3DES/DESX/Blowfish/RC2/RC4/…, ECB/CFB/OFB, CBC-HMAC, PBKDF1, DSA) |
 
 ### Minimal `no_std` symmetric-only usage
 
-Disable default features to pull in only the symmetric primitives and hashes without `std`, asymmetric, PQC, or PKI code (add `features = ["alloc"]` if you also need `envelope` or `aead::gcm`):
+Disable default features to pull in only pure-Rust symmetric primitives and hashes without `std`, `asm`, asymmetric, PQC, or PKI code (add `features = ["alloc"]` if you also need `envelope` or `aead::gcm`):
 
 ```toml
 [dependencies]
-crown = { version = "0.31", default-features = false }
+crown = { version = "0.34", default-features = false }
 ```
 
 ```rust
@@ -85,10 +86,10 @@ The companion [`crown-rustls`](crown-rustls) crate integrates `crown` with [`rus
 
 ## Security Posture & Thread Safety
 
-As noted in the disclaimer above, **crown has not undergone a formal third-party security audit**. Within its pure-Rust design, the library applies the following engineering safeguards:
+As noted in the disclaimer above, **crown has not undergone a formal third-party security audit**. Within its design, the library applies the following engineering safeguards:
 
-* **Memory safety**: `#![forbid(unsafe_code)]` is enforced across the crate by default whenever `asm` (and `unstable`) are not enabled.
-* **Constant-time software paths**: Pure-Rust implementations avoid secret-dependent table lookups and branches, including 32-bit bitsliced AES (`aes_ct`), Karatsuba carryless GHASH (`ghash_ctmul64`), constant-time `subtle` comparisons, constant-time BN, EC, ECDSA/SM2 scalar arithmetic, and RSA paths (with multiplicative blinding and Bellcore CRT checks for RSA).
+* **Constant-time software & hardware paths**: Pure-Rust implementations avoid secret-dependent table lookups and branches — including 32-bit bitsliced AES (`aes_ct`), Karatsuba carryless GHASH (`ghash_ctmul64`), constant-time `subtle` comparisons, constant-time BN, EC, ECDSA/SM2 scalar arithmetic, and RSA paths (with multiplicative blinding and Bellcore CRT checks) — and hardware AES dispatch never falls back to cache-timing-vulnerable T-table assembly.
+* **Tiered hardware acceleration**: Default `asm` restricts `unsafe` FFI/SIMD to vetted cross-OS `core::arch` intrinsics and Tier-1 flat-buffer ELF symmetric/hash/AEAD kernels, while complex variable-limb, elliptic-curve, wide-vector, and `riscv64` assembly backends remain opt-in behind `asm-experimental` (and pure-Rust builds remain available via `default-features = false`).
 * **Deterministic & strict signatures**: Built-in RFC 6979 deterministic ECDSA signing avoids nonce-reuse pitfalls, and `crown::ed25519` provides both strict single-signature verification (`verify_strict`, rejecting non-canonical encodings and small-order torsion points) and zero-allocation randomized batch verification (`verify_batch`).
 * **Zeroization on drop**: Secret keys, cipher/MAC schedules, and DRBG internal state are scrubbed on drop via `zeroize`.
 * **CSPRNG & `rand_core` support**: OS-backed randomness is available through `crown::rng::{OsRng, fill_os_random}` (`getrandom`, enabled by `std`) and OS-seeded NIST SP 800-90A `HmacDrbg` / `HashDrbg`, with `rand_core` 0.9 trait adapters (`RandCoreAdapter`) behind `rand-core`.
@@ -97,16 +98,18 @@ As noted in the disclaimer above, **crown has not undergone a formal third-party
 
 ## Hardware Acceleration Platform Matrix
 
-By default, `crown` builds with pure-Rust constant-time implementations and enforces `#![forbid(unsafe_code)]`. Enabling `feature = "asm"` activates hand-tuned ELF assembly on supported Linux/Android/BSD targets and cross-OS `core::arch` hardware intrinsics (AES, PMULL/PCLMULQDQ GHASH, and SHA-256) on macOS Apple Silicon (`aarch64`) and Windows/macOS (`x86_64`). All other targets compile cleanly and fall back to the constant-time pure-Rust implementations.
+By default, `crown` enables `feature = "asm"`, activating vetted Tier-1 ELF assembly on supported Linux/Android/BSD `x86_64` and Linux/Android `aarch64` targets and cross-OS `core::arch` hardware intrinsics (AES, PMULL/PCLMULQDQ GHASH, SHA-256, SHA-512, ChaCha20, Poly1305, and ML-KEM NTT) on macOS and Windows (`x86_64` and `aarch64`). Enabling `feature = "asm-experimental"` additionally activates variable-limb Montgomery/RSAZ `bn`, `ec`/`nistz256`, `ed25519`/`x25519`, `ml_dsa` NTT, `sm3`, `sm4`, `xts_avx512`, and `riscv64` assembly. All other targets (or builds with `default-features = false`) compile cleanly and run constant-time pure-Rust implementations.
 
-| Architecture | Supported OS (`feature = "asm"`) | Backend / internal `cfg` | Runtime dispatch / notes |
+| Architecture | Supported OS | Feature / internal `cfg` | Runtime dispatch / notes |
 |---|---|---|---|
-| `x86_64` | Linux, Android, BSDs (ELF / System V AMD64) | `crown_x86_64_asm` | Assembly + CPUID dispatch (AES-NI, VAES/AVX-512, AVX2, SHA-NI, ADX/BMI2, SSE4.1) |
-| `x86_64` | Windows, macOS | `core::arch` intrinsics | Runtime feature detection for AES-NI, PCLMULQDQ GHASH, and SHA-256 |
-| `aarch64` | Linux, Android (ELF / AAPCS64) | `crown_aarch64_asm` | Assembly + `getauxval` / `MIDR_EL1` dispatch (ARMv8 Crypto, PMULL, SHA3, SM3/SM4, SVE, NEON) |
-| `aarch64` | macOS (Apple Silicon) | `core::arch` intrinsics | Runtime feature detection for ARMv8 AES, PMULL GHASH, and SHA-256 |
-| `riscv64` | Linux, Android (ELF / LP64D) | `crown_riscv64_asm` | Assembly + `riscv_hwprobe` / CSR dispatch (`Zkn`, `Zbc`/`Zbkb`, Vector Crypto `Zvk*`) |
-| WASM and other targets | — | *(pure Rust)* | Automatic fallback to `#![forbid(unsafe_code)]` constant-time pure-Rust implementations |
+| `x86_64` | Linux, Android, BSDs (ELF / System V AMD64) | `asm` (`crown_x86_64_asm`) | Tier-1 assembly + CPUID dispatch (AES-NI, SSSE3 `vpaes`, AES-GCM, AES-CCM, AES-OCB3, ChaCha20-Poly1305, Poly1305, SHA-256/512, SHA-3, ML-KEM AVX2 NTT) |
+| `x86_64` | Linux, Android, BSDs (ELF / System V AMD64) | `asm-experimental` (`crown_x86_64_asm_exp`) | Adds `bn` (`mont`/`mont5`/`rsaz`), P-256 `nistz256`, `ed25519`/`x25519`, `ml_dsa` AVX2 NTT, `sm3`, `sm4`, and VAES/AVX-512 XTS |
+| `x86_64` | Windows, macOS | `asm` (`core::arch` intrinsics) | Runtime feature detection for AES-NI, PCLMULQDQ GHASH, SHA-256, ChaCha20, Poly1305, and ML-KEM AVX2 NTT |
+| `aarch64` | Linux, Android (ELF / AAPCS64) | `asm` (`crown_aarch64_asm`) | Tier-1 assembly + `getauxval` / `MIDR_EL1` dispatch (ARMv8 AES, PMULL GHASH/AES-GCM, ChaCha20 NEON/SVE, Poly1305, SHA-256/512, SHA-3, ML-KEM NEON NTT) |
+| `aarch64` | Linux, Android (ELF / AAPCS64) | `asm-experimental` (`crown_aarch64_asm_exp`) | Adds `bn` (`armv8-mont`), P-256 `nistz256`, `sm3`, and `sm4` assembly |
+| `aarch64` | macOS (Apple Silicon), Windows | `asm` (`core::arch` intrinsics) | Runtime feature detection for ARMv8 AES, PMULL GHASH, SHA-256/512, ChaCha20, Poly1305, and ML-KEM NEON NTT |
+| `riscv64` | Linux, Android (ELF / LP64D) | `asm-experimental` (`crown_riscv64_asm`) | Assembly + `riscv_hwprobe` / CSR dispatch (`Zkn`, `Zbc`/`Zbkb`, Vector Crypto `Zvk*`) with constant-time bitsliced AES fallback |
+| WASM and other targets | — | *(pure Rust)* | Automatic fallback to constant-time pure-Rust implementations |
 
 ## License & Third-Party Notices
 

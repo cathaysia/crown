@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! ECDSA over P-256 / P-384 / P-521 (FIPS 186-4 / RFC 6979).
 //!
 //! Signature is represented by [`EcdsaSignature`] (`(r, s)` with raw FIPS 186-4

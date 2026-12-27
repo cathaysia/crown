@@ -14,7 +14,7 @@ exclude = ["tests"]
 features = ["document-features"]
 
 [features]
-default = ["std", "password", "marshal", "asymmetric", "pqc", "pki"]
+default = ["std", "password", "marshal", "asymmetric", "pqc", "pki", "asm"]
 ## Enable std (includes OS CSPRNG via `getrandom`)
 std = ["alloc", "getrandom"]
 ## Enable alloc (heap-allocated APIs: envelope, DRBG, RSA, DH, DSA, Ed448, HPKE, KMAC, etc.)
@@ -33,9 +33,11 @@ asymmetric = []
 pqc = ["alloc"]
 ## Enable PKI and ASN.1 stack (ASN.1, X.509, PKCS#7, PKCS#12, CMS, OCSP, CMP, CRMF, RFC 3161 TS)
 pki = ["alloc", "asymmetric", "pqc"]
-## Enable asm support. (Experimental)
+## Enable vetted hardware acceleration (cross-OS `core::arch` SIMD intrinsics on `x86_64`/`aarch64`, plus Tier-1 ELF assembly on Linux/Android/BSD `x86_64` and Linux/Android `aarch64`).
 asm = []
-## Enable experimental features
+## Enable experimental hardware assembly backends (Montgomery/RSAZ `bn`, `ec`/`nistz256`, `ed25519`/`x25519`, `ml_dsa` NTT, `sm3`, `sm4`, `xts_avx512`, and `riscv64` assembly).
+asm-experimental = ["asm"]
+## Enable internal benchmark / unstable hooks
 unstable = []
 ## Enable legacy and cryptographically broken algorithms (MD2/MD4/MD5/Whirlpool/MDC-2, DES/3DES/DESX/Blowfish/CAST5/IDEA/RC2/RC5/RC6/TEA/XTEA/MULTI2/KASUMI/SEED/Anubis/Khazad/Noekeon/SAFER/Skipjack, RC4/Rabbit/SOBER-128/Sosemanuk, ECB/CFB/OFB, CBC-HMAC, PBKDF1, DSA).
 legacy = []
@@ -52,7 +54,7 @@ subtle = { version = "2.4", default-features = false }
 zeroize = { version = "1.8", default-features = false }
 
 [dev-dependencies]
-crown = { path = '.', features = ["unstable"] }
+crown = { path = '.', default-features = false, features = ["std", "password", "marshal", "asymmetric", "pqc", "pki", "unstable"] }
 rand = "0.9"
 criterion = { version = "0.7", features = ["html_reports"] }
 md5 = "0.8.0"

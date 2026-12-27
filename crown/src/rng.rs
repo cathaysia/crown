@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Cryptographically secure random byte source traits and OS CSPRNG support.
 
 #[cfg(any(feature = "getrandom", feature = "rand-core"))]

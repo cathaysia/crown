@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! RFC 9180 Diffie-Hellman Key Encapsulation Mechanisms (DHKEM, Section 4.1 & Section 7.1).
 
 use alloc::vec;

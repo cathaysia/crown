@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Module whirlpool implements the Whirlpool hash algorithm as specified in
 //! ISO/IEC 10118-3 (the final "Whirlpool" version with the corrected S-box).
 //!

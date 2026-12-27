@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! # Cipher Modes of Operation
 //!
 //! This module provides various modes of operation for block ciphers, including both

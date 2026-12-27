@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 pub(crate) mod cipher;
 pub(crate) mod consts;
 

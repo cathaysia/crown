@@ -4,10 +4,10 @@
 //! assembly when the `asm` feature is on. See `NOTES.md` for the source
 //! path, config pins, symbol list and register/field layout.
 
-#[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+#[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
 pub mod asm;
 
-#[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+#[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
 pub(crate) mod driver;
 
 #[cfg(test)]

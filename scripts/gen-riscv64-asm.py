@@ -75,13 +75,6 @@ class Module:
 
 MODULES: tuple[Module, ...] = (
     Module(
-        "aes",
-        "crypto/aes/asm/aes-riscv64.pl",
-        "aes-riscv64",
-        "jsasm/src/block/aes/riscv64/aes_ttable.ts",
-        "AES T-table implementation (RV64I scalar)",
-    ),
-    Module(
         "aes-zkn",
         "crypto/aes/asm/aes-riscv64-zkn.pl",
         "aes-riscv64-zkn",

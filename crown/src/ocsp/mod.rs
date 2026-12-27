@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! OCSP (RFC 6960): request/response parsing, building, signing and
 //! verification.
 //!

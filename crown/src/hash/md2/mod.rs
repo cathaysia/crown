@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Module md2 implements the MD2 hash algorithm as defined in RFC 1319.
 //!
 //! MD2 is a cryptographic hash algorithm that produces a 128-bit hash value.

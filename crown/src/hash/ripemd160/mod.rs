@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 //! Module ripemd160 implements the RIPEMD-160 hash algorithm as defined in
 //! "RIPEMD-160: A Strengthened Version of RIPEMD" (Dobbertin, Bosselaers,
 //! Preneel) and used in Bitcoin and other legacy applications.

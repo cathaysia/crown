@@ -34,7 +34,7 @@
 #[cfg(all(test, feature = "alloc"))]
 mod tests;
 
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 pub(crate) mod asm;
 mod fe;
 mod ge;

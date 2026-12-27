@@ -11,9 +11,9 @@
 //! exponentiation data path; key generation performs variable-time work on
 //! public data, like OpenSSL's default RSA key generation.
 
-#[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+#[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
 pub(crate) mod asm;
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 pub(crate) mod rsaz;
 #[cfg(test)]
 mod tests;
@@ -889,7 +889,7 @@ impl Montgomery {
     }
 
     fn mont_mul(&self, a: &Bn, b: &Bn) -> Bn {
-        #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+        #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
         {
             if let Some(r) = self.mont_mul_asm(a, b) {
                 return r;
@@ -902,14 +902,14 @@ impl Montgomery {
     /// armv8-mont.pl). Returns `None` when the limb count has no accelerated
     /// body or the assembly rejects it; the caller then runs the portable
     /// CIOS.
-    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
+    #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
     fn mont_mul_asm(&self, a: &Bn, b: &Bn) -> Option<Bn> {
         let n = self.limbs;
         // x86_64-mont.pl only unrolls limb counts of eight and up; smaller
         // counts enter its variable-length loop, whose per-call setup
         // (stack-frame page walk, operand staging) is not repaid at
         // field-element sizes, so they stay on the portable CIOS.
-        #[cfg(crown_x86_64_asm)]
+        #[cfg(crown_x86_64_asm_exp)]
         {
             if n < 8 {
                 return None;
@@ -1398,7 +1398,7 @@ impl Montgomery {
     /// (`bn_scatter5` / `bn_power5` / `bn_mul_mont_gather5`). Falls back to
     /// [`Self::pow_consttime_soft`] when the asm is unavailable or the limb
     /// count is unsupported.
-    #[cfg(crown_x86_64_asm)]
+    #[cfg(crown_x86_64_asm_exp)]
     pub fn pow_consttime(&self, a_mont: &Bn, e: &Bn) -> Bn {
         let num = self.limbs;
         if !(2..=64).contains(&num) {
@@ -1562,7 +1562,7 @@ impl Montgomery {
     }
 
     /// Constant-time `a^e mod n` via the pure-Rust 4-bit window implementation.
-    #[cfg(not(crown_x86_64_asm))]
+    #[cfg(not(crown_x86_64_asm_exp))]
     pub fn pow_consttime(&self, a_mont: &Bn, e: &Bn) -> Bn {
         self.pow_consttime_soft(a_mont, e)
     }

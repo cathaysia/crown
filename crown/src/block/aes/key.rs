@@ -1,10 +1,8 @@
 //! OpenSSL `AES_KEY` layout shared by the assembly-backed implementations.
 //!
-//! `struct aes_key_st` is `{ unsigned int rd_key[60]; int rounds; }`; the
-//! x86_64 `aesni_*`/`vpaes_*` writers and the aarch64 `aes_v8_*` writers all
-//! fill it, but they disagree on the byte order of each round-key word: the
-//! AES-NI routines store the words in instruction order while the generic and
-//! ARMv8 routines store the FIPS-197 (big-endian) words.
+//! `struct aes_key_st` is `{ unsigned int rd_key[60]; int rounds; }`, shared
+//! across `aesni_*`/`vpaes_*` on x86_64, `aes_v8_*` on aarch64, and the `Zkn` /
+//! `Zvkned` routines on riscv64.
 
 /// OpenSSL `AES_KEY`: 15 round keys then the round count.
 #[repr(C)]
@@ -12,6 +10,16 @@
 pub struct AesKey {
     pub rd_key: [u32; 60],
     pub rounds: u32,
+}
+
+#[allow(clippy::derivable_impls)]
+impl Default for AesKey {
+    fn default() -> Self {
+        Self {
+            rd_key: [0; 60],
+            rounds: 0,
+        }
+    }
 }
 
 impl zeroize::Zeroize for AesKey {

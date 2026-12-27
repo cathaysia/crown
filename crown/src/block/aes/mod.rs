@@ -17,9 +17,6 @@ mod asm;
 pub(crate) mod key;
 
 #[cfg(crown_x86_64_asm)]
-mod ttable;
-
-#[cfg(crown_x86_64_asm)]
 pub(crate) mod aesni;
 
 #[cfg(crown_aarch64_asm)]
@@ -28,11 +25,8 @@ pub(crate) mod aesv8;
 #[cfg(crown_riscv64_asm)]
 pub(crate) mod riscv64;
 
-#[cfg(crown_x86_64_asm)]
+#[cfg(crown_x86_64_asm_exp)]
 pub(crate) mod xts_avx512;
-
-#[cfg(crown_x86_64_asm)]
-mod bsaes;
 
 #[cfg(any(
     all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
@@ -75,7 +69,8 @@ const AES256_ROUNDS: usize = 14;
 
 #[derive(Clone)]
 pub struct Aes {
-    /// Software schedule; kept for the no-asm path and as a test oracle.
+    /// Constant-time bitsliced software schedule; serves as the fallback
+    /// whenever hardware AES instructions are unavailable and as a test oracle.
     #[cfg_attr(
         any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm),
         allow(dead_code)
@@ -127,6 +122,7 @@ impl Aes {
                 let block = BlockExpanded::default();
                 #[cfg(crown_x86_64_asm)]
                 {
+                    let mut block = block;
                     let (enc_key, dec_key) = if aesni::supported() {
                         (aesni::set_encrypt_key(key), aesni::set_decrypt_key(key))
                     } else if crate::block::aes::asm::vpaes_supported() {
@@ -135,7 +131,8 @@ impl Aes {
                             crate::block::aes::asm::vpaes_set_decrypt_key(key),
                         )
                     } else {
-                        (ttable::set_encrypt_key(key), ttable::set_decrypt_key(key))
+                        block.expand(key);
+                        (key::AesKey::default(), key::AesKey::default())
                     };
                     Ok(Aes {
                         block,
@@ -146,23 +143,14 @@ impl Aes {
                 #[cfg(crown_aarch64_asm)]
                 {
                     // The ARMv8 routines are only entered when the crypto
-                    // extension is present; the software schedule stays the
-                    // fallback (and the test oracle) either way.
+                    // extension is present; the constant-time software
+                    // schedule stays the fallback (and the test oracle).
                     let mut block = block;
-                    block.expand(key);
                     let (enc_key, dec_key) = if aesv8::supported() {
                         (aesv8::set_encrypt_key(key), aesv8::set_decrypt_key(key))
                     } else {
-                        (
-                            key::AesKey {
-                                rd_key: [0; 60],
-                                rounds: 0,
-                            },
-                            key::AesKey {
-                                rd_key: [0; 60],
-                                rounds: 0,
-                            },
-                        )
+                        block.expand(key);
+                        (key::AesKey::default(), key::AesKey::default())
                     };
                     Ok(Aes {
                         block,
@@ -172,17 +160,21 @@ impl Aes {
                 }
                 #[cfg(crown_riscv64_asm)]
                 {
-                    // Every tier is backed by assembly on riscv64: the
-                    // Zvkned or Zknd/Zkne routines when the CPU has them,
-                    // the T-table bodies otherwise (upstream builds riscv64
-                    // with AES_ASM unconditionally). The software schedule
-                    // stays as the test oracle.
+                    // Hardware crypto tiers (`Zvkned` and `Zknd`/`Zkne`) use
+                    // assembly schedules; CPUs without scalar or vector AES
+                    // extensions fall back to the constant-time bitsliced
+                    // software schedule instead of T-tables.
                     let mut block = block;
-                    block.expand(key);
+                    let (enc_key, dec_key) = if riscv64::is_hw_tier() {
+                        (riscv64::set_encrypt_key(key), riscv64::set_decrypt_key(key))
+                    } else {
+                        block.expand(key);
+                        (key::AesKey::default(), key::AesKey::default())
+                    };
                     Ok(Aes {
                         block,
-                        enc_key: riscv64::set_encrypt_key(key),
-                        dec_key: riscv64::set_decrypt_key(key),
+                        enc_key,
+                        dec_key,
                     })
                 }
                 #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
@@ -218,21 +210,18 @@ impl Aes {
         }
     }
 
-    /// Forward encrypt schedule plus whether the assembly built it. The flag
-    /// is false when the assembly is unavailable, in which case the schedule
-    /// is unused and the caller must stay on the portable path. x86_64 keeps
-    /// the AES-NI word order, aarch64 the FIPS-197 one, which is what the
-    /// ctr32 and GCM kernels of each architecture consume.
+    /// Forward encrypt schedule plus whether a hardware-AES assembly schedule
+    /// was built. The flag is false when hardware AES instructions are
+    /// unavailable, in which case the schedule is unused and the caller must
+    /// stay on the portable constant-time path.
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     pub fn enc_schedule(&self) -> (key::AesKey, bool) {
         #[cfg(crown_x86_64_asm)]
         let supported = aesni::supported();
         #[cfg(crown_aarch64_asm)]
         let supported = aesv8::supported();
-        // Every riscv64 tier builds an assembly schedule; the GCM/XTS
-        // kernels that consume it check their own extension sets.
         #[cfg(crown_riscv64_asm)]
-        let supported = true;
+        let supported = riscv64::is_hw_tier();
 
         (self.enc_key, supported)
     }
@@ -245,7 +234,7 @@ impl Aes {
             } else if crate::block::aes::asm::vpaes_supported() {
                 crate::block::aes::asm::vpaes_encrypt_block(inout, &self.enc_key);
             } else {
-                ttable::encrypt_block(inout, &self.enc_key);
+                generic::encrypt_block_generic(&self.block, inout);
             }
         }
         #[cfg(crown_aarch64_asm)]
@@ -257,7 +246,11 @@ impl Aes {
             }
         }
         #[cfg(crown_riscv64_asm)]
-        riscv64::encrypt_block(inout, &self.enc_key);
+        {
+            if !riscv64::encrypt_block(inout, &self.enc_key) {
+                generic::encrypt_block_generic(&self.block, inout);
+            }
+        }
         #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
         encrypt_block(self, inout);
     }
@@ -270,7 +263,7 @@ impl Aes {
             } else if crate::block::aes::asm::vpaes_supported() {
                 crate::block::aes::asm::vpaes_decrypt_block(inout, &self.dec_key);
             } else {
-                ttable::decrypt_block(inout, &self.dec_key);
+                generic::decrypt_block_generic(&self.block, inout);
             }
         }
         #[cfg(crown_aarch64_asm)]
@@ -282,12 +275,16 @@ impl Aes {
             }
         }
         #[cfg(crown_riscv64_asm)]
-        riscv64::decrypt_block(inout, &self.dec_key);
+        {
+            if !riscv64::decrypt_block(inout, &self.dec_key) {
+                generic::decrypt_block_generic(&self.block, inout);
+            }
+        }
         #[cfg(not(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm)))]
         decrypt_block(self, inout);
     }
 
-    /// AES-NI-format schedule for the fused mode routines (XTS, OCB): `enc`
+    /// Hardware assembly schedule for the fused mode routines (XTS, OCB): `enc`
     /// selects the forward schedule and `!enc` the inverse one.
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
     pub fn bulk_schedule(&self, enc: bool) -> &key::AesKey {
@@ -314,9 +311,9 @@ impl Aes {
 
     /// CBC encrypt/decrypt of full blocks in place. `enc` selects direction.
     /// The IV is updated to the last ciphertext block. Uses the fused
-    /// aesni/bsaes CBC routines when available, then the ARMv8 CBC routine,
-    /// then the cross-OS `core::arch` intrinsics, then the per-block software
-    /// chain.
+    /// AES-NI / ARMv8 / RISC-V Zvkned CBC routines when available, then the
+    /// cross-OS `core::arch` intrinsics, then the per-block constant-time
+    /// software chain.
     #[cfg(any(
         crown_x86_64_asm,
         crown_aarch64_asm,
@@ -329,16 +326,9 @@ impl Aes {
         {
             if aesni::supported() {
                 // aesni_cbc_encrypt runs aesdec, so it needs the *decryption*
-                // schedule when decypting (aesni_set_decrypt_key).
+                // schedule when decrypting (aesni_set_decrypt_key).
                 let key = if enc { &self.enc_key } else { &self.dec_key };
                 aesni::cbc_encrypt(inout, key, iv, enc);
-                return;
-            }
-            if crate::block::aes::bsaes::supported() {
-                // bsaes consumes the conventional FIPS-197 schedule (ttable
-                // format), which is what enc_key/dec_key hold when AES-NI is off.
-                let key = if enc { &self.enc_key } else { &self.dec_key };
-                crate::block::aes::bsaes::cbc_encrypt_in_place(inout, key, iv, enc);
                 return;
             }
         }
@@ -575,7 +565,7 @@ mod zeroize_tests {
         let mut cipher = Aes::new(&key).unwrap();
         assert!(!cipher.is_zeroized());
 
-        // Populate software schedule even on x86_64+asm so `block.zeroize_secrets()`
+        // Populate software schedule even on asm builds so `block.zeroize_secrets()`
         // is genuinely verified on every build configuration.
         cipher.block.expand(&key);
         assert_ne!(cipher.block.rounds, 0);
@@ -585,12 +575,17 @@ mod zeroize_tests {
             cipher.block.enc.fill(0xdead_beef);
             cipher.block.dec.fill(0xbeef_dead);
         }
-        #[cfg(any(crown_x86_64_asm, crown_riscv64_asm))]
-        {
+        #[cfg(crown_x86_64_asm)]
+        if aesni::supported() || asm::vpaes_supported() {
             assert_ne!(cipher.enc_key.rounds, 0);
             assert_ne!(cipher.enc_key.rd_key, [0u32; 60]);
             assert_ne!(cipher.dec_key.rounds, 0);
             assert_ne!(cipher.dec_key.rd_key, [0u32; 60]);
+        } else {
+            cipher.enc_key.rounds = 10;
+            cipher.enc_key.rd_key.fill(0x1111_2222);
+            cipher.dec_key.rounds = 10;
+            cipher.dec_key.rd_key.fill(0x3333_4444);
         }
         #[cfg(crown_aarch64_asm)]
         if aesv8::supported() {
@@ -598,6 +593,23 @@ mod zeroize_tests {
             assert_ne!(cipher.enc_key.rd_key, [0u32; 60]);
             assert_ne!(cipher.dec_key.rounds, 0);
             assert_ne!(cipher.dec_key.rd_key, [0u32; 60]);
+        } else {
+            cipher.enc_key.rounds = 10;
+            cipher.enc_key.rd_key.fill(0x1111_2222);
+            cipher.dec_key.rounds = 10;
+            cipher.dec_key.rd_key.fill(0x3333_4444);
+        }
+        #[cfg(crown_riscv64_asm)]
+        if riscv64::is_hw_tier() {
+            assert_ne!(cipher.enc_key.rounds, 0);
+            assert_ne!(cipher.enc_key.rd_key, [0u32; 60]);
+            assert_ne!(cipher.dec_key.rounds, 0);
+            assert_ne!(cipher.dec_key.rd_key, [0u32; 60]);
+        } else {
+            cipher.enc_key.rounds = 10;
+            cipher.enc_key.rd_key.fill(0x1111_2222);
+            cipher.dec_key.rounds = 10;
+            cipher.dec_key.rd_key.fill(0x3333_4444);
         }
         #[cfg(any(
             all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),

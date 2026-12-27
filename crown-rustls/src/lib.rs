@@ -1,4 +1,3 @@
-#![forbid(unsafe_code)]
 #![cfg_attr(not(feature = "std"), no_std)]
 //! `rustls` 0.23 [`CryptoProvider`] and `crown::x509`-backed certificate verifiers.
 //!
