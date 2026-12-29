@@ -1,3 +1,5 @@
+//! CCM (Counter with CBC-MAC) authenticated-encryption mode (NIST SP 800-38C).
+
 use crate::{
     aead::{Aead, AeadUser},
     block::{BlockCipher, BlockCipherMarker},
@@ -204,6 +206,7 @@ pub trait Ccm: Sized {
         + Sync
         + 'static;
 
+    /// Converts this block cipher into CCM mode with the specified tag and nonce sizes.
     fn to_ccm<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         self,
     ) -> CryptoResult<Self::Cipher<TAG_SIZE, NONCE_SIZE>>;
@@ -242,6 +245,14 @@ where
 /// Generic CCM AEAD implementation over any 128-bit [`BlockCipher`].
 pub struct CcmCipher<B: BlockCipher, const TAG_SIZE: usize = 16, const NONCE_SIZE: usize = 12> {
     cipher: B,
+}
+
+impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> core::fmt::Debug
+    for CcmCipher<B, TAG_SIZE, NONCE_SIZE>
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CcmCipher").finish_non_exhaustive()
+    }
 }
 
 impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize>
@@ -389,6 +400,14 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SI
 /// portable driver on all other platforms.
 pub struct AesCcm<const TAG_SIZE: usize = 16, const NONCE_SIZE: usize = 12> {
     portable: CcmCipher<Aes, TAG_SIZE, NONCE_SIZE>,
+}
+
+impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> core::fmt::Debug
+    for AesCcm<TAG_SIZE, NONCE_SIZE>
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AesCcm").finish_non_exhaustive()
+    }
 }
 
 impl AesCcm<16, 12> {

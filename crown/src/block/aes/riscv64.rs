@@ -20,7 +20,7 @@
 //!   [`set_decrypt_key`] builds the same schedule as [`set_encrypt_key`] in
 //!   that tier.
 
-pub use super::key::AesKey;
+pub(crate) use super::key::AesKey;
 
 /// The AES block size, the unit the CBC/ECB bulk bodies count in.
 const BLOCK_SIZE: usize = 16;

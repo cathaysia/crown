@@ -21,6 +21,8 @@ fn hex_to_bytes(s: &Option<String>) -> Vec<u8> {
     hex::decode(s.as_deref().unwrap_or_default()).unwrap()
 }
 
+type CmacVerifyOutcome = (Vec<u8>, Option<Result<(), CryptoError>>);
+
 /// CMAC over a 128-bit block cipher; `None` when the key is rejected.
 /// When `verify_full` is set, also exercises `Mac::verify` against `expected`.
 fn cmac_tag_and_verify<C: BlockCipher>(
@@ -28,7 +30,7 @@ fn cmac_tag_and_verify<C: BlockCipher>(
     msg: &[u8],
     expected: &[u8],
     verify_full: bool,
-) -> Option<(Vec<u8>, Option<Result<(), CryptoError>>)> {
+) -> Option<CmacVerifyOutcome> {
     let mut mac = Cmac::<C, 16>::new(make_cipher().ok()?).ok()?;
     mac.update(msg);
     let tag = mac.finalize().to_vec();

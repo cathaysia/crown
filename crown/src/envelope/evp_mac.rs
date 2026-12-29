@@ -20,6 +20,12 @@ trait MacInner: Update + Send + Sync {
 /// Type-erased MAC.
 pub struct EvpMac(Box<dyn MacInner>);
 
+impl core::fmt::Debug for EvpMac {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EvpMac").finish_non_exhaustive()
+    }
+}
+
 impl EvpMac {
     /// SipHash-2-4. `key` is 16 bytes; `output_len` is 8 or 16.
     pub fn new_siphash(key: &[u8], output_len: usize) -> CryptoResult<Self> {
@@ -182,7 +188,8 @@ mod tests {
             m.finalize().to_vec()
         };
 
-        let cases: [(&str, fn(&[u8], &[u8]) -> CryptoResult<EvpMac>, Vec<u8>); 6] = [
+        type EvpMacFactory = fn(&[u8], &[u8]) -> CryptoResult<EvpMac>;
+        let cases: [(&str, EvpMacFactory, Vec<u8>); 6] = [
             (
                 "siphash-64",
                 |k, _| EvpMac::new_siphash(k, 8),

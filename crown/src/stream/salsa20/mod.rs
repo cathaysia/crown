@@ -18,7 +18,7 @@ mod hsalsa20;
 mod noasm;
 mod salsa20_ref;
 
-pub use hsalsa20::SIGMA;
+use hsalsa20::SIGMA;
 
 #[cfg(test)]
 mod tests;
@@ -30,14 +30,31 @@ use crate::{
 };
 use hsalsa20::hsalsa20;
 use noasm::xor_key_stream;
+use zeroize::Zeroize;
 
+/// Salsa20 / XSalsa20 stream cipher (8-byte or 24-byte nonce).
 pub struct Salsa20 {
     key: [u8; 32],
     nonce: [u8; 24],
     nonce_len: usize,
 }
 
+impl core::fmt::Debug for Salsa20 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Salsa20").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Salsa20 {
+    fn drop(&mut self) {
+        self.key.zeroize();
+        self.nonce.zeroize();
+        self.nonce_len.zeroize();
+    }
+}
+
 impl Salsa20 {
+    /// Creates a new [`Salsa20`] (8-byte nonce) or XSalsa20 (24-byte nonce) cipher from a 32-byte key.
     pub fn new(key: &[u8], nonce: &[u8]) -> CryptoResult<Salsa20> {
         if nonce.len() != 8 && nonce.len() != 24 {
             return Err(CryptoError::InvalidNonceSize {
@@ -82,6 +99,7 @@ impl StreamCipher for Salsa20 {
                 hsalsa20(&mut sub_key, key, &SIGMA);
                 copy(&mut sub_nonce, &nonce[16..]);
                 actual_key = sub_key;
+                sub_key.zeroize();
             }
             8 => {
                 // Salsa20 mode
@@ -94,8 +112,9 @@ impl StreamCipher for Salsa20 {
         }
 
         // Apply XOR keystream
-        xor_key_stream(inout, &mut sub_nonce, &actual_key)?;
-
-        Ok(())
+        let res = xor_key_stream(inout, &mut sub_nonce, &actual_key);
+        sub_nonce.zeroize();
+        actual_key.zeroize();
+        res
     }
 }

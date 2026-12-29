@@ -61,25 +61,40 @@ mod asm;
 use params::params as lookup_params;
 
 /// Encoded public-key size in bytes for `variant`.
-pub fn public_key_size(variant: MlDsaVariant) -> usize {
+pub const fn public_key_size(variant: MlDsaVariant) -> usize {
     lookup_params(variant).pk_len
 }
 
 /// Encoded private-key size in bytes for `variant`.
-pub fn private_key_size(variant: MlDsaVariant) -> usize {
+pub const fn private_key_size(variant: MlDsaVariant) -> usize {
     lookup_params(variant).sk_len
 }
 
 /// Encoded signature size in bytes for `variant`.
-pub fn signature_size(variant: MlDsaVariant) -> usize {
+pub const fn signature_size(variant: MlDsaVariant) -> usize {
     lookup_params(variant).sig_len
 }
 
 /// An ML-DSA public key (FIPS 204 `pkEncode` bytes).
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MlDsaPublicKey {
     variant: MlDsaVariant,
     bytes: Vec<u8>,
+}
+
+impl core::fmt::Debug for MlDsaPublicKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MlDsaPublicKey")
+            .field("variant", &self.variant)
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl AsRef<[u8]> for MlDsaPublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 /// An ML-DSA private key (FIPS 204 `skEncode` bytes).
@@ -88,6 +103,15 @@ pub struct MlDsaPrivateKey {
     variant: MlDsaVariant,
     bytes: Vec<u8>,
 }
+
+impl PartialEq for MlDsaPrivateKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.variant == other.variant
+            && crate::utils::subtle::constant_time_eq(&self.bytes, &other.bytes)
+    }
+}
+
+impl Eq for MlDsaPrivateKey {}
 
 impl core::fmt::Debug for MlDsaPrivateKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -105,8 +129,13 @@ impl Drop for MlDsaPrivateKey {
 
 impl MlDsaPublicKey {
     /// The parameter set this key belongs to.
-    pub fn variant(&self) -> MlDsaVariant {
+    pub const fn variant(&self) -> MlDsaVariant {
         self.variant
+    }
+
+    /// Borrow the raw FIPS 204 `pkEncode` bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
     /// FIPS 204 `pkEncode` output.
@@ -201,7 +230,7 @@ impl MlDsaPrivateKey {
     }
 
     /// The parameter set this key belongs to.
-    pub fn variant(&self) -> MlDsaVariant {
+    pub const fn variant(&self) -> MlDsaVariant {
         self.variant
     }
 

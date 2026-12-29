@@ -37,6 +37,7 @@ const ROUNDS: usize = 10;
 /// The 256-bit bit counter occupies the last 32 bytes of the final block.
 const COUNTER: usize = 32;
 
+/// Whirlpool 512-bit cryptographic hash function (ISO/IEC 10118-3).
 #[derive(Clone)]
 pub struct Whirlpool {
     h: [u64; 8],
@@ -44,6 +45,12 @@ pub struct Whirlpool {
     num: usize,
     /// Total input length in bytes.
     len: u64,
+}
+
+impl core::fmt::Debug for Whirlpool {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Whirlpool").finish_non_exhaustive()
+    }
 }
 
 impl Whirlpool {

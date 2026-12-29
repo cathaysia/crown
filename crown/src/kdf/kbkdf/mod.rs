@@ -29,13 +29,15 @@ use zeroize::Zeroizing;
 /// SP 800-108 operation mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
+    /// SP 800-108 §5.1 counter mode.
     Counter,
+    /// SP 800-108 §5.2 feedback mode.
     Feedback,
 }
 
 /// Configuration of the fixed input data. OpenSSL's defaults are empty
 /// label/context/IV, `use_l = true`, `use_separator = true`, `r = 32`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct FixedInput<'a> {
     /// Label; may be empty.
     pub label: &'a [u8],

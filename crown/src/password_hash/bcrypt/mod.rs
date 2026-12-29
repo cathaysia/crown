@@ -20,9 +20,11 @@ use crate::{
     utils::subtle::constant_time_eq,
 };
 
-// Constants
+/// Minimum allowed bcrypt work factor (`2^4` rounds).
 pub const MIN_COST: u32 = 4;
+/// Maximum allowed bcrypt work factor (`2^31` rounds).
 pub const MAX_COST: u32 = 31;
+/// Default bcrypt work factor (`2^10` rounds).
 pub const DEFAULT_COST: u32 = 10;
 
 const MAJOR_VERSION: u8 = b'2';

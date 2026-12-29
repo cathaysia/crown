@@ -102,6 +102,12 @@ pub struct AsconAead128 {
     key: [u8; 16],
 }
 
+impl core::fmt::Debug for AsconAead128 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AsconAead128").finish_non_exhaustive()
+    }
+}
+
 impl AsconAead128 {
     fn zeroize_secrets(&mut self) {
         self.key.zeroize();

@@ -8,25 +8,34 @@
 //! functions (SHAKE, cSHAKE, KECCAK-KMAC) implement
 //! [`ExtendableOutput`](crate::core::ExtendableOutput).
 
+/// BLAKE2b cryptographic hash function (RFC 7693).
 pub mod blake2b;
+/// BLAKE2s cryptographic hash function (RFC 7693).
 pub mod blake2s;
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub mod md2;
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub mod md4;
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub mod md5;
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub mod md5_sha1;
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub mod mdc2;
 pub mod ripemd160;
 pub mod sha1;
 pub mod sha256;
 pub mod sha3;
 pub mod sha512;
+/// ShangMi SM3 cryptographic hash function (GB/T 32905-2016).
 pub mod sm3;
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub mod whirlpool;
 
 use crate::core::Update;

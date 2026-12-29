@@ -5,54 +5,88 @@
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 #[non_exhaustive]
 pub enum CryptoError {
+    /// Hash factory or hash construction failed.
     InvalidHasher,
-
+    /// Destination buffer is smaller than the required output size.
     BufferTooSmall,
+    /// Underlying block cipher has an unsupported block size for the requested mode.
     UnsupportedBlockSize(usize),
+    /// Input message or associated data exceeds the algorithm's architectural length limit.
     MessageTooLarge,
+    /// Requested digest or output length is invalid for this hash function.
     InvalidHashSize(usize),
+    /// Requested cryptographic algorithm, mode, or parameter combination is unsupported.
     UnsupportedOperation(&'static str),
+    /// Configured round count is outside the valid range for this cipher.
     InvalidRound(usize),
+    /// Nonce length does not match the AEAD or stream cipher specification.
     InvalidNonceSize {
+        /// Human-readable description of accepted nonce length(s) in bytes.
         expected: &'static str,
+        /// Actual nonce length supplied by the caller.
         actual: usize,
     },
+    /// Authentication tag length does not match the AEAD or MAC specification.
     InvalidTagSize {
+        /// Human-readable description of accepted tag length(s) in bytes.
         expected: &'static str,
+        /// Actual tag length supplied by the caller.
         actual: usize,
     },
+    /// Input buffer length does not match the cipher's block size.
     InvalidBlockSize(usize),
+    /// Domain parameter, salt, iteration count, or context argument is invalid.
     InvalidParameter(&'static str),
+    /// Key length does not match the algorithm's accepted key size(s).
     InvalidKeySize {
+        /// Human-readable description of accepted key length(s) in bytes.
         expected: &'static str,
+        /// Actual key length supplied by the caller.
         actual: usize,
     },
+    /// Initialization vector (IV) length does not match the cipher mode's requirement.
     InvalidIvSize(usize),
+    /// Stream or CTR block counter overflowed its maximum keystream limit.
     CounterOverflow,
+    /// Input or output slice length is invalid for the operation.
     InvalidLength,
+    /// AEAD, MAC, or digital signature verification failed.
     AuthenticationFailed,
+    /// Public-key or key-wrap decryption failed.
     DecryptionFailed,
+    /// Public or private key encoding or mathematical invariant is invalid.
     InvalidKey(&'static str),
+    /// Digital signature encoding or structural range check failed.
     InvalidSignature(&'static str),
+    /// Signing operation failed (for example, nonce sampling exhaustion).
     SigningFailed(&'static str),
+    /// Marshaled hash state snapshot is malformed or truncated.
     InvalidHashState,
+    /// Marshaled hash state magic identifier does not match the target digest.
     InvalidHashIdentifier,
-
+    /// ASN.1 BER/DER/PEM decoding or structural validation error.
     Asn1Error(&'static str),
+    /// X.509, CMS, PKCS#7, PKCS#12, OCSP, CMP, CRMF, or RFC 3161 PKI error.
     PkiError(&'static str),
-    HttpError(&'static str),
-
+    /// Byte sequence is not valid UTF-8.
     Utf8Error(core::str::Utf8Error),
-
+    /// Password verification failed against the encoded password hash.
     MismatchedHashAndPassword,
+    /// Encoded password hash string or buffer is truncated.
     HashTooShort,
+    /// Encoded password hash uses an unsupported newer format version.
     HashVersionTooNew(u8),
+    /// Encoded password hash starts with an unrecognized prefix byte.
     InvalidHashPrefix(u8),
+    /// Password hash cost parameter is outside the permitted range.
     InvalidCost(u32),
+    /// Password exceeds the algorithm's maximum input byte length (e.g., 72 bytes for bcrypt).
     PasswordTooLong,
-
+    /// Block padding validation failed during unpadding.
     UnpadError,
+    /// Block padding could not be applied due to invalid block size or offset.
     PadError,
+    /// Operating-system or caller-supplied CSPRNG failed to produce random bytes.
     RngError,
 }
 
@@ -99,7 +133,6 @@ impl core::fmt::Display for CryptoError {
             CryptoError::InvalidHashIdentifier => write!(f, "invalid hash identifier"),
             CryptoError::Asn1Error(msg) => write!(f, "{}", msg),
             CryptoError::PkiError(msg) => write!(f, "{}", msg),
-            CryptoError::HttpError(msg) => write!(f, "{}", msg),
             CryptoError::Utf8Error(_) => write!(f, "invalid UTF-8 sequence"),
             CryptoError::MismatchedHashAndPassword => write!(f, "mismatched hash and password"),
             CryptoError::HashTooShort => write!(f, "hash too short"),
@@ -129,6 +162,7 @@ impl From<core::str::Utf8Error> for CryptoError {
     }
 }
 
+/// Convenience `Result` alias using [`CryptoError`] as the error type.
 pub type CryptoResult<T> = Result<T, CryptoError>;
 
 #[cfg(test)]

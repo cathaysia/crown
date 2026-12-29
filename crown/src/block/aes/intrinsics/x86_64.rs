@@ -22,6 +22,24 @@ pub(super) fn supported() -> bool {
     }
 }
 
+#[target_feature(enable = "aes,sse2")]
+#[inline]
+fn load_block(bytes: &[u8]) -> __m128i {
+    debug_assert!(bytes.len() >= 16);
+    // SAFETY: callers always pass slices with at least 16 readable bytes, and
+    // `_mm_loadu_si128` supports unaligned loads.
+    unsafe { _mm_loadu_si128(bytes.as_ptr().cast::<__m128i>()) }
+}
+
+#[target_feature(enable = "aes,sse2")]
+#[inline]
+fn store_block(bytes: &mut [u8], v: __m128i) {
+    debug_assert!(bytes.len() >= 16);
+    // SAFETY: callers always pass slices with at least 16 writable bytes, and
+    // `_mm_storeu_si128` supports unaligned stores.
+    unsafe { _mm_storeu_si128(bytes.as_mut_ptr().cast::<__m128i>(), v) }
+}
+
 /// Constant-time hardware `SubWord` on a big-endian FIPS-197 key schedule word.
 ///
 /// Replicates `[b0, b1, b2, b3]` into all four AES state columns so `ShiftRows`
@@ -29,7 +47,7 @@ pub(super) fn supported() -> bool {
 /// `_mm_aesenclast_si128(v, 0)`.
 #[target_feature(enable = "aes,sse2")]
 #[inline]
-unsafe fn sub_word(w: u32) -> u32 {
+fn sub_word(w: u32) -> u32 {
     let raw = u32::from_ne_bytes(w.to_be_bytes());
     let dup = _mm_set1_epi32(raw as i32);
     let sub = _mm_aesenclast_si128(dup, _mm_setzero_si128());
@@ -38,7 +56,7 @@ unsafe fn sub_word(w: u32) -> u32 {
 }
 
 #[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn expand_key(key: &[u8]) -> AesIntrinsicsKey {
+pub(super) fn expand_key(key: &[u8]) -> AesIntrinsicsKey {
     let nk = key.len() / 4;
     let rounds = nk + 6;
     let total_words = (rounds + 1) * 4;
@@ -76,9 +94,9 @@ pub(super) unsafe fn expand_key(key: &[u8]) -> AesIntrinsicsKey {
     // Equivalent Inverse Cipher schedule (FIPS 197 §5.3.5).
     out.dec[0] = out.enc[rounds];
     for r in 1..rounds {
-        let rk = _mm_loadu_si128(out.enc[rounds - r].as_ptr().cast::<__m128i>());
+        let rk = load_block(&out.enc[rounds - r]);
         let drk = _mm_aesimc_si128(rk);
-        _mm_storeu_si128(out.dec[r].as_mut_ptr().cast::<__m128i>(), drk);
+        store_block(&mut out.dec[r], drk);
     }
     out.dec[rounds] = out.enc[0];
 
@@ -88,13 +106,13 @@ pub(super) unsafe fn expand_key(key: &[u8]) -> AesIntrinsicsKey {
 
 #[target_feature(enable = "aes,sse2")]
 #[inline]
-unsafe fn load_rk(keys: &[[u8; 16]; 15], idx: usize) -> __m128i {
-    _mm_loadu_si128(keys[idx].as_ptr().cast::<__m128i>())
+fn load_rk(keys: &[[u8; 16]; 15], idx: usize) -> __m128i {
+    load_block(&keys[idx])
 }
 
 #[target_feature(enable = "aes,sse2")]
 #[inline]
-unsafe fn encrypt_1x(keys: &[[u8; 16]; 15], rounds: usize, s: __m128i) -> __m128i {
+fn encrypt_1x(keys: &[[u8; 16]; 15], rounds: usize, s: __m128i) -> __m128i {
     let mut s = _mm_xor_si128(s, load_rk(keys, 0));
     for r in 1..rounds {
         s = _mm_aesenc_si128(s, load_rk(keys, r));
@@ -104,7 +122,7 @@ unsafe fn encrypt_1x(keys: &[[u8; 16]; 15], rounds: usize, s: __m128i) -> __m128
 
 #[target_feature(enable = "aes,sse2")]
 #[inline]
-unsafe fn decrypt_1x(keys: &[[u8; 16]; 15], rounds: usize, s: __m128i) -> __m128i {
+fn decrypt_1x(keys: &[[u8; 16]; 15], rounds: usize, s: __m128i) -> __m128i {
     let mut s = _mm_xor_si128(s, load_rk(keys, 0));
     for r in 1..rounds {
         s = _mm_aesdec_si128(s, load_rk(keys, r));
@@ -114,7 +132,7 @@ unsafe fn decrypt_1x(keys: &[[u8; 16]; 15], rounds: usize, s: __m128i) -> __m128
 
 #[target_feature(enable = "aes,sse2")]
 #[inline]
-unsafe fn encrypt_4x(
+fn encrypt_4x(
     keys: &[[u8; 16]; 15],
     rounds: usize,
     s0: __m128i,
@@ -145,7 +163,7 @@ unsafe fn encrypt_4x(
 
 #[target_feature(enable = "aes,sse2")]
 #[inline]
-unsafe fn decrypt_4x(
+fn decrypt_4x(
     keys: &[[u8; 16]; 15],
     rounds: usize,
     s0: __m128i,
@@ -175,120 +193,104 @@ unsafe fn decrypt_4x(
 }
 
 #[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn encrypt_block(key: &AesIntrinsicsKey, inout: &mut [u8]) {
+pub(super) fn encrypt_block(key: &AesIntrinsicsKey, inout: &mut [u8]) {
     let rounds = key.rounds as usize;
-    let s = _mm_loadu_si128(inout.as_ptr().cast::<__m128i>());
+    let s = load_block(&inout[..16]);
     let out = encrypt_1x(&key.enc, rounds, s);
-    _mm_storeu_si128(inout.as_mut_ptr().cast::<__m128i>(), out);
+    store_block(&mut inout[..16], out);
 }
 
 #[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn decrypt_block(key: &AesIntrinsicsKey, inout: &mut [u8]) {
+pub(super) fn decrypt_block(key: &AesIntrinsicsKey, inout: &mut [u8]) {
     let rounds = key.rounds as usize;
-    let s = _mm_loadu_si128(inout.as_ptr().cast::<__m128i>());
+    let s = load_block(&inout[..16]);
     let out = decrypt_1x(&key.dec, rounds, s);
-    _mm_storeu_si128(inout.as_mut_ptr().cast::<__m128i>(), out);
+    store_block(&mut inout[..16], out);
 }
 
 #[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn ecb_crypt(key: &AesIntrinsicsKey, inout: &mut [u8], enc: bool) {
+pub(super) fn ecb_crypt(key: &AesIntrinsicsKey, inout: &mut [u8], enc: bool) {
     let rounds = key.rounds as usize;
     let (chunks, rem) = inout.as_chunks_mut::<64>();
     if enc {
         for chunk in chunks {
-            let p = chunk.as_mut_ptr();
             let (s0, s1, s2, s3) = encrypt_4x(
                 &key.enc,
                 rounds,
-                _mm_loadu_si128(p.cast::<__m128i>()),
-                _mm_loadu_si128(p.add(16).cast::<__m128i>()),
-                _mm_loadu_si128(p.add(32).cast::<__m128i>()),
-                _mm_loadu_si128(p.add(48).cast::<__m128i>()),
+                load_block(&chunk[0..16]),
+                load_block(&chunk[16..32]),
+                load_block(&chunk[32..48]),
+                load_block(&chunk[48..64]),
             );
-            _mm_storeu_si128(p.cast::<__m128i>(), s0);
-            _mm_storeu_si128(p.add(16).cast::<__m128i>(), s1);
-            _mm_storeu_si128(p.add(32).cast::<__m128i>(), s2);
-            _mm_storeu_si128(p.add(48).cast::<__m128i>(), s3);
+            store_block(&mut chunk[0..16], s0);
+            store_block(&mut chunk[16..32], s1);
+            store_block(&mut chunk[32..48], s2);
+            store_block(&mut chunk[48..64], s3);
         }
         for blk in rem.as_chunks_mut::<16>().0 {
-            let s = encrypt_1x(
-                &key.enc,
-                rounds,
-                _mm_loadu_si128(blk.as_ptr().cast::<__m128i>()),
-            );
-            _mm_storeu_si128(blk.as_mut_ptr().cast::<__m128i>(), s);
+            let s = encrypt_1x(&key.enc, rounds, load_block(blk));
+            store_block(blk, s);
         }
     } else {
         for chunk in chunks {
-            let p = chunk.as_mut_ptr();
             let (s0, s1, s2, s3) = decrypt_4x(
                 &key.dec,
                 rounds,
-                _mm_loadu_si128(p.cast::<__m128i>()),
-                _mm_loadu_si128(p.add(16).cast::<__m128i>()),
-                _mm_loadu_si128(p.add(32).cast::<__m128i>()),
-                _mm_loadu_si128(p.add(48).cast::<__m128i>()),
+                load_block(&chunk[0..16]),
+                load_block(&chunk[16..32]),
+                load_block(&chunk[32..48]),
+                load_block(&chunk[48..64]),
             );
-            _mm_storeu_si128(p.cast::<__m128i>(), s0);
-            _mm_storeu_si128(p.add(16).cast::<__m128i>(), s1);
-            _mm_storeu_si128(p.add(32).cast::<__m128i>(), s2);
-            _mm_storeu_si128(p.add(48).cast::<__m128i>(), s3);
+            store_block(&mut chunk[0..16], s0);
+            store_block(&mut chunk[16..32], s1);
+            store_block(&mut chunk[32..48], s2);
+            store_block(&mut chunk[48..64], s3);
         }
         for blk in rem.as_chunks_mut::<16>().0 {
-            let s = decrypt_1x(
-                &key.dec,
-                rounds,
-                _mm_loadu_si128(blk.as_ptr().cast::<__m128i>()),
-            );
-            _mm_storeu_si128(blk.as_mut_ptr().cast::<__m128i>(), s);
+            let s = decrypt_1x(&key.dec, rounds, load_block(blk));
+            store_block(blk, s);
         }
     }
 }
 
 #[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn cbc_crypt(
-    key: &AesIntrinsicsKey,
-    inout: &mut [u8],
-    iv: &mut [u8; 16],
-    enc: bool,
-) {
+pub(super) fn cbc_crypt(key: &AesIntrinsicsKey, inout: &mut [u8], iv: &mut [u8; 16], enc: bool) {
     let rounds = key.rounds as usize;
-    let mut prev = _mm_loadu_si128(iv.as_ptr().cast::<__m128i>());
+    let mut prev = load_block(iv);
 
     if enc {
         for blk in inout.as_chunks_mut::<16>().0 {
-            let pt = _mm_loadu_si128(blk.as_ptr().cast::<__m128i>());
+            let pt = load_block(blk);
             prev = encrypt_1x(&key.enc, rounds, _mm_xor_si128(pt, prev));
-            _mm_storeu_si128(blk.as_mut_ptr().cast::<__m128i>(), prev);
+            store_block(blk, prev);
         }
     } else {
         let (chunks, rem) = inout.as_chunks_mut::<64>();
         for chunk in chunks {
-            let p = chunk.as_mut_ptr();
-            let c0 = _mm_loadu_si128(p.cast::<__m128i>());
-            let c1 = _mm_loadu_si128(p.add(16).cast::<__m128i>());
-            let c2 = _mm_loadu_si128(p.add(32).cast::<__m128i>());
-            let c3 = _mm_loadu_si128(p.add(48).cast::<__m128i>());
+            let c0 = load_block(&chunk[0..16]);
+            let c1 = load_block(&chunk[16..32]);
+            let c2 = load_block(&chunk[32..48]);
+            let c3 = load_block(&chunk[48..64]);
             let (d0, d1, d2, d3) = decrypt_4x(&key.dec, rounds, c0, c1, c2, c3);
-            _mm_storeu_si128(p.cast::<__m128i>(), _mm_xor_si128(d0, prev));
-            _mm_storeu_si128(p.add(16).cast::<__m128i>(), _mm_xor_si128(d1, c0));
-            _mm_storeu_si128(p.add(32).cast::<__m128i>(), _mm_xor_si128(d2, c1));
-            _mm_storeu_si128(p.add(48).cast::<__m128i>(), _mm_xor_si128(d3, c2));
+            store_block(&mut chunk[0..16], _mm_xor_si128(d0, prev));
+            store_block(&mut chunk[16..32], _mm_xor_si128(d1, c0));
+            store_block(&mut chunk[32..48], _mm_xor_si128(d2, c1));
+            store_block(&mut chunk[48..64], _mm_xor_si128(d3, c2));
             prev = c3;
         }
         for blk in rem.as_chunks_mut::<16>().0 {
-            let ct = _mm_loadu_si128(blk.as_ptr().cast::<__m128i>());
+            let ct = load_block(blk);
             let pt = _mm_xor_si128(decrypt_1x(&key.dec, rounds, ct), prev);
-            _mm_storeu_si128(blk.as_mut_ptr().cast::<__m128i>(), pt);
+            store_block(blk, pt);
             prev = ct;
         }
     }
 
-    _mm_storeu_si128(iv.as_mut_ptr().cast::<__m128i>(), prev);
+    store_block(iv, prev);
 }
 
 #[target_feature(enable = "aes,sse2")]
-pub(super) unsafe fn ctr_xor_blocks(
+pub(super) fn ctr_xor_blocks(
     key: &AesIntrinsicsKey,
     inout: &mut [u8],
     mut ivlo: u64,
@@ -311,55 +313,35 @@ pub(super) unsafe fn ctr_xor_blocks(
         let (k0, k1, k2, k3) = encrypt_4x(
             &key.enc,
             rounds,
-            _mm_loadu_si128(b0.as_ptr().cast::<__m128i>()),
-            _mm_loadu_si128(b1.as_ptr().cast::<__m128i>()),
-            _mm_loadu_si128(b2.as_ptr().cast::<__m128i>()),
-            _mm_loadu_si128(b3.as_ptr().cast::<__m128i>()),
+            load_block(&b0),
+            load_block(&b1),
+            load_block(&b2),
+            load_block(&b3),
         );
-        let p = chunk.as_mut_ptr();
-        _mm_storeu_si128(
-            p.cast::<__m128i>(),
-            _mm_xor_si128(_mm_loadu_si128(p.cast::<__m128i>()), k0),
-        );
-        _mm_storeu_si128(
-            p.add(16).cast::<__m128i>(),
-            _mm_xor_si128(_mm_loadu_si128(p.add(16).cast::<__m128i>()), k1),
-        );
-        _mm_storeu_si128(
-            p.add(32).cast::<__m128i>(),
-            _mm_xor_si128(_mm_loadu_si128(p.add(32).cast::<__m128i>()), k2),
-        );
-        _mm_storeu_si128(
-            p.add(48).cast::<__m128i>(),
-            _mm_xor_si128(_mm_loadu_si128(p.add(48).cast::<__m128i>()), k3),
-        );
+        let x0 = _mm_xor_si128(load_block(&chunk[0..16]), k0);
+        let x1 = _mm_xor_si128(load_block(&chunk[16..32]), k1);
+        let x2 = _mm_xor_si128(load_block(&chunk[32..48]), k2);
+        let x3 = _mm_xor_si128(load_block(&chunk[48..64]), k3);
+        store_block(&mut chunk[0..16], x0);
+        store_block(&mut chunk[16..32], x1);
+        store_block(&mut chunk[32..48], x2);
+        store_block(&mut chunk[48..64], x3);
     }
 
     while rem.len() >= 16 {
         let blk = counter_block(ivlo, ivhi);
         (ivlo, ivhi) = add128(ivlo, ivhi, 1);
-        let ks = encrypt_1x(
-            &key.enc,
-            rounds,
-            _mm_loadu_si128(blk.as_ptr().cast::<__m128i>()),
-        );
-        let p = rem.as_mut_ptr();
-        _mm_storeu_si128(
-            p.cast::<__m128i>(),
-            _mm_xor_si128(_mm_loadu_si128(p.cast::<__m128i>()), ks),
-        );
+        let ks = encrypt_1x(&key.enc, rounds, load_block(&blk));
+        let out = _mm_xor_si128(load_block(&rem[..16]), ks);
+        store_block(&mut rem[..16], out);
         rem = &mut rem[16..];
     }
 
     if !rem.is_empty() {
         let blk = counter_block(ivlo, ivhi);
-        let ks = encrypt_1x(
-            &key.enc,
-            rounds,
-            _mm_loadu_si128(blk.as_ptr().cast::<__m128i>()),
-        );
+        let ks = encrypt_1x(&key.enc, rounds, load_block(&blk));
         let mut mask = [0u8; 16];
-        _mm_storeu_si128(mask.as_mut_ptr().cast::<__m128i>(), ks);
+        store_block(&mut mask, ks);
         for (dst, &m) in rem.iter_mut().zip(mask.iter()) {
             *dst ^= m;
         }

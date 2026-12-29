@@ -41,6 +41,12 @@ pub struct Cts<B: BlockCipher> {
     variant: CtsVariant,
 }
 
+impl<B: BlockCipher> core::fmt::Debug for Cts<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Cts").finish_non_exhaustive()
+    }
+}
+
 impl<B: BlockCipher> Zeroize for Cts<B> {
     fn zeroize(&mut self) {
         self.iv.as_mut_slice().zeroize();

@@ -4,15 +4,32 @@ mod tests;
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
 
-/// MULTI2 block cipher implementation
+/// MULTI2 64-bit block cipher implementation (ISO/IEC 9979).
 pub struct Multi2 {
     uk: [u32; 8],
     rounds: usize,
 }
 
+impl core::fmt::Debug for Multi2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Multi2").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Multi2 {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.uk.zeroize();
+        self.rounds.zeroize();
+    }
+}
+
 impl Multi2 {
+    /// MULTI2 block size in bytes (8).
     pub const BLOCK_SIZE: usize = 8;
+    /// MULTI2 combined system + data key size in bytes (40).
     pub const KEY_SIZE: usize = 40;
+    /// Default number of MULTI2 rounds (128).
     pub const DEFAULT_ROUNDS: usize = 128;
 
     /// Create a new Multi2 instance with the given 40-byte key and optional rounds

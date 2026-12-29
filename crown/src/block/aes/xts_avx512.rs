@@ -17,7 +17,7 @@ core::arch::global_asm!(
     options(att_syntax, raw)
 );
 
-pub use super::key::AesKey;
+pub(crate) use super::key::AesKey;
 
 extern "C" {
     /// Non-zero when the CPU has the VAES/AVX512 feature set the bodies need.

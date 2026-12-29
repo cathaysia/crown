@@ -27,6 +27,12 @@ pub struct ShakeReader {
     rate: usize,
 }
 
+impl core::fmt::Debug for ShakeReader {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ShakeReader").finish_non_exhaustive()
+    }
+}
+
 impl ShakeReader {
     fn permute(&mut self) {
         keccak_f1600(&mut self.a);

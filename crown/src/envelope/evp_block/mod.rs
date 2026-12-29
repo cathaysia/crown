@@ -45,9 +45,18 @@ use crate::{
 use alloc::boxed::Box;
 use block_mode::ErasedBlockMode;
 
+/// Type-erased padded block-mode cipher supporting runtime algorithm selection.
 pub struct EvpBlockCipher {
     cipher: ErasedBlockMode,
     padding: Box<dyn Padding>,
+}
+
+impl core::fmt::Debug for EvpBlockCipher {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EvpBlockCipher")
+            .field("block_size", &self.block_size())
+            .finish_non_exhaustive()
+    }
 }
 
 macro_rules! cbc_from_ciphers {
@@ -60,21 +69,19 @@ macro_rules! cbc_from_ciphers {
 
 macro_rules! impl_newer {
     (
-        basic: [$($name:ident),* $(,)?],
-        rounds: [$($rc:ident),* $(,)?]
+        basic: [$(($fn_name:ident, $name:ident)),* $(,)?],
+        rounds: [$(($rc_fn_name:ident, $rc:ident)),* $(,)?]
     ) => {
         $(
-            paste::paste! {
-                pub fn [<new_ $name:lower _cbc>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-                    cbc_from_ciphers!($name::new(key)?, $name::new(key)?, iv)
-                }
+            /// Create a PKCS#7-padded CBC cipher instance with `key` and `iv`.
+            pub fn $fn_name(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+                cbc_from_ciphers!($name::new(key)?, $name::new(key)?, iv)
             }
         )*
         $(
-            paste::paste! {
-                 pub fn [<new_ $rc:lower _cbc>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                    cbc_from_ciphers!($rc::new(key, rounds)?, $rc::new(key, rounds)?, iv)
-                }
+            /// Create a PKCS#7-padded CBC cipher instance with `key`, `iv`, and optional round count.
+            pub fn $rc_fn_name(key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
+                cbc_from_ciphers!($rc::new(key, rounds)?, $rc::new(key, rounds)?, iv)
             }
         )*
     };
@@ -82,8 +89,16 @@ macro_rules! impl_newer {
 
 impl EvpBlockCipher {
     impl_newer!(
-        basic: [Aes, Aria, Twofish, Sm4, Serpent],
-        rounds: [Camellia]
+        basic: [
+            (new_aes_cbc, Aes),
+            (new_aria_cbc, Aria),
+            (new_twofish_cbc, Twofish),
+            (new_sm4_cbc, Sm4),
+            (new_serpent_cbc, Serpent),
+        ],
+        rounds: [
+            (new_camellia_cbc, Camellia),
+        ]
     );
 
     fn new_impl(
@@ -97,6 +112,7 @@ impl EvpBlockCipher {
         })
     }
 
+    /// Replace the active padding scheme (defaults to [`Pkcs7`]).
     pub fn set_padding(&mut self, padding: Box<dyn Padding>) {
         self.padding = padding;
     }
@@ -116,16 +132,23 @@ impl EvpBlockCipher {
     /// ```
     ///
     pub fn encrypt(&mut self, inout: &mut [u8], pos: usize) -> CryptoResult<usize> {
-        let mut end = pos.div_ceil(self.block_size()) * self.block_size();
+        let bs = self.block_size();
+        if bs == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
+        if pos > inout.len() {
+            return Err(CryptoError::InvalidLength);
+        }
+        let mut end = pos.div_ceil(bs) * bs;
 
-        let start = (pos / self.block_size()) * self.block_size();
+        let start = (pos / bs) * bs;
         if start == end {
-            end = start + self.block_size();
+            end = start + bs;
         }
         if end > inout.len() {
             return Err(CryptoError::InvalidLength);
         }
-        self.padding.pad(&mut inout[start..end], pos - start);
+        self.padding.pad(&mut inout[start..end], pos - start)?;
         self.cipher.encrypt(&mut inout[..end])?;
 
         Ok(end)
@@ -142,12 +165,16 @@ impl EvpBlockCipher {
     /// ```
     ///
     pub fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<usize> {
-        if inout.is_empty() || !inout.len().is_multiple_of(self.block_size()) {
+        let bs = self.block_size();
+        if bs == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
+        if inout.is_empty() || !inout.len().is_multiple_of(bs) {
             return Err(CryptoError::InvalidLength);
         }
 
         self.cipher.decrypt(inout)?;
-        let start = inout.len() - self.block_size();
+        let start = inout.len() - bs;
         let end = inout.len();
 
         let new_array = self.padding.unpad(&inout[start..end])?;
@@ -156,12 +183,17 @@ impl EvpBlockCipher {
         Ok(start + len)
     }
 
+    /// Append padding to `inout` and encrypt it in place.
     #[cfg(feature = "alloc")]
     pub fn encrypt_alloc(&mut self, inout: &mut alloc::vec::Vec<u8>) -> CryptoResult<()> {
+        let bs = self.block_size();
+        if bs == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
         let pos = inout.len();
-        let mut len = inout.len().div_ceil(self.block_size()) * self.block_size();
+        let mut len = inout.len().div_ceil(bs) * bs;
         if pos == len {
-            len += self.block_size();
+            len += bs;
         }
         #[cfg(debug_assertions)]
         assert!(len > pos);
@@ -171,6 +203,7 @@ impl EvpBlockCipher {
         Ok(())
     }
 
+    /// Decrypt `inout` in place and truncate the verified padding bytes.
     #[cfg(feature = "alloc")]
     pub fn decrypt_alloc(&mut self, inout: &mut alloc::vec::Vec<u8>) -> CryptoResult<()> {
         let len = self.decrypt(inout)?;
@@ -182,10 +215,30 @@ impl EvpBlockCipher {
 #[cfg(feature = "legacy")]
 impl EvpBlockCipher {
     impl_newer!(
-        basic: [Blowfish, Cast5, Des, TripleDes, Tea, Xtea, Idea, Rc6, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad],
-        rounds: [Rc2, Rc5, Multi2]
+        basic: [
+            (new_blowfish_cbc, Blowfish),
+            (new_cast5_cbc, Cast5),
+            (new_des_cbc, Des),
+            (new_tripledes_cbc, TripleDes),
+            (new_tea_cbc, Tea),
+            (new_xtea_cbc, Xtea),
+            (new_idea_cbc, Idea),
+            (new_rc6_cbc, Rc6),
+            (new_skipjack_cbc, Skipjack),
+            (new_kasumi_cbc, Kasumi),
+            (new_kseed_cbc, Kseed),
+            (new_anubis_cbc, Anubis),
+            (new_noekeon_cbc, Noekeon),
+            (new_khazad_cbc, Khazad),
+        ],
+        rounds: [
+            (new_rc2_cbc, Rc2),
+            (new_rc5_cbc, Rc5),
+            (new_multi2_cbc, Multi2),
+        ]
     );
 
+    /// Create a PKCS#7-padded SAFER K-64 CBC cipher instance.
     pub fn new_safer_k64_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
         cbc_from_ciphers!(
             Safer::new_k64(key, rounds)?,
@@ -194,6 +247,7 @@ impl EvpBlockCipher {
         )
     }
 
+    /// Create a PKCS#7-padded SAFER SK-64 CBC cipher instance.
     pub fn new_safer_sk64_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
         cbc_from_ciphers!(
             Safer::new_sk64(key, rounds)?,
@@ -202,6 +256,7 @@ impl EvpBlockCipher {
         )
     }
 
+    /// Create a PKCS#7-padded SAFER K-128 CBC cipher instance.
     pub fn new_safer_k128_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
         cbc_from_ciphers!(
             Safer::new_k128(key, rounds)?,
@@ -210,6 +265,7 @@ impl EvpBlockCipher {
         )
     }
 
+    /// Create a PKCS#7-padded SAFER SK-128 CBC cipher instance.
     pub fn new_safer_sk128_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
         cbc_from_ciphers!(
             Safer::new_sk128(key, rounds)?,

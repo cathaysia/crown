@@ -183,7 +183,7 @@ fn der_from_bouncycastle_vector() {
 }
 
 /// OpenSSL CLI interop (system 3.0.13): `openssl genpkey -algorithm SM2`
-/// + `openssl pkeyutl -encrypt` ciphertext decrypted by crown, and a
+/// with `openssl pkeyutl -encrypt` ciphertext decrypted by crown, and a
 /// crown-produced DER ciphertext that OpenSSL's `pkeyutl -decrypt`
 /// accepted.
 #[test]

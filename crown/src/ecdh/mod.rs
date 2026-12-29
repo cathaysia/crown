@@ -44,13 +44,19 @@ impl EcdhSharedSecret {
     }
 
     /// Byte length of the shared secret (32 for P-256, 48 for P-384, 66 for P-521).
-    pub fn len(&self) -> usize {
+    pub const fn len(&self) -> usize {
         self.len as usize
     }
 
     /// Returns `true` if the shared secret has zero length.
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.len == 0
+    }
+}
+
+impl AsRef<[u8]> for EcdhSharedSecret {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
     }
 }
 
@@ -93,7 +99,7 @@ impl core::fmt::Debug for EcdhPublicKey {
 
 impl EcdhPublicKey {
     /// Curve identifier bound to this public key.
-    pub fn curve(&self) -> CurveId {
+    pub const fn curve(&self) -> CurveId {
         self.curve
     }
 
@@ -287,7 +293,7 @@ impl EcdhPrivateKey {
     }
 
     /// Curve identifier bound to this private key.
-    pub fn curve(&self) -> CurveId {
+    pub const fn curve(&self) -> CurveId {
         self.curve
     }
 

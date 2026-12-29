@@ -146,6 +146,7 @@ const SBOX: [u32; 256] = [
     0xf9e6053f, 0xa4b0d300, 0xd499cbcc, 0xb95e3d40,
 ];
 
+/// SOBER-128 stream cipher.
 pub struct Sober128 {
     r: [u32; N],
     init_r: [u32; N],
@@ -154,7 +155,25 @@ pub struct Sober128 {
     nbuf: i32,
 }
 
+impl core::fmt::Debug for Sober128 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sober128").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Sober128 {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.r.zeroize();
+        self.init_r.zeroize();
+        self.konst.zeroize();
+        self.sbuf.zeroize();
+        self.nbuf.zeroize();
+    }
+}
+
 impl Sober128 {
+    /// Creates a new [`Sober128`] stream cipher from `key` (non-empty multiple of 4 bytes).
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         let keylen = key.len();
         if keylen == 0 || (keylen & 3) != 0 {
@@ -199,6 +218,7 @@ impl Sober128 {
         Ok(st)
     }
 
+    /// Resets the working LFSR state from the saved key state and mixes `iv` (non-empty multiple of 4 bytes).
     pub fn set_iv(&mut self, iv: &[u8]) -> CryptoResult<()> {
         let ivlen = iv.len();
         if ivlen == 0 || (ivlen & 3) != 0 {

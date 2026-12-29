@@ -18,9 +18,11 @@ pub trait Ofb: Sized {
     /// Concrete OFB stream cipher type.
     type Cipher: StreamCipher + Send + Sync + 'static;
 
+    /// Converts this block cipher into an OFB stream cipher initialized with `iv`.
     fn to_ofb(self, iv: &[u8]) -> CryptoResult<Self::Cipher>;
 }
 
+/// Marker trait selecting the generic [`OfbCipher`] driver.
 pub trait OfbMarker {}
 impl<T: BlockCipherMarker> OfbMarker for T {}
 
@@ -43,6 +45,12 @@ pub struct OfbCipher<B: BlockCipher> {
     out: [u8; STREAM_BUFFER_SIZE],
     out_len: usize,
     out_used: usize,
+}
+
+impl<B: BlockCipher> core::fmt::Debug for OfbCipher<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OfbCipher").finish_non_exhaustive()
+    }
 }
 
 impl<B: BlockCipher> OfbCipher<B> {

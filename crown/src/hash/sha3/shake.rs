@@ -13,6 +13,7 @@ use alloc::vec;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
+/// Core SHAKE / cSHAKE extendable-output function state with default digest length `N`.
 #[derive(Clone)]
 pub struct Shake<const N: usize> {
     pub(crate) d: Sha3<N>,
@@ -24,6 +25,12 @@ pub struct Shake<const N: usize> {
     // initial state.
     #[cfg(feature = "alloc")]
     pub(crate) init_block: Vec<u8>,
+}
+
+impl<const N: usize> core::fmt::Debug for Shake<N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Shake").finish_non_exhaustive()
+    }
 }
 
 #[cfg(feature = "alloc")]
@@ -240,6 +247,12 @@ macro_rules! impl_shake_wrapper_traits {
 #[derive(Clone)]
 pub struct Shake128(Shake<32>);
 
+impl core::fmt::Debug for Shake128 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Shake128").finish_non_exhaustive()
+    }
+}
+
 impl Shake128 {
     /// Create a new SHAKE128 XOF instance.
     pub fn new() -> Self {
@@ -259,6 +272,12 @@ impl_shake_wrapper_traits!(Shake128, 32);
 #[repr(transparent)]
 #[derive(Clone)]
 pub struct Shake256(Shake<64>);
+
+impl core::fmt::Debug for Shake256 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Shake256").finish_non_exhaustive()
+    }
+}
 
 impl Shake256 {
     /// Create a new SHAKE256 XOF instance.
@@ -282,6 +301,13 @@ impl_shake_wrapper_traits!(Shake256, 64);
 pub struct CShake128(Shake<32>);
 
 #[cfg(feature = "alloc")]
+impl core::fmt::Debug for CShake128 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CShake128").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "alloc")]
 impl CShake128 {
     /// Create a new cSHAKE128 instance with function name `n` and customization string `s`.
     pub fn new(n: &[u8], s: &[u8]) -> Self {
@@ -297,6 +323,13 @@ impl_shake_wrapper_traits!(CShake128, 32);
 #[repr(transparent)]
 #[derive(Clone)]
 pub struct CShake256(Shake<64>);
+
+#[cfg(feature = "alloc")]
+impl core::fmt::Debug for CShake256 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CShake256").finish_non_exhaustive()
+    }
+}
 
 #[cfg(feature = "alloc")]
 impl CShake256 {

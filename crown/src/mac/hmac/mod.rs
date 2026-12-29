@@ -12,6 +12,7 @@ pub use imp::*;
 
 /// Trait for types that can be marshaled and unmarshaled to/from binary format.
 pub trait Marshalable {
+    /// Exact byte length of the serialized binary state.
     fn marshal_size(&self) -> usize;
 
     /// Marshal the state to binary format.
@@ -20,7 +21,9 @@ pub trait Marshalable {
     /// Unmarshal the state from binary format.
     fn unmarshal_binary(&mut self, data: &[u8]) -> CryptoResult<()>;
 
+    /// Allocates and returns a newly serialized binary snapshot of the current state.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     fn marshal_binary(&self) -> CryptoResult<alloc::vec::Vec<u8>> {
         use alloc::vec;
         let mut out = vec![0u8; self.marshal_size()];

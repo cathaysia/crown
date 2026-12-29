@@ -60,10 +60,16 @@ pub const MAX_CONTEXT_STRING_LEN: usize = 255;
 /// An SLH-DSA public key.
 ///
 /// The wire format is `PK.seed || PK.root`, `2n` bytes (FIPS 205 Figure 16).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SlhDsaPublicKey {
     variant: SlhDsaVariant,
     bytes: Vec<u8>,
+}
+
+impl AsRef<[u8]> for SlhDsaPublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 /// An SLH-DSA private key.
@@ -121,7 +127,7 @@ impl SlhDsaPublicKey {
     }
 
     /// Parameter set of this key.
-    pub fn variant(&self) -> SlhDsaVariant {
+    pub const fn variant(&self) -> SlhDsaVariant {
         self.variant
     }
 
@@ -244,7 +250,7 @@ impl SlhDsaPrivateKey {
     }
 
     /// Parameter set of this key.
-    pub fn variant(&self) -> SlhDsaVariant {
+    pub const fn variant(&self) -> SlhDsaVariant {
         self.variant
     }
 

@@ -5,37 +5,92 @@ use crate::mac::hmac::HMAC;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+/// Canonical digest algorithm tag carried by [`EvpHash`] so callers (such as
+/// RSA PKCS#1 v1.5 `DigestInfo` selection) identify digests by value rather
+/// than comparing function pointer addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum EvpHashId {
+    Sha1,
+    Sha224,
+    Sha256,
+    Sha2_256_192,
+    Sha384,
+    Sha512,
+    Sha512_224,
+    Sha512_256,
+    Sha3_224,
+    Sha3_256,
+    Sha3_384,
+    Sha3_512,
+    Shake128,
+    Shake256,
+    Keccak224,
+    Keccak256,
+    Keccak384,
+    Keccak512,
+    KeccakKmac128,
+    KeccakKmac256,
+    Sm3,
+    Ripemd160,
+    #[cfg(feature = "legacy")]
+    Md2,
+    #[cfg(feature = "legacy")]
+    Md4,
+    #[cfg(feature = "legacy")]
+    Md5,
+    #[cfg(feature = "legacy")]
+    Md5Sha1,
+    #[cfg(feature = "legacy")]
+    Mdc2,
+    #[cfg(feature = "legacy")]
+    Whirlpool,
+}
+
 macro_rules! impl_hash_methods {
     (
-        normal: [$($normal:ident, $hash_fn:expr),* $(,)?],
-        variant: [$($variant:ident, $variant_fn:expr),* $(,)?] $(,)?
+        normal: [$(($new_fn:ident, $hmac_fn:ident, $alg_id:expr, $hash_fn:expr)),* $(,)?],
+        variant: [$(($var_new_fn:ident, $variant_fn:expr)),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
-                pub fn [<new_ $normal:lower>]() -> CryptoResult<Self> {
-                    Ok(Self::new_impl($hash_fn()))
-                }
+            /// Create a new digest state for this hash algorithm.
+            pub fn $new_fn() -> CryptoResult<Self> {
+                Ok(Self::new_impl($hash_fn(), Some($alg_id)))
+            }
 
-                pub fn [<new_ $normal:lower _hmac>](key: &[u8]) -> CryptoResult<Self> {
-                    Ok(Self::new_impl(HMAC::new($hash_fn, key)))
-                }
+            /// Create a new keyed HMAC state using this hash algorithm.
+            pub fn $hmac_fn(key: &[u8]) -> CryptoResult<Self> {
+                Ok(Self::new_impl(HMAC::new($hash_fn, key), None))
             }
         )*
         $(
-            paste::paste! {
-                pub fn [<new_ $variant:lower>](key: Option<&[u8]>, key_len: usize) -> CryptoResult<Self> {
-                    Ok(Self::new_impl_variant($variant_fn(key, key_len)?))
-                }
+            /// Create a new variable-length keyed or unkeyed BLAKE2 state.
+            pub fn $var_new_fn(key: Option<&[u8]>, key_len: usize) -> CryptoResult<Self> {
+                Ok(Self::new_impl_variant($variant_fn(key, key_len)?))
             }
         )*
     };
 }
 
 /// Type-erased cryptographic hash (and HMAC) supporting runtime algorithm selection.
-pub struct EvpHash(Box<dyn DynHash + Send + Sync>);
+pub struct EvpHash {
+    inner: Box<dyn DynHash + Send + Sync>,
+    alg: Option<EvpHashId>,
+}
+
+impl core::fmt::Debug for EvpHash {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EvpHash")
+            .field("size", &self.size())
+            .finish_non_exhaustive()
+    }
+}
 
 impl EvpHash {
-    fn new_impl<T, const N: usize>(h: T) -> Self
+    pub(crate) const fn algorithm_id(&self) -> Option<EvpHashId> {
+        self.alg
+    }
+
+    fn new_impl<T, const N: usize>(h: T, alg: Option<EvpHashId>) -> Self
     where
         T: Hash<N> + Send + Sync + 'static,
     {
@@ -85,50 +140,56 @@ impl EvpHash {
             }
         }
 
-        Self(Box::new(Wrapper(h)))
+        Self {
+            inner: Box::new(Wrapper(h)),
+            alg,
+        }
     }
 
     fn new_impl_variant<T>(h: T) -> Self
     where
         T: DynHash + Send + Sync + 'static,
     {
-        Self(Box::new(h))
+        Self {
+            inner: Box::new(h),
+            alg: None,
+        }
     }
 
     impl_hash_methods!(
         normal: [
-            sha1, crate::hash::sha1::new,
-            sha224, crate::hash::sha256::new224,
-            sha256, crate::hash::sha256::new256,
-            sha2_256_192, crate::hash::sha256::new256_192,
-            sha384, crate::hash::sha512::new384,
-            sha512, crate::hash::sha512::new512,
-            sha512_224, crate::hash::sha512::new512_224,
-            sha512_256, crate::hash::sha512::new512_256,
-            sha3_224, crate::hash::sha3::new224,
-            sha3_256, crate::hash::sha3::new256,
-            sha3_384, crate::hash::sha3::new384,
-            sha3_512, crate::hash::sha3::new512,
-            shake128, crate::hash::sha3::new_shake128,
-            shake256, crate::hash::sha3::new_shake256,
-            keccak224, crate::hash::sha3::new_legacy_keccak224,
-            keccak256, crate::hash::sha3::new_legacy_keccak256,
-            keccak384, crate::hash::sha3::new_legacy_keccak384,
-            keccak512, crate::hash::sha3::new_legacy_keccak512,
-            keccak_kmac_128, crate::hash::sha3::new_keccak_kmac128,
-            keccak_kmac_256, crate::hash::sha3::new_keccak_kmac256,
-            sm3, crate::hash::sm3::new_sm3,
-            ripemd160, crate::hash::ripemd160::new_ripemd160,
+            (new_sha1, new_sha1_hmac, EvpHashId::Sha1, crate::hash::sha1::new),
+            (new_sha224, new_sha224_hmac, EvpHashId::Sha224, crate::hash::sha256::new224),
+            (new_sha256, new_sha256_hmac, EvpHashId::Sha256, crate::hash::sha256::new256),
+            (new_sha2_256_192, new_sha2_256_192_hmac, EvpHashId::Sha2_256_192, crate::hash::sha256::new256_192),
+            (new_sha384, new_sha384_hmac, EvpHashId::Sha384, crate::hash::sha512::new384),
+            (new_sha512, new_sha512_hmac, EvpHashId::Sha512, crate::hash::sha512::new512),
+            (new_sha512_224, new_sha512_224_hmac, EvpHashId::Sha512_224, crate::hash::sha512::new512_224),
+            (new_sha512_256, new_sha512_256_hmac, EvpHashId::Sha512_256, crate::hash::sha512::new512_256),
+            (new_sha3_224, new_sha3_224_hmac, EvpHashId::Sha3_224, crate::hash::sha3::new224),
+            (new_sha3_256, new_sha3_256_hmac, EvpHashId::Sha3_256, crate::hash::sha3::new256),
+            (new_sha3_384, new_sha3_384_hmac, EvpHashId::Sha3_384, crate::hash::sha3::new384),
+            (new_sha3_512, new_sha3_512_hmac, EvpHashId::Sha3_512, crate::hash::sha3::new512),
+            (new_shake128, new_shake128_hmac, EvpHashId::Shake128, crate::hash::sha3::new_shake128),
+            (new_shake256, new_shake256_hmac, EvpHashId::Shake256, crate::hash::sha3::new_shake256),
+            (new_keccak224, new_keccak224_hmac, EvpHashId::Keccak224, crate::hash::sha3::new_legacy_keccak224),
+            (new_keccak256, new_keccak256_hmac, EvpHashId::Keccak256, crate::hash::sha3::new_legacy_keccak256),
+            (new_keccak384, new_keccak384_hmac, EvpHashId::Keccak384, crate::hash::sha3::new_legacy_keccak384),
+            (new_keccak512, new_keccak512_hmac, EvpHashId::Keccak512, crate::hash::sha3::new_legacy_keccak512),
+            (new_keccak_kmac_128, new_keccak_kmac_128_hmac, EvpHashId::KeccakKmac128, crate::hash::sha3::new_keccak_kmac128),
+            (new_keccak_kmac_256, new_keccak_kmac_256_hmac, EvpHashId::KeccakKmac256, crate::hash::sha3::new_keccak_kmac256),
+            (new_sm3, new_sm3_hmac, EvpHashId::Sm3, crate::hash::sm3::new_sm3),
+            (new_ripemd160, new_ripemd160_hmac, EvpHashId::Ripemd160, crate::hash::ripemd160::new_ripemd160),
         ],
         variant: [
-            blake2s, crate::hash::blake2s::Blake2sVariable::new,
-            blake2b, crate::hash::blake2b::Blake2bVariable::new,
+            (new_blake2s, crate::hash::blake2s::Blake2sVariable::new),
+            (new_blake2b, crate::hash::blake2b::Blake2bVariable::new),
         ],
     );
 
     /// Compute the digest without destroying the absorbed state.
     pub fn sum(&mut self) -> Vec<u8> {
-        self.0.finalize_vec()
+        self.inner.finalize_vec()
     }
 }
 
@@ -136,12 +197,12 @@ impl EvpHash {
 impl EvpHash {
     impl_hash_methods!(
         normal: [
-            md2, crate::hash::md2::new_md2,
-            md4, crate::hash::md4::new_md4,
-            md5, crate::hash::md5::new_md5,
-            md5_sha1, crate::hash::md5_sha1::new_md5_sha1,
-            mdc2, crate::hash::mdc2::new_mdc2,
-            whirlpool, crate::hash::whirlpool::new_whirlpool,
+            (new_md2, new_md2_hmac, EvpHashId::Md2, crate::hash::md2::new_md2),
+            (new_md4, new_md4_hmac, EvpHashId::Md4, crate::hash::md4::new_md4),
+            (new_md5, new_md5_hmac, EvpHashId::Md5, crate::hash::md5::new_md5),
+            (new_md5_sha1, new_md5_sha1_hmac, EvpHashId::Md5Sha1, crate::hash::md5_sha1::new_md5_sha1),
+            (new_mdc2, new_mdc2_hmac, EvpHashId::Mdc2, crate::hash::mdc2::new_mdc2),
+            (new_whirlpool, new_whirlpool_hmac, EvpHashId::Whirlpool, crate::hash::whirlpool::new_whirlpool),
         ],
         variant: [],
     );
@@ -149,27 +210,27 @@ impl EvpHash {
 
 impl Update for EvpHash {
     fn update(&mut self, buf: &[u8]) {
-        self.0.update(buf);
+        self.inner.update(buf);
     }
 }
 
 impl HashUser for EvpHash {
     fn reset(&mut self) {
-        self.0.reset();
+        self.inner.reset();
     }
 
     fn size(&self) -> usize {
-        self.0.size()
+        self.inner.size()
     }
 
     fn block_size(&self) -> usize {
-        self.0.block_size()
+        self.inner.block_size()
     }
 }
 
 impl DynHash for EvpHash {
     fn finalize_into(&mut self, out: &mut [u8]) -> CryptoResult<usize> {
-        self.0.finalize_into(out)
+        self.inner.finalize_into(out)
     }
 }
 

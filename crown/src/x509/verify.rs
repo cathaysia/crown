@@ -368,7 +368,8 @@ impl VerifyResult {
 }
 
 /// Path validation errors, with the OpenSSL `X509_V_ERR_*` code.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VerifyError {
     /// X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT (2).
     UnableToGetIssuerCertificate,
@@ -436,7 +437,7 @@ pub enum VerifyError {
 
 impl VerifyError {
     /// The OpenSSL error code.
-    pub fn code(&self) -> i32 {
+    pub const fn code(&self) -> i32 {
         match self {
             VerifyError::UnableToGetIssuerCertificate => 2,
             VerifyError::UnableToGetCrl => 3,
@@ -473,7 +474,7 @@ impl VerifyError {
     }
 
     /// The OpenSSL error text for this condition.
-    pub fn text(&self) -> &'static str {
+    pub const fn text(&self) -> &'static str {
         match self {
             VerifyError::UnableToGetIssuerCertificate => "unable to get issuer certificate",
             VerifyError::UnableToGetCrl => "unable to get certificate CRL",
@@ -519,6 +520,15 @@ impl core::fmt::Display for VerifyError {
         match self {
             VerifyError::Other(error) => write!(f, "{}", error),
             _ => f.write_str(self.text()),
+        }
+    }
+}
+
+impl core::error::Error for VerifyError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            VerifyError::Other(error) => Some(error),
+            _ => None,
         }
     }
 }

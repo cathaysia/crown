@@ -297,15 +297,33 @@ const KHAZAD_S: [u8; 256] = [
     0x4a, 0xbd, 0x8f, 0x2d, 0xbc, 0x9c, 0x6a, 0x40, 0xcf, 0xa2, 0x80, 0x4f, 0x1f, 0xca, 0xaa, 0x42,
 ];
 
+/// KHAZAD 64-bit block cipher keyed with a 128-bit (16-byte) key.
 pub struct Khazad {
     enc_keys: [u64; 9],
     dec_keys: [u64; 9],
 }
 
+impl core::fmt::Debug for Khazad {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Khazad").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Khazad {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.enc_keys.zeroize();
+        self.dec_keys.zeroize();
+    }
+}
+
 impl Khazad {
+    /// KHAZAD block size in bytes (8).
     pub const BLOCK_SIZE: usize = 8;
+    /// KHAZAD key size in bytes (16).
     pub const KEY_SIZE: usize = 16;
 
+    /// Creates a new [`Khazad`] cipher from a 16-byte key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         if key.len() != Self::KEY_SIZE {
             return Err(CryptoError::InvalidKeySize {

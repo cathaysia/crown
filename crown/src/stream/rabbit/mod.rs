@@ -33,6 +33,26 @@ pub struct Rabbit {
     len: usize,
 }
 
+impl core::fmt::Debug for Rabbit {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Rabbit").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Rabbit {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.master_ctx.x.zeroize();
+        self.master_ctx.c.zeroize();
+        self.master_ctx.carry.zeroize();
+        self.work_ctx.x.zeroize();
+        self.work_ctx.c.zeroize();
+        self.work_ctx.carry.zeroize();
+        self.buf.zeroize();
+        self.len.zeroize();
+    }
+}
+
 impl Rabbit {
     /// Creates a new Rabbit stream cipher with the given key and optional nonce.
     ///
@@ -120,6 +140,7 @@ impl Rabbit {
         Ok(())
     }
 
+    /// Reinitializes the working state from the master key schedule with an 8-byte `iv`.
     pub fn set_iv(&mut self, iv: &[u8]) -> CryptoResult<()> {
         if iv.len() != 8 {
             return Err(CryptoError::InvalidIvSize(iv.len()));

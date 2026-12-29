@@ -11,7 +11,7 @@ core::arch::global_asm!(
     options(att_syntax)
 );
 
-pub use super::key::AesKey;
+pub(crate) use super::key::AesKey;
 use crate::utils::cpuid::ia32cap;
 
 extern "C" {

@@ -54,15 +54,18 @@ pub fn encode_integer(magnitude: &[u8]) -> Vec<u8> {
 }
 
 /// A minimal recursive DER parser.
+#[derive(Debug)]
 pub struct Parser<'a> {
     data: &'a [u8],
 }
 
 impl<'a> Parser<'a> {
+    /// Creates a new DER parser over `data`.
     pub fn new(data: &'a [u8]) -> Self {
         Parser { data }
     }
 
+    /// Returns `true` when all input bytes have been consumed.
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
@@ -150,6 +153,7 @@ pub fn rsa_private_key_der(
     encode_tlv(0x30, &body)
 }
 
+/// Parses a PKCS#1 `RSAPublicKey` DER structure into big-endian `(n, e)` byte vectors.
 pub fn parse_rsa_public_key(der: &[u8]) -> CryptoResult<(Vec<u8>, Vec<u8>)> {
     let mut top = Parser::new(der);
     let mut seq = top.read_sequence()?;
@@ -158,6 +162,7 @@ pub fn parse_rsa_public_key(der: &[u8]) -> CryptoResult<(Vec<u8>, Vec<u8>)> {
     Ok((n, e))
 }
 
+/// Parses a PKCS#1 `RSAPrivateKey` DER structure into big-endian `(n, e, d, p, q, dp, dq, qinv)` byte vectors.
 #[allow(clippy::type_complexity)]
 pub fn parse_rsa_private_key(
     der: &[u8],

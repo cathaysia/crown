@@ -41,7 +41,7 @@ use zeroize::{Zeroize, Zeroizing};
 use ntt::{add_assign, intt, mul_pointwise, ntt, sub_assign, zero, Poly, N, Q};
 
 /// ML-KEM parameter set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MlKemVariant {
     /// ML-KEM-512 (k = 2, η₁ = 3, η₂ = 2, dᵤ = 10, dᵥ = 4).
     MlKem512,
@@ -61,7 +61,7 @@ struct Params {
 }
 
 impl MlKemVariant {
-    fn params(self) -> Params {
+    const fn params(self) -> Params {
         match self {
             MlKemVariant::MlKem512 => Params {
                 k: 2,
@@ -88,33 +88,48 @@ impl MlKemVariant {
     }
 
     /// Encapsulated key length in bytes: `384·k + 32`.
-    pub fn public_key_len(self) -> usize {
+    pub const fn public_key_len(self) -> usize {
         384 * self.params().k + 32
     }
 
     /// Decapsulation key length in bytes: `768·k + 96`.
-    pub fn private_key_len(self) -> usize {
+    pub const fn private_key_len(self) -> usize {
         2 * self.public_key_len() + 32
     }
 
     /// Ciphertext length in bytes: `32·(dᵤ·k + dᵥ)`.
-    pub fn ciphertext_len(self) -> usize {
+    pub const fn ciphertext_len(self) -> usize {
         let p = self.params();
         32 * (p.du as usize * p.k + p.dv as usize)
     }
 
     /// Shared secret length in bytes.
-    pub fn shared_secret_len(self) -> usize {
+    pub const fn shared_secret_len(self) -> usize {
         32
     }
 }
 
 /// ML-KEM encapsulation (public) key.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct MlKemPublicKey {
     variant: MlKemVariant,
     /// Wire encoding: `ByteEncode₁₂(t̂) ‖ ρ`.
     bytes: Vec<u8>,
+}
+
+impl core::fmt::Debug for MlKemPublicKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MlKemPublicKey")
+            .field("variant", &self.variant)
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl AsRef<[u8]> for MlKemPublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 /// ML-KEM decapsulation (private) key.
@@ -124,6 +139,14 @@ pub struct MlKemPrivateKey {
     /// Wire encoding: `ByteEncode₁₂(ŝ) ‖ ek ‖ H(ek) ‖ z`.
     bytes: Vec<u8>,
 }
+
+impl PartialEq for MlKemPrivateKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.variant == other.variant && constant_time_eq(&self.bytes, &other.bytes)
+    }
+}
+
+impl Eq for MlKemPrivateKey {}
 
 impl core::fmt::Debug for MlKemPrivateKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -169,7 +192,7 @@ impl MlKemPublicKey {
     }
 
     /// Parameter set of this key.
-    pub fn variant(&self) -> MlKemVariant {
+    pub const fn variant(&self) -> MlKemVariant {
         self.variant
     }
 
@@ -294,7 +317,7 @@ impl MlKemPrivateKey {
     }
 
     /// Parameter set of this key.
-    pub fn variant(&self) -> MlKemVariant {
+    pub const fn variant(&self) -> MlKemVariant {
         self.variant
     }
 

@@ -10,14 +10,29 @@ use crate::{
 };
 use imp::*;
 
+/// RC6-32/20 128-bit block cipher.
 pub struct Rc6 {
     skey: Rc6Key,
+}
+
+impl core::fmt::Debug for Rc6 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Rc6").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Rc6 {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.skey.key.zeroize();
+    }
 }
 
 impl BlockCipherMarker for Rc6 {}
 impl Ocb3Marker for Rc6 {}
 
 impl Rc6 {
+    /// Creates a new [`Rc6`] cipher from `key`.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         let mut skey: Rc6Key = Rc6Key { key: [0; 44] };
 

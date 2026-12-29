@@ -18,6 +18,21 @@ pub struct Rc4 {
     j: u8,
 }
 
+impl core::fmt::Debug for Rc4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Rc4").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Rc4 {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.s.zeroize();
+        self.i.zeroize();
+        self.j.zeroize();
+    }
+}
+
 impl Rc4 {
     /// Creates and returns a new Cipher. The key argument should be the
     /// RC4 key, at least 1 byte and at most 256 bytes.

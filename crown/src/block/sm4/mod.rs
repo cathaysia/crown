@@ -13,15 +13,22 @@ use super::BlockCipherMarker;
 
 use zeroize::Zeroize;
 
+/// ShangMi SM4 128-bit block cipher (GB/T 32907-2016).
 pub struct Sm4 {
-    pub ek: [u32; 32],
-    pub dk: [u32; 32],
+    pub(crate) ek: [u32; 32],
+    pub(crate) dk: [u32; 32],
     /// ARMv8 and Zvksed schedules; those routines build and consume their
     /// own layout, so they are kept next to the software pair.
     #[cfg(any(crown_aarch64_asm_exp, crown_riscv64_asm))]
     hw_ek: [u32; 32],
     #[cfg(any(crown_aarch64_asm_exp, crown_riscv64_asm))]
     hw_dk: [u32; 32],
+}
+
+impl core::fmt::Debug for Sm4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sm4").finish_non_exhaustive()
+    }
 }
 
 impl BlockCipherMarker for Sm4 {}
@@ -38,6 +45,7 @@ impl Sm4 {
         }
     }
 
+    /// Creates a new [`Sm4`] cipher from a 16-byte key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         if key.len() != 16 {
             return Err(CryptoError::InvalidKeySize {

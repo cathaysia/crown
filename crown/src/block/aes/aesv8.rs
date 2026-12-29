@@ -14,7 +14,7 @@ core::arch::global_asm!(
     options(raw)
 );
 
-pub use super::key::AesKey;
+pub(crate) use super::key::AesKey;
 
 extern "C" {
     fn aes_v8_set_encrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;

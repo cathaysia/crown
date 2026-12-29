@@ -1,3 +1,5 @@
+//! OCB3 (Offset Codebook Mode v3) authenticated-encryption mode (RFC 7253).
+
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +26,7 @@ pub trait Ocb3: Sized {
         + Sync
         + 'static;
 
+    /// Converts this block cipher into OCB3 mode with the specified tag and nonce sizes.
     fn to_ocb3<const TAG_SIZE: usize, const NONCE_SIZE: usize>(
         self,
     ) -> CryptoResult<Self::Cipher<TAG_SIZE, NONCE_SIZE>>;
@@ -39,6 +42,7 @@ impl Ocb3 for Aes {
     }
 }
 
+/// Marker trait selecting the portable [`Ocb3Cipher`] driver for non-AES block ciphers.
 pub trait Ocb3Marker {}
 
 impl<T> Ocb3 for T
@@ -61,6 +65,14 @@ pub struct Ocb3Cipher<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCi
     l_star: [u8; MAX_BLOCK_SIZE],
     l_dollar: [u8; MAX_BLOCK_SIZE],
     l: [[u8; MAX_BLOCK_SIZE]; 64],
+}
+
+impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> core::fmt::Debug
+    for Ocb3Cipher<TAG_SIZE, NONCE_SIZE, T>
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Ocb3Cipher").finish_non_exhaustive()
+    }
 }
 
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Drop
@@ -435,6 +447,14 @@ fn new_array(block_size: usize) -> Block {
 /// portable implementation on all other platforms.
 pub struct AesOcb3<const TAG_SIZE: usize = 16, const NONCE_SIZE: usize = 12> {
     inner: Ocb3Cipher<TAG_SIZE, NONCE_SIZE, Aes>,
+}
+
+impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> core::fmt::Debug
+    for AesOcb3<TAG_SIZE, NONCE_SIZE>
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AesOcb3").finish_non_exhaustive()
+    }
 }
 
 impl AesOcb3<16, 12> {

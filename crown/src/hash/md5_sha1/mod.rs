@@ -29,10 +29,17 @@ pub const SIZE: usize = 36;
 /// The block size shared by both member hashes, in bytes.
 pub const BLOCK_SIZE: usize = 64;
 
+/// Composite MD5 + SHA-1 36-byte legacy TLS/SSLv3 digest.
 #[derive(Clone)]
 pub struct Md5Sha1 {
     md5: Md5,
     sha1: Sha1,
+}
+
+impl core::fmt::Debug for Md5Sha1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Md5Sha1").finish_non_exhaustive()
+    }
 }
 
 impl Md5Sha1 {

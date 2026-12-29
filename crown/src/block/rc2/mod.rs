@@ -33,13 +33,28 @@ const PI_TABLE: [u8; 256] = [
     0xc5, 0xf3, 0xdb, 0x47, 0xe5, 0xa5, 0x9c, 0x77, 0x0a, 0xa6, 0x20, 0x68, 0xfe, 0x7f, 0xc1, 0xad,
 ];
 
+/// RC2 64-bit block cipher (RFC 2268).
 pub struct Rc2 {
     k: [u16; 64],
+}
+
+impl core::fmt::Debug for Rc2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Rc2").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Rc2 {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.k.zeroize();
+    }
 }
 
 impl BlockCipherMarker for Rc2 {}
 
 impl Rc2 {
+    /// Creates a new [`Rc2`] cipher from a 1..=128 byte key and optional effective key bits (`rounds`).
     pub fn new(key: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
         if !(1..=128).contains(&key.len()) {
             return Err(crate::error::CryptoError::InvalidKeySize {

@@ -51,9 +51,10 @@ fn sse2_supported() -> bool {
 
 impl Chacha20 {
     pub(crate) fn xor_key_stream_blocks(&mut self, inout: &mut [u8]) {
-        if !inout.len().is_multiple_of(Self::block_size()) {
-            panic!("chacha20: internal error: wrong dst and/or src length");
-        }
+        assert!(
+            inout.len().is_multiple_of(Self::block_size()),
+            "chacha20: internal error: wrong dst and/or src length"
+        );
         if inout.is_empty() {
             return;
         }
@@ -116,31 +117,39 @@ mod aarch64_neon {
 
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn rol16(v: uint32x4_t) -> uint32x4_t {
+    fn load_u32x4(words: &[u32]) -> uint32x4_t {
+        debug_assert!(words.len() >= 4);
+        // SAFETY: callers always pass slices with at least 4 `u32` words.
+        unsafe { vld1q_u32(words.as_ptr()) }
+    }
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn rol16(v: uint32x4_t) -> uint32x4_t {
         vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(v)))
     }
 
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn rol12(v: uint32x4_t) -> uint32x4_t {
+    fn rol12(v: uint32x4_t) -> uint32x4_t {
         vsriq_n_u32::<20>(vshlq_n_u32::<12>(v), v)
     }
 
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn rol8(v: uint32x4_t) -> uint32x4_t {
+    fn rol8(v: uint32x4_t) -> uint32x4_t {
         vsriq_n_u32::<24>(vshlq_n_u32::<8>(v), v)
     }
 
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn rol7(v: uint32x4_t) -> uint32x4_t {
+    fn rol7(v: uint32x4_t) -> uint32x4_t {
         vsriq_n_u32::<25>(vshlq_n_u32::<7>(v), v)
     }
 
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn quarter_round(
+    fn quarter_round(
         a: &mut uint32x4_t,
         b: &mut uint32x4_t,
         c: &mut uint32x4_t,
@@ -161,18 +170,22 @@ mod aarch64_neon {
 
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn xor_store_16(ptr: *mut u8, ks: uint32x4_t) {
-        let inp = vld1q_u8(ptr);
-        let out = veorq_u8(inp, vreinterpretq_u8_u32(ks));
-        vst1q_u8(ptr, out);
+    fn xor_store_16(dst: &mut [u8], ks: uint32x4_t) {
+        debug_assert!(dst.len() >= 16);
+        // SAFETY: callers always pass slices of at least 16 bytes, and `vld1q_u8`/`vst1q_u8` support unaligned accesses.
+        unsafe {
+            let inp = vld1q_u8(dst.as_ptr());
+            let out = veorq_u8(inp, vreinterpretq_u8_u32(ks));
+            vst1q_u8(dst.as_mut_ptr(), out);
+        }
     }
 
     /// Transposes four 4-block word vectors `(w0, w1, w2, w3)` into four
-    /// 16-byte block rows and XORs them at `base + {0, 64, 128, 192} + off`.
+    /// 16-byte block rows and XORs them at `chunk[{0, 64, 128, 192} + off .. + 16]`.
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn transpose_xor_4x4(
-        base: *mut u8,
+    fn transpose_xor_4x4(
+        chunk: &mut [u8; 256],
         off: usize,
         w0: uint32x4_t,
         w1: uint32x4_t,
@@ -189,14 +202,14 @@ mod aarch64_neon {
         let b2 = vreinterpretq_u32_u64(vtrn2q_u64(t0, t2));
         let b3 = vreinterpretq_u32_u64(vtrn2q_u64(t1, t3));
 
-        xor_store_16(base.add(off), b0);
-        xor_store_16(base.add(64 + off), b1);
-        xor_store_16(base.add(128 + off), b2);
-        xor_store_16(base.add(192 + off), b3);
+        xor_store_16(&mut chunk[off..off + 16], b0);
+        xor_store_16(&mut chunk[64 + off..64 + off + 16], b1);
+        xor_store_16(&mut chunk[128 + off..128 + off + 16], b2);
+        xor_store_16(&mut chunk[192 + off..192 + off + 16], b3);
     }
 
     #[target_feature(enable = "neon")]
-    pub(super) unsafe fn xor_key_stream_blocks(
+    pub(super) fn xor_key_stream_blocks(
         key: &[u32; 8],
         nonce: &[u32; 3],
         counter: &mut u32,
@@ -225,7 +238,7 @@ mod aarch64_neon {
             let c15 = vdupq_n_u32(nonce_state[2]);
 
             let ctr_step = vdupq_n_u32(4);
-            let mut c12 = vaddq_u32(vdupq_n_u32(*counter), vld1q_u32(CTR_OFFSETS.as_ptr()));
+            let mut c12 = vaddq_u32(vdupq_n_u32(*counter), load_u32x4(&CTR_OFFSETS));
 
             for chunk in chunks4 {
                 let (mut x0, mut x1, mut x2, mut x3) = (c0, c1, c2, c3);
@@ -262,11 +275,10 @@ mod aarch64_neon {
                 x14 = vaddq_u32(x14, c14);
                 x15 = vaddq_u32(x15, c15);
 
-                let base = chunk.as_mut_ptr();
-                transpose_xor_4x4(base, 0, x0, x1, x2, x3);
-                transpose_xor_4x4(base, 16, x4, x5, x6, x7);
-                transpose_xor_4x4(base, 32, x8, x9, x10, x11);
-                transpose_xor_4x4(base, 48, x12, x13, x14, x15);
+                transpose_xor_4x4(chunk, 0, x0, x1, x2, x3);
+                transpose_xor_4x4(chunk, 16, x4, x5, x6, x7);
+                transpose_xor_4x4(chunk, 32, x8, x9, x10, x11);
+                transpose_xor_4x4(chunk, 48, x12, x13, x14, x15);
 
                 c12 = vaddq_u32(c12, ctr_step);
                 *counter = counter.wrapping_add(4);
@@ -275,14 +287,14 @@ mod aarch64_neon {
 
         if !rem.is_empty() {
             const CONSTS: [u32; 4] = [J0, J1, J2, J3];
-            let s0 = vld1q_u32(CONSTS.as_ptr());
-            let s1 = vld1q_u32(key_state.as_ptr());
-            let s2 = vld1q_u32(key_state.as_ptr().add(4));
+            let s0 = load_u32x4(&CONSTS);
+            let s1 = load_u32x4(&key_state[0..4]);
+            let s2 = load_u32x4(&key_state[4..8]);
             let mut row3 = [*counter, nonce_state[0], nonce_state[1], nonce_state[2]];
 
             for block in rem.as_chunks_mut::<64>().0 {
                 row3[0] = *counter;
-                let s3 = vld1q_u32(row3.as_ptr());
+                let s3 = load_u32x4(&row3);
 
                 let (mut r0, mut r1, mut r2, mut r3) = (s0, s1, s2, s3);
                 for _ in 0..10 {
@@ -299,11 +311,10 @@ mod aarch64_neon {
                     r3 = vextq_u32::<1>(r3, r3);
                 }
 
-                let p = block.as_mut_ptr();
-                xor_store_16(p, vaddq_u32(r0, s0));
-                xor_store_16(p.add(16), vaddq_u32(r1, s1));
-                xor_store_16(p.add(32), vaddq_u32(r2, s2));
-                xor_store_16(p.add(48), vaddq_u32(r3, s3));
+                xor_store_16(&mut block[0..16], vaddq_u32(r0, s0));
+                xor_store_16(&mut block[16..32], vaddq_u32(r1, s1));
+                xor_store_16(&mut block[32..48], vaddq_u32(r2, s2));
+                xor_store_16(&mut block[48..64], vaddq_u32(r3, s3));
 
                 *counter = counter.wrapping_add(1);
             }
@@ -333,44 +344,51 @@ mod x86_64_simd {
 
     #[target_feature(enable = "sse2")]
     #[inline]
-    unsafe fn xor_store_16(ptr: *mut u8, ks: __m128i) {
-        let p = ptr.cast::<__m128i>();
-        let inp = _mm_loadu_si128(p);
-        _mm_storeu_si128(p, _mm_xor_si128(inp, ks));
+    fn load_u32x4(words: &[u32]) -> __m128i {
+        debug_assert!(words.len() >= 4);
+        // SAFETY: callers always pass slices with at least 4 `u32` words (16 bytes).
+        unsafe { _mm_loadu_si128(words.as_ptr().cast::<__m128i>()) }
     }
 
     #[target_feature(enable = "sse2")]
     #[inline]
-    unsafe fn rol16_128(v: __m128i) -> __m128i {
+    fn xor_store_16(dst: &mut [u8], ks: __m128i) {
+        debug_assert!(dst.len() >= 16);
+        // SAFETY: callers always pass slices of at least 16 bytes, and `_mm_loadu_si128`/`_mm_storeu_si128` support unaligned accesses.
+        unsafe {
+            let p = dst.as_mut_ptr().cast::<__m128i>();
+            let inp = _mm_loadu_si128(p);
+            _mm_storeu_si128(p, _mm_xor_si128(inp, ks));
+        }
+    }
+
+    #[target_feature(enable = "sse2")]
+    #[inline]
+    fn rol16_128(v: __m128i) -> __m128i {
         _mm_shufflehi_epi16::<0xB1>(_mm_shufflelo_epi16::<0xB1>(v))
     }
 
     #[target_feature(enable = "sse2")]
     #[inline]
-    unsafe fn rol12_128(v: __m128i) -> __m128i {
+    fn rol12_128(v: __m128i) -> __m128i {
         _mm_or_si128(_mm_slli_epi32::<12>(v), _mm_srli_epi32::<20>(v))
     }
 
     #[target_feature(enable = "sse2")]
     #[inline]
-    unsafe fn rol8_128(v: __m128i) -> __m128i {
+    fn rol8_128(v: __m128i) -> __m128i {
         _mm_or_si128(_mm_slli_epi32::<8>(v), _mm_srli_epi32::<24>(v))
     }
 
     #[target_feature(enable = "sse2")]
     #[inline]
-    unsafe fn rol7_128(v: __m128i) -> __m128i {
+    fn rol7_128(v: __m128i) -> __m128i {
         _mm_or_si128(_mm_slli_epi32::<7>(v), _mm_srli_epi32::<25>(v))
     }
 
     #[target_feature(enable = "sse2")]
     #[inline]
-    unsafe fn quarter_round_128(
-        a: &mut __m128i,
-        b: &mut __m128i,
-        c: &mut __m128i,
-        d: &mut __m128i,
-    ) {
+    fn quarter_round_128(a: &mut __m128i, b: &mut __m128i, c: &mut __m128i, d: &mut __m128i) {
         *a = _mm_add_epi32(*a, *b);
         *d = rol16_128(_mm_xor_si128(*d, *a));
 
@@ -386,8 +404,8 @@ mod x86_64_simd {
 
     #[target_feature(enable = "sse2")]
     #[inline]
-    unsafe fn transpose_xor_4x4(
-        base: *mut u8,
+    fn transpose_xor_4x4(
+        chunk: &mut [u8; 256],
         off: usize,
         w0: __m128i,
         w1: __m128i,
@@ -399,14 +417,23 @@ mod x86_64_simd {
         let t2 = _mm_unpacklo_epi32(w2, w3);
         let t3 = _mm_unpackhi_epi32(w2, w3);
 
-        xor_store_16(base.add(off), _mm_unpacklo_epi64(t0, t2));
-        xor_store_16(base.add(64 + off), _mm_unpackhi_epi64(t0, t2));
-        xor_store_16(base.add(128 + off), _mm_unpacklo_epi64(t1, t3));
-        xor_store_16(base.add(192 + off), _mm_unpackhi_epi64(t1, t3));
+        xor_store_16(&mut chunk[off..off + 16], _mm_unpacklo_epi64(t0, t2));
+        xor_store_16(
+            &mut chunk[64 + off..64 + off + 16],
+            _mm_unpackhi_epi64(t0, t2),
+        );
+        xor_store_16(
+            &mut chunk[128 + off..128 + off + 16],
+            _mm_unpacklo_epi64(t1, t3),
+        );
+        xor_store_16(
+            &mut chunk[192 + off..192 + off + 16],
+            _mm_unpackhi_epi64(t1, t3),
+        );
     }
 
     #[target_feature(enable = "sse2")]
-    pub(super) unsafe fn xor_key_stream_blocks_sse2(
+    pub(super) fn xor_key_stream_blocks_sse2(
         key: &[u32; 8],
         nonce: &[u32; 3],
         counter: &mut u32,
@@ -472,11 +499,10 @@ mod x86_64_simd {
                 x14 = _mm_add_epi32(x14, c14);
                 x15 = _mm_add_epi32(x15, c15);
 
-                let base = chunk.as_mut_ptr();
-                transpose_xor_4x4(base, 0, x0, x1, x2, x3);
-                transpose_xor_4x4(base, 16, x4, x5, x6, x7);
-                transpose_xor_4x4(base, 32, x8, x9, x10, x11);
-                transpose_xor_4x4(base, 48, x12, x13, x14, x15);
+                transpose_xor_4x4(chunk, 0, x0, x1, x2, x3);
+                transpose_xor_4x4(chunk, 16, x4, x5, x6, x7);
+                transpose_xor_4x4(chunk, 32, x8, x9, x10, x11);
+                transpose_xor_4x4(chunk, 48, x12, x13, x14, x15);
 
                 c12 = _mm_add_epi32(c12, ctr_step);
                 *counter = counter.wrapping_add(4);
@@ -485,8 +511,8 @@ mod x86_64_simd {
 
         if !rem.is_empty() {
             let s0 = _mm_setr_epi32(J0 as i32, J1 as i32, J2 as i32, J3 as i32);
-            let s1 = _mm_loadu_si128(key_state.as_ptr().cast::<__m128i>());
-            let s2 = _mm_loadu_si128(key_state.as_ptr().add(4).cast::<__m128i>());
+            let s1 = load_u32x4(&key_state[0..4]);
+            let s2 = load_u32x4(&key_state[4..8]);
 
             for block in rem.as_chunks_mut::<64>().0 {
                 let s3 = _mm_setr_epi32(
@@ -510,11 +536,10 @@ mod x86_64_simd {
                     r3 = _mm_shuffle_epi32::<0x39>(r3);
                 }
 
-                let p = block.as_mut_ptr();
-                xor_store_16(p, _mm_add_epi32(r0, s0));
-                xor_store_16(p.add(16), _mm_add_epi32(r1, s1));
-                xor_store_16(p.add(32), _mm_add_epi32(r2, s2));
-                xor_store_16(p.add(48), _mm_add_epi32(r3, s3));
+                xor_store_16(&mut block[0..16], _mm_add_epi32(r0, s0));
+                xor_store_16(&mut block[16..32], _mm_add_epi32(r1, s1));
+                xor_store_16(&mut block[32..48], _mm_add_epi32(r2, s2));
+                xor_store_16(&mut block[48..64], _mm_add_epi32(r3, s3));
 
                 *counter = counter.wrapping_add(1);
             }
@@ -526,7 +551,7 @@ mod x86_64_simd {
 
     #[target_feature(enable = "avx2")]
     #[inline]
-    unsafe fn quarter_round_256(
+    fn quarter_round_256(
         a: &mut __m256i,
         b: &mut __m256i,
         c: &mut __m256i,
@@ -551,8 +576,8 @@ mod x86_64_simd {
 
     #[target_feature(enable = "avx2")]
     #[inline]
-    unsafe fn transpose_xor_8x4(
-        base: *mut u8,
+    fn transpose_xor_8x4(
+        chunk: &mut [u8; 512],
         off: usize,
         w0: __m256i,
         w1: __m256i,
@@ -569,18 +594,39 @@ mod x86_64_simd {
         let u2 = _mm256_unpacklo_epi64(t1, t3);
         let u3 = _mm256_unpackhi_epi64(t1, t3);
 
-        xor_store_16(base.add(off), _mm256_castsi256_si128(u0));
-        xor_store_16(base.add(64 + off), _mm256_castsi256_si128(u1));
-        xor_store_16(base.add(128 + off), _mm256_castsi256_si128(u2));
-        xor_store_16(base.add(192 + off), _mm256_castsi256_si128(u3));
-        xor_store_16(base.add(256 + off), _mm256_extracti128_si256::<1>(u0));
-        xor_store_16(base.add(320 + off), _mm256_extracti128_si256::<1>(u1));
-        xor_store_16(base.add(384 + off), _mm256_extracti128_si256::<1>(u2));
-        xor_store_16(base.add(448 + off), _mm256_extracti128_si256::<1>(u3));
+        xor_store_16(&mut chunk[off..off + 16], _mm256_castsi256_si128(u0));
+        xor_store_16(
+            &mut chunk[64 + off..64 + off + 16],
+            _mm256_castsi256_si128(u1),
+        );
+        xor_store_16(
+            &mut chunk[128 + off..128 + off + 16],
+            _mm256_castsi256_si128(u2),
+        );
+        xor_store_16(
+            &mut chunk[192 + off..192 + off + 16],
+            _mm256_castsi256_si128(u3),
+        );
+        xor_store_16(
+            &mut chunk[256 + off..256 + off + 16],
+            _mm256_extracti128_si256::<1>(u0),
+        );
+        xor_store_16(
+            &mut chunk[320 + off..320 + off + 16],
+            _mm256_extracti128_si256::<1>(u1),
+        );
+        xor_store_16(
+            &mut chunk[384 + off..384 + off + 16],
+            _mm256_extracti128_si256::<1>(u2),
+        );
+        xor_store_16(
+            &mut chunk[448 + off..448 + off + 16],
+            _mm256_extracti128_si256::<1>(u3),
+        );
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn xor_key_stream_blocks_avx2(
+    pub(super) fn xor_key_stream_blocks_avx2(
         key: &[u32; 8],
         nonce: &[u32; 3],
         counter: &mut u32,
@@ -657,11 +703,10 @@ mod x86_64_simd {
                 x14 = _mm256_add_epi32(x14, c14);
                 x15 = _mm256_add_epi32(x15, c15);
 
-                let base = chunk.as_mut_ptr();
-                transpose_xor_8x4(base, 0, x0, x1, x2, x3);
-                transpose_xor_8x4(base, 16, x4, x5, x6, x7);
-                transpose_xor_8x4(base, 32, x8, x9, x10, x11);
-                transpose_xor_8x4(base, 48, x12, x13, x14, x15);
+                transpose_xor_8x4(chunk, 0, x0, x1, x2, x3);
+                transpose_xor_8x4(chunk, 16, x4, x5, x6, x7);
+                transpose_xor_8x4(chunk, 32, x8, x9, x10, x11);
+                transpose_xor_8x4(chunk, 48, x12, x13, x14, x15);
 
                 c12 = _mm256_add_epi32(c12, ctr_step);
                 *counter = counter.wrapping_add(8);
@@ -745,7 +790,6 @@ mod tests {
                 .map(|i| (i as u8).wrapping_mul(71).wrapping_add(13))
                 .collect();
 
-            // Reference using generic blocks directly.
             let padded_len = len.div_ceil(64) * 64;
             let mut sw_buf = alloc::vec![0u8; padded_len];
             sw_buf[..len].copy_from_slice(&input);
@@ -754,14 +798,11 @@ mod tests {
                 sw.xor_key_stream_blocks_generic(&mut sw_buf);
             }
 
-            // One-shot through StreamCipher (dispatches to intrinsics).
             let mut hw_one = input.clone();
             let mut hw = Chacha20::new(&key, &nonce).unwrap();
             hw.apply_keystream(&mut hw_one).unwrap();
             assert_eq!(hw_one, &sw_buf[..len], "one-shot len={len}");
 
-            // Streaming with unaligned odd chunk sizes (including >= 256+63 and >= 512+63
-            // so post-drain `full` hits both 4-block and 8-block SIMD loops on unaligned pointers).
             let mut hw_stream = input;
             let mut hw2 = Chacha20::new(&key, &nonce).unwrap();
             let chunk_sizes = [1usize, 3, 17, 63, 7, 129, 321, 577, 5];
@@ -786,7 +827,6 @@ mod tests {
         let key: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(29).wrapping_add(1));
         let nonce: [u8; 12] = core::array::from_fn(|i| (i as u8).wrapping_mul(13).wrapping_add(9));
 
-        // Direct block call crossing u32::MAX -> 0 inside 4-block and 8-block vectors.
         for start_ctr in [u32::MAX - 2, u32::MAX - 1, u32::MAX] {
             for blocks in [1usize, 2, 3, 4, 5, 8, 9] {
                 let input: Vec<u8> = (0..blocks * 64)
@@ -815,7 +855,6 @@ mod tests {
 
         use crate::error::CryptoError;
 
-        // High-level StreamCipher API ending exactly on u32::MAX across 1-, 4-, and 8-block paths.
         for blocks in [3usize, 4, 8] {
             let start_ctr = u32::MAX - (blocks as u32 - 1);
             let mut c = Chacha20::new(&key, &nonce).unwrap();

@@ -170,7 +170,7 @@ define_sha3_wrapper! {
 
 /// Create a new [Hash] computing the SHA3-224 checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// The Hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new224() -> Sha3<28> {
     new_sponge(RATE_K448, DSBYTE_SHA3)
@@ -185,7 +185,7 @@ pub fn sum224(data: &[u8]) -> [u8; 28] {
 
 /// Create a new [Hash] computing the SHA3-256 checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// The Hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new256() -> Sha3<32> {
     new_sponge(RATE_K512, DSBYTE_SHA3)
@@ -200,7 +200,7 @@ pub fn sum256(data: &[u8]) -> [u8; 32] {
 
 /// Create a new [Hash] computing the SHA3-384 checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// The Hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new384() -> Sha3<48> {
     new_sponge(RATE_K768, DSBYTE_SHA3)
@@ -215,7 +215,7 @@ pub fn sum384(data: &[u8]) -> [u8; 48] {
 
 /// Create a new [Hash] computing the SHA3-512 checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// The Hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new512() -> Sha3<64> {
     new_sponge(RATE_K1024, DSBYTE_SHA3)
@@ -254,7 +254,7 @@ pub fn new_legacy_keccak512() -> Sha3<64> {
 
 /// Create a new [Hash] computing the SHAKE128 XOF checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// The Hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new_shake128() -> Shake<32> {
     Shake {
@@ -266,7 +266,7 @@ pub fn new_shake128() -> Shake<32> {
 
 /// Create a new [Hash] computing the SHAKE256 XOF checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// The Hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new_shake256() -> Shake<64> {
     Shake {

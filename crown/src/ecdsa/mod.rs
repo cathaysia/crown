@@ -39,18 +39,29 @@ use zeroize::{Zeroize, Zeroizing};
 /// Hash algorithm used to digest the message before signing/verifying.
 /// Mirrors the digest set OpenSSL's default provider registers for
 /// ECDSA/DSA signature algorithms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DigestId {
+    /// SHA-1 digest.
     Sha1,
+    /// SHA-224 digest.
     Sha224,
+    /// SHA-256 digest.
     Sha256,
+    /// SHA-384 digest.
     Sha384,
+    /// SHA-512 digest.
     Sha512,
+    /// SHA3-224 digest.
     Sha3_224,
+    /// SHA3-256 digest.
     Sha3_256,
+    /// SHA3-384 digest.
     Sha3_384,
+    /// SHA3-512 digest.
     Sha3_512,
+    /// ShangMi SM3 digest.
     Sm3,
+    /// RIPEMD-160 digest.
     Ripemd160,
 }
 
@@ -280,7 +291,7 @@ impl core::fmt::Debug for EcdsaPublicKey {
 
 impl EcdsaPublicKey {
     /// Curve identifier bound to this public key.
-    pub fn curve(&self) -> CurveId {
+    pub const fn curve(&self) -> CurveId {
         self.curve
     }
 
@@ -517,7 +528,7 @@ impl EcdsaPrivateKey {
     }
 
     /// Curve identifier bound to this private key.
-    pub fn curve(&self) -> CurveId {
+    pub const fn curve(&self) -> CurveId {
         self.curve
     }
 

@@ -551,7 +551,7 @@ fn map_verify_error(err: VerifyError) -> Error {
         VerifyError::Other(CryptoError::UnsupportedOperation(_)) => {
             Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure)
         }
-        VerifyError::Other(_) => Error::InvalidCertificate(CertificateError::BadEncoding),
+        VerifyError::Other(_) | _ => Error::InvalidCertificate(CertificateError::BadEncoding),
     }
 }
 

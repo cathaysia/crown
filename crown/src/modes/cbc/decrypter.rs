@@ -11,6 +11,12 @@ use super::CbcImpl;
 /// Generic CBC decryptor over any [`BlockCipher`].
 pub struct CbcDecryptor<B: BlockCipher>(pub(super) CbcImpl<B>);
 
+impl<B: BlockCipher> core::fmt::Debug for CbcDecryptor<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CbcDecryptor").finish_non_exhaustive()
+    }
+}
+
 impl<B: BlockCipher> CbcDecryptor<B> {
     /// Creates a new CBC decryptor wrapping `cipher` with the given `iv`.
     ///

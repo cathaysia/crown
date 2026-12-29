@@ -27,6 +27,12 @@ pub struct Blake2bVariable {
     key_len: usize,
 }
 
+impl core::fmt::Debug for Blake2bVariable {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Blake2bVariable").finish_non_exhaustive()
+    }
+}
+
 impl Blake2bVariable {
     /// Create a [`DynHash`] hasher generating digests between 1 and 64 bytes.
     ///

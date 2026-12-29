@@ -1054,7 +1054,7 @@ fn root_and_self_issued_name_constraints_empty_subject_and_system_fallback() {
                 &store,
                 &unanchored_leaf,
                 &VerifyOptions::at(now).purpose(Purpose::SslServer),
-                preserved_err.clone(),
+                preserved_err,
             )
             .unwrap_err(),
             preserved_err
@@ -1306,7 +1306,12 @@ fn platform_error_mappings_and_windows_filetime_saturation() {
         VerifyError::ExcludedViolation
     );
     assert_eq!(
-        map_darwin_error(-67818, &valid_leaf, &[future_inter.clone()], Some(now_2026)),
+        map_darwin_error(
+            -67818,
+            &valid_leaf,
+            std::slice::from_ref(&future_inter),
+            Some(now_2026),
+        ),
         VerifyError::CertificateNotYetValid
     );
     assert_eq!(

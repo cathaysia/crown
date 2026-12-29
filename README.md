@@ -41,12 +41,12 @@ Try Crown online without installation — encrypt, decrypt, hash and more in you
 | Feature | Default | Implies | Description |
 |---|---|---|---|
 | `std` | Yes | `alloc`, `getrandom` | Standard library support and OS CSPRNG |
-| `alloc` | via `std` | — | Heap-allocated APIs (`envelope`, `aead::gcm`, `aead::gcm_siv`, `aead::siv`, `drbg`, etc.) |
+| `alloc` | via `std` | — | Heap-allocated APIs (`envelope`, `drbg`, `rsa`, `dh`, `ed448`, `hpke`, `modes::{cts, ff1, kw}`, etc.) |
 | `getrandom` | via `std` | — | OS CSPRNG (`crown::rng::{OsRng, fill_os_random}` and OS-seeded DRBGs) |
 | `rand-core` | No | — | `rand_core` 0.9 trait interoperability (`RandCoreAdapter` and RNG/DRBG traits) |
 | `password` | Yes | `alloc` | Password hashing schemes (Argon2, scrypt, bcrypt, PBKDF2, PBES2) |
 | `marshal` | Yes | — | Hash state serialization and deserialization (`Marshalable`) |
-| `asymmetric` | Yes | — | Classical asymmetric cryptography (BN, RSA, EC/ECDH/ECDSA, Ed25519/Ed448, X25519/X448, SM2, DH) |
+| `asymmetric` | Yes | — | Classical asymmetric cryptography (ECDH/ECDSA, Ed25519, X25519/X448, SM2 without `alloc`; plus RSA, Ed448, HPKE, DH with `alloc`) |
 | `pqc` | Yes | `alloc` | Post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA) |
 | `pki` | Yes | `alloc`, `asymmetric`, `pqc` | ASN.1, X.509, PKCS#7, PKCS#12, CMS, OCSP, CMP, CRMF, RFC 3161 TS |
 | `platform-cert` | No | `std`, `pki` | OS certificate verification & system root store loading (`x509::Store::system`, modeled after Go `crypto/x509.SystemCertPool`) |
@@ -56,7 +56,7 @@ Try Crown online without installation — encrypt, decrypt, hash and more in you
 
 ### Minimal `no_std` symmetric-only usage
 
-Disable default features to pull in only pure-Rust symmetric primitives and hashes without `std`, `asm`, asymmetric, PQC, or PKI code (add `features = ["alloc"]` if you also need `envelope` or `aead::gcm`):
+Disable default features to pull in only pure-Rust symmetric primitives, AEADs (`AesGcm`, `ChaCha20Poly1305`, `AesGcmSiv`, `AesSiv`, `AsconAead128`, etc.), and hashes without `std`, `alloc`, `asm`, asymmetric, PQC, or PKI code (add `features = ["alloc"]` if you also need runtime-dispatched `envelope`):
 
 ```toml
 [dependencies]

@@ -5,9 +5,23 @@ use crate::{
     error::{CryptoError, CryptoResult},
 };
 
+/// Single DES 64-bit block cipher (legacy).
 #[derive(Clone)]
 pub struct Des {
     subkeys: [u64; 16],
+}
+
+impl core::fmt::Debug for Des {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Des").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Des {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.subkeys.zeroize();
+    }
 }
 
 impl BlockCipherMarker for Des {}
@@ -38,7 +52,9 @@ impl BlockCipher for Des {
 }
 
 impl Des {
+    /// DES block size in bytes (8).
     pub const BLOCK_SIZE: usize = 8;
+    /// Creates a new [`Des`] cipher from an 8-byte key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         if key.len() != 8 {
             return Err(CryptoError::InvalidKeySize {
@@ -71,15 +87,24 @@ impl Des {
     }
 }
 
+/// Triple-DES (3DES / TDEA) EDE 64-bit block cipher (legacy).
 pub struct TripleDes {
     cipher1: Des,
     cipher2: Des,
     cipher3: Des,
 }
+
+impl core::fmt::Debug for TripleDes {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TripleDes").finish_non_exhaustive()
+    }
+}
+
 impl BlockCipherMarker for TripleDes {}
 impl Ocb3Marker for TripleDes {}
 
 impl TripleDes {
+    /// Creates a new [`TripleDes`] cipher from a 24-byte EDE key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         if key.len() != 24 {
             return Err(CryptoError::InvalidKeySize {

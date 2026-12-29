@@ -15,14 +15,17 @@ use crate::{
     modes::{BlockDecryptor, BlockEncryptor, BlockModeUser},
 };
 
+/// Block padding and unpadding strategy for block-aligned cipher modes.
 pub trait Padding: Send + Sync {
-    /// pad a block
-    fn pad(&self, block: &mut [u8], pos: usize);
-    /// unpad a block
+    /// Pad `block` in place starting at byte offset `pos`.
+    fn pad(&self, block: &mut [u8], pos: usize) -> CryptoResult<()>;
+    /// Validate and strip padding from `block`, returning the unpadded prefix.
     fn unpad<'a>(&self, block: &'a [u8]) -> CryptoResult<&'a [u8]>;
 }
 
+/// Extension trait wrapping a block mode with a [`Padding`] implementation.
 pub trait ToPaddingCrypt<C> {
+    /// Wrap `self` with `padding` to encrypt and decrypt arbitrary-length payloads.
     fn to_padding_crypt<P: Padding>(self, padding: P) -> BlockPadding<C, P>;
 }
 
@@ -41,9 +44,16 @@ where
     }
 }
 
+/// Block-mode adapter pairing a block cipher mode `C` with a [`Padding`] scheme `P`.
 pub struct BlockPadding<C, P> {
     cipher: C,
     padding: P,
+}
+
+impl<C, P> core::fmt::Debug for BlockPadding<C, P> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BlockPadding").finish_non_exhaustive()
+    }
 }
 
 impl<C, P> BlockPadding<C, P>
@@ -51,10 +61,12 @@ where
     C: BlockModeUser,
     P: Padding,
 {
-    pub fn new(cipher: C, padding: P) -> Self {
+    /// Wrap `cipher` with `padding`.
+    pub const fn new(cipher: C, padding: P) -> Self {
         BlockPadding { cipher, padding }
     }
 
+    /// Return the underlying cipher mode's block size in bytes.
     pub fn block_size(&self) -> usize {
         self.cipher.block_size()
     }
@@ -76,27 +88,39 @@ where
     /// ```
     ///
     pub fn encrypt(&mut self, inout: &mut [u8], pos: usize) -> CryptoResult<usize> {
-        let mut end = pos.div_ceil(self.block_size()) * self.block_size();
+        let bs = self.block_size();
+        if bs == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
+        if pos > inout.len() {
+            return Err(CryptoError::InvalidLength);
+        }
+        let mut end = pos.div_ceil(bs) * bs;
 
-        let start = (pos / self.block_size()) * self.block_size();
+        let start = (pos / bs) * bs;
         if start == end {
-            end = start + self.block_size();
+            end = start + bs;
         }
         if end > inout.len() {
             return Err(CryptoError::InvalidLength);
         }
-        self.padding.pad(&mut inout[start..end], pos - start);
+        self.padding.pad(&mut inout[start..end], pos - start)?;
         self.cipher.encrypt(&mut inout[..end])?;
 
         Ok(end)
     }
 
+    /// Append padding to `inout` and encrypt it in place.
     #[cfg(feature = "alloc")]
     pub fn encrypt_alloc(&mut self, inout: &mut alloc::vec::Vec<u8>) -> CryptoResult<()> {
+        let bs = self.block_size();
+        if bs == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
         let pos = inout.len();
-        let mut len = inout.len().div_ceil(self.block_size()) * self.block_size();
+        let mut len = inout.len().div_ceil(bs) * bs;
         if pos == len {
-            len += self.block_size();
+            len += bs;
         }
         #[cfg(debug_assertions)]
         assert!(len > pos);
@@ -124,6 +148,9 @@ where
     ///
     pub fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<usize> {
         let bs = self.block_size();
+        if bs == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
         if inout.is_empty() || !inout.len().is_multiple_of(bs) {
             return Err(CryptoError::InvalidLength);
         }
@@ -138,6 +165,7 @@ where
         Ok(start + len)
     }
 
+    /// Decrypt `inout` in place and truncate the verified padding bytes.
     #[cfg(feature = "alloc")]
     pub fn decrypt_alloc(&mut self, inout: &mut alloc::vec::Vec<u8>) -> CryptoResult<()> {
         let len = self.decrypt(inout)?;

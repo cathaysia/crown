@@ -233,6 +233,12 @@ macro_rules! define_sha256_wrapper {
         #[derive(Clone)]
         pub struct $name(Sha256Core<$len, $is_224>);
 
+        impl core::fmt::Debug for $name {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+
         impl $name {
             /// Create a new hasher initialized to its standard IV.
             pub fn new() -> Self {
@@ -310,7 +316,7 @@ define_sha256_wrapper! {
 
 /// Create a new [Hash] computing the SHA-256 checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// The Hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new256() -> Sha256 {
     Sha256::new()
@@ -318,7 +324,7 @@ pub fn new256() -> Sha256 {
 
 /// Create a new [Hash] computing the SHA-224 checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// The Hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new224() -> Sha224 {
     Sha224::new()
@@ -330,7 +336,7 @@ pub fn new224() -> Sha224 {
 /// 192 bits (the SHA-256/192 of RFC 8554), matching OpenSSL's
 /// `SHA2-256-192`.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// The Hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new256_192() -> Sha256_192 {
     Sha256_192::new()

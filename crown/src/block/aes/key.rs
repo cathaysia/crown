@@ -7,9 +7,9 @@
 /// OpenSSL `AES_KEY`: 15 round keys then the round count.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct AesKey {
-    pub rd_key: [u32; 60],
-    pub rounds: u32,
+pub(crate) struct AesKey {
+    pub(crate) rd_key: [u32; 60],
+    pub(crate) rounds: u32,
 }
 
 #[allow(clippy::derivable_impls)]

@@ -6,12 +6,16 @@
 
 pub mod cbc;
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub mod cfb;
+/// Counter (CTR) stream cipher mode (NIST SP 800-38A).
 pub mod ctr;
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub mod ecb;
 
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub mod ofb;
 
 #[cfg(feature = "alloc")]
@@ -27,7 +31,7 @@ pub mod xts;
 pub mod ff1;
 
 #[cfg(test)]
-pub mod common_test;
+pub(crate) mod common_test;
 
 use crate::error::CryptoResult;
 

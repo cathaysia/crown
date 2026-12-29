@@ -48,8 +48,11 @@ use crate::rng::CryptoRng;
 use crate::utils::subtle::constant_time_eq;
 use zeroize::{Zeroize, Zeroizing};
 
+/// Ed25519 signature size in bytes (64).
 pub const SIGNATURE_SIZE: usize = 64;
+/// Ed25519 compressed public key size in bytes (32).
 pub const PUBLIC_KEY_SIZE: usize = 32;
+/// Ed25519 secret key seed size in bytes (32).
 pub const SECRET_KEY_SIZE: usize = 32;
 
 /// SHA-512 prehash size used by Ed25519ph (RFC 8032 §5.1, PH(x) = SHA-512(x)).
@@ -209,12 +212,12 @@ fn verify_strict_with_dom2(
 
 /// Ed25519 signature (64-byte `R || S` encoding).
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ed25519Signature([u8; SIGNATURE_SIZE]);
 
 impl Ed25519Signature {
     /// Construct a signature from a 64-byte array.
-    pub fn from_bytes(bytes: [u8; SIGNATURE_SIZE]) -> Self {
+    pub const fn from_bytes(bytes: [u8; SIGNATURE_SIZE]) -> Self {
         Self(bytes)
     }
 
@@ -225,24 +228,56 @@ impl Ed25519Signature {
     }
 
     /// Borrow the raw 64-byte signature.
-    pub fn as_bytes(&self) -> &[u8; SIGNATURE_SIZE] {
+    pub const fn as_bytes(&self) -> &[u8; SIGNATURE_SIZE] {
         &self.0
     }
 
     /// Copy the raw 64-byte signature.
-    pub fn to_bytes(&self) -> [u8; SIGNATURE_SIZE] {
+    pub const fn to_bytes(&self) -> [u8; SIGNATURE_SIZE] {
         self.0
+    }
+}
+
+impl From<[u8; SIGNATURE_SIZE]> for Ed25519Signature {
+    fn from(bytes: [u8; SIGNATURE_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl From<Ed25519Signature> for [u8; SIGNATURE_SIZE] {
+    fn from(sig: Ed25519Signature) -> Self {
+        sig.0
+    }
+}
+
+impl AsRef<[u8]> for Ed25519Signature {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8; SIGNATURE_SIZE]> for Ed25519Signature {
+    fn as_ref(&self) -> &[u8; SIGNATURE_SIZE] {
+        &self.0
+    }
+}
+
+impl TryFrom<&[u8]> for Ed25519Signature {
+    type Error = CryptoError;
+
+    fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
+        Self::from_slice(bytes)
     }
 }
 
 /// Ed25519 public (verifying) key (32-byte compressed Edwards point).
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ed25519PublicKey([u8; PUBLIC_KEY_SIZE]);
 
 impl Ed25519PublicKey {
     /// Construct a public key from a 32-byte array.
-    pub fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+    pub const fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
         Self(bytes)
     }
 
@@ -257,12 +292,12 @@ impl Ed25519PublicKey {
     }
 
     /// Borrow the raw 32-byte public key.
-    pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+    pub const fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
         &self.0
     }
 
     /// Copy the raw 32-byte public key.
-    pub fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
+    pub const fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
         self.0
     }
 
@@ -357,6 +392,38 @@ impl core::fmt::Debug for Ed25519PublicKey {
     }
 }
 
+impl From<[u8; PUBLIC_KEY_SIZE]> for Ed25519PublicKey {
+    fn from(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl From<Ed25519PublicKey> for [u8; PUBLIC_KEY_SIZE] {
+    fn from(pk: Ed25519PublicKey) -> Self {
+        pk.0
+    }
+}
+
+impl AsRef<[u8]> for Ed25519PublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8; PUBLIC_KEY_SIZE]> for Ed25519PublicKey {
+    fn as_ref(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+        &self.0
+    }
+}
+
+impl TryFrom<&[u8]> for Ed25519PublicKey {
+    type Error = CryptoError;
+
+    fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
+        Self::from_slice(bytes)
+    }
+}
+
 /// Ed25519 private (signing) key (32-byte RFC 8032 secret seed).
 ///
 /// Redacted in [`Debug`](core::fmt::Debug) output, compared in constant time,
@@ -378,7 +445,7 @@ impl Ed25519PrivateKey {
     }
 
     /// Construct a private key from a 32-byte secret seed.
-    pub fn from_bytes(bytes: [u8; SECRET_KEY_SIZE]) -> Self {
+    pub const fn from_bytes(bytes: [u8; SECRET_KEY_SIZE]) -> Self {
         Self(bytes)
     }
 
@@ -462,6 +529,20 @@ impl core::fmt::Debug for Ed25519PrivateKey {
 impl Drop for Ed25519PrivateKey {
     fn drop(&mut self) {
         self.zeroize_secrets();
+    }
+}
+
+impl From<[u8; SECRET_KEY_SIZE]> for Ed25519PrivateKey {
+    fn from(bytes: [u8; SECRET_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl TryFrom<&[u8]> for Ed25519PrivateKey {
+    type Error = CryptoError;
+
+    fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
+        Self::from_slice(bytes)
     }
 }
 

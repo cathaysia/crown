@@ -14,11 +14,18 @@ use feistel::F;
 #[cfg(test)]
 mod tests;
 
+/// Camellia 128-bit block cipher (RFC 3713).
 pub struct Camellia {
-    pub kw: [u64; 4],
-    pub k: [u64; 24],
-    pub kl: [u64; 6],
-    pub rounds: usize,
+    pub(crate) kw: [u64; 4],
+    pub(crate) k: [u64; 24],
+    pub(crate) kl: [u64; 6],
+    pub(crate) rounds: usize,
+}
+
+impl core::fmt::Debug for Camellia {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Camellia").finish_non_exhaustive()
+    }
 }
 
 impl Camellia {
@@ -29,6 +36,7 @@ impl Camellia {
         self.rounds.zeroize();
     }
 
+    /// Creates a new [`Camellia`] cipher from a 16-, 24-, or 32-byte key.
     pub fn new(key: &[u8], num_rounds: Option<usize>) -> CryptoResult<Self> {
         let mut s = Self {
             kw: [0; 4],
@@ -302,6 +310,7 @@ impl Camellia {
         Ok(())
     }
 
+    /// Encrypts a single 16-byte block in place.
     pub fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
         if inout.len() != self.block_size() {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
@@ -378,6 +387,7 @@ impl Camellia {
         Ok(())
     }
 
+    /// Decrypts a single 16-byte block in place.
     pub fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
         if inout.len() != self.block_size() {
             return Err(CryptoError::InvalidBlockSize(inout.len()));

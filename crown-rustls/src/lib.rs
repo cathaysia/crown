@@ -1,4 +1,7 @@
 #![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![warn(missing_debug_implementations, missing_docs, rust_2018_idioms)]
 //! `rustls` 0.23 [`CryptoProvider`] and `crown::x509`-backed certificate verifiers.
 //!
 //! # Features
@@ -14,7 +17,7 @@
 //!   2048–8192 bits), and ML-DSA (44/65/87) from PKCS#8, SEC1, and PKCS#1 DER keys.
 //! - **HPKE (RFC 9180 / ECH)**: [`hpke`] module implementing `rustls::crypto::hpke::Hpke`
 //!   over DHKEM(P-256/P-384/P-521/X25519) with AES-128-GCM, AES-256-GCM, and ChaCha20-Poly1305.
-//! - **Session resumption tickets** *(feature `std`)*: [`Ticketer`] backed by `crown` AEAD
+//! - **Session resumption tickets** *(feature `std`)*: `Ticketer` backed by `crown` AEAD
 //!   and `rustls::ticketer::TicketRotator`.
 //! - **X.509 certificate verifiers**: [`CrownServerCertVerifier`] (including OCSP stapling
 //!   verification) and [`CrownClientCertVerifier`] backed by [`crown::x509::verify`].
@@ -48,6 +51,7 @@ pub mod verifier;
 mod verify_alg;
 
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub use ticketer::Ticketer;
 pub use verifier::{CrownClientCertVerifier, CrownServerCertVerifier};
 pub use verify_alg::SUPPORTED_SIG_ALGS;

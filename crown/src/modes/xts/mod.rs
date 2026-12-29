@@ -37,7 +37,9 @@ const MAX_DATA_UNIT_SIZE: usize = (1 << 20) * BLOCK_SIZE;
 /// shifts towards the least significant byte with the 0xe1 reduction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standard {
+    /// IEEE P1619 little-endian polynomial doubling (`0x87` reduction).
     Ieee,
+    /// GB/T 17964-2021 big-endian polynomial doubling (`0xe1` reduction, used by SM4-XTS).
     Gb,
 }
 
@@ -45,6 +47,7 @@ pub enum Standard {
 /// the combined XTS key. OpenSSL only registers AES-128/256-XTS and
 /// SM4-XTS, so AES-192 halves are rejected here as well.
 pub trait XtsCipher: BlockCipher + Sized {
+    /// Constructs one half of an XTS key pair (either the data key or the tweak key).
     fn from_xts_half(key: &[u8]) -> CryptoResult<Self>;
 
     /// Bulk hook for the whole data unit under the IEEE tweak convention:
@@ -156,6 +159,12 @@ impl XtsCipher for crate::block::kseed::Kseed {
 pub struct Xts<C: BlockCipher> {
     k1: C,
     k2: C,
+}
+
+impl<C: BlockCipher> core::fmt::Debug for Xts<C> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Xts").finish_non_exhaustive()
+    }
 }
 
 impl Zeroize for Xts<Aes> {

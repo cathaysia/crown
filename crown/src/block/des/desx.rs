@@ -19,6 +19,20 @@ pub struct Desx {
     des: Des,
 }
 
+impl core::fmt::Debug for Desx {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Desx").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Desx {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.k1.zeroize();
+        self.k2.zeroize();
+    }
+}
+
 impl Desx {
     /// Build a DES-X cipher from the two whitening keys and the DES key.
     pub fn new(k1: &[u8; 8], k2: &[u8; 8], des_key: &[u8; 8]) -> CryptoResult<Self> {

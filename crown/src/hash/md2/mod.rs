@@ -42,6 +42,7 @@ static S: [u8; 256] = [
     0x31, 0x44, 0x50, 0xB4, 0x8F, 0xED, 0x1F, 0x1A, 0xDB, 0x99, 0x8D, 0x33, 0x9F, 0x11, 0x83, 0x14,
 ];
 
+/// MD2 legacy 128-bit message-digest algorithm (RFC 1319).
 #[derive(Clone)]
 pub struct Md2 {
     state: [u8; Self::BLOCK_SIZE],
@@ -50,10 +51,17 @@ pub struct Md2 {
     num: usize,
 }
 
+impl core::fmt::Debug for Md2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Md2").finish_non_exhaustive()
+    }
+}
+
 impl Md2 {
     pub(crate) const SIZE: usize = 16;
     pub(crate) const BLOCK_SIZE: usize = 16;
 
+    /// Creates a new [`Md2`] hasher initialized to the all-zero state.
     pub fn new() -> Self {
         let mut md2 = Self {
             state: [0; Self::BLOCK_SIZE],

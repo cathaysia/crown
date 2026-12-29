@@ -11,8 +11,6 @@
 //! - [`EvpStreamCipher`] - Stream cipher interface for continuous encryption/decryption
 //! - [`EvpBlockCipher`] - Block cipher interface with padding support for fixed-size data blocks
 
-#![cfg(feature = "alloc")]
-
 mod evp_hash;
 pub use evp_hash::*;
 

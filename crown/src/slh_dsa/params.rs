@@ -5,20 +5,32 @@
 /// Covers the twelve parameter sets of FIPS 205 Table 2, distinguished by the
 /// underlying hash family (`SHA2` or `SHAKE`) and the speed/security trade-off
 /// (`s` for small signatures, `f` for fast signing).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 #[allow(non_camel_case_types)]
 pub enum SlhDsaVariant {
+    /// SLH-DSA-SHA2-128s (FIPS 205 security category 1, small signature).
     Sha2_128s,
+    /// SLH-DSA-SHA2-128f (FIPS 205 security category 1, fast signing).
     Sha2_128f,
+    /// SLH-DSA-SHA2-192s (FIPS 205 security category 3, small signature).
     Sha2_192s,
+    /// SLH-DSA-SHA2-192f (FIPS 205 security category 3, fast signing).
     Sha2_192f,
+    /// SLH-DSA-SHA2-256s (FIPS 205 security category 5, small signature).
     Sha2_256s,
+    /// SLH-DSA-SHA2-256f (FIPS 205 security category 5, fast signing).
     Sha2_256f,
+    /// SLH-DSA-SHAKE-128s (FIPS 205 security category 1, small signature).
     Shake_128s,
+    /// SLH-DSA-SHAKE-128f (FIPS 205 security category 1, fast signing).
     Shake_128f,
+    /// SLH-DSA-SHAKE-192s (FIPS 205 security category 3, small signature).
     Shake_192s,
+    /// SLH-DSA-SHAKE-192f (FIPS 205 security category 3, fast signing).
     Shake_192f,
+    /// SLH-DSA-SHAKE-256s (FIPS 205 security category 5, small signature).
     Shake_256s,
+    /// SLH-DSA-SHAKE-256f (FIPS 205 security category 5, fast signing).
     Shake_256f,
 }
 
@@ -289,32 +301,32 @@ impl SlhDsaVariant {
     pub const COUNT: usize = 12;
 
     /// All variants, in FIPS 205 Table 2 order.
-    pub fn all() -> &'static [SlhDsaVariant; Self::COUNT] {
+    pub const fn all() -> &'static [SlhDsaVariant; Self::COUNT] {
         &ALL_VARIANTS
     }
 
     /// Algorithm name of this variant, e.g. `"SLH-DSA-SHA2-128s"`.
-    pub fn name(self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         self.params().name
     }
 
     /// Byte length of the public key (2n).
-    pub fn public_key_len(self) -> usize {
+    pub const fn public_key_len(self) -> usize {
         self.params().pk_len
     }
 
     /// Byte length of the private key (4n).
-    pub fn private_key_len(self) -> usize {
+    pub const fn private_key_len(self) -> usize {
         4 * self.params().n
     }
 
     /// Byte length of a signature.
-    pub fn signature_len(self) -> usize {
+    pub const fn signature_len(self) -> usize {
         self.params().sig_len
     }
 
     /// Look up the parameter table entry.
-    pub(crate) fn params(self) -> &'static Params {
+    pub(crate) const fn params(self) -> &'static Params {
         &PARAMS[self as usize]
     }
 

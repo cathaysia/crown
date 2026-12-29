@@ -12,14 +12,30 @@ const RC: [u32; 17] = [
     0x000000d4,
 ];
 
-/// Noekeon block cipher implementation
+/// NOEKEON 128-bit block cipher implementation.
 pub struct Noekeon {
     k: [u32; 4],
     dk: [u32; 4],
 }
 
+impl core::fmt::Debug for Noekeon {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Noekeon").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Noekeon {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.k.zeroize();
+        self.dk.zeroize();
+    }
+}
+
 impl Noekeon {
+    /// NOEKEON block size in bytes (16).
     pub const BLOCK_SIZE: usize = 16;
+    /// NOEKEON key size in bytes (16).
     pub const KEY_SIZE: usize = 16;
 
     /// Create a new Noekeon instance with the given key

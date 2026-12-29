@@ -35,12 +35,19 @@ const INIT2: u32 = 0x98BADCFE;
 const INIT3: u32 = 0x10325476;
 const INIT4: u32 = 0xC3D2E1F0;
 
+/// RIPEMD-160 160-bit message-digest algorithm.
 #[derive(Clone)]
 pub struct Ripemd160 {
     s: [u32; 5],
     x: [u8; CHUNK],
     nx: usize,
     len: u64,
+}
+
+impl core::fmt::Debug for Ripemd160 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Ripemd160").finish_non_exhaustive()
+    }
 }
 
 impl Ripemd160 {

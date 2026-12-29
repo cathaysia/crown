@@ -26,6 +26,7 @@ const ROTATION_SECS: u32 = 6 * 60 * 60;
 const TICKET_LIFETIME_SECS: u32 = 12 * 60 * 60;
 
 /// A concrete, automatically rotating TLS session ticket generator backed by `crown`.
+#[derive(Debug)]
 pub struct Ticketer {}
 
 impl Ticketer {

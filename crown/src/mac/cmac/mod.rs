@@ -33,6 +33,12 @@ pub struct Cmac<T: BlockCipher, const BLOCK_SIZE: usize> {
     pos: usize,
 }
 
+impl<T: BlockCipher, const BLOCK_SIZE: usize> core::fmt::Debug for Cmac<T, BLOCK_SIZE> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Cmac").finish_non_exhaustive()
+    }
+}
+
 impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
     pub(crate) fn zeroize_secrets(&mut self) {
         self.k1.zeroize();

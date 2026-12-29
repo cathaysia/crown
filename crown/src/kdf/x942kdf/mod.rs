@@ -31,9 +31,13 @@ const MAX_IN_LEN: usize = 1 << 30;
 /// `CEKALG` parameter and their KEK lengths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CekAlg {
+    /// AES-128 key wrap (`id-aes128-wrap`).
     Aes128Wrap,
+    /// AES-192 key wrap (`id-aes192-wrap`).
     Aes192Wrap,
+    /// AES-256 key wrap (`id-aes256-wrap`).
     Aes256Wrap,
+    /// CMS Triple-DES key wrap (`id-alg-CMS3DESwrap`).
     Des3Wrap,
 }
 

@@ -75,6 +75,7 @@ const MUL_IA: [u32; 256] = [
     0xFEDECC7A, 0xE6D18CB7, 0xCEC04C49, 0xD6CF0C84, 0x9EE2651C, 0x86ED25D1, 0xAEFCE52F, 0xB6F3A5E2,
 ];
 
+/// SOSEMANUK eSTREAM Portfolio Profile 1 stream cipher.
 pub struct Sosemanuk {
     /// LFSR state: s0, s1, ..., s9
     s: [u32; 10],
@@ -89,7 +90,26 @@ pub struct Sosemanuk {
     buf_ptr: usize,
 }
 
+impl core::fmt::Debug for Sosemanuk {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sosemanuk").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Sosemanuk {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.s.zeroize();
+        self.r1.zeroize();
+        self.r2.zeroize();
+        self.kc.zeroize();
+        self.buf.zeroize();
+        self.buf_ptr.zeroize();
+    }
+}
+
 impl Sosemanuk {
+    /// Creates a new [`Sosemanuk`] stream cipher from a 1..=32 byte key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         let key_len = key.len();
         if key_len == 0 || key_len > 32 {
@@ -172,6 +192,7 @@ impl Sosemanuk {
         })
     }
 
+    /// Initializes the LFSR and FSM state from the Serpent24 key schedule and a 0..=16 byte `iv`.
     pub fn set_iv(&mut self, iv: &[u8]) -> CryptoResult<()> {
         let iv_len = iv.len();
         if iv_len > 16 {

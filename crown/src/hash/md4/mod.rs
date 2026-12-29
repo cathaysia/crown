@@ -32,12 +32,19 @@ const INIT1: u32 = 0xEFCDAB89;
 const INIT2: u32 = 0x98BADCFE;
 const INIT3: u32 = 0x10325476;
 
+/// MD4 legacy 128-bit message-digest algorithm (RFC 1320).
 #[derive(Clone)]
 pub struct Md4 {
     s: [u32; 4],
     x: [u8; CHUNK],
     nx: usize,
     len: u64,
+}
+
+impl core::fmt::Debug for Md4 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Md4").finish_non_exhaustive()
+    }
 }
 
 impl Md4 {

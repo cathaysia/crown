@@ -100,6 +100,12 @@ pub struct Kmac128 {
     shake: Shake<32>,
 }
 
+impl core::fmt::Debug for Kmac128 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Kmac128").finish_non_exhaustive()
+    }
+}
+
 impl Kmac128 {
     /// The cSHAKE128 rate in bytes (1344 bits).
     const RATE: usize = 168;
@@ -182,6 +188,12 @@ impl Drop for Kmac128 {
 /// KMAC256: cSHAKE256 based KMAC.
 pub struct Kmac256 {
     shake: Shake<64>,
+}
+
+impl core::fmt::Debug for Kmac256 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Kmac256").finish_non_exhaustive()
+    }
 }
 
 impl Kmac256 {
