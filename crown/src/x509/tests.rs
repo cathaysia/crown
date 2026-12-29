@@ -165,7 +165,11 @@ fn self_signed_algorithms_verify() {
             "{name}: self-signature did not verify"
         );
         assert_eq!(certificate.encode(), der_of(pem_text), "{name}: re-encode");
-        assert_eq!(certificate.to_pem(), pem_text, "{name}: PEM roundtrip");
+        assert_eq!(
+            certificate.to_pem(),
+            pem_text.replace("\r\n", "\n"),
+            "{name}: PEM roundtrip"
+        );
         checked += 1;
     }
     assert!(checked >= 5, "only {checked} algorithms verified");
@@ -260,7 +264,7 @@ fn crl_parses_and_verifies() {
     assert_eq!(crl.tbs().issuer, ca.tbs().subject);
     crl.verify_signature(ca.public_key()).unwrap();
     assert_eq!(crl.encode(), der_of(CRL_PEM));
-    assert_eq!(crl.to_pem(), CRL_PEM);
+    assert_eq!(crl.to_pem(), CRL_PEM.replace("\r\n", "\n"));
     // The freshly generated CRL has no revoked entries.
     assert!(crl.tbs().revoked_certificates.is_empty());
     assert!(crl.is_revoked(&[0x01]).is_none());

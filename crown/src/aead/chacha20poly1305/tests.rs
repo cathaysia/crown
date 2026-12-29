@@ -3,15 +3,27 @@ use super::{ChaCha20Poly1305, XChaCha20Poly1305};
 use chacha20poly1305::aead::AeadMutInPlace;
 use rc4::KeyInit;
 
-use crate::{
-    aead::{Aead, AeadUser},
-    envelope::EvpAeadCipher,
-};
+use crate::{aead::Aead, envelope::EvpAeadCipher};
 
 #[test]
 fn test_vector() {
+    let (mut miri_12, mut miri_24) = (0usize, 0usize);
     for (idx, t) in data::CHACHA20_POLY1305_TESTS.into_iter().enumerate() {
         let [plaintext, aad, key, nonce, out] = t;
+        if cfg!(miri) {
+            if plaintext.len() > 400 {
+                continue;
+            }
+            let count = match nonce.len() {
+                24 => &mut miri_12,
+                48 => &mut miri_24,
+                n => panic!("unexpected hex nonce length {n} at vector {idx}"),
+            };
+            if *count >= 5 {
+                continue;
+            }
+            *count += 1;
+        }
         let key = hex::decode(key).unwrap();
         let nonce = hex::decode(nonce).unwrap();
         let aad = hex::decode(aad).unwrap();
@@ -23,164 +35,155 @@ fn test_vector() {
         }
         .unwrap();
 
-        let mut plaintext2 = plaintext.clone();
+        let mut sealed = plaintext.clone();
         cipher
-            .seal_in_place_append_tag(&mut plaintext2, &nonce, &aad)
+            .seal_in_place_append_tag(&mut sealed, &nonce, &aad)
             .unwrap();
+        assert_eq!(hex::encode(&sealed), out);
 
-        let mut ct = plaintext2.clone();
-        assert_eq!(hex::encode(&plaintext2), out);
-
-        let plaintext2 = cipher
-            .open_in_place(&mut ct, &nonce, &aad)
+        let mut opened = sealed.clone();
+        let decrypted = cipher
+            .open_in_place(&mut opened, &nonce, &aad)
             .unwrap_or_else(|_| panic!("failed to decrypt ciphertext: {idx}"));
-        assert_eq!(plaintext2, plaintext);
+        assert_eq!(decrypted, plaintext);
 
-        let mut aad = aad;
         if !aad.is_empty() {
-            let idx: usize = rand::random_range(0..aad.len());
-            aad[idx] ^= 0x80;
-            let mut ct = ct.clone();
-            assert!(cipher.open_in_place(&mut ct, &nonce, &aad).is_err());
-            aad[idx] ^= 0x80;
+            let mut bad_aad = aad.clone();
+            let flip = idx % bad_aad.len();
+            bad_aad[flip] ^= 0x80;
+            let mut tampered = sealed.clone();
+            assert_eq!(
+                cipher.open_in_place(&mut tampered, &nonce, &bad_aad),
+                Err(crate::error::CryptoError::AuthenticationFailed),
+                "aad tamper accepted: {idx}"
+            );
         }
 
         {
-            let mut nonce = nonce.clone();
-            let idx: usize = rand::random_range(0..nonce.len());
-            nonce[idx] ^= 0x80;
-            let mut ct = ct.clone();
-            assert!(cipher.open_in_place(&mut ct, &nonce, &aad).is_err());
-            nonce[idx] ^= 0x80;
+            let mut bad_nonce = nonce.clone();
+            let flip = idx % bad_nonce.len();
+            bad_nonce[flip] ^= 0x80;
+            let mut tampered = sealed.clone();
+            assert_eq!(
+                cipher.open_in_place(&mut tampered, &bad_nonce, &aad),
+                Err(crate::error::CryptoError::AuthenticationFailed),
+                "nonce tamper accepted: {idx}"
+            );
         }
 
         {
-            let mut ct = ct;
-            let idx: usize = rand::random_range(0..ct.len());
-            ct[idx] ^= 0x80;
-            let mut ct = ct.clone();
-            assert!(cipher.open_in_place(&mut ct, &nonce, &aad).is_err());
-            ct[idx] ^= 0x80;
+            let mut tampered = sealed.clone();
+            let flip = idx % tampered.len();
+            tampered[flip] ^= 0x80;
+            assert_eq!(
+                cipher.open_in_place(&mut tampered, &nonce, &aad),
+                Err(crate::error::CryptoError::AuthenticationFailed),
+                "ciphertext/tag tamper accepted: {idx}"
+            );
         }
+    }
+    if cfg!(miri) {
+        assert_eq!(
+            miri_12, 5,
+            "expected 5 ChaCha20-Poly1305 vectors under Miri"
+        );
+        assert_eq!(
+            miri_24, 5,
+            "expected 5 XChaCha20-Poly1305 vectors under Miri"
+        );
     }
 }
 
 #[test]
 fn rustcrypto_chacha20poly1305_interop() {
-    let mut key = [0u8; 32];
-    rand::fill(&mut key);
-    let key = key;
-    let mut nonce = [0u8; 12];
-    rand::fill(&mut nonce);
-    let nonce = nonce;
+    let key: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_mul(19).wrapping_add(0x13));
+    let nonce: [u8; 12] = core::array::from_fn(|i| (i as u8).wrapping_mul(11).wrapping_add(0x41));
+    let aad_cases: [&[u8]; 2] = [&[], b"interop-aad-17byt"];
 
-    for _ in 0..1000 {
-        let s: usize = rand::random_range(100..1000);
-        let mut src = vec![0u8; s];
-        rand::fill(src.as_mut_slice());
-        let ciphertext = {
-            let mut dst = src.clone();
-            let cipher = ChaCha20Poly1305::new(&key).unwrap();
-            cipher
-                .seal_in_place_append_tag(&mut dst, &nonce, &[])
-                .unwrap();
-            dst
-        };
+    let lengths: Vec<usize> = if cfg!(miri) {
+        vec![0, 15, 64, 129]
+    } else {
+        [0, 1, 15, 16, 17, 63, 64, 65]
+            .into_iter()
+            .chain((0..1000).map(|i| 100 + (i * 257) % 900))
+            .collect()
+    };
 
-        let plaintext = {
-            let mut dst = ciphertext.clone();
-            let mut cipher = chacha20poly1305::ChaCha20Poly1305::new_from_slice(&key).unwrap();
-            cipher
-                .decrypt_in_place(&nonce.into(), &[], &mut dst)
-                .unwrap();
-            dst
-        };
+    for (iter, s) in lengths.into_iter().enumerate() {
+        let aad = aad_cases[iter % aad_cases.len()];
+        let src: Vec<u8> = (0..s)
+            .map(|j| ((iter.wrapping_mul(29) ^ j.wrapping_mul(13)) & 0xff) as u8)
+            .collect();
 
-        assert_eq!(src, plaintext);
-    }
+        let mut ct = src.clone();
+        ChaCha20Poly1305::new(&key)
+            .unwrap()
+            .seal_in_place_append_tag(&mut ct, &nonce, aad)
+            .unwrap();
+        let mut rc_pt = ct.clone();
+        chacha20poly1305::ChaCha20Poly1305::new_from_slice(&key)
+            .unwrap()
+            .decrypt_in_place(&nonce.into(), aad, &mut rc_pt)
+            .unwrap();
+        assert_eq!(src, rc_pt);
 
-    for _ in 0..1000 {
-        let s: usize = rand::random_range(100..1000);
-        let mut src = vec![0u8; s];
-        rand::fill(src.as_mut_slice());
-
-        let ciphertext = {
-            let mut dst = src.clone();
-            let mut cipher = chacha20poly1305::ChaCha20Poly1305::new_from_slice(&key).unwrap();
-            cipher
-                .encrypt_in_place(&nonce.into(), &[], &mut dst)
-                .unwrap();
-            dst
-        };
-
-        let this = {
-            let mut inout = ciphertext.clone();
-            let cipher = ChaCha20Poly1305::new(&key).unwrap();
-            cipher.open_in_place(&mut inout, &nonce, &[]).unwrap();
-            inout.truncate(inout.len() - cipher.tag_size());
-            inout
-        };
-
-        assert_eq!(this, src);
+        let mut rc_ct = src.clone();
+        chacha20poly1305::ChaCha20Poly1305::new_from_slice(&key)
+            .unwrap()
+            .encrypt_in_place(&nonce.into(), aad, &mut rc_ct)
+            .unwrap();
+        let crown_pt = ChaCha20Poly1305::new(&key)
+            .unwrap()
+            .open_in_place(&mut rc_ct, &nonce, aad)
+            .unwrap();
+        assert_eq!(crown_pt, src.as_slice());
     }
 }
 
 #[test]
 fn rustcrypto_xchacha20poly1305_interop() {
-    let mut key = [0u8; XChaCha20Poly1305::KEY_SIZE];
-    rand::fill(&mut key);
-    let key = key;
-    let mut nonce = [0u8; XChaCha20Poly1305::NONCE_SIZE];
-    rand::fill(&mut nonce);
-    let nonce = nonce;
+    let key: [u8; XChaCha20Poly1305::KEY_SIZE] =
+        core::array::from_fn(|i| (i as u8).wrapping_mul(23).wrapping_add(0x27));
+    let nonce: [u8; XChaCha20Poly1305::NONCE_SIZE] =
+        core::array::from_fn(|i| (i as u8).wrapping_mul(17).wrapping_add(0x53));
+    let aad_cases: [&[u8]; 2] = [&[], b"xchacha-interop-aad"];
 
-    for _ in 0..1000 {
-        let s: usize = rand::random_range(100..1000);
-        let mut src = vec![0u8; s];
-        rand::fill(src.as_mut_slice());
-        let ciphertext = {
-            let mut dst = src.clone();
-            let cipher = XChaCha20Poly1305::new(&key).unwrap();
-            cipher
-                .seal_in_place_append_tag(&mut dst, &nonce, &[])
-                .unwrap();
-            dst
-        };
+    let lengths: Vec<usize> = if cfg!(miri) {
+        vec![0, 15, 64, 129]
+    } else {
+        [0, 1, 15, 16, 17, 63, 64, 65]
+            .into_iter()
+            .chain((0..1000).map(|i| 100 + (i * 257) % 900))
+            .collect()
+    };
 
-        let plaintext = {
-            let mut dst = ciphertext.clone();
-            let mut cipher = chacha20poly1305::XChaCha20Poly1305::new_from_slice(&key).unwrap();
-            cipher
-                .decrypt_in_place(&nonce.into(), &[], &mut dst)
-                .unwrap();
-            dst
-        };
+    for (iter, s) in lengths.into_iter().enumerate() {
+        let aad = aad_cases[iter % aad_cases.len()];
+        let src: Vec<u8> = (0..s)
+            .map(|j| ((iter.wrapping_mul(31) ^ j.wrapping_mul(17)) & 0xff) as u8)
+            .collect();
 
-        assert_eq!(src, plaintext);
-    }
+        let mut ct = src.clone();
+        XChaCha20Poly1305::new(&key)
+            .unwrap()
+            .seal_in_place_append_tag(&mut ct, &nonce, aad)
+            .unwrap();
+        let mut rc_pt = ct.clone();
+        chacha20poly1305::XChaCha20Poly1305::new_from_slice(&key)
+            .unwrap()
+            .decrypt_in_place(&nonce.into(), aad, &mut rc_pt)
+            .unwrap();
+        assert_eq!(src, rc_pt);
 
-    for _ in 0..1000 {
-        let s: usize = rand::random_range(100..1000);
-        let mut src = vec![0u8; s];
-        rand::fill(src.as_mut_slice());
-
-        let ciphertext = {
-            let mut dst = src.clone();
-            let mut cipher = chacha20poly1305::XChaCha20Poly1305::new_from_slice(&key).unwrap();
-            cipher
-                .encrypt_in_place(&nonce.into(), &[], &mut dst)
-                .unwrap();
-            dst
-        };
-
-        let this = {
-            let mut inout = ciphertext.clone();
-            let cipher = XChaCha20Poly1305::new(&key).unwrap();
-            cipher.open_in_place(&mut inout, &nonce, &[]).unwrap();
-            inout.truncate(inout.len() - cipher.tag_size());
-            inout
-        };
-
-        assert_eq!(this, src);
+        let mut rc_ct = src.clone();
+        chacha20poly1305::XChaCha20Poly1305::new_from_slice(&key)
+            .unwrap()
+            .encrypt_in_place(&nonce.into(), aad, &mut rc_ct)
+            .unwrap();
+        let crown_pt = XChaCha20Poly1305::new(&key)
+            .unwrap()
+            .open_in_place(&mut rc_ct, &nonce, aad)
+            .unwrap();
+        assert_eq!(crown_pt, src.as_slice());
     }
 }

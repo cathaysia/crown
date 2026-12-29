@@ -62,7 +62,15 @@ subtle = { version = "2.4", default-features = false }
 zeroize = { version = "1.8", default-features = false }
 
 [dev-dependencies]
-crown = { path = '.', default-features = false, features = ["std", "password", "marshal", "asymmetric", "pqc", "pki", "unstable"] }
+crown = { path = '.', default-features = false, features = [
+  "std",
+  "password",
+  "marshal",
+  "asymmetric",
+  "pqc",
+  "pki",
+  "unstable",
+] }
 rand = "0.9"
 criterion = { version = "0.7", features = ["html_reports"] }
 md5 = "0.8.0"
