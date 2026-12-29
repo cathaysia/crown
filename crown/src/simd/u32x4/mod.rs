@@ -1,7 +1,7 @@
+#[cfg(any(feature = "std", target_feature = "ssse3"))]
+use core::arch::x86_64::{_mm_set_epi8, _mm_shuffle_epi8};
 use core::{
-    arch::x86_64::{
-        __m128i, _mm_loadu_si128, _mm_set_epi8, _mm_shuffle_epi8, _mm_storeu_si128, _mm_xor_si128,
-    },
+    arch::x86_64::{__m128i, _mm_loadu_si128, _mm_storeu_si128, _mm_xor_si128},
     ops::BitXor,
 };
 
@@ -40,6 +40,7 @@ impl u32x4 {
 
     #[inline(always)]
     pub fn swap_bytes(&self) -> Self {
+        #[cfg(any(feature = "std", target_feature = "ssse3"))]
         #[target_feature(enable = "ssse3")]
         fn m128i_swap_u32_bytes(v: __m128i) -> __m128i {
             let mask = _mm_set_epi8(
@@ -51,18 +52,25 @@ impl u32x4 {
             _mm_shuffle_epi8(v, mask)
         }
 
-        #[cfg(feature = "std")]
-        assert!(
-            std::arch::is_x86_feature_detected!("ssse3"),
-            "u32x4::swap_bytes requires SSSE3"
-        );
-        #[cfg(not(feature = "std"))]
-        assert!(
-            cfg!(target_feature = "ssse3"),
-            "u32x4::swap_bytes requires target_feature = \"ssse3\""
-        );
-        // SAFETY: SSSE3 availability was verified above.
-        Self(unsafe { m128i_swap_u32_bytes(self.0) })
+        #[cfg(target_feature = "ssse3")]
+        {
+            // SAFETY: SSSE3 is enabled at compile time via `target_feature`.
+            Self(unsafe { m128i_swap_u32_bytes(self.0) })
+        }
+
+        #[cfg(not(target_feature = "ssse3"))]
+        {
+            #[cfg(feature = "std")]
+            if std::arch::is_x86_feature_detected!("ssse3") {
+                // SAFETY: SSSE3 availability was verified dynamically above.
+                return Self(unsafe { m128i_swap_u32_bytes(self.0) });
+            }
+            let mut bytes = self.as_bytes();
+            for chunk in bytes.as_chunks_mut::<4>().0 {
+                chunk.reverse();
+            }
+            Self::new(bytes)
+        }
     }
 
     #[inline(always)]

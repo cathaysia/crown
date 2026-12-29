@@ -163,6 +163,46 @@ pub fn decrypt(
     }
 }
 
+/// In-place fused encrypt (same buffer for input and output).
+#[cfg(crown_x86_64_asm)]
+pub fn encrypt_inplace(
+    key: &AesKey,
+    inout: &mut [u8],
+    ivp: &mut [u8],
+    ctx: &mut GcmStitchCtx,
+) -> usize {
+    unsafe {
+        aesni_gcm_encrypt(
+            inout.as_ptr(),
+            inout.as_mut_ptr(),
+            inout.len(),
+            key,
+            ivp.as_mut_ptr(),
+            ctx,
+        )
+    }
+}
+
+/// In-place fused decrypt (same buffer for input and output).
+#[cfg(crown_x86_64_asm)]
+pub fn decrypt_inplace(
+    key: &AesKey,
+    inout: &mut [u8],
+    ivp: &mut [u8],
+    ctx: &mut GcmStitchCtx,
+) -> usize {
+    unsafe {
+        aesni_gcm_decrypt(
+            inout.as_ptr(),
+            inout.as_mut_ptr(),
+            inout.len(),
+            key,
+            ivp.as_mut_ptr(),
+            ctx,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,45 +337,5 @@ mod tests {
         let n = decrypt(&key, &ct, &mut back, &mut yi2, &mut ctx2);
         assert_eq!(n, 384);
         assert_eq!(back, pt);
-    }
-}
-
-/// In-place fused encrypt (same buffer for input and output).
-#[cfg(crown_x86_64_asm)]
-pub fn encrypt_inplace(
-    key: &AesKey,
-    inout: &mut [u8],
-    ivp: &mut [u8],
-    ctx: &mut GcmStitchCtx,
-) -> usize {
-    unsafe {
-        aesni_gcm_encrypt(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
-            key,
-            ivp.as_mut_ptr(),
-            ctx,
-        )
-    }
-}
-
-/// In-place fused decrypt (same buffer for input and output).
-#[cfg(crown_x86_64_asm)]
-pub fn decrypt_inplace(
-    key: &AesKey,
-    inout: &mut [u8],
-    ivp: &mut [u8],
-    ctx: &mut GcmStitchCtx,
-) -> usize {
-    unsafe {
-        aesni_gcm_decrypt(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
-            key,
-            ivp.as_mut_ptr(),
-            ctx,
-        )
     }
 }
