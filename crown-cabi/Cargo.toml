@@ -22,7 +22,6 @@ asm-experimental = ["asm", "crown/asm-experimental"]
 
 [dependencies]
 crown = { workspace = true, features = ["legacy", "unstable"] }
-paste.workspace = true
 
 [build-dependencies]
 cbindgen = "0.29"

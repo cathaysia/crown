@@ -5,162 +5,158 @@ pub struct StreamCipher(EvpStreamCipher);
 
 macro_rules! impl_stream_cipher {
     (
-        basic: [$($basic:ident),* $(,)?],
-        rounds: [$($rc:ident),* $(,)?],
+        basic: [$(($c_cfb:ident, $evp_cfb:ident, $c_ctr:ident, $evp_ctr:ident, $c_ofb:ident, $evp_ofb:ident)),* $(,)?],
+        rounds: [$(($rc_cfb:ident, $revp_cfb:ident, $rc_ctr:ident, $revp_ctr:ident, $rc_ofb:ident, $revp_ofb:ident)),* $(,)?],
         special: [$($special:ident),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<stream_cipher_new_ $basic:lower _cfb>](
-                    key: *const u8,
-                    key_len: usize,
-                    iv: *const u8,
-                    iv_len: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let iv_slice = match slice_from_raw_parts(iv, iv_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_cfb(
+                key: *const u8,
+                key_len: usize,
+                iv: *const u8,
+                iv_len: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let iv_slice = match slice_from_raw_parts(iv, iv_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
 
-                        match EvpStreamCipher::[<new_ $basic:lower _cfb>](key_slice, iv_slice) {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpStreamCipher::$evp_cfb(key_slice, iv_slice) {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
+            }
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<stream_cipher_new_ $basic:lower _ctr>](
-                    key: *const u8,
-                    key_len: usize,
-                    iv: *const u8,
-                    iv_len: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let iv_slice = match slice_from_raw_parts(iv, iv_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_ctr(
+                key: *const u8,
+                key_len: usize,
+                iv: *const u8,
+                iv_len: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let iv_slice = match slice_from_raw_parts(iv, iv_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
 
-                        match EvpStreamCipher::[<new_ $basic:lower _ctr>](key_slice, iv_slice) {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpStreamCipher::$evp_ctr(key_slice, iv_slice) {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
+            }
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<stream_cipher_new_ $basic:lower _ofb>](
-                    key: *const u8,
-                    key_len: usize,
-                    iv: *const u8,
-                    iv_len: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let iv_slice = match slice_from_raw_parts(iv, iv_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_ofb(
+                key: *const u8,
+                key_len: usize,
+                iv: *const u8,
+                iv_len: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let iv_slice = match slice_from_raw_parts(iv, iv_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
 
-                        match EvpStreamCipher::[<new_ $basic:lower _ofb>](key_slice, iv_slice) {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpStreamCipher::$evp_ofb(key_slice, iv_slice) {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
             }
         )*
         $(
-            paste::paste! {
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<stream_cipher_new_ $rc:lower _cfb>](
-                    key: *const u8,
-                    key_len: usize,
-                    iv: *const u8,
-                    iv_len: usize,
-                    rounds: *const usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let iv_slice = match slice_from_raw_parts(iv, iv_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let rounds_opt = option_from_ptr(rounds);
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $rc_cfb(
+                key: *const u8,
+                key_len: usize,
+                iv: *const u8,
+                iv_len: usize,
+                rounds: *const usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let iv_slice = match slice_from_raw_parts(iv, iv_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let rounds_opt = option_from_ptr(rounds);
 
-                        match EvpStreamCipher::[<new_ $rc:lower _cfb>](key_slice, iv_slice, rounds_opt) {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpStreamCipher::$revp_cfb(key_slice, iv_slice, rounds_opt) {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
+            }
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<stream_cipher_new_ $rc:lower _ctr>](
-                    key: *const u8,
-                    key_len: usize,
-                    iv: *const u8,
-                    iv_len: usize,
-                    rounds: *const usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let iv_slice = match slice_from_raw_parts(iv, iv_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let rounds_opt = option_from_ptr(rounds);
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $rc_ctr(
+                key: *const u8,
+                key_len: usize,
+                iv: *const u8,
+                iv_len: usize,
+                rounds: *const usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let iv_slice = match slice_from_raw_parts(iv, iv_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let rounds_opt = option_from_ptr(rounds);
 
-                        match EvpStreamCipher::[<new_ $rc:lower _ctr>](key_slice, iv_slice, rounds_opt) {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpStreamCipher::$revp_ctr(key_slice, iv_slice, rounds_opt) {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
+            }
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<stream_cipher_new_ $rc:lower _ofb>](
-                    key: *const u8,
-                    key_len: usize,
-                    iv: *const u8,
-                    iv_len: usize,
-                    rounds: *const usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let iv_slice = match slice_from_raw_parts(iv, iv_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let rounds_opt = option_from_ptr(rounds);
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $rc_ofb(
+                key: *const u8,
+                key_len: usize,
+                iv: *const u8,
+                iv_len: usize,
+                rounds: *const usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let iv_slice = match slice_from_raw_parts(iv, iv_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let rounds_opt = option_from_ptr(rounds);
 
-                        match EvpStreamCipher::[<new_ $rc:lower _ofb>](key_slice, iv_slice, rounds_opt) {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpStreamCipher::$revp_ofb(key_slice, iv_slice, rounds_opt) {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
             }
@@ -191,7 +187,7 @@ macro_rules! impl_stream_cipher {
             key: *const u8,
             key_len: usize,
             iv: *const u8,
-            iv_len: usize
+            iv_len: usize,
         ) -> *mut Self {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
@@ -216,7 +212,7 @@ macro_rules! impl_stream_cipher {
             key: *const u8,
             key_len: usize,
             iv: *const u8,
-            iv_len: usize
+            iv_len: usize,
         ) -> *mut Self {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
@@ -241,7 +237,7 @@ macro_rules! impl_stream_cipher {
             key: *const u8,
             key_len: usize,
             iv: *const u8,
-            iv_len: usize
+            iv_len: usize,
         ) -> *mut Self {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
@@ -266,7 +262,7 @@ macro_rules! impl_stream_cipher {
             key: *const u8,
             key_len: usize,
             iv: *const u8,
-            iv_len: usize
+            iv_len: usize,
         ) -> *mut Self {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
@@ -291,7 +287,7 @@ macro_rules! impl_stream_cipher {
             key: *const u8,
             key_len: usize,
             iv: *const u8,
-            iv_len: usize
+            iv_len: usize,
         ) -> *mut Self {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
@@ -315,10 +311,32 @@ macro_rules! impl_stream_cipher {
 impl StreamCipher {
     impl_stream_cipher!(
         basic: [
-            Aes, Aria, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Idea, Rc6, Sm4, Skipjack,
-            Kasumi, Kseed, Anubis, Noekeon, Khazad, Serpent
+            (stream_cipher_new_aes_cfb, new_aes_cfb, stream_cipher_new_aes_ctr, new_aes_ctr, stream_cipher_new_aes_ofb, new_aes_ofb),
+            (stream_cipher_new_aria_cfb, new_aria_cfb, stream_cipher_new_aria_ctr, new_aria_ctr, stream_cipher_new_aria_ofb, new_aria_ofb),
+            (stream_cipher_new_blowfish_cfb, new_blowfish_cfb, stream_cipher_new_blowfish_ctr, new_blowfish_ctr, stream_cipher_new_blowfish_ofb, new_blowfish_ofb),
+            (stream_cipher_new_cast5_cfb, new_cast5_cfb, stream_cipher_new_cast5_ctr, new_cast5_ctr, stream_cipher_new_cast5_ofb, new_cast5_ofb),
+            (stream_cipher_new_des_cfb, new_des_cfb, stream_cipher_new_des_ctr, new_des_ctr, stream_cipher_new_des_ofb, new_des_ofb),
+            (stream_cipher_new_tripledes_cfb, new_tripledes_cfb, stream_cipher_new_tripledes_ctr, new_tripledes_ctr, stream_cipher_new_tripledes_ofb, new_tripledes_ofb),
+            (stream_cipher_new_tea_cfb, new_tea_cfb, stream_cipher_new_tea_ctr, new_tea_ctr, stream_cipher_new_tea_ofb, new_tea_ofb),
+            (stream_cipher_new_twofish_cfb, new_twofish_cfb, stream_cipher_new_twofish_ctr, new_twofish_ctr, stream_cipher_new_twofish_ofb, new_twofish_ofb),
+            (stream_cipher_new_xtea_cfb, new_xtea_cfb, stream_cipher_new_xtea_ctr, new_xtea_ctr, stream_cipher_new_xtea_ofb, new_xtea_ofb),
+            (stream_cipher_new_idea_cfb, new_idea_cfb, stream_cipher_new_idea_ctr, new_idea_ctr, stream_cipher_new_idea_ofb, new_idea_ofb),
+            (stream_cipher_new_rc6_cfb, new_rc6_cfb, stream_cipher_new_rc6_ctr, new_rc6_ctr, stream_cipher_new_rc6_ofb, new_rc6_ofb),
+            (stream_cipher_new_sm4_cfb, new_sm4_cfb, stream_cipher_new_sm4_ctr, new_sm4_ctr, stream_cipher_new_sm4_ofb, new_sm4_ofb),
+            (stream_cipher_new_skipjack_cfb, new_skipjack_cfb, stream_cipher_new_skipjack_ctr, new_skipjack_ctr, stream_cipher_new_skipjack_ofb, new_skipjack_ofb),
+            (stream_cipher_new_kasumi_cfb, new_kasumi_cfb, stream_cipher_new_kasumi_ctr, new_kasumi_ctr, stream_cipher_new_kasumi_ofb, new_kasumi_ofb),
+            (stream_cipher_new_kseed_cfb, new_kseed_cfb, stream_cipher_new_kseed_ctr, new_kseed_ctr, stream_cipher_new_kseed_ofb, new_kseed_ofb),
+            (stream_cipher_new_anubis_cfb, new_anubis_cfb, stream_cipher_new_anubis_ctr, new_anubis_ctr, stream_cipher_new_anubis_ofb, new_anubis_ofb),
+            (stream_cipher_new_noekeon_cfb, new_noekeon_cfb, stream_cipher_new_noekeon_ctr, new_noekeon_ctr, stream_cipher_new_noekeon_ofb, new_noekeon_ofb),
+            (stream_cipher_new_khazad_cfb, new_khazad_cfb, stream_cipher_new_khazad_ctr, new_khazad_ctr, stream_cipher_new_khazad_ofb, new_khazad_ofb),
+            (stream_cipher_new_serpent_cfb, new_serpent_cfb, stream_cipher_new_serpent_ctr, new_serpent_ctr, stream_cipher_new_serpent_ofb, new_serpent_ofb),
         ],
-        rounds: [Rc2, Rc5, Camellia, Multi2],
+        rounds: [
+            (stream_cipher_new_rc2_cfb, new_rc2_cfb, stream_cipher_new_rc2_ctr, new_rc2_ctr, stream_cipher_new_rc2_ofb, new_rc2_ofb),
+            (stream_cipher_new_rc5_cfb, new_rc5_cfb, stream_cipher_new_rc5_ctr, new_rc5_ctr, stream_cipher_new_rc5_ofb, new_rc5_ofb),
+            (stream_cipher_new_camellia_cfb, new_camellia_cfb, stream_cipher_new_camellia_ctr, new_camellia_ctr, stream_cipher_new_camellia_ofb, new_camellia_ofb),
+            (stream_cipher_new_multi2_cfb, new_multi2_cfb, stream_cipher_new_multi2_ctr, new_multi2_ctr, stream_cipher_new_multi2_ofb, new_multi2_ofb),
+        ],
         special: [rc4, salsa20, chacha20, rabbit, sosemanuk, sober128],
     );
 

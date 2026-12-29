@@ -102,162 +102,128 @@ macro_rules! new_ccm_cipher {
 
 macro_rules! enc_algorithm {
     (
-        aead: [$(($aead_enum: ident, $aead_func: ident)),* $(,)*],
-        simple_stream: [$($simple: ident),* $(,)*],
-        iv_stream: [$($iv_stream: ident),* $(,)*],
-        block_cipher: [$($block: ident),* $(,)*],
-        rounds_cipher: [$($rounds: ident),* $(,)*] $(,)?
-        cbc_only: [$($cbc: ident),* $(,)*] $(,)?
-        xts: [$(($xts_enum: ident, $xts_func: ident)),* $(,)*] $(,)?
+        aead: [$(($aead_enum:ident, $aead_new:ident)),* $(,)?],
+        simple_stream: [$(($simple_enum:ident, $simple_new:ident)),* $(,)?],
+        iv_stream: [$(($iv_enum:ident, $iv_new:ident)),* $(,)?],
+        block_cipher: [$((
+            $b_name:literal,
+            $b_gcm:ident, $b_eax:ident, $b_ccm:ident, $b_cbc:ident, $b_ctr:ident, $b_cfb:ident, $b_ofb:ident;
+            $fn_gcm:ident, $fn_eax:ident, $fn_ccm:ident, $fn_cbc:ident, $fn_ctr:ident, $fn_cfb:ident, $fn_ofb:ident
+        )),* $(,)?],
+        rounds_cipher: [$((
+            $r_name:literal,
+            $r_gcm:ident, $r_eax:ident, $r_ccm:ident, $r_cbc:ident, $r_ctr:ident, $r_cfb:ident, $r_ofb:ident;
+            $rfn_gcm:ident, $rfn_eax:ident, $rfn_ccm:ident, $rfn_cbc:ident, $rfn_ctr:ident, $rfn_cfb:ident, $rfn_ofb:ident
+        )),* $(,)?],
+        cbc_only: [$(($cbc_name:literal, $cbc_enum:ident, $cbc_new:ident)),* $(,)?],
+        xts: [$(($xts_enum:ident, $xts_new:ident)),* $(,)?] $(,)?
     ) => {
-        paste::paste! {
-            #[derive(Debug, Clone, Copy, ValueEnum)]
-            #[clap(rename_all = "kebab-case")]
-            pub enum EncAlgorithm {
-                $(
-                    #[doc = $aead_enum " AEAD mode"]
-                    $aead_enum,
-                )*
-                $(
-                    #[doc = $simple " stream mode"]
-                    $simple,
-                )*
-                $(
-                    #[doc = $iv_stream " stream mode"]
-                    $iv_stream,
-                )*
-                $(
-                    #[doc=$block " in Gcm mode"]
-                    [<$block Gcm>],
-                    #[doc=$block " in Eax mode"]
-                    [<$block Eax>],
-                    #[doc=$block " in Ccm mode"]
-                    [<$block Ccm>],
-                    #[doc=$block " in Cbc mode"]
-                    [<$block Cbc>],
-                    #[doc=$block " in Ctr mode"]
-                    [<$block Ctr>],
-                    #[doc=$block " in Cfb mode"]
-                    [<$block Cfb>],
-                    #[doc=$block " in Ofb mode"]
-                    [<$block Ofb>],
-                )*
-                $(
-                    #[doc=$cbc " in Cbc mode"]
-                    [<$cbc Cbc>],
-                )*
-                $(
-                    #[doc=$xts_enum " mode"]
-                    $xts_enum,
-                )*
-                $(
-                    #[doc=$rounds " in Gcm mode"]
-                    [<$rounds Gcm>],
-                    #[doc=$rounds " in Eax mode"]
-                    [<$rounds Eax>],
-                    #[doc=$rounds " in Ccm mode"]
-                    [<$rounds Ccm>],
-                    #[doc=$rounds " in Cbc mode"]
-                    [<$rounds Cbc>],
-                    #[doc=$rounds " in Ctr mode"]
-                    [<$rounds Ctr>],
-                    #[doc=$rounds " in Cfb mode"]
-                    [<$rounds Cfb>],
-                    #[doc=$rounds " in Ofb mode"]
-                    [<$rounds Ofb>],
-                )*
-            }
+        #[derive(Debug, Clone, Copy, ValueEnum)]
+        #[clap(rename_all = "kebab-case")]
+        pub enum EncAlgorithm {
+            $(
+                #[doc = concat!(stringify!($aead_enum), " AEAD mode")]
+                $aead_enum,
+            )*
+            $(
+                #[doc = concat!(stringify!($simple_enum), " stream mode")]
+                $simple_enum,
+            )*
+            $(
+                #[doc = concat!(stringify!($iv_enum), " stream mode")]
+                $iv_enum,
+            )*
+            $(
+                #[doc = concat!($b_name, " in Gcm mode")]
+                $b_gcm,
+                #[doc = concat!($b_name, " in Eax mode")]
+                $b_eax,
+                #[doc = concat!($b_name, " in Ccm mode")]
+                $b_ccm,
+                #[doc = concat!($b_name, " in Cbc mode")]
+                $b_cbc,
+                #[doc = concat!($b_name, " in Ctr mode")]
+                $b_ctr,
+                #[doc = concat!($b_name, " in Cfb mode")]
+                $b_cfb,
+                #[doc = concat!($b_name, " in Ofb mode")]
+                $b_ofb,
+            )*
+            $(
+                #[doc = concat!($cbc_name, " in Cbc mode")]
+                $cbc_enum,
+            )*
+            $(
+                #[doc = concat!(stringify!($xts_enum), " mode")]
+                $xts_enum,
+            )*
+            $(
+                #[doc = concat!($r_name, " in Gcm mode")]
+                $r_gcm,
+                #[doc = concat!($r_name, " in Eax mode")]
+                $r_eax,
+                #[doc = concat!($r_name, " in Ccm mode")]
+                $r_ccm,
+                #[doc = concat!($r_name, " in Cbc mode")]
+                $r_cbc,
+                #[doc = concat!($r_name, " in Ctr mode")]
+                $r_ctr,
+                #[doc = concat!($r_name, " in Cfb mode")]
+                $r_cfb,
+                #[doc = concat!($r_name, " in Ofb mode")]
+                $r_ofb,
+            )*
+        }
 
-            impl EncAlgorithm {
-                pub fn to_cipher(
-                    self,
-                    key: &[u8],
-                    iv: &[u8],
-                    rounds: Option<usize>,
-                ) -> CryptoResult<Cipher> {
-                    match self {
-                        $(
-                            EncAlgorithm::$aead_enum => {
-                                EvpAeadCipher::[<new_ $aead_func>](&key).map(Cipher::Aead)
-                            },
-                        )*
-                        $(
-                            EncAlgorithm::[<$block Gcm>] => {
-                                EvpAeadCipher::[<new_ $block:lower _gcm>](&key).map(Cipher::Aead)
-                            },
-                            EncAlgorithm::[<$block Eax>] => {
-                                EvpAeadCipher::[<new_ $block:lower _eax>]::<16>(&key, iv.len()).map(Cipher::Aead)
-                            },
-                            EncAlgorithm::[<$block Ccm>] => {
-                                new_ccm_cipher!([<new_ $block:lower _ccm>], key, iv)
-                            },
-                        )*
-                        $(
-                            EncAlgorithm::[<$rounds Gcm>] => {
-                                EvpAeadCipher::[<new_ $rounds:lower _gcm>](&key, rounds).map(Cipher::Aead)
-                            },
-                            EncAlgorithm::[<$rounds Eax>] => {
-                                EvpAeadCipher::[<new_ $rounds:lower _eax>]::<16>(&key, iv.len(), rounds).map(Cipher::Aead)
-                            },
-                            EncAlgorithm::[<$rounds Ccm>] => {
-                                new_ccm_cipher!([<new_ $rounds:lower _ccm>], key, iv, rounds)
-                            },
-                        )*
-
-                        $(
-                            EncAlgorithm::$simple => {
-                                EvpStreamCipher::[<new_ $simple:lower>](&key).map(Cipher::Stream)
-                            },
-                        )*
-                        $(
-                            EncAlgorithm::$iv_stream => {
-                                EvpStreamCipher::[<new_ $iv_stream:lower>](&key, &iv).map(Cipher::Stream)
-                            },
-                        )*
-                        $(
-                            EncAlgorithm::[<$block Cfb>] => {
-                                EvpStreamCipher::[<new_ $block:lower _cfb>](&key, &iv).map(Cipher::Stream)
-                            },
-                            EncAlgorithm::[<$block Ctr>] => {
-                                EvpStreamCipher::[<new_ $block:lower _ctr>](&key, &iv).map(Cipher::Stream)
-                            },
-                            EncAlgorithm::[<$block Ofb>] => {
-                                EvpStreamCipher::[<new_ $block:lower _ofb>](&key, &iv).map(Cipher::Stream)
-                            },
-                        )*
-                        $(
-                            EncAlgorithm::[<$rounds Cfb>] => {
-                                EvpStreamCipher::[<new_ $rounds:lower _cfb>](&key, &iv, rounds).map(Cipher::Stream)
-                            },
-                            EncAlgorithm::[<$rounds Ctr>] => {
-                                EvpStreamCipher::[<new_ $rounds:lower _ctr>](&key, &iv, rounds).map(Cipher::Stream)
-                            },
-                            EncAlgorithm::[<$rounds Ofb>] => {
-                                EvpStreamCipher::[<new_ $rounds:lower _ofb>](&key, &iv, rounds).map(Cipher::Stream)
-                            },
-                        )*
-
-                        $(
-                            EncAlgorithm::[<$block Cbc>] => {
-                                EvpBlockCipher::[<new_ $block:lower _cbc>](&key, &iv).map(Cipher::Block)
-                            },
-                        )*
-                        $(
-                            EncAlgorithm::[<$rounds Cbc>] => {
-                                EvpBlockCipher::[<new_ $rounds:lower _cbc>](&key, &iv, rounds).map(Cipher::Block)
-                            },
-                        )*
-                        $(
-                            EncAlgorithm::[<$cbc Cbc>] => {
-                                EvpBlockCipher::[<new_ $cbc:lower _cbc>](&key, &iv).map(Cipher::Block)
-                            },
-                        )*
-                        $(
-                            EncAlgorithm::$xts_enum => {
-                                EvpXts::[<new_ $xts_func>](&key).map(Cipher::Xts)
-                            },
-                        )*
-                    }
+        impl EncAlgorithm {
+            pub fn to_cipher(
+                self,
+                key: &[u8],
+                iv: &[u8],
+                rounds: Option<usize>,
+            ) -> CryptoResult<Cipher> {
+                match self {
+                    $(
+                        EncAlgorithm::$aead_enum => EvpAeadCipher::$aead_new(key).map(Cipher::Aead),
+                    )*
+                    $(
+                        EncAlgorithm::$b_gcm => EvpAeadCipher::$fn_gcm(key).map(Cipher::Aead),
+                        EncAlgorithm::$b_eax => EvpAeadCipher::$fn_eax::<16>(key, iv.len()).map(Cipher::Aead),
+                        EncAlgorithm::$b_ccm => new_ccm_cipher!($fn_ccm, key, iv),
+                    )*
+                    $(
+                        EncAlgorithm::$r_gcm => EvpAeadCipher::$rfn_gcm(key, rounds).map(Cipher::Aead),
+                        EncAlgorithm::$r_eax => EvpAeadCipher::$rfn_eax::<16>(key, iv.len(), rounds).map(Cipher::Aead),
+                        EncAlgorithm::$r_ccm => new_ccm_cipher!($rfn_ccm, key, iv, rounds),
+                    )*
+                    $(
+                        EncAlgorithm::$simple_enum => EvpStreamCipher::$simple_new(key).map(Cipher::Stream),
+                    )*
+                    $(
+                        EncAlgorithm::$iv_enum => EvpStreamCipher::$iv_new(key, iv).map(Cipher::Stream),
+                    )*
+                    $(
+                        EncAlgorithm::$b_cfb => EvpStreamCipher::$fn_cfb(key, iv).map(Cipher::Stream),
+                        EncAlgorithm::$b_ctr => EvpStreamCipher::$fn_ctr(key, iv).map(Cipher::Stream),
+                        EncAlgorithm::$b_ofb => EvpStreamCipher::$fn_ofb(key, iv).map(Cipher::Stream),
+                    )*
+                    $(
+                        EncAlgorithm::$r_cfb => EvpStreamCipher::$rfn_cfb(key, iv, rounds).map(Cipher::Stream),
+                        EncAlgorithm::$r_ctr => EvpStreamCipher::$rfn_ctr(key, iv, rounds).map(Cipher::Stream),
+                        EncAlgorithm::$r_ofb => EvpStreamCipher::$rfn_ofb(key, iv, rounds).map(Cipher::Stream),
+                    )*
+                    $(
+                        EncAlgorithm::$b_cbc => EvpBlockCipher::$fn_cbc(key, iv).map(Cipher::Block),
+                    )*
+                    $(
+                        EncAlgorithm::$r_cbc => EvpBlockCipher::$rfn_cbc(key, iv, rounds).map(Cipher::Block),
+                    )*
+                    $(
+                        EncAlgorithm::$cbc_enum => EvpBlockCipher::$cbc_new(key, iv).map(Cipher::Block),
+                    )*
+                    $(
+                        EncAlgorithm::$xts_enum => EvpXts::$xts_new(key).map(Cipher::Xts),
+                    )*
                 }
             }
         }
@@ -266,16 +232,50 @@ macro_rules! enc_algorithm {
 
 enc_algorithm!(
     aead: [
-        (Chacha20Poly1305, chacha20_poly1305),
-        (Xchacha20Poly1305, xchacha20_poly1305),
-        (AesGcmSiv, aes_gcm_siv),
-        (AsconAead128, ascon_aead128),
-        (AesSiv, aes_siv),
+        (Chacha20Poly1305, new_chacha20_poly1305),
+        (Xchacha20Poly1305, new_xchacha20_poly1305),
+        (AesGcmSiv, new_aes_gcm_siv),
+        (AsconAead128, new_ascon_aead128),
+        (AesSiv, new_aes_siv),
     ],
-    simple_stream: [Rc4],
-    iv_stream: [Salsa20, Chacha20, Rabbit, Sosemanuk, Sober128],
-    block_cipher: [Aes, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Rc6, Sm4, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad, Serpent, Idea],
-    rounds_cipher: [Rc2, Rc5, Camellia, Multi2],
-    cbc_only: [Desx],
-    xts: [(AesXts, aes_xts), (Sm4Xts, sm4_xts), (Sm4XtsGb, sm4_xts_gb)],
+    simple_stream: [(Rc4, new_rc4)],
+    iv_stream: [
+        (Salsa20, new_salsa20),
+        (Chacha20, new_chacha20),
+        (Rabbit, new_rabbit),
+        (Sosemanuk, new_sosemanuk),
+        (Sober128, new_sober128),
+    ],
+    block_cipher: [
+        ("Aes", AesGcm, AesEax, AesCcm, AesCbc, AesCtr, AesCfb, AesOfb; new_aes_gcm, new_aes_eax, new_aes_ccm, new_aes_cbc, new_aes_ctr, new_aes_cfb, new_aes_ofb),
+        ("Blowfish", BlowfishGcm, BlowfishEax, BlowfishCcm, BlowfishCbc, BlowfishCtr, BlowfishCfb, BlowfishOfb; new_blowfish_gcm, new_blowfish_eax, new_blowfish_ccm, new_blowfish_cbc, new_blowfish_ctr, new_blowfish_cfb, new_blowfish_ofb),
+        ("Cast5", Cast5Gcm, Cast5Eax, Cast5Ccm, Cast5Cbc, Cast5Ctr, Cast5Cfb, Cast5Ofb; new_cast5_gcm, new_cast5_eax, new_cast5_ccm, new_cast5_cbc, new_cast5_ctr, new_cast5_cfb, new_cast5_ofb),
+        ("Des", DesGcm, DesEax, DesCcm, DesCbc, DesCtr, DesCfb, DesOfb; new_des_gcm, new_des_eax, new_des_ccm, new_des_cbc, new_des_ctr, new_des_cfb, new_des_ofb),
+        ("TripleDes", TripleDesGcm, TripleDesEax, TripleDesCcm, TripleDesCbc, TripleDesCtr, TripleDesCfb, TripleDesOfb; new_tripledes_gcm, new_tripledes_eax, new_tripledes_ccm, new_tripledes_cbc, new_tripledes_ctr, new_tripledes_cfb, new_tripledes_ofb),
+        ("Tea", TeaGcm, TeaEax, TeaCcm, TeaCbc, TeaCtr, TeaCfb, TeaOfb; new_tea_gcm, new_tea_eax, new_tea_ccm, new_tea_cbc, new_tea_ctr, new_tea_cfb, new_tea_ofb),
+        ("Twofish", TwofishGcm, TwofishEax, TwofishCcm, TwofishCbc, TwofishCtr, TwofishCfb, TwofishOfb; new_twofish_gcm, new_twofish_eax, new_twofish_ccm, new_twofish_cbc, new_twofish_ctr, new_twofish_cfb, new_twofish_ofb),
+        ("Xtea", XteaGcm, XteaEax, XteaCcm, XteaCbc, XteaCtr, XteaCfb, XteaOfb; new_xtea_gcm, new_xtea_eax, new_xtea_ccm, new_xtea_cbc, new_xtea_ctr, new_xtea_cfb, new_xtea_ofb),
+        ("Rc6", Rc6Gcm, Rc6Eax, Rc6Ccm, Rc6Cbc, Rc6Ctr, Rc6Cfb, Rc6Ofb; new_rc6_gcm, new_rc6_eax, new_rc6_ccm, new_rc6_cbc, new_rc6_ctr, new_rc6_cfb, new_rc6_ofb),
+        ("Sm4", Sm4Gcm, Sm4Eax, Sm4Ccm, Sm4Cbc, Sm4Ctr, Sm4Cfb, Sm4Ofb; new_sm4_gcm, new_sm4_eax, new_sm4_ccm, new_sm4_cbc, new_sm4_ctr, new_sm4_cfb, new_sm4_ofb),
+        ("Skipjack", SkipjackGcm, SkipjackEax, SkipjackCcm, SkipjackCbc, SkipjackCtr, SkipjackCfb, SkipjackOfb; new_skipjack_gcm, new_skipjack_eax, new_skipjack_ccm, new_skipjack_cbc, new_skipjack_ctr, new_skipjack_cfb, new_skipjack_ofb),
+        ("Kasumi", KasumiGcm, KasumiEax, KasumiCcm, KasumiCbc, KasumiCtr, KasumiCfb, KasumiOfb; new_kasumi_gcm, new_kasumi_eax, new_kasumi_ccm, new_kasumi_cbc, new_kasumi_ctr, new_kasumi_cfb, new_kasumi_ofb),
+        ("Kseed", KseedGcm, KseedEax, KseedCcm, KseedCbc, KseedCtr, KseedCfb, KseedOfb; new_kseed_gcm, new_kseed_eax, new_kseed_ccm, new_kseed_cbc, new_kseed_ctr, new_kseed_cfb, new_kseed_ofb),
+        ("Anubis", AnubisGcm, AnubisEax, AnubisCcm, AnubisCbc, AnubisCtr, AnubisCfb, AnubisOfb; new_anubis_gcm, new_anubis_eax, new_anubis_ccm, new_anubis_cbc, new_anubis_ctr, new_anubis_cfb, new_anubis_ofb),
+        ("Noekeon", NoekeonGcm, NoekeonEax, NoekeonCcm, NoekeonCbc, NoekeonCtr, NoekeonCfb, NoekeonOfb; new_noekeon_gcm, new_noekeon_eax, new_noekeon_ccm, new_noekeon_cbc, new_noekeon_ctr, new_noekeon_cfb, new_noekeon_ofb),
+        ("Khazad", KhazadGcm, KhazadEax, KhazadCcm, KhazadCbc, KhazadCtr, KhazadCfb, KhazadOfb; new_khazad_gcm, new_khazad_eax, new_khazad_ccm, new_khazad_cbc, new_khazad_ctr, new_khazad_cfb, new_khazad_ofb),
+        ("Serpent", SerpentGcm, SerpentEax, SerpentCcm, SerpentCbc, SerpentCtr, SerpentCfb, SerpentOfb; new_serpent_gcm, new_serpent_eax, new_serpent_ccm, new_serpent_cbc, new_serpent_ctr, new_serpent_cfb, new_serpent_ofb),
+        ("Idea", IdeaGcm, IdeaEax, IdeaCcm, IdeaCbc, IdeaCtr, IdeaCfb, IdeaOfb; new_idea_gcm, new_idea_eax, new_idea_ccm, new_idea_cbc, new_idea_ctr, new_idea_cfb, new_idea_ofb),
+    ],
+    rounds_cipher: [
+        ("Rc2", Rc2Gcm, Rc2Eax, Rc2Ccm, Rc2Cbc, Rc2Ctr, Rc2Cfb, Rc2Ofb; new_rc2_gcm, new_rc2_eax, new_rc2_ccm, new_rc2_cbc, new_rc2_ctr, new_rc2_cfb, new_rc2_ofb),
+        ("Rc5", Rc5Gcm, Rc5Eax, Rc5Ccm, Rc5Cbc, Rc5Ctr, Rc5Cfb, Rc5Ofb; new_rc5_gcm, new_rc5_eax, new_rc5_ccm, new_rc5_cbc, new_rc5_ctr, new_rc5_cfb, new_rc5_ofb),
+        ("Camellia", CamelliaGcm, CamelliaEax, CamelliaCcm, CamelliaCbc, CamelliaCtr, CamelliaCfb, CamelliaOfb; new_camellia_gcm, new_camellia_eax, new_camellia_ccm, new_camellia_cbc, new_camellia_ctr, new_camellia_cfb, new_camellia_ofb),
+        ("Multi2", Multi2Gcm, Multi2Eax, Multi2Ccm, Multi2Cbc, Multi2Ctr, Multi2Cfb, Multi2Ofb; new_multi2_gcm, new_multi2_eax, new_multi2_ccm, new_multi2_cbc, new_multi2_ctr, new_multi2_cfb, new_multi2_ofb),
+    ],
+    cbc_only: [("Desx", DesxCbc, new_desx_cbc)],
+    xts: [
+        (AesXts, new_aes_xts),
+        (Sm4Xts, new_sm4_xts),
+        (Sm4XtsGb, new_sm4_xts_gb),
+    ],
 );

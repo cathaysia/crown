@@ -21,7 +21,7 @@ Report vulnerabilities privately using GitHub Security Advisories:
 
 To help us reproduce and assess the issue quickly, please include:
 
-- Affected crate(s) (`crown`, `crown-rustls`, `crown-bin`, `crown-cabi`, `crown-wasm`, or `crown-derive`) and version or commit SHA.
+- Affected crate(s) (`crown`, `crown-rustls`, `crown-bin`, `crown-cabi`, or `crown-wasm`) and version or commit SHA.
 - Enabled Cargo features (e.g. default features, `asm-experimental`, `tls12`, `--no-default-features`) and target architecture/OS.
 - A concise description of the issue and its security impact (e.g. key recovery, signature forgery, authentication bypass, side channel, panic/DoS on untrusted input).
 - A minimal proof of concept, test vector, or fuzzing crash artifact demonstrating the bug.

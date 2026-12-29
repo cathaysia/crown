@@ -31,8 +31,7 @@ set(CROWN_STATIC_LIB "${CROWN_TARGET_DIR}/release/libcrown.a")
 
 file(GLOB_RECURSE CROWN_RUST_SOURCES CONFIGURE_DEPENDS
   "${CROWN_ROOT}/crown/src/*.rs"
-  "${CROWN_ROOT}/crown-cabi/src/*.rs"
-  "${CROWN_ROOT}/crown-derive/src/*.rs")
+  "${CROWN_ROOT}/crown-cabi/src/*.rs")
 list(APPEND CROWN_RUST_SOURCES
   "${CROWN_ROOT}/Cargo.toml"
   "${CROWN_ROOT}/crown/Cargo.toml"

@@ -1,7 +1,5 @@
 use std::io::Write;
 
-use base64::Engine;
-
 use crate::{args::ArgsRand, size_parser::parse_size};
 
 pub fn run_rand(args_hash: ArgsRand) -> anyhow::Result<()> {
@@ -39,7 +37,7 @@ pub fn run_rand(args_hash: ArgsRand) -> anyhow::Result<()> {
     if hex {
         write!(out, "{}", hex::encode(&buf)).unwrap();
     } else if base64 {
-        write!(out, "{}", base64::prelude::BASE64_STANDARD.encode(&buf)).unwrap();
+        write!(out, "{}", crown::utils::base64::encode_standard(&buf)).unwrap();
     } else {
         out.write_all(&buf).unwrap();
     };

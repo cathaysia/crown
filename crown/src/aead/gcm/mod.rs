@@ -20,6 +20,7 @@ use crate::block::BlockCipherMarker;
 use crate::error::{CryptoError, CryptoResult};
 use crate::utils::subtle::xor::xor_bytes;
 use crate::utils::{copy, subtle::constant_time_eq};
+use zeroize::{Zeroize, Zeroizing};
 
 // Constants
 const GCM_BLOCK_SIZE: usize = 16;
@@ -235,26 +236,26 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SI
             return Err(CryptoError::MessageTooLarge);
         }
 
-        let mut h = [0u8; GCM_BLOCK_SIZE];
-        let mut counter = [0u8; GCM_BLOCK_SIZE];
-        let mut tag_mask = [0u8; GCM_BLOCK_SIZE];
+        let mut h = Zeroizing::new([0u8; GCM_BLOCK_SIZE]);
+        let mut counter = Zeroizing::new([0u8; GCM_BLOCK_SIZE]);
+        let mut tag_mask = Zeroizing::new([0u8; GCM_BLOCK_SIZE]);
 
         // Initialize H
-        self.cipher.encrypt_block(&mut h)?;
+        self.cipher.encrypt_block(&mut *h)?;
 
         // Derive counter
         Self::derive_counter(&h, &mut counter, nonce);
 
         // Generate tag mask
-        let tag_mask_copy = tag_mask;
-        self.gcm_counter_crypt_generic(&mut tag_mask, &tag_mask_copy, &mut counter)?;
+        let tag_mask_copy = *tag_mask;
+        self.gcm_counter_crypt_generic(&mut *tag_mask, &tag_mask_copy, &mut counter)?;
 
         // Encrypt data
         self.gcm_counter_crypt_inplace(inout, &mut counter)?;
 
         // Compute authentication tag
-        let mut tag = [0u8; GCM_TAG_SIZE];
-        Self::gcm_auth(&mut tag, &mut h, &tag_mask, inout, additional_data);
+        let mut tag = Zeroizing::new([0u8; GCM_TAG_SIZE]);
+        Self::gcm_auth(&mut *tag, &mut h, &tag_mask, inout, additional_data);
 
         // Return the tag
         let mut result = [0u8; TAG_SIZE];
@@ -291,28 +292,34 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SI
             return Err(CryptoError::MessageTooLarge);
         }
 
-        let mut h = [0u8; GCM_BLOCK_SIZE];
-        let mut counter = [0u8; GCM_BLOCK_SIZE];
-        let mut tag_mask = [0u8; GCM_BLOCK_SIZE];
+        let mut h = Zeroizing::new([0u8; GCM_BLOCK_SIZE]);
+        let mut counter = Zeroizing::new([0u8; GCM_BLOCK_SIZE]);
+        let mut tag_mask = Zeroizing::new([0u8; GCM_BLOCK_SIZE]);
 
         // Initialize H
-        self.cipher.encrypt_block(&mut h)?;
+        self.cipher.encrypt_block(&mut *h)?;
 
         // Derive counter
         Self::derive_counter(&h, &mut counter, nonce);
 
         // Generate tag mask
-        let tag_mask_copy = tag_mask;
-        self.gcm_counter_crypt_generic(&mut tag_mask, &tag_mask_copy, &mut counter)?;
+        let tag_mask_copy = *tag_mask;
+        self.gcm_counter_crypt_generic(&mut *tag_mask, &tag_mask_copy, &mut counter)?;
 
         // Compute expected tag
-        let mut expected_tag = [0u8; GCM_TAG_SIZE];
-        Self::gcm_auth(&mut expected_tag, &mut h, &tag_mask, inout, additional_data);
+        let mut expected_tag = Zeroizing::new([0u8; GCM_TAG_SIZE]);
+        Self::gcm_auth(
+            &mut *expected_tag,
+            &mut h,
+            &tag_mask,
+            inout,
+            additional_data,
+        );
 
         // Verify tag
         if !constant_time_eq(&expected_tag[..TAG_SIZE], tag) {
-            // Clear output in case of tag mismatch
-            inout.fill(0);
+            // Scrub output buffer in case of tag mismatch
+            inout.zeroize();
             return Err(CryptoError::AuthenticationFailed);
         }
 
@@ -346,13 +353,13 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
         src: &[u8],
         counter: &mut [u8; GCM_BLOCK_SIZE],
     ) -> CryptoResult<()> {
-        let mut mask = [0u8; GCM_BLOCK_SIZE];
+        let mut mask = Zeroizing::new([0u8; GCM_BLOCK_SIZE]);
         let mut src_idx = 0;
         let mut out_idx = 0;
 
         while src_idx + GCM_BLOCK_SIZE <= src.len() {
             mask.copy_from_slice(&counter[..]);
-            self.cipher.encrypt_block(&mut mask)?;
+            self.cipher.encrypt_block(&mut *mask)?;
             Self::gcm_inc32(counter);
 
             for i in 0..GCM_BLOCK_SIZE {
@@ -365,7 +372,7 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
 
         if src_idx < src.len() {
             mask.copy_from_slice(&counter[..]);
-            self.cipher.encrypt_block(&mut mask)?;
+            self.cipher.encrypt_block(&mut *mask)?;
             Self::gcm_inc32(counter);
 
             for i in 0..(src.len() - src_idx) {
@@ -384,10 +391,10 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
         inout: &mut [u8],
         counter: &mut [u8; GCM_BLOCK_SIZE],
     ) -> CryptoResult<()> {
-        let mut mask = [0u8; GCM_BLOCK_SIZE];
+        let mut mask = Zeroizing::new([0u8; GCM_BLOCK_SIZE]);
         for chunk in inout.as_chunks_mut::<GCM_BLOCK_SIZE>().0 {
             mask.copy_from_slice(&counter[..]);
-            self.cipher.encrypt_block(&mut mask)?;
+            self.cipher.encrypt_block(&mut *mask)?;
             Self::gcm_inc32(counter);
 
             for (o, m) in chunk.iter_mut().zip(mask.iter()) {
@@ -399,7 +406,7 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
         if tail != 0 {
             let off = inout.len() - tail;
             mask.copy_from_slice(&counter[..]);
-            self.cipher.encrypt_block(&mut mask)?;
+            self.cipher.encrypt_block(&mut *mask)?;
             Self::gcm_inc32(counter);
 
             for (o, m) in inout[off..].iter_mut().zip(mask.iter()) {
@@ -442,8 +449,9 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
         len_block[8..].copy_from_slice(&ct_bits.to_be_bytes());
 
         // Compute GHASH(H, additional_data, ciphertext, len_block)
-        let h_key = *h;
+        let mut h_key = *h;
         crate::block::aes::ghash::ghash(h, &h_key, &[additional_data, ciphertext, &len_block]);
+        h_key.zeroize();
 
         copy(out, h);
         xor_bytes(out, tag_mask);

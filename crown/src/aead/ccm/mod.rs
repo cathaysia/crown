@@ -6,6 +6,7 @@ use crate::{
     error::{CryptoError, CryptoResult},
     utils::subtle::constant_time_eq,
 };
+use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(crown_x86_64_asm)]
 use crate::block::aes::aesni;
@@ -123,7 +124,7 @@ impl<F: FnMut(&[u8; CCM_BLOCK_SIZE]) -> CryptoResult<()>> MacBlocks<F> {
             self.offset += 1;
             if self.offset == CCM_BLOCK_SIZE {
                 (self.mac_block)(&self.block)?;
-                self.block.fill(0);
+                self.block.zeroize();
                 self.offset = 0;
             }
         }
@@ -132,7 +133,9 @@ impl<F: FnMut(&[u8; CCM_BLOCK_SIZE]) -> CryptoResult<()>> MacBlocks<F> {
 
     fn finish(mut self) -> CryptoResult<()> {
         if self.offset != 0 {
-            (self.mac_block)(&self.block)?;
+            let res = (self.mac_block)(&self.block);
+            self.block.zeroize();
+            res?;
         }
         Ok(())
     }
@@ -168,7 +171,7 @@ fn mask_tag_with<const TAG_SIZE: usize, F: FnMut(&mut [u8; CCM_BLOCK_SIZE]) -> C
     q: usize,
     mut encrypt_block: F,
 ) -> CryptoResult<[u8; TAG_SIZE]> {
-    let mut s0 = counter_block(nonce, 0, q);
+    let mut s0 = Zeroizing::new(counter_block(nonce, 0, q));
     encrypt_block(&mut s0)?;
 
     let mut result = [0u8; TAG_SIZE];
@@ -318,8 +321,8 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize>
     fn apply_ctr(&self, inout: &mut [u8], nonce: &[u8]) -> CryptoResult<()> {
         let mut counter = 1usize;
         for chunk in inout.chunks_mut(CCM_BLOCK_SIZE) {
-            let mut mask = Self::counter(nonce, counter);
-            self.cipher.encrypt_block(&mut mask)?;
+            let mut mask = Zeroizing::new(Self::counter(nonce, counter));
+            self.cipher.encrypt_block(&mut *mask)?;
             for i in 0..chunk.len() {
                 chunk[i] ^= mask[i];
             }
@@ -359,7 +362,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SI
     ) -> CryptoResult<[u8; TAG_SIZE]> {
         self.validate_nonce_and_len(nonce, inout.len())?;
 
-        let tag = self.raw_tag(inout, nonce, additional_data)?;
+        let tag = Zeroizing::new(self.raw_tag(inout, nonce, additional_data)?);
         self.apply_ctr(inout, nonce)?;
         self.mask_tag(&tag, nonce)
     }
@@ -380,10 +383,10 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SI
         }
 
         self.apply_ctr(inout, nonce)?;
-        let raw = self.raw_tag(inout, nonce, additional_data)?;
-        let expected_tag = self.mask_tag(&raw, nonce)?;
-        if !constant_time_eq(&expected_tag, tag) {
-            inout.fill(0);
+        let raw = Zeroizing::new(self.raw_tag(inout, nonce, additional_data)?);
+        let expected_tag = Zeroizing::new(self.mask_tag(&raw, nonce)?);
+        if !constant_time_eq(&*expected_tag, tag) {
+            inout.zeroize();
             return Err(CryptoError::AuthenticationFailed);
         }
 
@@ -459,7 +462,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
             Ok(())
         };
 
-        let mut state = [0u8; CCM_BLOCK_SIZE];
+        let mut state = Zeroizing::new([0u8; CCM_BLOCK_SIZE]);
         let b0 = b0_block(
             nonce,
             inout.len() as u64,
@@ -481,9 +484,9 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
             for i in 0..tail.len() {
                 state[i] ^= tail[i];
             }
-            aesni::encrypt_block(&mut state, key);
-            let mut mask = counter;
-            aesni::encrypt_block(&mut mask, key);
+            aesni::encrypt_block(&mut *state, key);
+            let mut mask = Zeroizing::new(counter);
+            aesni::encrypt_block(&mut *mask, key);
             for i in 0..tail.len() {
                 tail[i] ^= mask[i];
             }
@@ -514,7 +517,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
             Ok(())
         };
 
-        let mut state = [0u8; CCM_BLOCK_SIZE];
+        let mut state = Zeroizing::new([0u8; CCM_BLOCK_SIZE]);
         let b0 = b0_block(
             nonce,
             inout.len() as u64,
@@ -535,22 +538,23 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesCcm<TAG_SIZE, NONCE_SIZE
             ctr64_add(&mut counter, blocks);
         }
         if !tail.is_empty() {
-            let mut mask = counter;
-            aesni::encrypt_block(&mut mask, key);
+            let mut mask = Zeroizing::new(counter);
+            aesni::encrypt_block(&mut *mask, key);
             for i in 0..tail.len() {
                 let plain = mask[i] ^ tail[i];
                 tail[i] = plain;
                 state[i] ^= plain;
             }
-            aesni::encrypt_block(&mut state, key);
+            aesni::encrypt_block(&mut *state, key);
         }
 
-        let expected: [u8; TAG_SIZE] = mask_tag_with(&state, nonce, q, |block| {
-            aesni::encrypt_block(block, key);
-            Ok(())
-        })?;
-        if !constant_time_eq(&expected, tag) {
-            inout.fill(0);
+        let expected: Zeroizing<[u8; TAG_SIZE]> =
+            Zeroizing::new(mask_tag_with(&state, nonce, q, |block| {
+                aesni::encrypt_block(block, key);
+                Ok(())
+            })?);
+        if !constant_time_eq(&*expected, tag) {
+            inout.zeroize();
             return Err(CryptoError::AuthenticationFailed);
         }
 

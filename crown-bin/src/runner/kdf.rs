@@ -1,5 +1,3 @@
-use base64::Engine;
-
 use crate::args::ArgsKdf;
 
 pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
@@ -194,7 +192,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
     let output = if hex {
         hex::encode(&derived_key)
     } else if base64 {
-        base64::prelude::BASE64_STANDARD.encode(&derived_key)
+        crown::utils::base64::encode_standard(&derived_key)
     } else {
         String::from_utf8_lossy(&derived_key).to_string()
     };

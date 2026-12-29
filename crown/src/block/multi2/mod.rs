@@ -3,6 +3,7 @@ mod tests;
 
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
+use zeroize::Zeroize;
 
 /// MULTI2 64-bit block cipher implementation (ISO/IEC 9979).
 pub struct Multi2 {
@@ -18,7 +19,6 @@ impl core::fmt::Debug for Multi2 {
 
 impl Drop for Multi2 {
     fn drop(&mut self) {
-        use zeroize::Zeroize;
         self.uk.zeroize();
         self.rounds.zeroize();
     }
@@ -59,9 +59,9 @@ impl Multi2 {
         let mut uk = [0u32; 8];
         Self::setup(&mut dk, &sk, &mut uk);
 
-        // Security: clear sensitive data
-        sk.fill(0);
-        dk.fill(0);
+        // Security: scrub temporary key words with volatile zeroization
+        sk.zeroize();
+        dk.zeroize();
 
         Ok(Self { uk, rounds })
     }
