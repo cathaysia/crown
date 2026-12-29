@@ -1,6 +1,6 @@
 //! P-256 nistz256 assembly port.
 //!
-//! [`driver`] routes `crate::ec`'s P-256 scalar multiplication through the
+//! `driver` routes `crate::ec`'s P-256 scalar multiplication through the
 //! assembly when the `asm` feature is on. See `NOTES.md` for the source
 //! path, config pins, symbol list and register/field layout.
 

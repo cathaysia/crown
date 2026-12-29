@@ -2,9 +2,9 @@
 //!
 //! x86_64 reads the `OPENSSL_ia32cap_P` flags that the cpuid assembly fills
 //! from the `.init` section at load time. aarch64 reads the Linux HWCAP words
-//! into `OPENSSL_armcap_P` (see [`armcap`]), the global the aarch64 assembly
+//! into `OPENSSL_armcap_P` (see `armcap`), the global the aarch64 assembly
 //! modules test at their entry points. riscv64 reads `riscv_hwprobe` (see
-//! [`riscvcap`]) into a capability word of its own; its assembly does not
+//! `riscvcap`) into a capability word of its own; its assembly does not
 //! self-dispatch, so the query answers the dispatch sites directly.
 
 #[cfg(crown_x86_64_asm)]
