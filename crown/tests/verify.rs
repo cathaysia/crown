@@ -67,13 +67,14 @@ fn chain_verifies_and_reports_anchors() {
     let intermediate = cert("inter");
     let result = verify_certificate(&store, &leaf, &options(vec![intermediate.clone()]))
         .expect("chain verifies");
-    assert_eq!(result.chain.len(), 3);
+    assert_eq!(result.chain().len(), 3);
     assert_eq!(result.leaf().subject(), leaf.subject());
     assert_eq!(
         result.trust_anchor().tbs_der(),
         store.trusted_certificates()[0].tbs_der()
     );
-    assert_eq!(result.chain[1].subject(), intermediate.subject());
+    assert_eq!(result.chain()[1].subject(), intermediate.subject());
+    assert_eq!(result.into_chain().len(), 3);
 
     // The chain is rebuilt from the caller's intermediates only
     // (`openssl verify` reports error 20 at depth 0 for the same input).
@@ -510,7 +511,7 @@ fn issuance_and_crl_round_trip() {
     store.add_trusted_certificate(root.clone());
     let opts = options(vec![intermediate.clone()]).purpose(Purpose::SslServer);
     let result = verify_certificate(&store, &leaf, &opts).expect("issued chain verifies");
-    assert_eq!(result.chain.len(), 3);
+    assert_eq!(result.chain().len(), 3);
 
     // A leaf outside the permitted subtree is rejected.
     let mut bad_builder = CertificateBuilder::from_request(&leaf_request, algorithm);
@@ -589,7 +590,7 @@ fn partial_chain_ends_at_a_trusted_intermediate() {
         ..options(Vec::new())
     };
     let result = verify_certificate(&store, &leaf, &partial).expect("partial chain verifies");
-    assert_eq!(result.chain.len(), 2);
+    assert_eq!(result.chain().len(), 2);
     assert_eq!(
         result.trust_anchor().subject(),
         intermediate.subject(),
@@ -618,6 +619,6 @@ fn partial_chain_accepts_a_trusted_leaf() {
         ..options(Vec::new())
     };
     let result = verify_certificate(&store, &leaf, &partial).expect("pinned leaf verifies");
-    assert_eq!(result.chain.len(), 1);
+    assert_eq!(result.chain().len(), 1);
     assert_eq!(result.leaf().subject(), leaf.subject());
 }

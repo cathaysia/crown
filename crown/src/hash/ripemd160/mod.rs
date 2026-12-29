@@ -210,6 +210,7 @@ pub fn new_ripemd160() -> Ripemd160 {
 }
 
 /// Compute the RIPEMD-160 checksum of the input.
+#[must_use]
 pub fn sum_ripemd160(input: &[u8]) -> [u8; 20] {
     let mut h = new_ripemd160();
     h.update(input);

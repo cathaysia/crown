@@ -86,11 +86,11 @@ pub fn run_x509(args: ArgsX509) -> anyhow::Result<()> {
             }
             match crown::x509::verify_certificate(&store, &certificate, &options) {
                 Ok(result) => {
-                    println!("OK (chain length {})", result.chain.len());
-                    for (index, element) in result.chain.iter().enumerate() {
+                    println!("OK (chain length {})", result.chain().len());
+                    for (index, element) in result.chain().iter().enumerate() {
                         let role = if index == 0 {
                             "leaf"
-                        } else if index + 1 == result.chain.len() {
+                        } else if index + 1 == result.chain().len() {
                             "anchor"
                         } else {
                             "intermediate"

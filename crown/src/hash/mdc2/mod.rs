@@ -273,6 +273,7 @@ pub fn new_mdc2() -> Mdc2 {
 }
 
 /// Compute the MDC-2 checksum of the input (default padding).
+#[must_use]
 pub fn sum_mdc2(input: &[u8]) -> [u8; 16] {
     let mut h = new_mdc2();
     h.update(input);

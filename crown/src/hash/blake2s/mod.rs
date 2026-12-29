@@ -204,6 +204,7 @@ pub fn new256(key: Option<&[u8]>) -> CryptoResult<Blake2s<32>> {
 }
 
 /// Compute the BLAKE2s-128 checksum of the input.
+#[must_use]
 pub fn sum128(data: &[u8]) -> [u8; 16] {
     let mut digest = Blake2s128::new();
     digest.update(data);
@@ -211,6 +212,7 @@ pub fn sum128(data: &[u8]) -> [u8; 16] {
 }
 
 /// Compute the BLAKE2s-256 checksum of the input.
+#[must_use]
 pub fn sum256(data: &[u8]) -> [u8; 32] {
     let mut digest = Blake2s256::new();
     digest.update(data);

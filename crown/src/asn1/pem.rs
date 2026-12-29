@@ -22,6 +22,7 @@ pub struct PemBlock {
 /// Encode `data` as a PEM block with the given label.
 ///
 /// The label must be non-empty printable ASCII.
+#[must_use]
 pub fn encode(label: &str, data: &[u8]) -> String {
     let mut out = String::new();
     out.push_str("-----BEGIN ");
@@ -95,13 +96,14 @@ pub fn parse_first(input: &str) -> CryptoResult<PemBlock> {
         .ok_or(CryptoError::Asn1Error("pem: no block found"))
 }
 
-/// Standard base64 with padding.
-pub(crate) fn base64_encode(data: &[u8]) -> String {
+/// Encode bytes as standard padded RFC 4648 Base64 (without line breaks).
+#[must_use]
+pub fn base64_encode(data: &[u8]) -> String {
     crate::utils::base64::encode_standard(data)
 }
 
-/// Standard base64 decoder; whitespace must already be stripped and padding is required.
-pub(crate) fn base64_decode(text: &str) -> CryptoResult<Vec<u8>> {
+/// Decode standard padded RFC 4648 Base64 (whitespace must already be stripped).
+pub fn base64_decode(text: &str) -> CryptoResult<Vec<u8>> {
     use crate::utils::base64::Base64DecodeError;
     crate::utils::base64::decode_standard_padded(text.as_bytes()).map_err(|err| match err {
         Base64DecodeError::DataAfterPadding => {

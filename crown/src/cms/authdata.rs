@@ -317,6 +317,7 @@ enum RecipientKind {
 
 impl AuthenticatedDataBuilder {
     /// A builder authenticating `content` with HMAC-SHA256.
+    #[must_use]
     pub fn new(content: Vec<u8>) -> Self {
         AuthenticatedDataBuilder {
             content,
@@ -329,12 +330,14 @@ impl AuthenticatedDataBuilder {
     }
 
     /// Use a different MAC algorithm.
+    #[must_use]
     pub fn mac_algorithm(mut self, mac_algorithm: AlgorithmIdentifier) -> Self {
         self.mac_algorithm = mac_algorithm;
         self
     }
 
     /// Wrap the MAC key to an RSA recipient (PKCS#1 v1.5 key transport).
+    #[must_use]
     pub fn add_rsa_recipient(mut self, certificate: &Certificate) -> Self {
         self.recipients.push(RecipientKind::Rsa {
             certificate: certificate.clone(),
@@ -343,6 +346,7 @@ impl AuthenticatedDataBuilder {
     }
 
     /// Wrap the MAC key with a password recipient.
+    #[must_use]
     pub fn add_password_recipient(mut self, password: &[u8], iterations: u32) -> Self {
         self.recipients.push(RecipientKind::Password {
             password: password.to_vec(),
@@ -352,6 +356,7 @@ impl AuthenticatedDataBuilder {
     }
 
     /// Wrap the MAC key with a KEK.
+    #[must_use]
     pub fn add_kek_recipient(mut self, kek: &[u8], key_id: &[u8]) -> Self {
         self.recipients.push(RecipientKind::Kek {
             kek: kek.to_vec(),

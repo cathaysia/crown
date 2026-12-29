@@ -30,7 +30,8 @@ pub struct Validity {
 
 impl Validity {
     /// Whether the Unix timestamp `now` falls inside the window.
-    pub fn contains(&self, now: i64) -> bool {
+    #[must_use]
+    pub const fn contains(&self, now: i64) -> bool {
         self.not_before.to_unix() <= now && now <= self.not_after.to_unix()
     }
 }
@@ -496,9 +497,20 @@ pub struct CertificateBuilder {
     pub signature_algorithm: SignatureAlgorithm,
 }
 
+const DEFAULT_NOT_BEFORE: Asn1Time = match Asn1Time::new(2020, 1, 1, 0, 0, 0, true) {
+    Ok(time) => time,
+    Err(_) => panic!("valid static time"),
+};
+
+const DEFAULT_NOT_AFTER: Asn1Time = match Asn1Time::new(2049, 12, 31, 23, 59, 59, true) {
+    Ok(time) => time,
+    Err(_) => panic!("valid static time"),
+};
+
 impl CertificateBuilder {
     /// A v3 builder with a default serial number of 1 and a validity window
     /// of 2020-01-01 .. 2049-12-31 (callers normally override both).
+    #[must_use]
     pub fn new(
         subject: Name,
         subject_public_key_info: SubjectPublicKeyInfo,
@@ -509,8 +521,8 @@ impl CertificateBuilder {
             serial_number: vec![1],
             issuer: subject.clone(),
             subject,
-            not_before: Asn1Time::parse_utc(b"200101000000Z").expect("static time"),
-            not_after: Asn1Time::parse_utc(b"491231235959Z").expect("static time"),
+            not_before: DEFAULT_NOT_BEFORE,
+            not_after: DEFAULT_NOT_AFTER,
             subject_public_key_info,
             extensions: Vec::new(),
             signature_algorithm,
@@ -519,6 +531,7 @@ impl CertificateBuilder {
 
     /// A builder initialized from a certification request: the request's
     /// subject and public key become the certificate's.
+    #[must_use]
     pub fn from_request(
         request: &super::csr::CertificationRequest,
         signature_algorithm: SignatureAlgorithm,
@@ -542,12 +555,14 @@ impl CertificateBuilder {
     }
 
     /// Set the serial number from a positive integer magnitude.
+    #[must_use]
     pub fn serial(mut self, serial_number: Vec<u8>) -> Self {
         self.serial_number = serial_number;
         self
     }
 
     /// Set the validity window.
+    #[must_use]
     pub fn validity(mut self, not_before: Asn1Time, not_after: Asn1Time) -> Self {
         self.not_before = not_before;
         self.not_after = not_after;
@@ -555,12 +570,14 @@ impl CertificateBuilder {
     }
 
     /// Set the issuer name.
+    #[must_use]
     pub fn issuer(mut self, issuer: Name) -> Self {
         self.issuer = issuer;
         self
     }
 
     /// Add an extension.
+    #[must_use]
     pub fn extension(mut self, extension: Extension) -> Self {
         self.extensions.push(extension);
         self

@@ -317,6 +317,7 @@ impl Default for VerifyOptions {
 
 impl VerifyOptions {
     /// Options with a fixed verification time.
+    #[must_use]
     pub fn at(time: i64) -> Self {
         VerifyOptions {
             time: Some(time),
@@ -325,24 +326,28 @@ impl VerifyOptions {
     }
 
     /// Set the required leaf purpose.
+    #[must_use]
     pub fn purpose(mut self, purpose: Purpose) -> Self {
         self.purpose = purpose;
         self
     }
 
     /// Set the flags.
+    #[must_use]
     pub fn flags(mut self, flags: VerifyFlags) -> Self {
         self.flags = flags;
         self
     }
 
     /// Add an untrusted intermediate.
+    #[must_use]
     pub fn untrusted(mut self, certificate: Certificate) -> Self {
         self.untrusted.push(certificate);
         self
     }
 
     /// Add an untrusted CRL.
+    #[must_use]
     pub fn untrusted_crl(mut self, crl: CertificateList) -> Self {
         self.untrusted_crls.push(crl);
         self
@@ -352,17 +357,31 @@ impl VerifyOptions {
 /// A successful verification.
 #[derive(Debug, Clone)]
 pub struct VerifyResult {
-    /// The validated chain, leaf first and trust anchor last.
-    pub chain: Vec<Certificate>,
+    /// The validated chain, leaf first and trust anchor last (never empty).
+    chain: Vec<Certificate>,
 }
 
 impl VerifyResult {
+    /// Borrow the validated certificate chain, leaf first and trust anchor last.
+    #[must_use]
+    pub fn chain(&self) -> &[Certificate] {
+        &self.chain
+    }
+
+    /// Consume the result and return the validated certificate chain.
+    #[must_use]
+    pub fn into_chain(self) -> Vec<Certificate> {
+        self.chain
+    }
+
     /// The trust anchor (the last chain element).
+    #[must_use]
     pub fn trust_anchor(&self) -> &Certificate {
         self.chain.last().expect("verified chains are never empty")
     }
 
     /// The leaf certificate.
+    #[must_use]
     pub fn leaf(&self) -> &Certificate {
         self.chain.first().expect("verified chains are never empty")
     }

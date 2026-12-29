@@ -147,6 +147,7 @@ pub fn new_md5_sha1() -> Md5Sha1 {
 }
 
 /// Compute the MD5+SHA1 composite digest of the input.
+#[must_use]
 pub fn sum_md5_sha1(input: &[u8]) -> [u8; 36] {
     let mut h = new_md5_sha1();
     h.update(input);

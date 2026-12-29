@@ -46,6 +46,7 @@ impl ObjectIdentifier {
     ///
     /// Panics (or fails to compile in a `const` context) if `arcs` has fewer
     /// than two elements or violates ITU-T X.680 root-arc bounds.
+    #[must_use]
     pub const fn from_static(arcs: &'static [u64]) -> Self {
         if let Err(msg) = validate_oid_arcs(arcs) {
             panic!("{}", msg);
@@ -103,6 +104,7 @@ impl ObjectIdentifier {
     }
 
     /// Encode the OID's content octets (without tag and length).
+    #[must_use]
     pub fn to_der_content(&self) -> Vec<u8> {
         let arcs = self.arcs();
         let mut out = Vec::new();
@@ -142,6 +144,7 @@ impl ObjectIdentifier {
     }
 
     /// The arc sequence.
+    #[must_use]
     pub const fn arcs(&self) -> &[u64] {
         match &self.arcs {
             OidStorage::Static(arcs) => arcs,
@@ -150,11 +153,13 @@ impl ObjectIdentifier {
     }
 
     /// Whether this OID equals the given arc slice.
+    #[must_use]
     pub fn matches(&self, arcs: &[u64]) -> bool {
         self.arcs() == arcs
     }
 
     /// Render as a dotted-decimal string.
+    #[must_use]
     pub fn to_dotted_string(&self) -> String {
         let mut out = String::new();
         for (i, arc) in self.arcs().iter().enumerate() {

@@ -265,6 +265,7 @@ pub fn new_whirlpool() -> Whirlpool {
 }
 
 /// Compute the Whirlpool checksum of the input.
+#[must_use]
 pub fn sum_whirlpool(input: &[u8]) -> [u8; 64] {
     let mut h = new_whirlpool();
     h.update(input);

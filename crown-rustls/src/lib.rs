@@ -60,6 +60,7 @@ pub use verify_alg::SUPPORTED_SIG_ALGS;
 ///
 /// Post-quantum hybrid [`kx_group::X25519MLKEM768`] is configured as the first
 /// key exchange group, followed by classical and additional hybrid groups.
+#[must_use]
 pub fn default_provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: DEFAULT_CIPHER_SUITES.to_vec(),
@@ -71,6 +72,7 @@ pub fn default_provider() -> CryptoProvider {
 }
 
 /// Alias for [`default_provider`].
+#[must_use]
 pub fn provider() -> CryptoProvider {
     default_provider()
 }

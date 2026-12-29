@@ -192,7 +192,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
     let output = if hex {
         hex::encode(&derived_key)
     } else if base64 {
-        crown::utils::base64::encode_standard(&derived_key)
+        crown::asn1::pem::base64_encode(&derived_key)
     } else {
         String::from_utf8_lossy(&derived_key).to_string()
     };

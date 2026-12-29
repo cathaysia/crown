@@ -553,6 +553,7 @@ pub struct SignedDataBuilder {
 
 impl SignedDataBuilder {
     /// An attached `id-data` builder over `content`.
+    #[must_use]
     pub fn new(content: Vec<u8>) -> Self {
         SignedDataBuilder {
             content_type: ObjectIdentifier::from_static(oid::OID_PKCS7_DATA),
@@ -565,6 +566,7 @@ impl SignedDataBuilder {
 
     /// A detached `id-data` builder: the digest covers `content`, but the
     /// eContent is omitted from the message.
+    #[must_use]
     pub fn detached(content: Vec<u8>) -> Self {
         SignedDataBuilder {
             detached: true,
@@ -573,12 +575,14 @@ impl SignedDataBuilder {
     }
 
     /// Embed a certificate.
+    #[must_use]
     pub fn add_certificate(mut self, certificate: Certificate) -> Self {
         self.certificates.push(certificate);
         self
     }
 
     /// Set the signing time attribute (included when signing).
+    #[must_use]
     pub fn signing_time(mut self, time: Asn1Time) -> Self {
         self.signing_time = Some(time);
         self

@@ -38,6 +38,7 @@ pub struct SignerSpec {
 
 impl SignerSpec {
     /// A signer with contentType/messageDigest attributes only.
+    #[must_use]
     pub fn new(
         key: PrivateKey,
         certificate: Certificate,
@@ -56,6 +57,7 @@ impl SignerSpec {
     }
 
     /// Use an explicit SM2 identity.
+    #[must_use]
     pub fn sm2_id(mut self, sm2_id: Vec<u8>) -> Self {
         self.sm2_id = sm2_id;
         self
@@ -74,6 +76,7 @@ pub struct SignedDataMultiBuilder {
 
 impl SignedDataMultiBuilder {
     /// An attached `id-data` builder over `content`.
+    #[must_use]
     pub fn new(content: Vec<u8>) -> Self {
         SignedDataMultiBuilder {
             content_type: ObjectIdentifier::from_static(crate::asn1::oid::OID_PKCS7_DATA),
@@ -86,6 +89,7 @@ impl SignedDataMultiBuilder {
 
     /// A detached `id-data` builder: the digest covers `content`, but the
     /// eContent is omitted.
+    #[must_use]
     pub fn detached(content: Vec<u8>) -> Self {
         SignedDataMultiBuilder {
             detached: true,
@@ -94,18 +98,21 @@ impl SignedDataMultiBuilder {
     }
 
     /// Use a different encapsulated content type.
+    #[must_use]
     pub fn content_type(mut self, content_type: ObjectIdentifier) -> Self {
         self.content_type = content_type;
         self
     }
 
     /// Embed a certificate.
+    #[must_use]
     pub fn add_certificate(mut self, certificate: Certificate) -> Self {
         self.certificates.push(certificate);
         self
     }
 
     /// Add a signer.
+    #[must_use]
     pub fn add_signer(mut self, signer: SignerSpec) -> Self {
         self.signers.push(signer);
         self

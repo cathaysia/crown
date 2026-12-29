@@ -209,6 +209,7 @@ pub fn new_md4() -> Md4 {
 }
 
 /// Compute the Md4 checksum of the input.
+#[must_use]
 pub fn sum_md4(input: &[u8]) -> [u8; 16] {
     let mut h = new_md4();
     h.update(input);

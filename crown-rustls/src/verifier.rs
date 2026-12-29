@@ -81,6 +81,7 @@ impl CrownServerCertVerifier {
     ///
     /// When `store` contains one or more CRLs, leaf revocation checking
     /// (`VerifyFlags::crl_check`) is enabled automatically.
+    #[must_use]
     pub fn new(store: impl Into<Arc<Store>>) -> Self {
         let store = store.into();
         let flags = VerifyFlags {
@@ -95,6 +96,7 @@ impl CrownServerCertVerifier {
     }
 
     /// Override the [`VerifyFlags`] passed to [`verify_certificate`].
+    #[must_use]
     pub fn with_flags(mut self, flags: VerifyFlags) -> Self {
         self.flags = flags;
         self
@@ -102,12 +104,14 @@ impl CrownServerCertVerifier {
 
     /// Advertise trusted CA subjects in the TLS 1.3 `certificate_authorities`
     /// ClientHello extension.
+    #[must_use]
     pub fn with_root_hint_subjects(mut self, subjects: Vec<DistinguishedName>) -> Self {
         self.root_hint_subjects = Some(subjects);
         self
     }
 
     /// Borrow the underlying [`Store`].
+    #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
     }
@@ -148,11 +152,11 @@ impl ServerCertVerifier for CrownServerCertVerifier {
 
         let verified =
             verify_certificate(&self.store, &leaf, &options).map_err(map_verify_error)?;
-        check_chain_key_policy(&verified.chain)?;
+        check_chain_key_policy(verified.chain())?;
         verify_server_identity(&leaf, server_name)?;
 
         if !ocsp_response.is_empty() {
-            let issuer = verified.chain.get(1).unwrap_or_else(|| verified.leaf());
+            let issuer = verified.chain().get(1).unwrap_or_else(|| verified.leaf());
             verify_stapled_ocsp(&leaf, issuer, ocsp_response, now_secs)?;
         }
 
@@ -201,12 +205,14 @@ pub struct CrownClientCertVerifier {
 impl CrownClientCertVerifier {
     /// Create a client certificate verifier that requires every connecting
     /// client to present a valid certificate chaining to `store`.
+    #[must_use]
     pub fn new(store: impl Into<Arc<Store>>) -> Self {
         Self::build(store.into(), true)
     }
 
     /// Create a client certificate verifier that requests client certificates
     /// but allows clients to connect without presenting one.
+    #[must_use]
     pub fn allow_unauthenticated(store: impl Into<Arc<Store>>) -> Self {
         Self::build(store.into(), false)
     }
@@ -230,6 +236,7 @@ impl CrownClientCertVerifier {
     }
 
     /// Override the [`VerifyFlags`] passed to [`verify_certificate`].
+    #[must_use]
     pub fn with_flags(mut self, flags: VerifyFlags) -> Self {
         self.flags = flags;
         self
@@ -237,12 +244,14 @@ impl CrownClientCertVerifier {
 
     /// Override the CA distinguished names hinted to clients in
     /// `CertificateRequest`.
+    #[must_use]
     pub fn with_root_hint_subjects(mut self, subjects: Vec<DistinguishedName>) -> Self {
         self.root_hint_subjects = subjects;
         self
     }
 
     /// Borrow the underlying [`Store`].
+    #[must_use]
     pub fn store(&self) -> &Store {
         &self.store
     }
@@ -294,7 +303,7 @@ impl ClientCertVerifier for CrownClientCertVerifier {
 
         let verified =
             verify_certificate(&self.store, &leaf, &options).map_err(map_verify_error)?;
-        check_chain_key_policy(&verified.chain)?;
+        check_chain_key_policy(verified.chain())?;
 
         Ok(ClientCertVerified::assertion())
     }
