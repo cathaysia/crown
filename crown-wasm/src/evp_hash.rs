@@ -112,62 +112,56 @@ impl Hash {
 
 macro_rules! impl_hash_methods {
     (
-        normal: [$($normal:ident),* $(,)?],
-        xof: [$(($xof_name:ident, $xof_kind:ident)),* $(,)?],
-        variant: [$($variant:ident),* $(,)?] $(,)?
+        normal: [$(($fn_new:ident, $fn_hmac:ident)),* $(,)?],
+        xof: [$(($xof_fn:ident, $xof_hmac_fn:ident, $xof_kind:ident)),* $(,)?],
+        variant: [$($var_fn:ident),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
+            #[wasm_bindgen]
+            impl Hash {
                 #[wasm_bindgen]
-                impl Hash {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $normal:lower>]() -> Result<Hash, JsValue> {
-                        match EvpHash::[<new_ $normal:lower>]() {
-                            Ok(hash) => Ok(Hash::from_digest(hash)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create hash: {:?}", e))),
-                        }
+                pub fn $fn_new() -> Result<Hash, JsValue> {
+                    match EvpHash::$fn_new() {
+                        Ok(hash) => Ok(Hash::from_digest(hash)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create hash: {:?}", e))),
                     }
+                }
 
-                    #[wasm_bindgen]
-                    pub fn [<new_ $normal:lower _hmac>](key: &[u8]) -> Result<Hash, JsValue> {
-                        match EvpHash::[<new_ $normal:lower _hmac>](key) {
-                            Ok(hash) => Ok(Hash::from_digest(hash)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create HMAC: {:?}", e))),
-                        }
+                #[wasm_bindgen]
+                pub fn $fn_hmac(key: &[u8]) -> Result<Hash, JsValue> {
+                    match EvpHash::$fn_hmac(key) {
+                        Ok(hash) => Ok(Hash::from_digest(hash)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create HMAC: {:?}", e))),
                     }
                 }
             }
         )*
         $(
-            paste::paste! {
+            #[wasm_bindgen]
+            impl Hash {
                 #[wasm_bindgen]
-                impl Hash {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $xof_name:lower>]() -> Result<Hash, JsValue> {
-                        Ok(Hash::from_xof(XofKind::$xof_kind))
-                    }
+                pub fn $xof_fn() -> Result<Hash, JsValue> {
+                    Ok(Hash::from_xof(XofKind::$xof_kind))
+                }
 
-                    #[wasm_bindgen]
-                    pub fn [<new_ $xof_name:lower _hmac>](key: &[u8]) -> Result<Hash, JsValue> {
-                        match EvpHash::[<new_ $xof_name:lower _hmac>](key) {
-                            Ok(hash) => Ok(Hash::from_digest(hash)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create HMAC: {:?}", e))),
-                        }
+                #[wasm_bindgen]
+                pub fn $xof_hmac_fn(key: &[u8]) -> Result<Hash, JsValue> {
+                    match EvpHash::$xof_hmac_fn(key) {
+                        Ok(hash) => Ok(Hash::from_digest(hash)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create HMAC: {:?}", e))),
                     }
                 }
             }
         )*
         $(
-            paste::paste! {
+            #[wasm_bindgen]
+            impl Hash {
                 #[wasm_bindgen]
-                impl Hash {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $variant:lower>](key: Option<Vec<u8>>, output_len: usize) -> Result<Hash, JsValue> {
-                        let key_opt = key.as_ref().map(|k| k.as_slice());
-                        match EvpHash::[<new_ $variant:lower>](key_opt, output_len) {
-                            Ok(hash) => Ok(Hash::from_digest(hash)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create hash: {:?}", e))),
-                        }
+                pub fn $var_fn(key: Option<Vec<u8>>, output_len: usize) -> Result<Hash, JsValue> {
+                    let key_opt = key.as_ref().map(|k| k.as_slice());
+                    match EvpHash::$var_fn(key_opt, output_len) {
+                        Ok(hash) => Ok(Hash::from_digest(hash)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create hash: {:?}", e))),
                     }
                 }
             }
@@ -177,15 +171,31 @@ macro_rules! impl_hash_methods {
 
 impl_hash_methods!(
     normal: [
-        md2, md4, md5, sha1, sha224, sha256, sha384, sha512,
-        sha512_224, sha512_256, sha3_224, sha3_256, sha3_384,
-        sha3_512, sm3, md5_sha1, ripemd160, mdc2, whirlpool
+        (new_md2, new_md2_hmac),
+        (new_md4, new_md4_hmac),
+        (new_md5, new_md5_hmac),
+        (new_sha1, new_sha1_hmac),
+        (new_sha224, new_sha224_hmac),
+        (new_sha256, new_sha256_hmac),
+        (new_sha384, new_sha384_hmac),
+        (new_sha512, new_sha512_hmac),
+        (new_sha512_224, new_sha512_224_hmac),
+        (new_sha512_256, new_sha512_256_hmac),
+        (new_sha3_224, new_sha3_224_hmac),
+        (new_sha3_256, new_sha3_256_hmac),
+        (new_sha3_384, new_sha3_384_hmac),
+        (new_sha3_512, new_sha3_512_hmac),
+        (new_sm3, new_sm3_hmac),
+        (new_md5_sha1, new_md5_sha1_hmac),
+        (new_ripemd160, new_ripemd160_hmac),
+        (new_mdc2, new_mdc2_hmac),
+        (new_whirlpool, new_whirlpool_hmac),
     ],
     xof: [
-        (shake128, Shake128),
-        (shake256, Shake256),
+        (new_shake128, new_shake128_hmac, Shake128),
+        (new_shake256, new_shake256_hmac, Shake256),
     ],
-    variant: [blake2s, blake2b],
+    variant: [new_blake2s, new_blake2b],
 );
 
 #[wasm_bindgen]

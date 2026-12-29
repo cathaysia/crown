@@ -11,6 +11,7 @@ use crate::block::aes::Aes;
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
 use crate::utils::copy;
+use zeroize::Zeroize;
 
 // GCM represents a Galois Counter Mode with a specific key.
 pub struct Gcm<const NONCE_SIZE: usize = 12, const TAG_SIZE: usize = 16> {
@@ -133,9 +134,9 @@ impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> Aead<TAG_SIZE> for Gcm<NONC
             Err(err) => {
                 // We sometimes decrypt and authenticate concurrently, so we overwrite
                 // dst in the event of a tag mismatch. To be consistent across platforms
-                // and to avoid releasing unauthenticated plaintext, we clear the buffer
-                // in the event of an error.
-                inout.fill(0);
+                // and to avoid releasing unauthenticated plaintext, we scrub the buffer
+                // in the event of an error using volatile zeroization.
+                inout.zeroize();
                 Err(err)
             }
         }

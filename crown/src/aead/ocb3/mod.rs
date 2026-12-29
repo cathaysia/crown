@@ -12,7 +12,7 @@ use crate::{
     error::{CryptoError, CryptoResult},
     utils::subtle::constant_time_eq,
 };
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// One OCB block; `MAX_BLOCK_SIZE` covers every supported cipher, the active
 /// prefix is `block_size()` bytes.
@@ -170,8 +170,8 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
 
     fn process_nonce(&self, nonce: &[u8]) -> CryptoResult<Block> {
         let block_size = self.cipher.block_size();
-        let mut nonce_formatted = new_array(block_size);
-        let mut stretch = [0u8; 24];
+        let mut nonce_formatted = Zeroizing::new(new_array(block_size));
+        let mut stretch = Zeroizing::new([0u8; 24]);
 
         let nonce_len = nonce.len();
 
@@ -179,7 +179,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
         nonce_formatted[block_size - nonce_len..block_size].copy_from_slice(nonce);
         nonce_formatted[block_size - nonce_len - 1] |= 1;
 
-        let mut ktop = nonce_formatted.clone();
+        let mut ktop = Zeroizing::new((*nonce_formatted).clone());
         ktop[block_size - 1] &= 0xc0;
         self.cipher.encrypt_block(&mut ktop)?;
 
@@ -226,13 +226,13 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
         }
 
         let block_size = self.cipher.block_size();
-        let mut ad_offset = new_array(block_size);
+        let mut ad_offset = Zeroizing::new(new_array(block_size));
         let ad_full_blocks = additional_data.len() / block_size;
 
         for i in 0..ad_full_blocks {
             let start = i * block_size;
             let end = start + block_size;
-            let mut block = new_array(block_size);
+            let mut block = Zeroizing::new(new_array(block_size));
             block[..block_size].copy_from_slice(&additional_data[start..end]);
 
             Self::xor_blocks(&mut ad_offset, self.get_l(i + 1));
@@ -244,7 +244,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
         let remaining = additional_data.len() % block_size;
         if remaining > 0 {
             Self::xor_blocks(&mut ad_offset, &self.l_star[..block_size]);
-            let mut block = new_array(block_size);
+            let mut block = Zeroizing::new(new_array(block_size));
             let start = ad_full_blocks * block_size;
             block[..remaining].copy_from_slice(&additional_data[start..start + remaining]);
             block[remaining] = 0x80;
@@ -316,7 +316,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
         }
 
         Self::xor_blocks(offset, &self.l_star[..block_size]);
-        let mut pad = offset.clone();
+        let mut pad = Zeroizing::new(offset.clone());
         self.cipher.encrypt_block(&mut pad)?;
 
         let start = full_blocks * block_size;
@@ -383,9 +383,9 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Aead<TAG_SI
         }
 
         let block_size = self.cipher.block_size();
-        let mut offset = self.process_nonce(nonce)?;
-        let mut checksum = new_array(block_size);
-        let mut sum = new_array(block_size);
+        let mut offset = Zeroizing::new(self.process_nonce(nonce)?);
+        let mut checksum = Zeroizing::new(new_array(block_size));
+        let mut sum = Zeroizing::new(new_array(block_size));
 
         self.aad_sum(additional_data, &mut sum)?;
         self.portable_block_loop(inout, &mut offset, &mut checksum, true)?;
@@ -416,17 +416,17 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Aead<TAG_SI
         }
 
         let block_size = self.cipher.block_size();
-        let mut offset = self.process_nonce(nonce)?;
-        let mut checksum = new_array(block_size);
-        let mut sum = new_array(block_size);
+        let mut offset = Zeroizing::new(self.process_nonce(nonce)?);
+        let mut checksum = Zeroizing::new(new_array(block_size));
+        let mut sum = Zeroizing::new(new_array(block_size));
 
         self.aad_sum(additional_data, &mut sum)?;
         self.portable_block_loop(inout, &mut offset, &mut checksum, false)?;
         self.tail(inout, &mut offset, &mut checksum, false)?;
 
-        let computed_tag = self.finalize_tag(&mut checksum, &offset, &sum)?;
+        let computed_tag = Zeroizing::new(self.finalize_tag(&mut checksum, &offset, &sum)?);
         if !constant_time_eq(computed_tag.as_slice(), tag) {
-            inout.fill(0);
+            inout.zeroize();
             return Err(CryptoError::AuthenticationFailed);
         }
 
@@ -522,14 +522,14 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesOcb3<TAG_SIZE, NONCE_SIZ
         // The assembly wants the `L_i` table at a 16-byte stride; the stored
         // table is `MAX_BLOCK_SIZE` wide so that one OCB3 type serves every
         // cipher.
-        let mut l = [[0u8; 16]; 64];
+        let mut l = Zeroizing::new([[0u8; 16]; 64]);
         for (i, entry) in self.inner.l.iter().enumerate() {
             l[i].copy_from_slice(&entry[..16]);
         }
 
-        let mut off = [0u8; 16];
+        let mut off = Zeroizing::new([0u8; 16]);
         off.copy_from_slice(&offset[..16]);
-        let mut ck = [0u8; 16];
+        let mut ck = Zeroizing::new([0u8; 16]);
         ck.copy_from_slice(&checksum[..16]);
 
         aesni::ocb_crypt(
@@ -543,8 +543,8 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesOcb3<TAG_SIZE, NONCE_SIZ
             enc,
         );
 
-        offset[..16].copy_from_slice(&off);
-        checksum[..16].copy_from_slice(&ck);
+        offset[..16].copy_from_slice(&*off);
+        checksum[..16].copy_from_slice(&*ck);
         Ok(())
     }
 }
@@ -573,9 +573,9 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
             self.validate_nonce(nonce)?;
 
             let block_size = self.inner.cipher.block_size();
-            let mut offset = self.inner.process_nonce(nonce)?;
-            let mut checksum = new_array(block_size);
-            let mut sum = new_array(block_size);
+            let mut offset = Zeroizing::new(self.inner.process_nonce(nonce)?);
+            let mut checksum = Zeroizing::new(new_array(block_size));
+            let mut sum = Zeroizing::new(new_array(block_size));
 
             self.inner.aad_sum(additional_data, &mut sum)?;
             self.block_loop(inout, &mut offset, &mut checksum, true)?;
@@ -607,17 +607,17 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
             }
 
             let block_size = self.inner.cipher.block_size();
-            let mut offset = self.inner.process_nonce(nonce)?;
-            let mut checksum = new_array(block_size);
-            let mut sum = new_array(block_size);
+            let mut offset = Zeroizing::new(self.inner.process_nonce(nonce)?);
+            let mut checksum = Zeroizing::new(new_array(block_size));
+            let mut sum = Zeroizing::new(new_array(block_size));
 
             self.inner.aad_sum(additional_data, &mut sum)?;
             self.block_loop(inout, &mut offset, &mut checksum, false)?;
             self.inner.tail(inout, &mut offset, &mut checksum, false)?;
 
-            let computed = self.inner.finalize_tag(&mut checksum, &offset, &sum)?;
+            let computed = Zeroizing::new(self.inner.finalize_tag(&mut checksum, &offset, &sum)?);
             if !constant_time_eq(computed.as_slice(), tag) {
-                inout.fill(0);
+                inout.zeroize();
                 return Err(CryptoError::AuthenticationFailed);
             }
 

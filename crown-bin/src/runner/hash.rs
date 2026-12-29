@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 macro_rules! create_hasher_match {
     (
         $hash:expr, $use_hmac:expr, $key:expr, $length:expr,
-        normal: [$(($variant:ident, $method:ident)),* $(,)?],
+        normal: [$(($variant:ident, $method:ident, $hmac_method:ident)),* $(,)?],
         blake_fixed: [$(($blake_variant:ident, $blake_method:ident, $size:expr)),* $(,)?],
         blake_variable: [$(($var_variant:ident, $var_method:ident, $default_len:expr)),* $(,)?] $(,)?
     ) => {
@@ -15,7 +15,7 @@ macro_rules! create_hasher_match {
             $(
                 HashAlgorithm::$variant => {
                     if $use_hmac {
-                        paste::paste! { EvpHash::[<$method _hmac>]($key.unwrap()) }
+                        EvpHash::$hmac_method($key.unwrap())
                     } else {
                         EvpHash::$method()
                     }
@@ -68,27 +68,27 @@ pub fn create_hasher(
     create_hasher_match!(
         hash, use_hmac, key, length,
         normal: [
-            (Md2, new_md2),
-            (Md4, new_md4),
-            (Md5, new_md5),
-            (Sha1, new_sha1),
-            (Sha224, new_sha224),
-            (Sha256, new_sha256),
-            (Sha384, new_sha384),
-            (Sha512, new_sha512),
-            (Sha512224, new_sha512_224),
-            (Sha512256, new_sha512_256),
-            (Sha3224, new_sha3_224),
-            (Sha3256, new_sha3_256),
-            (Sha3384, new_sha3_384),
-            (Sha3512, new_sha3_512),
-            (Shake128, new_shake128),
-            (Shake256, new_shake256),
-            (Sm3, new_sm3),
-            (Md5Sha1, new_md5_sha1),
-            (Ripemd160, new_ripemd160),
-            (Mdc2, new_mdc2),
-            (Whirlpool, new_whirlpool),
+            (Md2, new_md2, new_md2_hmac),
+            (Md4, new_md4, new_md4_hmac),
+            (Md5, new_md5, new_md5_hmac),
+            (Sha1, new_sha1, new_sha1_hmac),
+            (Sha224, new_sha224, new_sha224_hmac),
+            (Sha256, new_sha256, new_sha256_hmac),
+            (Sha384, new_sha384, new_sha384_hmac),
+            (Sha512, new_sha512, new_sha512_hmac),
+            (Sha512224, new_sha512_224, new_sha512_224_hmac),
+            (Sha512256, new_sha512_256, new_sha512_256_hmac),
+            (Sha3224, new_sha3_224, new_sha3_224_hmac),
+            (Sha3256, new_sha3_256, new_sha3_256_hmac),
+            (Sha3384, new_sha3_384, new_sha3_384_hmac),
+            (Sha3512, new_sha3_512, new_sha3_512_hmac),
+            (Shake128, new_shake128, new_shake128_hmac),
+            (Shake256, new_shake256, new_shake256_hmac),
+            (Sm3, new_sm3, new_sm3_hmac),
+            (Md5Sha1, new_md5_sha1, new_md5_sha1_hmac),
+            (Ripemd160, new_ripemd160, new_ripemd160_hmac),
+            (Mdc2, new_mdc2, new_mdc2_hmac),
+            (Whirlpool, new_whirlpool, new_whirlpool_hmac),
         ],
         blake_fixed: [
             (Blake2b256, new_blake2b, 32),

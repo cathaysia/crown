@@ -87,103 +87,99 @@ macro_rules! dispatch_ccm {
 
 macro_rules! impl_aead_cipher {
     (
-        basic: [$($basic:ident),* $(,)?],
-        rounds: [$($rc:ident),* $(,)?],
+        basic: [$(($fn_gcm:ident, $fn_ocb3:ident, $fn_ccm:ident, $fn_eax:ident)),* $(,)?],
+        rounds: [$(($rc_gcm:ident, $rc_ccm:ident, $rc_eax:ident)),* $(,)?],
         special: [$($special:ident),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
+            #[wasm_bindgen]
+            impl AeadCipher {
                 #[wasm_bindgen]
-                impl AeadCipher {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $basic:lower _gcm>](key: &[u8]) -> Result<AeadCipher, JsValue> {
-                        match EvpAeadCipher::[<new_ $basic:lower _gcm>](key) {
-                            Ok(cipher) => Ok(AeadCipher(cipher)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
-                        }
+                pub fn $fn_gcm(key: &[u8]) -> Result<AeadCipher, JsValue> {
+                    match EvpAeadCipher::$fn_gcm(key) {
+                        Ok(cipher) => Ok(AeadCipher(cipher)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
                     }
                 }
+            }
 
+            #[wasm_bindgen]
+            impl AeadCipher {
                 #[wasm_bindgen]
-                impl AeadCipher {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $basic:lower _ocb3>](key: &[u8], tag_size: usize, nonce_size: usize) -> Result<AeadCipher, JsValue> {
-                        let result = match (tag_size, nonce_size) {
-                            (16, 12) => EvpAeadCipher::[<new_ $basic:lower _ocb3>]::<16, 12>(key),
-                            (16, 15) => EvpAeadCipher::[<new_ $basic:lower _ocb3>]::<16, 15>(key),
-                            _ => return Err(JsValue::from_str("Unsupported tag_size/nonce_size combination")),
-                        };
+                pub fn $fn_ocb3(key: &[u8], tag_size: usize, nonce_size: usize) -> Result<AeadCipher, JsValue> {
+                    let result = match (tag_size, nonce_size) {
+                        (16, 12) => EvpAeadCipher::$fn_ocb3::<16, 12>(key),
+                        (16, 15) => EvpAeadCipher::$fn_ocb3::<16, 15>(key),
+                        _ => return Err(JsValue::from_str("Unsupported tag_size/nonce_size combination")),
+                    };
 
-                        match result {
-                            Ok(cipher) => Ok(AeadCipher(cipher)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
-                        }
+                    match result {
+                        Ok(cipher) => Ok(AeadCipher(cipher)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
                     }
                 }
+            }
 
+            #[wasm_bindgen]
+            impl AeadCipher {
                 #[wasm_bindgen]
-                impl AeadCipher {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $basic:lower _ccm>](key: &[u8], tag_size: usize, nonce_size: usize) -> Result<AeadCipher, JsValue> {
-                        let result = dispatch_ccm!([<new_ $basic:lower _ccm>], key, tag_size, nonce_size);
+                pub fn $fn_ccm(key: &[u8], tag_size: usize, nonce_size: usize) -> Result<AeadCipher, JsValue> {
+                    let result = dispatch_ccm!($fn_ccm, key, tag_size, nonce_size);
 
-                        match result {
-                            Ok(cipher) => Ok(AeadCipher(cipher)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
-                        }
+                    match result {
+                        Ok(cipher) => Ok(AeadCipher(cipher)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
                     }
                 }
+            }
 
+            #[wasm_bindgen]
+            impl AeadCipher {
                 #[wasm_bindgen]
-                impl AeadCipher {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $basic:lower _eax>](key: &[u8], tag_size: usize, nonce_size: usize) -> Result<AeadCipher, JsValue> {
-                        let result = dispatch_eax!([<new_ $basic:lower _eax>], key, tag_size, nonce_size);
+                pub fn $fn_eax(key: &[u8], tag_size: usize, nonce_size: usize) -> Result<AeadCipher, JsValue> {
+                    let result = dispatch_eax!($fn_eax, key, tag_size, nonce_size);
 
-                        match result {
-                            Ok(cipher) => Ok(AeadCipher(cipher)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
-                        }
+                    match result {
+                        Ok(cipher) => Ok(AeadCipher(cipher)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
                     }
                 }
             }
         )*
         $(
-            paste::paste! {
+            #[wasm_bindgen]
+            impl AeadCipher {
                 #[wasm_bindgen]
-                impl AeadCipher {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $rc:lower _gcm>](key: &[u8], rounds: Option<usize>) -> Result<AeadCipher, JsValue> {
-                        match EvpAeadCipher::[<new_ $rc:lower _gcm>](key, rounds) {
-                            Ok(cipher) => Ok(AeadCipher(cipher)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
-                        }
+                pub fn $rc_gcm(key: &[u8], rounds: Option<usize>) -> Result<AeadCipher, JsValue> {
+                    match EvpAeadCipher::$rc_gcm(key, rounds) {
+                        Ok(cipher) => Ok(AeadCipher(cipher)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
                     }
                 }
+            }
 
+            #[wasm_bindgen]
+            impl AeadCipher {
                 #[wasm_bindgen]
-                impl AeadCipher {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $rc:lower _ccm>](key: &[u8], tag_size: usize, nonce_size: usize, rounds: Option<usize>) -> Result<AeadCipher, JsValue> {
-                        let result = dispatch_ccm!([<new_ $rc:lower _ccm>], key, tag_size, nonce_size, rounds);
+                pub fn $rc_ccm(key: &[u8], tag_size: usize, nonce_size: usize, rounds: Option<usize>) -> Result<AeadCipher, JsValue> {
+                    let result = dispatch_ccm!($rc_ccm, key, tag_size, nonce_size, rounds);
 
-                        match result {
-                            Ok(cipher) => Ok(AeadCipher(cipher)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
-                        }
+                    match result {
+                        Ok(cipher) => Ok(AeadCipher(cipher)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
                     }
                 }
+            }
 
+            #[wasm_bindgen]
+            impl AeadCipher {
                 #[wasm_bindgen]
-                impl AeadCipher {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $rc:lower _eax>](key: &[u8], tag_size: usize, nonce_size: usize, rounds: Option<usize>) -> Result<AeadCipher, JsValue> {
-                        let result = dispatch_eax!([<new_ $rc:lower _eax>], key, tag_size, nonce_size, rounds);
+                pub fn $rc_eax(key: &[u8], tag_size: usize, nonce_size: usize, rounds: Option<usize>) -> Result<AeadCipher, JsValue> {
+                    let result = dispatch_eax!($rc_eax, key, tag_size, nonce_size, rounds);
 
-                        match result {
-                            Ok(cipher) => Ok(AeadCipher(cipher)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
-                        }
+                    match result {
+                        Ok(cipher) => Ok(AeadCipher(cipher)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
                     }
                 }
             }
@@ -256,10 +252,32 @@ macro_rules! impl_aead_cipher {
 
 impl_aead_cipher!(
     basic: [
-        Aes, Aria, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Rc6, Sm4, Skipjack, Kasumi,
-        Kseed, Anubis, Noekeon, Khazad, Serpent, Idea
+        (new_aes_gcm, new_aes_ocb3, new_aes_ccm, new_aes_eax),
+        (new_aria_gcm, new_aria_ocb3, new_aria_ccm, new_aria_eax),
+        (new_blowfish_gcm, new_blowfish_ocb3, new_blowfish_ccm, new_blowfish_eax),
+        (new_cast5_gcm, new_cast5_ocb3, new_cast5_ccm, new_cast5_eax),
+        (new_des_gcm, new_des_ocb3, new_des_ccm, new_des_eax),
+        (new_tripledes_gcm, new_tripledes_ocb3, new_tripledes_ccm, new_tripledes_eax),
+        (new_tea_gcm, new_tea_ocb3, new_tea_ccm, new_tea_eax),
+        (new_twofish_gcm, new_twofish_ocb3, new_twofish_ccm, new_twofish_eax),
+        (new_xtea_gcm, new_xtea_ocb3, new_xtea_ccm, new_xtea_eax),
+        (new_rc6_gcm, new_rc6_ocb3, new_rc6_ccm, new_rc6_eax),
+        (new_sm4_gcm, new_sm4_ocb3, new_sm4_ccm, new_sm4_eax),
+        (new_skipjack_gcm, new_skipjack_ocb3, new_skipjack_ccm, new_skipjack_eax),
+        (new_kasumi_gcm, new_kasumi_ocb3, new_kasumi_ccm, new_kasumi_eax),
+        (new_kseed_gcm, new_kseed_ocb3, new_kseed_ccm, new_kseed_eax),
+        (new_anubis_gcm, new_anubis_ocb3, new_anubis_ccm, new_anubis_eax),
+        (new_noekeon_gcm, new_noekeon_ocb3, new_noekeon_ccm, new_noekeon_eax),
+        (new_khazad_gcm, new_khazad_ocb3, new_khazad_ccm, new_khazad_eax),
+        (new_serpent_gcm, new_serpent_ocb3, new_serpent_ccm, new_serpent_eax),
+        (new_idea_gcm, new_idea_ocb3, new_idea_ccm, new_idea_eax),
     ],
-    rounds: [Rc2, Rc5, Camellia, Multi2],
+    rounds: [
+        (new_rc2_gcm, new_rc2_ccm, new_rc2_eax),
+        (new_rc5_gcm, new_rc5_ccm, new_rc5_eax),
+        (new_camellia_gcm, new_camellia_ccm, new_camellia_eax),
+        (new_multi2_gcm, new_multi2_ccm, new_multi2_eax),
+    ],
     special: [chacha20_poly1305, xchacha20_poly1305, aes_gcm_siv, ascon_aead128, aes_siv],
 );
 

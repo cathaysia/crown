@@ -32,7 +32,7 @@ const BCRYPT_DECODE_TABLE: [u8; 256] = build_decode_table(BCRYPT_ALPHABET);
 
 /// Failure kind returned by internal Base64 decoders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Base64DecodeError {
+pub enum Base64DecodeError {
     /// Non-`=` character encountered after `=` padding.
     DataAfterPadding,
     /// Input byte outside the configured 64-character alphabet.
@@ -127,14 +127,14 @@ fn decode_with_table(
 }
 
 /// Encode `data` as standard RFC 4648 padded Base64 text.
-pub(crate) fn encode_standard(data: &[u8]) -> String {
+pub fn encode_standard(data: &[u8]) -> String {
     let bytes = encode_with_alphabet(data, STANDARD_ALPHABET, true);
     // `STANDARD_ALPHABET` and `=` are pure ASCII, so UTF-8 conversion is infallible.
     String::from_utf8(bytes).expect("standard Base64 alphabet is valid ASCII")
 }
 
 /// Decode standard RFC 4648 padded Base64 (whitespace must already be stripped).
-pub(crate) fn decode_standard_padded(src: &[u8]) -> Result<Vec<u8>, Base64DecodeError> {
+pub fn decode_standard_padded(src: &[u8]) -> Result<Vec<u8>, Base64DecodeError> {
     decode_with_table(src, &STANDARD_DECODE_TABLE, true)
 }
 

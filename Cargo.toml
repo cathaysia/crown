@@ -4,7 +4,6 @@ members = [
   "crown",
   "crown-bin",
   "crown-cabi",
-  "crown-derive",
   "crown-rustls",
   "crown-wasm",
 ]
@@ -23,8 +22,6 @@ debug = true
 strip = false
 
 [workspace.dependencies]
-paste = "1.0.15"
 crown = { path = "./crown", version = "0.34.0" }
-crown-derive = { path = "./crown-derive", version = "0.34.0" }
 anyhow = "1.0.52"
 serde = "1"

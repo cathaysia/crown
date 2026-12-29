@@ -86,168 +86,173 @@ macro_rules! dispatch_ccm {
 
 macro_rules! impl_aead_cipher {
     (
-        basic: [$($basic:ident),* $(,)?],
-        rounds: [$($rc:ident),* $(,)?],
+        basic: [$((
+            $c_gcm:ident, $evp_gcm:ident,
+            $c_ocb3:ident, $evp_ocb3:ident,
+            $c_ccm:ident, $evp_ccm:ident,
+            $c_eax:ident, $evp_eax:ident
+        )),* $(,)?],
+        rounds: [$((
+            $rc_gcm:ident, $revp_gcm:ident,
+            $rc_ccm:ident, $revp_ccm:ident,
+            $rc_eax:ident, $revp_eax:ident
+        )),* $(,)?],
         special: [$($special:ident),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<aead_cipher_new_ $basic:lower _gcm>](
-                    key: *const u8,
-                    key_len: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_gcm(
+                key: *const u8,
+                key_len: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
 
-                        match EvpAeadCipher::[<new_ $basic:lower _gcm>](key_slice) {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpAeadCipher::$evp_gcm(key_slice) {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
+            }
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<aead_cipher_new_ $basic:lower _ocb3>](
-                    key: *const u8,
-                    key_len: usize,
-                    tag_size: usize,
-                    nonce_size: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_ocb3(
+                key: *const u8,
+                key_len: usize,
+                tag_size: usize,
+                nonce_size: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
 
-                        let result = match (tag_size, nonce_size) {
-                            (16, 12) => EvpAeadCipher::[<new_ $basic:lower _ocb3>]::<16, 12>(key_slice),
-                            (16, 15) => EvpAeadCipher::[<new_ $basic:lower _ocb3>]::<16, 15>(key_slice),
-                            _ => return std::ptr::null_mut(),
-                        };
+                    let result = match (tag_size, nonce_size) {
+                        (16, 12) => EvpAeadCipher::$evp_ocb3::<16, 12>(key_slice),
+                        (16, 15) => EvpAeadCipher::$evp_ocb3::<16, 15>(key_slice),
+                        _ => return std::ptr::null_mut(),
+                    };
 
-                        match result {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match result {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
+            }
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<aead_cipher_new_ $basic:lower _ccm>](
-                    key: *const u8,
-                    key_len: usize,
-                    tag_size: usize,
-                    nonce_size: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_ccm(
+                key: *const u8,
+                key_len: usize,
+                tag_size: usize,
+                nonce_size: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
 
-                        let result = dispatch_ccm!([<new_ $basic:lower _ccm>], key_slice, tag_size, nonce_size);
+                    let result = dispatch_ccm!($evp_ccm, key_slice, tag_size, nonce_size);
 
-                        match result {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match result {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
+            }
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<aead_cipher_new_ $basic:lower _eax>](
-                    key: *const u8,
-                    key_len: usize,
-                    tag_size: usize,
-                    nonce_size: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_eax(
+                key: *const u8,
+                key_len: usize,
+                tag_size: usize,
+                nonce_size: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
 
-                        let result = dispatch_eax!([<new_ $basic:lower _eax>], key_slice, tag_size, nonce_size);
+                    let result = dispatch_eax!($evp_eax, key_slice, tag_size, nonce_size);
 
-                        match result {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match result {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
             }
         )*
         $(
-            paste::paste! {
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<aead_cipher_new_ $rc:lower _gcm>](
-                    key: *const u8,
-                    key_len: usize,
-                    rounds: *const usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let rounds_opt = option_from_ptr(rounds);
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $rc_gcm(
+                key: *const u8,
+                key_len: usize,
+                rounds: *const usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let rounds_opt = option_from_ptr(rounds);
 
-                        match EvpAeadCipher::[<new_ $rc:lower _gcm>](key_slice, rounds_opt) {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpAeadCipher::$revp_gcm(key_slice, rounds_opt) {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
+            }
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<aead_cipher_new_ $rc:lower _ccm>](
-                    key: *const u8,
-                    key_len: usize,
-                    tag_size: usize,
-                    nonce_size: usize,
-                    rounds: *const usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let rounds_opt = option_from_ptr(rounds);
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $rc_ccm(
+                key: *const u8,
+                key_len: usize,
+                tag_size: usize,
+                nonce_size: usize,
+                rounds: *const usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let rounds_opt = option_from_ptr(rounds);
 
-                        let result = dispatch_ccm!([<new_ $rc:lower _ccm>], key_slice, tag_size, nonce_size, rounds_opt);
+                    let result = dispatch_ccm!($revp_ccm, key_slice, tag_size, nonce_size, rounds_opt);
 
-                        match result {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match result {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
+            }
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<aead_cipher_new_ $rc:lower _eax>](
-                    key: *const u8,
-                    key_len: usize,
-                    tag_size: usize,
-                    nonce_size: usize,
-                    rounds: *const usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let rounds_opt = option_from_ptr(rounds);
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $rc_eax(
+                key: *const u8,
+                key_len: usize,
+                tag_size: usize,
+                nonce_size: usize,
+                rounds: *const usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let rounds_opt = option_from_ptr(rounds);
 
-                        let result = dispatch_eax!([<new_ $rc:lower _eax>], key_slice, tag_size, nonce_size, rounds_opt);
+                    let result = dispatch_eax!($revp_eax, key_slice, tag_size, nonce_size, rounds_opt);
 
-                        match result {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match result {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
             }
@@ -260,7 +265,7 @@ macro_rules! impl_aead_cipher {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn aead_cipher_new_chacha20_poly1305(
             key: *const u8,
-            key_len: usize
+            key_len: usize,
         ) -> *mut Self {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
@@ -279,7 +284,7 @@ macro_rules! impl_aead_cipher {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn aead_cipher_new_xchacha20_poly1305(
             key: *const u8,
-            key_len: usize
+            key_len: usize,
         ) -> *mut Self {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
@@ -298,7 +303,7 @@ macro_rules! impl_aead_cipher {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn aead_cipher_new_aes_gcm_siv(
             key: *const u8,
-            key_len: usize
+            key_len: usize,
         ) -> *mut Self {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
@@ -317,7 +322,7 @@ macro_rules! impl_aead_cipher {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn aead_cipher_new_ascon_aead128(
             key: *const u8,
-            key_len: usize
+            key_len: usize,
         ) -> *mut Self {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
@@ -336,7 +341,7 @@ macro_rules! impl_aead_cipher {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn aead_cipher_new_aes_siv(
             key: *const u8,
-            key_len: usize
+            key_len: usize,
         ) -> *mut Self {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
@@ -356,10 +361,32 @@ macro_rules! impl_aead_cipher {
 impl AeadCipher {
     impl_aead_cipher!(
         basic: [
-            Aes, Aria, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Rc6, Sm4, Skipjack, Kasumi,
-            Kseed, Anubis, Noekeon, Khazad, Serpent, Idea
+            (aead_cipher_new_aes_gcm, new_aes_gcm, aead_cipher_new_aes_ocb3, new_aes_ocb3, aead_cipher_new_aes_ccm, new_aes_ccm, aead_cipher_new_aes_eax, new_aes_eax),
+            (aead_cipher_new_aria_gcm, new_aria_gcm, aead_cipher_new_aria_ocb3, new_aria_ocb3, aead_cipher_new_aria_ccm, new_aria_ccm, aead_cipher_new_aria_eax, new_aria_eax),
+            (aead_cipher_new_blowfish_gcm, new_blowfish_gcm, aead_cipher_new_blowfish_ocb3, new_blowfish_ocb3, aead_cipher_new_blowfish_ccm, new_blowfish_ccm, aead_cipher_new_blowfish_eax, new_blowfish_eax),
+            (aead_cipher_new_cast5_gcm, new_cast5_gcm, aead_cipher_new_cast5_ocb3, new_cast5_ocb3, aead_cipher_new_cast5_ccm, new_cast5_ccm, aead_cipher_new_cast5_eax, new_cast5_eax),
+            (aead_cipher_new_des_gcm, new_des_gcm, aead_cipher_new_des_ocb3, new_des_ocb3, aead_cipher_new_des_ccm, new_des_ccm, aead_cipher_new_des_eax, new_des_eax),
+            (aead_cipher_new_tripledes_gcm, new_tripledes_gcm, aead_cipher_new_tripledes_ocb3, new_tripledes_ocb3, aead_cipher_new_tripledes_ccm, new_tripledes_ccm, aead_cipher_new_tripledes_eax, new_tripledes_eax),
+            (aead_cipher_new_tea_gcm, new_tea_gcm, aead_cipher_new_tea_ocb3, new_tea_ocb3, aead_cipher_new_tea_ccm, new_tea_ccm, aead_cipher_new_tea_eax, new_tea_eax),
+            (aead_cipher_new_twofish_gcm, new_twofish_gcm, aead_cipher_new_twofish_ocb3, new_twofish_ocb3, aead_cipher_new_twofish_ccm, new_twofish_ccm, aead_cipher_new_twofish_eax, new_twofish_eax),
+            (aead_cipher_new_xtea_gcm, new_xtea_gcm, aead_cipher_new_xtea_ocb3, new_xtea_ocb3, aead_cipher_new_xtea_ccm, new_xtea_ccm, aead_cipher_new_xtea_eax, new_xtea_eax),
+            (aead_cipher_new_rc6_gcm, new_rc6_gcm, aead_cipher_new_rc6_ocb3, new_rc6_ocb3, aead_cipher_new_rc6_ccm, new_rc6_ccm, aead_cipher_new_rc6_eax, new_rc6_eax),
+            (aead_cipher_new_sm4_gcm, new_sm4_gcm, aead_cipher_new_sm4_ocb3, new_sm4_ocb3, aead_cipher_new_sm4_ccm, new_sm4_ccm, aead_cipher_new_sm4_eax, new_sm4_eax),
+            (aead_cipher_new_skipjack_gcm, new_skipjack_gcm, aead_cipher_new_skipjack_ocb3, new_skipjack_ocb3, aead_cipher_new_skipjack_ccm, new_skipjack_ccm, aead_cipher_new_skipjack_eax, new_skipjack_eax),
+            (aead_cipher_new_kasumi_gcm, new_kasumi_gcm, aead_cipher_new_kasumi_ocb3, new_kasumi_ocb3, aead_cipher_new_kasumi_ccm, new_kasumi_ccm, aead_cipher_new_kasumi_eax, new_kasumi_eax),
+            (aead_cipher_new_kseed_gcm, new_kseed_gcm, aead_cipher_new_kseed_ocb3, new_kseed_ocb3, aead_cipher_new_kseed_ccm, new_kseed_ccm, aead_cipher_new_kseed_eax, new_kseed_eax),
+            (aead_cipher_new_anubis_gcm, new_anubis_gcm, aead_cipher_new_anubis_ocb3, new_anubis_ocb3, aead_cipher_new_anubis_ccm, new_anubis_ccm, aead_cipher_new_anubis_eax, new_anubis_eax),
+            (aead_cipher_new_noekeon_gcm, new_noekeon_gcm, aead_cipher_new_noekeon_ocb3, new_noekeon_ocb3, aead_cipher_new_noekeon_ccm, new_noekeon_ccm, aead_cipher_new_noekeon_eax, new_noekeon_eax),
+            (aead_cipher_new_khazad_gcm, new_khazad_gcm, aead_cipher_new_khazad_ocb3, new_khazad_ocb3, aead_cipher_new_khazad_ccm, new_khazad_ccm, aead_cipher_new_khazad_eax, new_khazad_eax),
+            (aead_cipher_new_serpent_gcm, new_serpent_gcm, aead_cipher_new_serpent_ocb3, new_serpent_ocb3, aead_cipher_new_serpent_ccm, new_serpent_ccm, aead_cipher_new_serpent_eax, new_serpent_eax),
+            (aead_cipher_new_idea_gcm, new_idea_gcm, aead_cipher_new_idea_ocb3, new_idea_ocb3, aead_cipher_new_idea_ccm, new_idea_ccm, aead_cipher_new_idea_eax, new_idea_eax),
         ],
-        rounds: [Rc2, Rc5, Camellia, Multi2],
+        rounds: [
+            (aead_cipher_new_rc2_gcm, new_rc2_gcm, aead_cipher_new_rc2_ccm, new_rc2_ccm, aead_cipher_new_rc2_eax, new_rc2_eax),
+            (aead_cipher_new_rc5_gcm, new_rc5_gcm, aead_cipher_new_rc5_ccm, new_rc5_ccm, aead_cipher_new_rc5_eax, new_rc5_eax),
+            (aead_cipher_new_camellia_gcm, new_camellia_gcm, aead_cipher_new_camellia_ccm, new_camellia_ccm, aead_cipher_new_camellia_eax, new_camellia_eax),
+            (aead_cipher_new_multi2_gcm, new_multi2_gcm, aead_cipher_new_multi2_ccm, new_multi2_ccm, aead_cipher_new_multi2_eax, new_multi2_eax),
+        ],
         special: [chacha20_poly1305, xchacha20_poly1305, aes_gcm_siv, ascon_aead128, aes_siv],
     );
 

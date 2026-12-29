@@ -111,84 +111,78 @@ impl Hash {
 
 macro_rules! impl_hash_methods {
     (
-        normal: [$($normal:ident),* $(,)?],
-        xof: [$(($xof_name:ident, $xof_kind:ident)),* $(,)?],
-        variant: [$($variant:ident),* $(,)?] $(,)?
+        normal: [$(($c_fn:ident, $evp_fn:ident, $c_hmac_fn:ident, $evp_hmac_fn:ident)),* $(,)?],
+        xof: [$(($c_xof_fn:ident, $c_xof_hmac_fn:ident, $evp_xof_hmac_fn:ident, $xof_kind:ident)),* $(,)?],
+        variant: [$(($c_var_fn:ident, $evp_var_fn:ident)),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<hash_new_ $normal:lower>]() -> *mut Self {
-                    match EvpHash::[<new_ $normal:lower>]() {
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_fn() -> *mut Self {
+                match EvpHash::$evp_fn() {
+                    Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
+                    Err(_) => std::ptr::null_mut(),
+                }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_hmac_fn(
+                key: *const u8,
+                key_len: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+
+                    match EvpHash::$evp_hmac_fn(key_slice) {
                         Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
+            }
+        )*
+        $(
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_xof_fn() -> *mut Self {
+                Box::into_raw(Box::new(Self::from_xof(XofKind::$xof_kind)))
+            }
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<hash_new_ $normal:lower _hmac>](
-                    key: *const u8,
-                    key_len: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_xof_hmac_fn(
+                key: *const u8,
+                key_len: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
 
-                        match EvpHash::[<new_ $normal:lower _hmac>](key_slice) {
-                            Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpHash::$evp_xof_hmac_fn(key_slice) {
+                        Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
             }
         )*
         $(
-            paste::paste! {
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<hash_new_ $xof_name:lower>]() -> *mut Self {
-                    Box::into_raw(Box::new(Self::from_xof(XofKind::$xof_kind)))
-                }
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_var_fn(
+                key: *const u8,
+                key_len: usize,
+                output_len: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_opt = if key.is_null() {
+                        None
+                    } else {
+                        slice_from_raw_parts(key, key_len)
+                    };
 
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<hash_new_ $xof_name:lower _hmac>](
-                    key: *const u8,
-                    key_len: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-
-                        match EvpHash::[<new_ $xof_name:lower _hmac>](key_slice) {
-                            Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
-                    }
-                }
-            }
-        )*
-        $(
-            paste::paste! {
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<hash_new_ $variant:lower>](
-                    key: *const u8,
-                    key_len: usize,
-                    output_len: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_opt = if key.is_null() {
-                            None
-                        } else {
-                            slice_from_raw_parts(key, key_len)
-                        };
-
-                        match EvpHash::[<new_ $variant:lower>](key_opt, output_len) {
-                            Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpHash::$evp_var_fn(key_opt, output_len) {
+                        Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
             }
@@ -199,15 +193,34 @@ macro_rules! impl_hash_methods {
 impl Hash {
     impl_hash_methods!(
         normal: [
-            md2, md4, md5, sha1, sha224, sha256, sha384, sha512,
-            sha512_224, sha512_256, sha3_224, sha3_256, sha3_384,
-            sha3_512, sm3, md5_sha1, ripemd160, mdc2, whirlpool
+            (hash_new_md2, new_md2, hash_new_md2_hmac, new_md2_hmac),
+            (hash_new_md4, new_md4, hash_new_md4_hmac, new_md4_hmac),
+            (hash_new_md5, new_md5, hash_new_md5_hmac, new_md5_hmac),
+            (hash_new_sha1, new_sha1, hash_new_sha1_hmac, new_sha1_hmac),
+            (hash_new_sha224, new_sha224, hash_new_sha224_hmac, new_sha224_hmac),
+            (hash_new_sha256, new_sha256, hash_new_sha256_hmac, new_sha256_hmac),
+            (hash_new_sha384, new_sha384, hash_new_sha384_hmac, new_sha384_hmac),
+            (hash_new_sha512, new_sha512, hash_new_sha512_hmac, new_sha512_hmac),
+            (hash_new_sha512_224, new_sha512_224, hash_new_sha512_224_hmac, new_sha512_224_hmac),
+            (hash_new_sha512_256, new_sha512_256, hash_new_sha512_256_hmac, new_sha512_256_hmac),
+            (hash_new_sha3_224, new_sha3_224, hash_new_sha3_224_hmac, new_sha3_224_hmac),
+            (hash_new_sha3_256, new_sha3_256, hash_new_sha3_256_hmac, new_sha3_256_hmac),
+            (hash_new_sha3_384, new_sha3_384, hash_new_sha3_384_hmac, new_sha3_384_hmac),
+            (hash_new_sha3_512, new_sha3_512, hash_new_sha3_512_hmac, new_sha3_512_hmac),
+            (hash_new_sm3, new_sm3, hash_new_sm3_hmac, new_sm3_hmac),
+            (hash_new_md5_sha1, new_md5_sha1, hash_new_md5_sha1_hmac, new_md5_sha1_hmac),
+            (hash_new_ripemd160, new_ripemd160, hash_new_ripemd160_hmac, new_ripemd160_hmac),
+            (hash_new_mdc2, new_mdc2, hash_new_mdc2_hmac, new_mdc2_hmac),
+            (hash_new_whirlpool, new_whirlpool, hash_new_whirlpool_hmac, new_whirlpool_hmac),
         ],
         xof: [
-            (shake128, Shake128),
-            (shake256, Shake256),
+            (hash_new_shake128, hash_new_shake128_hmac, new_shake128_hmac, Shake128),
+            (hash_new_shake256, hash_new_shake256_hmac, new_shake256_hmac, Shake256),
         ],
-        variant: [blake2s, blake2b],
+        variant: [
+            (hash_new_blake2s, new_blake2s),
+            (hash_new_blake2b, new_blake2b),
+        ],
     );
 
     #[unsafe(no_mangle)]

@@ -5,61 +5,57 @@ pub struct BlockCipher(EvpBlockCipher);
 
 macro_rules! impl_block_cipher {
     (
-        basic: [$($basic:ident),* $(,)?],
-        rounds: [$($rc:ident),* $(,)?] $(,)?
+        basic: [$(($c_fn:ident, $evp_fn:ident)),* $(,)?],
+        rounds: [$(($rc_fn:ident, $rc_evp_fn:ident)),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<block_cipher_new_ $basic:lower _cbc>](
-                    key: *const u8,
-                    key_len: usize,
-                    iv: *const u8,
-                    iv_len: usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let iv_slice = match slice_from_raw_parts(iv, iv_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $c_fn(
+                key: *const u8,
+                key_len: usize,
+                iv: *const u8,
+                iv_len: usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let iv_slice = match slice_from_raw_parts(iv, iv_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
 
-                        match EvpBlockCipher::[<new_ $basic:lower _cbc>](key_slice, iv_slice) {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpBlockCipher::$evp_fn(key_slice, iv_slice) {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
             }
         )*
         $(
-            paste::paste! {
-                #[unsafe(no_mangle)]
-                pub unsafe extern "C" fn [<block_cipher_new_ $rc:lower _cbc>](
-                    key: *const u8,
-                    key_len: usize,
-                    iv: *const u8,
-                    iv_len: usize,
-                    rounds: *const usize
-                ) -> *mut Self {
-                    unsafe {
-                        let key_slice = match slice_from_raw_parts(key, key_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let iv_slice = match slice_from_raw_parts(iv, iv_len) {
-                            Some(slice) => slice,
-                            None => return std::ptr::null_mut(),
-                        };
-                        let rounds_opt = option_from_ptr(rounds);
+            #[unsafe(no_mangle)]
+            pub unsafe extern "C" fn $rc_fn(
+                key: *const u8,
+                key_len: usize,
+                iv: *const u8,
+                iv_len: usize,
+                rounds: *const usize,
+            ) -> *mut Self {
+                unsafe {
+                    let key_slice = match slice_from_raw_parts(key, key_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let iv_slice = match slice_from_raw_parts(iv, iv_len) {
+                        Some(slice) => slice,
+                        None => return std::ptr::null_mut(),
+                    };
+                    let rounds_opt = option_from_ptr(rounds);
 
-                        match EvpBlockCipher::[<new_ $rc:lower _cbc>](key_slice, iv_slice, rounds_opt) {
-                            Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                            Err(_) => std::ptr::null_mut(),
-                        }
+                    match EvpBlockCipher::$rc_evp_fn(key_slice, iv_slice, rounds_opt) {
+                        Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
+                        Err(_) => std::ptr::null_mut(),
                     }
                 }
             }
@@ -69,8 +65,34 @@ macro_rules! impl_block_cipher {
 
 impl BlockCipher {
     impl_block_cipher!(
-        basic: [Aes, Aria, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Idea, Rc6, Sm4, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad, Serpent, Desx],
-        rounds: [Rc2, Rc5, Camellia, Multi2],
+        basic: [
+            (block_cipher_new_aes_cbc, new_aes_cbc),
+            (block_cipher_new_aria_cbc, new_aria_cbc),
+            (block_cipher_new_blowfish_cbc, new_blowfish_cbc),
+            (block_cipher_new_cast5_cbc, new_cast5_cbc),
+            (block_cipher_new_des_cbc, new_des_cbc),
+            (block_cipher_new_tripledes_cbc, new_tripledes_cbc),
+            (block_cipher_new_tea_cbc, new_tea_cbc),
+            (block_cipher_new_twofish_cbc, new_twofish_cbc),
+            (block_cipher_new_xtea_cbc, new_xtea_cbc),
+            (block_cipher_new_idea_cbc, new_idea_cbc),
+            (block_cipher_new_rc6_cbc, new_rc6_cbc),
+            (block_cipher_new_sm4_cbc, new_sm4_cbc),
+            (block_cipher_new_skipjack_cbc, new_skipjack_cbc),
+            (block_cipher_new_kasumi_cbc, new_kasumi_cbc),
+            (block_cipher_new_kseed_cbc, new_kseed_cbc),
+            (block_cipher_new_anubis_cbc, new_anubis_cbc),
+            (block_cipher_new_noekeon_cbc, new_noekeon_cbc),
+            (block_cipher_new_khazad_cbc, new_khazad_cbc),
+            (block_cipher_new_serpent_cbc, new_serpent_cbc),
+            (block_cipher_new_desx_cbc, new_desx_cbc),
+        ],
+        rounds: [
+            (block_cipher_new_rc2_cbc, new_rc2_cbc),
+            (block_cipher_new_rc5_cbc, new_rc5_cbc),
+            (block_cipher_new_camellia_cbc, new_camellia_cbc),
+            (block_cipher_new_multi2_cbc, new_multi2_cbc),
+        ],
     );
 
     #[unsafe(no_mangle)]

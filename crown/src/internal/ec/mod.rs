@@ -1,5 +1,5 @@
 //! Short-Weierstrass elliptic curves: compile-time fixed-width constant-time
-//! stack arithmetic ([`field`]) plus legacy [`Bn`](crate::internal::bn::Bn)
+//! stack arithmetic (`field`) plus legacy [`Bn`](crate::internal::bn::Bn)
 //! Jacobian helpers gated on `feature = "alloc"`.
 //!
 //! P-256, P-384, P-521 (FIPS 186-4 D.1.2.3–D.1.2.5) and SM2-P-256 (GM/T 0003.5).

@@ -6,33 +6,29 @@ pub struct BlockCipher(EvpBlockCipher);
 
 macro_rules! impl_block_cipher {
     (
-        basic: [$($basic:ident),* $(,)?],
-        rounds: [$($rc:ident),* $(,)?] $(,)?
+        basic: [$($fn_cbc:ident),* $(,)?],
+        rounds: [$($rc_fn_cbc:ident),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
+            #[wasm_bindgen]
+            impl BlockCipher {
                 #[wasm_bindgen]
-                impl BlockCipher {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $basic:lower _cbc>](key: &[u8], iv: &[u8]) -> Result<BlockCipher, JsValue> {
-                        match EvpBlockCipher::[<new_ $basic:lower _cbc>](key, iv) {
-                            Ok(cipher) => Ok(BlockCipher(cipher)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
-                        }
+                pub fn $fn_cbc(key: &[u8], iv: &[u8]) -> Result<BlockCipher, JsValue> {
+                    match EvpBlockCipher::$fn_cbc(key, iv) {
+                        Ok(cipher) => Ok(BlockCipher(cipher)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
                     }
                 }
             }
         )*
         $(
-            paste::paste! {
+            #[wasm_bindgen]
+            impl BlockCipher {
                 #[wasm_bindgen]
-                impl BlockCipher {
-                    #[wasm_bindgen]
-                    pub fn [<new_ $rc:lower _cbc>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> Result<BlockCipher, JsValue> {
-                        match EvpBlockCipher::[<new_ $rc:lower _cbc>](key, iv, rounds) {
-                            Ok(cipher) => Ok(BlockCipher(cipher)),
-                            Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
-                        }
+                pub fn $rc_fn_cbc(key: &[u8], iv: &[u8], rounds: Option<usize>) -> Result<BlockCipher, JsValue> {
+                    match EvpBlockCipher::$rc_fn_cbc(key, iv, rounds) {
+                        Ok(cipher) => Ok(BlockCipher(cipher)),
+                        Err(e) => Err(JsValue::from_str(&format!("Failed to create cipher: {:?}", e))),
                     }
                 }
             }
@@ -42,10 +38,12 @@ macro_rules! impl_block_cipher {
 
 impl_block_cipher!(
     basic: [
-        Aes, Aria, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Idea, Rc6, Sm4, Skipjack,
-        Kasumi, Kseed, Anubis, Noekeon, Khazad, Serpent, Desx
+        new_aes_cbc, new_aria_cbc, new_blowfish_cbc, new_cast5_cbc, new_des_cbc,
+        new_tripledes_cbc, new_tea_cbc, new_twofish_cbc, new_xtea_cbc, new_idea_cbc,
+        new_rc6_cbc, new_sm4_cbc, new_skipjack_cbc, new_kasumi_cbc, new_kseed_cbc,
+        new_anubis_cbc, new_noekeon_cbc, new_khazad_cbc, new_serpent_cbc, new_desx_cbc
     ],
-    rounds: [Rc2, Rc5, Camellia, Multi2],
+    rounds: [new_rc2_cbc, new_rc5_cbc, new_camellia_cbc, new_multi2_cbc],
 );
 
 #[wasm_bindgen]
