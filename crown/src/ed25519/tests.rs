@@ -1660,7 +1660,6 @@ fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
 mod asm_tests {
     use super::asm;
     use super::fe;
-    use super::*;
 
     fn sample(n: u64) -> fe::Fe {
         // deterministic pseudo-random canonical field element
