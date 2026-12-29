@@ -42,16 +42,6 @@ fn p256() -> crate::internal::ec::Curve {
     curve(CurveId::P256)
 }
 
-/// P-256 prime as 4 LE limbs.
-fn p_limbs() -> [u64; 4] {
-    limbs_from_bn(&p256().p)
-}
-
-/// P-256 order as 4 LE limbs.
-fn n_limbs() -> [u64; 4] {
-    limbs_from_bn(&p256().n)
-}
-
 // ---- field ops vs Bn mod p ----
 
 #[test]
