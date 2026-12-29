@@ -342,6 +342,7 @@ pub struct EnvelopedDataBuilder {
 
 impl EnvelopedDataBuilder {
     /// An `id-data` builder over `content`.
+    #[must_use]
     pub fn new(content: Vec<u8>) -> Self {
         EnvelopedDataBuilder {
             content,
@@ -350,18 +351,21 @@ impl EnvelopedDataBuilder {
     }
 
     /// Include an `originatorInfo` field.
+    #[must_use]
     pub fn originator_info(mut self, info: OriginatorInfo) -> Self {
         self.originator_info = Some(info);
         self
     }
 
     /// Include unprotected attributes.
+    #[must_use]
     pub fn unprotected_attrs(mut self, attrs: Vec<Attribute>) -> Self {
         self.unprotected_attrs = attrs;
         self
     }
 
     /// Add an RSA PKCS#1 v1.5 key-transport recipient.
+    #[must_use]
     pub fn add_rsa_recipient(
         mut self,
         certificate: &Certificate,
@@ -381,6 +385,7 @@ impl EnvelopedDataBuilder {
     }
 
     /// Add an RSA OAEP key-transport recipient.
+    #[must_use]
     pub fn add_rsa_oaep_recipient(
         mut self,
         certificate: &Certificate,
@@ -403,6 +408,7 @@ impl EnvelopedDataBuilder {
 
     /// Add a password (`pwri`) recipient: PBKDF2-SHA-256 plus the RFC 3217
     /// `id-alg-PWRI-KEK` wrap.
+    #[must_use]
     pub fn add_password_recipient(
         mut self,
         password: &[u8],
@@ -415,6 +421,7 @@ impl EnvelopedDataBuilder {
     }
 
     /// Add a KEK (`kekri`) recipient using RFC 3394 AES key wrap.
+    #[must_use]
     pub fn add_kek_recipient(mut self, kek: &[u8], key_id: &[u8], cipher: Cipher) -> Self {
         self.set_cipher(cipher);
         if self.cek.is_some() {
@@ -430,6 +437,7 @@ impl EnvelopedDataBuilder {
     }
 
     /// Add an ECDH key-agreement (`kari`) recipient with an ephemeral key.
+    #[must_use]
     pub fn add_key_agree_recipient(
         mut self,
         certificate: &Certificate,

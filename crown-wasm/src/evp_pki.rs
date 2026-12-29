@@ -846,7 +846,7 @@ pub fn x509_verify(
     let value = match verify_certificate(&store, &leaf, &options) {
         Ok(result) => json!({
             "ok": true,
-            "chain": result.chain.iter().map(|certificate| json!({
+            "chain": result.chain().iter().map(|certificate| json!({
                 "subject": certificate.subject().to_string(),
                 "issuer": certificate.issuer().to_string(),
             })).collect::<Vec<_>>(),

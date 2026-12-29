@@ -395,6 +395,7 @@ pub fn new512_256() -> Sha512_256 {
 }
 
 /// Compute the SHA-512 checksum of the input.
+#[must_use]
 pub fn sum512(input: &[u8]) -> [u8; 64] {
     let mut d = Sha512::new();
     d.update(input);
@@ -402,6 +403,7 @@ pub fn sum512(input: &[u8]) -> [u8; 64] {
 }
 
 /// Compute the SHA-384 checksum of the input.
+#[must_use]
 pub fn sum384(input: &[u8]) -> [u8; 48] {
     let mut d = Sha384::new();
     d.update(input);
@@ -409,6 +411,7 @@ pub fn sum384(input: &[u8]) -> [u8; 48] {
 }
 
 /// Compute the SHA-512/224 checksum of the input.
+#[must_use]
 pub fn sum512_224(input: &[u8]) -> [u8; 28] {
     let mut d = Sha512_224::new();
     d.update(input);
@@ -416,6 +419,7 @@ pub fn sum512_224(input: &[u8]) -> [u8; 28] {
 }
 
 /// Compute the SHA-512/256 checksum of the input.
+#[must_use]
 pub fn sum512_256(input: &[u8]) -> [u8; 32] {
     let mut d = Sha512_256::new();
     d.update(input);

@@ -9,7 +9,13 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 repository.workspace = true
-exclude = ["tests"]
+exclude = [
+  "benches",
+  "tests/*.rs",
+  "tests/cryptography",
+  "tests/utils",
+  "tests/wycheproof",
+]
 
 [package.metadata.docs.rs]
 all-features = true

@@ -343,6 +343,7 @@ pub fn new256_192() -> Sha256_192 {
 }
 
 /// Compute the SHA-256 checksum of the input.
+#[must_use]
 pub fn sum256(data: &[u8]) -> [u8; SIZE] {
     let mut h = Sha256::new();
     h.update(data);
@@ -350,6 +351,7 @@ pub fn sum256(data: &[u8]) -> [u8; SIZE] {
 }
 
 /// Compute the SHA-224 checksum of the input.
+#[must_use]
 pub fn sum224(data: &[u8]) -> [u8; SIZE224] {
     let mut h = Sha224::new();
     h.update(data);
@@ -357,6 +359,7 @@ pub fn sum224(data: &[u8]) -> [u8; SIZE224] {
 }
 
 /// Compute the SHA2-256-192 checksum of the input.
+#[must_use]
 pub fn sum256_192(data: &[u8]) -> [u8; SIZE_256_192] {
     let mut h = Sha256_192::new();
     h.update(data);

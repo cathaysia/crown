@@ -257,6 +257,7 @@ pub fn new_md2() -> Md2 {
 }
 
 /// Compute the MD2 checksum of the input.
+#[must_use]
 pub fn sum_md2(data: &[u8]) -> [u8; Md2::SIZE] {
     let mut d = new_md2();
     d.update(data);

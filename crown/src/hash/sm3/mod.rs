@@ -538,6 +538,7 @@ pub fn new_sm3() -> Sm3 {
 }
 
 /// Computes the 32-byte SM3 digest of `input` in one shot.
+#[must_use]
 pub fn sum_sm3(input: &[u8]) -> [u8; 32] {
     let mut x = new_sm3();
     x.update(input);

@@ -177,6 +177,7 @@ pub fn new224() -> Sha3<28> {
 }
 
 /// Compute the SHA3-224 checksum of the input.
+#[must_use]
 pub fn sum224(data: &[u8]) -> [u8; 28] {
     let mut h = Sha3_224::new();
     h.update(data);
@@ -192,6 +193,7 @@ pub fn new256() -> Sha3<32> {
 }
 
 /// Compute the SHA3-256 checksum of the input.
+#[must_use]
 pub fn sum256(data: &[u8]) -> [u8; 32] {
     let mut h = Sha3_256::new();
     h.update(data);
@@ -207,6 +209,7 @@ pub fn new384() -> Sha3<48> {
 }
 
 /// Compute the SHA3-384 checksum of the input.
+#[must_use]
 pub fn sum384(data: &[u8]) -> [u8; 48] {
     let mut h = Sha3_384::new();
     h.update(data);
@@ -222,6 +225,7 @@ pub fn new512() -> Sha3<64> {
 }
 
 /// Compute the SHA3-512 checksum of the input.
+#[must_use]
 pub fn sum512(data: &[u8]) -> [u8; 64] {
     let mut h = Sha3_512::new();
     h.update(data);
@@ -337,6 +341,7 @@ pub fn new_cshake256(n: &[u8], s: &[u8]) -> Shake<64> {
 }
 
 /// Compute the SHAKE128 32-byte checksum of the input.
+#[must_use]
 pub fn sum_shake128(data: &[u8]) -> [u8; 32] {
     let mut h = Shake128::new();
     h.update(data);
@@ -344,6 +349,7 @@ pub fn sum_shake128(data: &[u8]) -> [u8; 32] {
 }
 
 /// Compute the SHAKE256 64-byte checksum of the input.
+#[must_use]
 pub fn sum_shake256(data: &[u8]) -> [u8; 64] {
     let mut h = Shake256::new();
     h.update(data);

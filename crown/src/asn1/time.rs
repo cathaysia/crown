@@ -31,7 +31,7 @@ pub struct Asn1Time {
 
 impl Asn1Time {
     /// Build a time, validating the field ranges.
-    pub fn new(
+    pub const fn new(
         year: i32,
         month: u8,
         day: u8,
@@ -49,7 +49,9 @@ impl Asn1Time {
             second,
             utc,
         };
-        time.validate()?;
+        if let Err(err) = time.validate() {
+            return Err(err);
+        }
         Ok(time)
     }
 
@@ -91,7 +93,8 @@ impl Asn1Time {
     }
 
     /// Seconds since the Unix epoch (UTC, ignoring leap seconds).
-    pub fn to_unix(self) -> i64 {
+    #[must_use]
+    pub const fn to_unix(self) -> i64 {
         days_from_civil(self.year, self.month, self.day) * 86_400
             + self.hour as i64 * 3600
             + self.minute as i64 * 60
@@ -99,7 +102,8 @@ impl Asn1Time {
     }
 
     /// Build a time from seconds since the Unix epoch.
-    pub fn from_unix(timestamp: i64, utc: bool) -> Self {
+    #[must_use]
+    pub const fn from_unix(timestamp: i64, utc: bool) -> Self {
         let days = timestamp.div_euclid(86_400);
         let secs = timestamp.rem_euclid(86_400);
         let (year, month, day) = civil_from_days(days);
@@ -115,6 +119,7 @@ impl Asn1Time {
     }
 
     /// Encode as UTCTime content (without tag and length).
+    #[must_use]
     pub fn encode_utc(&self) -> alloc::vec::Vec<u8> {
         let year = self.year.rem_euclid(100);
         alloc::format!(
@@ -130,6 +135,7 @@ impl Asn1Time {
     }
 
     /// Encode as GeneralizedTime content (without tag and length).
+    #[must_use]
     pub fn encode_generalized(&self) -> alloc::vec::Vec<u8> {
         alloc::format!(
             "{:04}{:02}{:02}{:02}{:02}{:02}Z",
@@ -145,6 +151,7 @@ impl Asn1Time {
 
     /// Encode using the wire form this value was parsed from, choosing
     /// UTCTime only when the year fits its 1950..=2049 range.
+    #[must_use]
     pub fn encode(&self) -> alloc::vec::Vec<u8> {
         if self.utc && (1950..=2049).contains(&self.year) {
             self.encode_utc()
@@ -153,8 +160,8 @@ impl Asn1Time {
         }
     }
 
-    fn validate(&self) -> CryptoResult<()> {
-        if !(1..=12).contains(&self.month) {
+    const fn validate(&self) -> CryptoResult<()> {
+        if self.month < 1 || self.month > 12 {
             return Err(CryptoError::Asn1Error("asn1: invalid time month"));
         }
         if self.day < 1 || self.day > days_in_month(self.year, self.month) {
@@ -217,11 +224,11 @@ fn parse_digits(content: &[u8], year_digits: usize) -> CryptoResult<alloc::vec::
     Ok(values)
 }
 
-fn is_leap_year(year: i32) -> bool {
+const fn is_leap_year(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
-fn days_in_month(year: i32, month: u8) -> u8 {
+const fn days_in_month(year: i32, month: u8) -> u8 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
@@ -233,7 +240,7 @@ fn days_in_month(year: i32, month: u8) -> u8 {
 
 /// Days since 1970-01-01 for a proleptic Gregorian date (Hinnant's
 /// `days_from_civil`).
-fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+const fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     let year = year as i64;
     let month = month as i64;
     let day = day as i64;
@@ -246,7 +253,7 @@ fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
 }
 
 /// Inverse of [`days_from_civil`].
-fn civil_from_days(days: i64) -> (i32, u8, u8) {
+const fn civil_from_days(days: i64) -> (i32, u8, u8) {
     let days = days + CIVIL_EPOCH_OFFSET;
     let era = days.div_euclid(146_097);
     let day_of_era = days - era * 146_097;

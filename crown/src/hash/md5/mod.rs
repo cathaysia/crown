@@ -203,6 +203,7 @@ pub fn new_md5() -> Md5 {
 }
 
 /// Compute the Md5 checksum of the input.
+#[must_use]
 pub fn sum_md5(data: &[u8]) -> [u8; Md5::SIZE] {
     let mut d = new_md5();
     d.update(data);

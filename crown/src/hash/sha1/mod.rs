@@ -280,6 +280,7 @@ pub fn new() -> Sha1 {
 }
 
 /// Compute the SHA-1 checksum of the data.
+#[must_use]
 pub fn sum(data: &[u8]) -> [u8; Sha1::SIZE] {
     let mut d = new();
     d.update(data);
