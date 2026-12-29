@@ -40,6 +40,7 @@ use zeroize::{Zeroize, Zeroizing};
 /// Mirrors the digest set OpenSSL's default provider registers for
 /// ECDSA/DSA signature algorithms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum DigestId {
     /// SHA-1 digest.
     Sha1,

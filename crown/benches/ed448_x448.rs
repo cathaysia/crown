@@ -43,7 +43,7 @@ fn bench_ed448(c: &mut Criterion) {
         b.iter(|| black_box(black_box(&sk).sign(&msg, &[]).unwrap()))
     });
     group.bench_function("crown_verify", |b| {
-        b.iter(|| black_box(black_box(&public).verify(&msg, &[], &sig).unwrap()))
+        b.iter(|| black_box(&public).verify(&msg, &[], &sig).unwrap())
     });
     group.bench_function("crown_sign_ph", |b| {
         let prehash = crown::ed448::prehash(&msg);
@@ -53,11 +53,9 @@ fn bench_ed448(c: &mut Criterion) {
         let prehash = crown::ed448::prehash(&msg);
         let sig_ph = sk.sign_ph(&prehash, &[]).unwrap();
         b.iter(|| {
-            black_box(
-                black_box(&public)
-                    .verify_ph(&prehash, &[], &sig_ph)
-                    .unwrap(),
-            )
+            black_box(&public)
+                .verify_ph(&prehash, &[], &sig_ph)
+                .unwrap()
         })
     });
 

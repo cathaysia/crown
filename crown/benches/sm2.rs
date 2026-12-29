@@ -28,11 +28,9 @@ fn bench_sm2(c: &mut Criterion) {
     });
     group.bench_function("crown_verify", |b| {
         b.iter(|| {
-            black_box(
-                black_box(&public)
-                    .verify_default_id(&msg, black_box(&sig))
-                    .unwrap(),
-            )
+            black_box(&public)
+                .verify_default_id(&msg, black_box(&sig))
+                .unwrap()
         })
     });
 

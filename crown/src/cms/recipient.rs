@@ -117,6 +117,7 @@ impl RecipientIdentifier {
 
 /// RSA key-encryption algorithm for `ktri` recipients.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RsaKeyEncryption {
     /// `rsaEncryption` (PKCS#1 v1.5).
     Pkcs1v15,
@@ -1148,6 +1149,7 @@ fn read_version(reader: &mut Reader<'_>, error: &'static str) -> CryptoResult<u8
 
 /// The full `RecipientInfo` CHOICE.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RecipientInfo {
     /// `ktri` (key transport, RSA).
     KeyTrans(KeyTransRecipientInfo),

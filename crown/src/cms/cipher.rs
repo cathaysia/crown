@@ -29,6 +29,7 @@ use super::{
 
 /// A content-encryption algorithm without key material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cipher {
     /// AES-128 in CBC mode with PKCS#7 padding.
     Aes128Cbc,
@@ -139,6 +140,7 @@ fn random_bytes(len: usize, rng: &mut impl CryptoRng) -> CryptoResult<Vec<u8>> {
 /// `EncryptedContentInfo.contentEncryptionAlgorithm`: the cipher plus its
 /// IV or GCM parameters, as it appears on the wire.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ContentCipher {
     /// AES-128-CBC with an OCTET STRING IV parameter.
     Aes128Cbc {
@@ -486,6 +488,7 @@ pub(crate) fn pkcs7_unpad(mut data: Vec<u8>, block_size: usize) -> CryptoResult<
 /// An AES key-wrap algorithm (`id-aes128-wrap`, `id-aes192-wrap`,
 /// `id-aes256-wrap`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyWrapAlgorithm {
     /// `id-aes128-wrap` (RFC 3394 with a 128-bit KEK).
     Aes128,

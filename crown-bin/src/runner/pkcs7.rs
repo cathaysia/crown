@@ -41,6 +41,9 @@ pub fn run_pkcs7(args: ArgsPkcs7) -> anyhow::Result<()> {
                 Pkcs7::Other(info) => {
                     println!("PKCS#7 ContentInfo: content type {}", info.content_type);
                 }
+                other => {
+                    println!("PKCS#7 ContentInfo: {other:?}");
+                }
             }
         }
         Pkcs7Op::Sign {
@@ -146,7 +149,7 @@ pub fn run_pkcs7(args: ArgsPkcs7) -> anyhow::Result<()> {
             let content = match Pkcs7::parse(&der)? {
                 Pkcs7::SignedData(data) => data.content(None)?.to_vec(),
                 Pkcs7::Data(content) => content,
-                Pkcs7::Other(_) => anyhow::bail!("no encapsulated content"),
+                Pkcs7::Other(_) | _ => anyhow::bail!("no encapsulated content"),
             };
             std::fs::write(&out, &content)?;
             println!("wrote {out} ({} bytes)", content.len());

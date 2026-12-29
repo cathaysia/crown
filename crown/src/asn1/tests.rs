@@ -198,6 +198,12 @@ fn oid_roundtrip() {
     let oid = ObjectIdentifier::from_dotted_string("1.2.3.4").unwrap();
     assert_eq!(oid.arcs(), &[1, 2, 3, 4]);
 
+    const STATIC_OID: ObjectIdentifier = ObjectIdentifier::from_static(oid::OID_SHA256_WITH_RSA);
+    const MACRO_OID: ObjectIdentifier = crate::oid!(1, 2, 840, 113549, 1, 1, 11);
+    assert_eq!(STATIC_OID, MACRO_OID);
+    assert_eq!(STATIC_OID, parsed);
+    assert_eq!(STATIC_OID.arcs(), parsed.arcs());
+
     assert!(ObjectIdentifier::new(&[3, 1]).is_err());
     assert!(ObjectIdentifier::new(&[1, 40]).is_err());
     assert!(ObjectIdentifier::from_der_content(&[0x80]).is_err());

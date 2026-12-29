@@ -61,9 +61,9 @@ jobs:
           pre-commit run -a
           cargo clippy -- -Dwarnings
           cargo clippy --tests -- -Dwarnings
-          cargo clippy -p crown --tests --features "std,password,marshal,asymmetric,pqc,pki,platform-cert,rand-core,legacy,asm-experimental" -- -Dwarnings
+          cargo clippy -p crown --tests --benches --features "std,password,marshal,asymmetric,pqc,pki,platform-cert,rand-core,legacy,asm-experimental" -- -Dwarnings
           cargo clippy -p crown-rustls --all-targets --all-features -- -Dwarnings
-          cargo clippy --no-default-features -- -Dwarnings
-          cargo clippy --no-default-features -F alloc -- -Dwarnings
-          cargo clippy --no-default-features -F std -- -Dwarnings
-          RUSTDOCFLAGS="-D warnings" cargo doc -p crown -p crown-rustls --no-deps --features "std,password,marshal,asymmetric,pqc,pki,platform-cert,rand-core,legacy"
+          cargo clippy -p crown --no-default-features -- -Dwarnings
+          cargo clippy -p crown --no-default-features -F alloc -- -Dwarnings
+          cargo clippy -p crown --no-default-features -F std -- -Dwarnings
+          RUSTDOCFLAGS="-D warnings" cargo doc -p crown -p crown-rustls --no-deps --all-features

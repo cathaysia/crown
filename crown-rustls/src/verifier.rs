@@ -47,6 +47,7 @@ impl CrownServerCertVerifier {
     /// Create a server certificate verifier backed by the operating system's
     /// certificate store or platform verifier ([`Store::system`]).
     #[cfg(feature = "platform-cert")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "platform-cert")))]
     pub fn system() -> Result<Self, Error> {
         let store = Store::system().map_err(|err| {
             Error::General(alloc::format!(
@@ -60,6 +61,7 @@ impl CrownServerCertVerifier {
     /// additional custom trust anchors (for example, private enterprise or
     /// post-quantum ML-DSA CAs).
     #[cfg(feature = "platform-cert")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "platform-cert")))]
     pub fn system_with_extra_roots(
         extra_roots: impl IntoIterator<Item = Certificate>,
     ) -> Result<Self, Error> {

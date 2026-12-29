@@ -106,7 +106,7 @@ pub(crate) const OID_DH_STD_SHA512: &[u64] = &[1, 3, 132, 1, 11, 3];
 /// `dhSinglePass-stdDH-sha1kdf-scheme` (1.3.133.16.840.63.0.2, ANSI X9.63).
 pub(crate) const OID_DH_STD_SHA1: &[u64] = &[1, 3, 133, 16, 840, 63, 0, 2];
 
-/// Build an [`ObjectIdentifier`] from trusted literal arcs.
-pub(crate) fn oid_of(arcs: &[u64]) -> ObjectIdentifier {
-    ObjectIdentifier::new(arcs).expect("static oid")
+/// Build an [`ObjectIdentifier`] from trusted `'static` arcs.
+pub(crate) const fn oid_of(arcs: &'static [u64]) -> ObjectIdentifier {
+    ObjectIdentifier::from_static(arcs)
 }

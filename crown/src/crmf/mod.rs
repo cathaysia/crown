@@ -280,7 +280,7 @@ impl AttributeTypeAndValue {
     /// Build the `id-regInfo-certReq` attribute wrapping a `CertRequest`.
     pub fn cert_request(request: &CertRequest) -> Self {
         AttributeTypeAndValue {
-            oid: ObjectIdentifier::new(OID_ID_REG_INFO_CERT_REQ).expect("static oid"),
+            oid: ObjectIdentifier::from_static(OID_ID_REG_INFO_CERT_REQ),
             value: Some(request.encode()),
         }
     }
@@ -781,6 +781,7 @@ impl CertReqMessages {
 /// naturally larger than the others.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ProofOfPossession {
     /// `[0] raVerified` (POP was verified out of band).
     RaVerified,
@@ -1002,6 +1003,7 @@ impl PopoSigningKeyInput {
 
 /// `POPOPrivKey` choices used by `keyEncipherment` and `keyAgreement`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PopoPrivKey {
     /// `[0] thisMessage` (deprecated): an encrypted private key.
     ThisMessage(Vec<u8>),
@@ -1175,13 +1177,10 @@ impl PbmParameter {
     pub fn new(salt: Vec<u8>, owf: Hash, iteration_count: u32, mac: Hash) -> Self {
         PbmParameter {
             salt,
-            owf: AlgorithmIdentifier::new(
-                ObjectIdentifier::new(owf.oid()).expect("static oid"),
-                None,
-            ),
+            owf: AlgorithmIdentifier::new(ObjectIdentifier::from_static(owf.oid()), None),
             iteration_count,
             mac: AlgorithmIdentifier::new(
-                ObjectIdentifier::new(Self::hmac_algorithm(mac)).expect("static oid"),
+                ObjectIdentifier::from_static(Self::hmac_algorithm(mac)),
                 None,
             ),
         }
@@ -1335,6 +1334,7 @@ impl EncryptedValue {
 /// `EncryptedKey ::= CHOICE { encryptedValue EncryptedValue, envelopedData
 /// [0] EnvelopedData }` (RFC 4211 / RFC 9480).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EncryptedKey {
     /// The deprecated `EncryptedValue` alternative.
     EncryptedValue(EncryptedValue),

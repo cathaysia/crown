@@ -65,6 +65,7 @@ pub fn pbkdf2(
 
 /// The content encryption scheme of a PBES2 structure.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Pbes2Cipher {
     /// AES-128-CBC.
     Aes128Cbc {
@@ -303,9 +304,9 @@ impl Pbes2 {
 
     /// Build the matching `AlgorithmIdentifier`.
     pub fn to_algorithm(&self) -> AlgorithmIdentifier {
-        let prf = AlgorithmIdentifier::with_null(
-            ObjectIdentifier::new(hash_to_prf_oid(self.prf)).expect("static oid"),
-        );
+        let prf = AlgorithmIdentifier::with_null(ObjectIdentifier::from_static(hash_to_prf_oid(
+            self.prf,
+        )));
         let mut kdf_params = der::octet_string(&self.salt);
         kdf_params.extend_from_slice(&der::integer(&(self.iterations as u64).to_be_bytes()));
         if let Some(key_length) = self.key_length {
@@ -313,17 +314,17 @@ impl Pbes2 {
         }
         kdf_params.extend_from_slice(&prf.encode());
         let kdf = AlgorithmIdentifier::new(
-            ObjectIdentifier::new(oid::OID_PBKDF2).expect("static oid"),
+            ObjectIdentifier::from_static(oid::OID_PBKDF2),
             Some(der::sequence(&kdf_params)),
         );
         let encryption = AlgorithmIdentifier::new(
-            ObjectIdentifier::new(self.cipher.oid()).expect("static oid"),
+            ObjectIdentifier::from_static(self.cipher.oid()),
             Some(der::octet_string(self.cipher.iv())),
         );
         let mut params = kdf.encode();
         params.extend_from_slice(&encryption.encode());
         AlgorithmIdentifier::new(
-            ObjectIdentifier::new(oid::OID_PBES2).expect("static oid"),
+            ObjectIdentifier::from_static(oid::OID_PBES2),
             Some(der::sequence(&params)),
         )
     }
@@ -375,6 +376,7 @@ pub struct LegacyPbe {
 
 /// Legacy PKCS#12 PBE schemes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LegacyPbeKind {
     /// `pbeWithSHA1And40BitRC4`.
     Rc4_40,
@@ -437,7 +439,7 @@ impl LegacyPbe {
         let mut params = der::octet_string(&self.salt);
         params.extend_from_slice(&der::integer(&(self.iterations as u64).to_be_bytes()));
         AlgorithmIdentifier::new(
-            ObjectIdentifier::new(oid).expect("static oid"),
+            ObjectIdentifier::from_static(oid),
             Some(der::sequence(&params)),
         )
     }

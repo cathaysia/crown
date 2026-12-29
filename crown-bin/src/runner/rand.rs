@@ -25,8 +25,7 @@ pub fn run_rand(args_hash: ArgsRand) -> anyhow::Result<()> {
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .open(out)
-                .unwrap(),
+                .open(out)?,
         )
     } else {
         Box::new(std::io::stdout())
@@ -35,11 +34,11 @@ pub fn run_rand(args_hash: ArgsRand) -> anyhow::Result<()> {
     let mut buf = vec![0u8; size];
     crown::rng::fill_os_random(buf.as_mut_slice())?;
     if hex {
-        write!(out, "{}", hex::encode(&buf)).unwrap();
+        write!(out, "{}", hex::encode(&buf))?;
     } else if base64 {
-        write!(out, "{}", crown::utils::base64::encode_standard(&buf)).unwrap();
+        write!(out, "{}", crown::utils::base64::encode_standard(&buf))?;
     } else {
-        out.write_all(&buf).unwrap();
+        out.write_all(&buf)?;
     };
 
     Ok(())

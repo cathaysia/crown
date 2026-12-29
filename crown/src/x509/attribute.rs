@@ -78,7 +78,7 @@ pub fn encode_attributes(attributes: &[Attribute]) -> Vec<u8> {
 /// Build a `messageDigest` attribute (PKCS#9).
 pub fn message_digest(digest: &[u8]) -> Attribute {
     Attribute::new(
-        ObjectIdentifier::new(crate::asn1::oid::OID_PKCS9_MESSAGE_DIGEST).expect("static oid"),
+        ObjectIdentifier::from_static(crate::asn1::oid::OID_PKCS9_MESSAGE_DIGEST),
         alloc::vec![der::octet_string(digest)],
     )
 }
@@ -86,7 +86,7 @@ pub fn message_digest(digest: &[u8]) -> Attribute {
 /// Build a `contentType` attribute (PKCS#9).
 pub fn content_type(content_type: &ObjectIdentifier) -> Attribute {
     Attribute::new(
-        ObjectIdentifier::new(crate::asn1::oid::OID_PKCS9_CONTENT_TYPE).expect("static oid"),
+        ObjectIdentifier::from_static(crate::asn1::oid::OID_PKCS9_CONTENT_TYPE),
         alloc::vec![der::oid(content_type)],
     )
 }
@@ -94,7 +94,7 @@ pub fn content_type(content_type: &ObjectIdentifier) -> Attribute {
 /// Build a `signingTime` attribute (PKCS#9).
 pub fn signing_time(time: &crate::asn1::time::Asn1Time) -> Attribute {
     Attribute::new(
-        ObjectIdentifier::new(crate::asn1::oid::OID_PKCS9_SIGNING_TIME).expect("static oid"),
+        ObjectIdentifier::from_static(crate::asn1::oid::OID_PKCS9_SIGNING_TIME),
         alloc::vec![der::utc_time(time)],
     )
 }
@@ -102,7 +102,7 @@ pub fn signing_time(time: &crate::asn1::time::Asn1Time) -> Attribute {
 /// Build a `friendlyName` attribute (PKCS#9).
 pub fn friendly_name(name: &str) -> Attribute {
     Attribute::new(
-        ObjectIdentifier::new(crate::asn1::oid::OID_PKCS9_FRIENDLY_NAME).expect("static oid"),
+        ObjectIdentifier::from_static(crate::asn1::oid::OID_PKCS9_FRIENDLY_NAME),
         alloc::vec![der::utf8_string(name)],
     )
 }
@@ -110,7 +110,7 @@ pub fn friendly_name(name: &str) -> Attribute {
 /// Build a `localKeyId` attribute (PKCS#9).
 pub fn local_key_id(id: &[u8]) -> Attribute {
     Attribute::new(
-        ObjectIdentifier::new(crate::asn1::oid::OID_PKCS9_LOCAL_KEY_ID).expect("static oid"),
+        ObjectIdentifier::from_static(crate::asn1::oid::OID_PKCS9_LOCAL_KEY_ID),
         alloc::vec![der::octet_string(id)],
     )
 }
@@ -133,7 +133,7 @@ pub fn extension_request(extensions: &[super::extensions::Extension]) -> Attribu
         content.extend_from_slice(&extension.encode());
     }
     Attribute::new(
-        ObjectIdentifier::new(crate::asn1::oid::OID_PKCS9_EXTENSION_REQUEST).expect("static oid"),
+        ObjectIdentifier::from_static(crate::asn1::oid::OID_PKCS9_EXTENSION_REQUEST),
         alloc::vec![der::sequence(&content)],
     )
 }

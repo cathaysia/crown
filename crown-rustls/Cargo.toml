@@ -2,12 +2,17 @@
 name = "crown-rustls"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 description = "rustls CryptoProvider and X.509 certificate verifiers backed by crown."
 license.workspace = true
 readme = "./README.md"
 repository.workspace = true
 keywords = ["rustls", "tls", "cryptography", "post-quantum", "x509"]
 categories = ["cryptography", "network-programming"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["std", "tls12", "asm"]

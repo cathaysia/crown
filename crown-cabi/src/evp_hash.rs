@@ -118,17 +118,20 @@ macro_rules! impl_hash_methods {
         $(
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $c_fn() -> *mut Self {
+crate::ffi_catch(move || {
                 match EvpHash::$evp_fn() {
                     Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
                     Err(_) => std::ptr::null_mut(),
                 }
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $c_hmac_fn(
                 key: *const u8,
                 key_len: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -140,19 +143,23 @@ macro_rules! impl_hash_methods {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
         )*
         $(
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $c_xof_fn() -> *mut Self {
+crate::ffi_catch(move || {
                 Box::into_raw(Box::new(Self::from_xof(XofKind::$xof_kind)))
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $c_xof_hmac_fn(
                 key: *const u8,
                 key_len: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -164,7 +171,8 @@ macro_rules! impl_hash_methods {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
         )*
         $(
             #[unsafe(no_mangle)]
@@ -173,6 +181,7 @@ macro_rules! impl_hash_methods {
                 key_len: usize,
                 output_len: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_opt = if key.is_null() {
                         None
@@ -185,7 +194,8 @@ macro_rules! impl_hash_methods {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
         )*
     };
 }
@@ -225,77 +235,90 @@ impl Hash {
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn hash_write(&mut self, data: *const u8, len: usize) -> i32 {
-        if data.is_null() || len == 0 {
-            return 0;
-        }
-
-        let data_slice = unsafe { std::slice::from_raw_parts(data, len) };
-        match &mut self.0 {
-            FfiHashInner::Digest { hash, cached } => {
-                hash.update(data_slice);
-                *cached = None;
-                len as i32
+        crate::ffi_catch(move || {
+            if data.is_null() || len == 0 {
+                return 0;
             }
-            FfiHashInner::Xof { state, .. } => {
-                if state.update(data_slice) {
+            if len > i32::MAX as usize {
+                return -1;
+            }
+            let Some(data_slice) = (unsafe { slice_from_raw_parts(data, len) }) else {
+                return -1;
+            };
+            match &mut self.0 {
+                FfiHashInner::Digest { hash, cached } => {
+                    hash.update(data_slice);
+                    *cached = None;
                     len as i32
-                } else {
-                    -1
+                }
+                FfiHashInner::Xof { state, .. } => {
+                    if state.update(data_slice) {
+                        len as i32
+                    } else {
+                        -1
+                    }
                 }
             }
-        }
+        })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn hash_flush(&mut self) -> i32 {
-        0
+        crate::ffi_catch(move || 0)
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn hash_read(&mut self, buf: *mut u8, len: usize) -> i32 {
-        if buf.is_null() || len == 0 {
-            return 0;
-        }
-
-        let buf_slice = unsafe { std::slice::from_raw_parts_mut(buf, len) };
-        match &mut self.0 {
-            FfiHashInner::Digest { hash, cached } => {
-                let (output, pos) = cached.get_or_insert_with(|| (hash.sum(), 0));
-                let remaining = output.len().saturating_sub(*pos);
-                let to_read = buf_slice.len().min(remaining);
-                buf_slice[..to_read].copy_from_slice(&output[*pos..*pos + to_read]);
-                *pos += to_read;
-                to_read as i32
+        crate::ffi_catch(move || {
+            if buf.is_null() || len == 0 {
+                return 0;
             }
-            FfiHashInner::Xof { state, .. } => {
-                state.squeeze(buf_slice);
-                buf_slice.len() as i32
+            if len > i32::MAX as usize {
+                return -1;
             }
-        }
+            let Some(buf_slice) = (unsafe { slice_from_raw_parts_mut(buf, len) }) else {
+                return -1;
+            };
+            match &mut self.0 {
+                FfiHashInner::Digest { hash, cached } => {
+                    let (output, pos) = cached.get_or_insert_with(|| (hash.sum(), 0));
+                    let remaining = output.len().saturating_sub(*pos);
+                    let to_read = buf_slice.len().min(remaining);
+                    buf_slice[..to_read].copy_from_slice(&output[*pos..*pos + to_read]);
+                    *pos += to_read;
+                    to_read as i32
+                }
+                FfiHashInner::Xof { state, .. } => {
+                    state.squeeze(buf_slice);
+                    buf_slice.len() as i32
+                }
+            }
+        })
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn hash_sum(&mut self, output: *mut u8, output_len: usize) -> i32 {
-        if output.is_null() {
-            return -1;
-        }
+        crate::ffi_catch(move || {
+            if output.is_null() {
+                return -1;
+            }
 
-        let result = match &mut self.0 {
-            FfiHashInner::Digest { hash, .. } => hash.sum(),
-            FfiHashInner::Xof { kind, state } => state.sum(kind.size()),
-        };
-        if output_len < result.len() {
-            return -1;
-        }
+            let result = match &mut self.0 {
+                FfiHashInner::Digest { hash, .. } => hash.sum(),
+                FfiHashInner::Xof { kind, state } => state.sum(kind.size()),
+            };
+            if output_len < result.len() {
+                return -1;
+            }
 
-        let output_slice = unsafe { std::slice::from_raw_parts_mut(output, output_len) };
-        output_slice[..result.len()].copy_from_slice(&result);
-        result.len() as i32
+            unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), output, result.len()) };
+            result.len() as i32
+        })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn hash_reset(&mut self) {
-        match &mut self.0 {
+        crate::ffi_catch(move || match &mut self.0 {
             FfiHashInner::Digest { hash, cached } => {
                 hash.reset();
                 *cached = None;
@@ -303,31 +326,33 @@ impl Hash {
             FfiHashInner::Xof { kind, state } => {
                 **state = kind.new_state();
             }
-        }
+        })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn hash_size(&self) -> usize {
-        match &self.0 {
+        crate::ffi_catch(move || match &self.0 {
             FfiHashInner::Digest { hash, .. } => hash.size(),
             FfiHashInner::Xof { kind, .. } => kind.size(),
-        }
+        })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn hash_block_size(&self) -> usize {
-        match &self.0 {
+        crate::ffi_catch(move || match &self.0 {
             FfiHashInner::Digest { hash, .. } => hash.block_size(),
             FfiHashInner::Xof { kind, .. } => kind.block_size(),
-        }
+        })
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn hash_free(hash: *mut Self) {
-        if !hash.is_null() {
-            unsafe {
-                let _ = Box::from_raw(hash);
+        crate::ffi_catch(move || {
+            if !hash.is_null() {
+                unsafe {
+                    let _ = Box::from_raw(hash);
+                }
             }
-        }
+        })
     }
 }

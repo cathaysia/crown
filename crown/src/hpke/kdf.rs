@@ -16,6 +16,7 @@ const HPKE_VERSION_LABEL: &[u8] = b"HPKE-v1";
 /// HPKE Key Derivation Function identifiers (RFC 9180 Section 7.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum KdfId {
     /// HKDF-SHA256 (`0x0001`).
     HkdfSha256 = 0x0001,

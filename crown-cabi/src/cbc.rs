@@ -43,49 +43,55 @@ pub unsafe extern "C" fn crown_cbc_new_aes(
     iv_len: usize,
     encrypt: i32,
 ) -> *mut CbcHandle {
-    let (Some(key), Some(iv)) = (unsafe { slice_from_raw_parts(key, key_len) }, unsafe {
-        slice_from_raw_parts(iv, iv_len)
-    }) else {
-        return std::ptr::null_mut();
-    };
-    if iv.len() != 16 {
-        return std::ptr::null_mut();
-    }
-    let Ok(cipher) = Aes::new(key) else {
-        return std::ptr::null_mut();
-    };
-    let mode = if encrypt != 0 {
-        let Ok(enc) = to_encrypt(cipher, iv) else {
+    crate::ffi_catch(move || {
+        let (Some(key), Some(iv)) = (unsafe { slice_from_raw_parts(key, key_len) }, unsafe {
+            slice_from_raw_parts(iv, iv_len)
+        }) else {
             return std::ptr::null_mut();
         };
-        Direction::Encrypt(enc)
-    } else {
-        let Ok(dec) = to_decrypt(cipher, iv) else {
+        if iv.len() != 16 {
+            return std::ptr::null_mut();
+        }
+        let Ok(cipher) = Aes::new(key) else {
             return std::ptr::null_mut();
         };
-        Direction::Decrypt(dec)
-    };
-    Box::into_raw(Box::new(CbcHandle {
-        mode,
-        block_size: 16,
-    }))
+        let mode = if encrypt != 0 {
+            let Ok(enc) = to_encrypt(cipher, iv) else {
+                return std::ptr::null_mut();
+            };
+            Direction::Encrypt(enc)
+        } else {
+            let Ok(dec) = to_decrypt(cipher, iv) else {
+                return std::ptr::null_mut();
+            };
+            Direction::Decrypt(dec)
+        };
+        Box::into_raw(Box::new(CbcHandle {
+            mode,
+            block_size: 16,
+        }))
+    })
 }
 
 /// Release a CBC transform. NULL is ignored.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_cbc_free(c: *mut CbcHandle) {
-    if !c.is_null() {
-        drop(unsafe { Box::from_raw(c) });
-    }
+    crate::ffi_catch(move || {
+        if !c.is_null() {
+            drop(unsafe { Box::from_raw(c) });
+        }
+    })
 }
 
 /// Block size of the transform in bytes (16 for AES).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_cbc_block_size(c: *const CbcHandle) -> usize {
-    if c.is_null() {
-        return 0;
-    }
-    unsafe { (*c).block_size }
+    crate::ffi_catch(move || {
+        if c.is_null() {
+            return 0;
+        }
+        unsafe { (*c).block_size }
+    })
 }
 
 /// Transform `len` bytes in place. `len` must be a non-zero multiple of the
@@ -94,22 +100,26 @@ pub unsafe extern "C" fn crown_cbc_block_size(c: *const CbcHandle) -> usize {
 /// Returns 0 on success, -1 on failure.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_cbc_crypt(c: *mut CbcHandle, data: *mut u8, len: usize) -> i32 {
-    if c.is_null() || (data.is_null() && len != 0) {
-        return -1;
-    }
-    let handle = unsafe { &mut *c };
-    if len == 0 || !len.is_multiple_of(handle.block_size) {
-        return -1;
-    }
-    let buf = unsafe { std::slice::from_raw_parts_mut(data, len) };
-    let result = match &mut handle.mode {
-        Direction::Encrypt(m) => m.encrypt(buf),
-        Direction::Decrypt(m) => m.decrypt(buf),
-    };
-    match result {
-        Ok(()) => 0,
-        Err(_) => -1,
-    }
+    crate::ffi_catch(move || {
+        if c.is_null() || (data.is_null() && len != 0) {
+            return -1;
+        }
+        let handle = unsafe { &mut *c };
+        if len == 0 || !len.is_multiple_of(handle.block_size) {
+            return -1;
+        }
+        let Some(buf) = (unsafe { slice_from_raw_parts_mut(data, len) }) else {
+            return -1;
+        };
+        let result = match &mut handle.mode {
+            Direction::Encrypt(m) => m.encrypt(buf),
+            Direction::Decrypt(m) => m.decrypt(buf),
+        };
+        match result {
+            Ok(()) => 0,
+            Err(_) => -1,
+        }
+    })
 }
 
 #[cfg(test)]

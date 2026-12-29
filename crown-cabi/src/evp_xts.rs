@@ -6,7 +6,7 @@ pub struct Xts(EvpXts);
 impl Xts {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn xts_new_aes(key: *const u8, key_len: usize) -> *mut Self {
-        unsafe {
+        crate::ffi_catch(move || unsafe {
             let key_slice = match slice_from_raw_parts(key, key_len) {
                 Some(s) => s,
                 None => return std::ptr::null_mut(),
@@ -15,12 +15,12 @@ impl Xts {
                 Ok(x) => Box::into_raw(Box::new(Self(x))),
                 Err(_) => std::ptr::null_mut(),
             }
-        }
+        })
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn xts_new_sm4_gb(key: *const u8, key_len: usize) -> *mut Self {
-        unsafe {
+        crate::ffi_catch(move || unsafe {
             let key_slice = match slice_from_raw_parts(key, key_len) {
                 Some(s) => s,
                 None => return std::ptr::null_mut(),
@@ -29,12 +29,12 @@ impl Xts {
                 Ok(x) => Box::into_raw(Box::new(Self(x))),
                 Err(_) => std::ptr::null_mut(),
             }
-        }
+        })
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn xts_new_sm4(key: *const u8, key_len: usize) -> *mut Self {
-        unsafe {
+        crate::ffi_catch(move || unsafe {
             let key_slice = match slice_from_raw_parts(key, key_len) {
                 Some(s) => s,
                 None => return std::ptr::null_mut(),
@@ -43,7 +43,7 @@ impl Xts {
                 Ok(x) => Box::into_raw(Box::new(Self(x))),
                 Err(_) => std::ptr::null_mut(),
             }
-        }
+        })
     }
 
     #[unsafe(no_mangle)]
@@ -54,21 +54,19 @@ impl Xts {
         data: *mut u8,
         data_len: usize,
     ) -> i32 {
-        unsafe {
+        crate::ffi_catch(move || unsafe {
             let tweak = match slice_from_raw_parts(tweak, tweak_len) {
                 Some(s) => s,
                 None => return -1,
             };
-            let data = if data.is_null() {
+            let Some(data) = slice_from_raw_parts_mut(data, data_len) else {
                 return -1;
-            } else {
-                std::slice::from_raw_parts_mut(data, data_len)
             };
             match self.0.encrypt(tweak, data) {
                 Ok(()) => 0,
                 Err(_) => -1,
             }
-        }
+        })
     }
 
     #[unsafe(no_mangle)]
@@ -79,27 +77,27 @@ impl Xts {
         data: *mut u8,
         data_len: usize,
     ) -> i32 {
-        unsafe {
+        crate::ffi_catch(move || unsafe {
             let tweak = match slice_from_raw_parts(tweak, tweak_len) {
                 Some(s) => s,
                 None => return -1,
             };
-            let data = if data.is_null() {
+            let Some(data) = slice_from_raw_parts_mut(data, data_len) else {
                 return -1;
-            } else {
-                std::slice::from_raw_parts_mut(data, data_len)
             };
             match self.0.decrypt(tweak, data) {
                 Ok(()) => 0,
                 Err(_) => -1,
             }
-        }
+        })
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn xts_free(this: *mut Self) {
-        if !this.is_null() {
-            unsafe { drop(Box::from_raw(this)) };
-        }
+        crate::ffi_catch(move || {
+            if !this.is_null() {
+                unsafe { drop(Box::from_raw(this)) };
+            }
+        })
     }
 }

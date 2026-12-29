@@ -25,6 +25,7 @@ use super::Hash;
 
 /// Certificate purpose, mirroring OpenSSL's `X509_PURPOSE_*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Purpose {
     /// Any purpose: no extended-key-usage requirement.
     #[default]
@@ -1063,7 +1064,7 @@ struct PolicyTree {
 
 impl PolicyTree {
     fn new(initial_policy_set: &[ObjectIdentifier]) -> Self {
-        let any = ObjectIdentifier::new(ANY_POLICY).expect("static oid");
+        let any = ObjectIdentifier::from_static(ANY_POLICY);
         let expected = if initial_policy_set.is_empty() {
             alloc::vec![any.clone()]
         } else {
@@ -1097,7 +1098,7 @@ impl PolicyTree {
 
     /// RFC 5280 6.1.3 (d): process one certificate's policies.
     fn apply_policies(&mut self, policies: &[ObjectIdentifier], any_policy_ok: bool) {
-        let any = ObjectIdentifier::new(ANY_POLICY).expect("static oid");
+        let any = ObjectIdentifier::from_static(ANY_POLICY);
         let mut new_nodes = Vec::new();
         for parent in self.alive_indices() {
             for policy in policies {

@@ -41,7 +41,7 @@ pub fn run_dec(args: ArgsDec) -> anyhow::Result<()> {
         }
         Cipher::Block(mut cipher) => {
             cipher.set_padding(padding_mode.into());
-            cipher.decrypt_alloc(&mut infile).unwrap();
+            cipher.decrypt_alloc(&mut infile)?;
             std::fs::write(out_file, infile)?;
         }
         Cipher::Xts(cipher) => {

@@ -15,6 +15,7 @@ use crate::x25519::{X25519PrivateKey, X25519PublicKey};
 /// HPKE Key Encapsulation Mechanism identifiers (RFC 9180 Section 7.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum KemId {
     /// DHKEM(P-256, HKDF-SHA256) (`0x0010`).
     DhkemP256HkdfSha256 = 0x0010,

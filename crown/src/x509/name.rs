@@ -90,7 +90,7 @@ impl Name {
         Name {
             rdns: alloc::vec![Rdn {
                 attributes: alloc::vec![AttributeTypeAndValue::from_utf8(
-                    ObjectIdentifier::new(oid::OID_AT_COMMON_NAME).expect("static oid"),
+                    ObjectIdentifier::from_static(oid::OID_AT_COMMON_NAME),
                     common_name,
                 )],
             }],

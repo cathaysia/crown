@@ -135,9 +135,9 @@ const FAIL_INFO_NAMES: [&str; 27] = [
     "duplicateCertReq",
 ];
 
-/// Build an [`ObjectIdentifier`] from trusted literal arcs.
-fn oid_of(arcs: &[u64]) -> ObjectIdentifier {
-    ObjectIdentifier::new(arcs).expect("static oid")
+/// Build an [`ObjectIdentifier`] from trusted `'static` arcs.
+const fn oid_of(arcs: &'static [u64]) -> ObjectIdentifier {
+    ObjectIdentifier::from_static(arcs)
 }
 
 // ---------------------------------------------------------------------------
@@ -1011,6 +1011,7 @@ impl PollRepContent {
 /// than the request-id-based bodies.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum PkiBody {
     /// `[0] ir` initial registration.
     Ir(CertReqMessages),

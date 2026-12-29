@@ -92,11 +92,9 @@ fn bench_p256_ecdsa(c: &mut Criterion) {
     });
     group.bench_function("crown_verify", |b| {
         b.iter(|| {
-            black_box(
-                black_box(&pk)
-                    .verify(DigestId::Sha256, &msg, black_box(&sig))
-                    .unwrap(),
-            )
+            black_box(&pk)
+                .verify(DigestId::Sha256, &msg, black_box(&sig))
+                .unwrap()
         })
     });
     group.bench_function("rustcrypto_sign", |b| {
