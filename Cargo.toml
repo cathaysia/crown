@@ -1,12 +1,6 @@
 [workspace]
 resolver = "2"
-members = [
-  "crown",
-  "crown-bin",
-  "crown-cabi",
-  "crown-rustls",
-  "crown-wasm",
-]
+members = ["crown", "crown-bin", "crown-cabi", "crown-rustls", "crown-wasm"]
 package.version = "0.34.0"
 package.edition = "2021"
 package.rust-version = "1.95"

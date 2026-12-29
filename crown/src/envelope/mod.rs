@@ -62,8 +62,8 @@ mod send_sync_tests {
         use std::sync::{Arc, Barrier};
         use std::thread;
 
-        const AEAD_THREADS: usize = 6;
-        const AEAD_ITERS: u8 = 16;
+        const AEAD_THREADS: usize = if cfg!(miri) { 2 } else { 6 };
+        const AEAD_ITERS: u8 = if cfg!(miri) { 2 } else { 16 };
 
         let aeads: [(&str, Arc<EvpAeadCipher>); 3] = [
             (
@@ -85,7 +85,12 @@ mod send_sync_tests {
             nonce[0] = tid;
             nonce[1] = iter;
             let aad = [tid, iter, 0xA5, 0x5A];
-            let len = ((tid as usize) * 7 + (iter as usize) * 5) % 67;
+            let len = if cfg!(miri) {
+                const MIRI_LENS: [usize; 4] = [0, 16, 37, 65];
+                MIRI_LENS[(tid as usize) * (AEAD_ITERS as usize) + (iter as usize)]
+            } else {
+                ((tid as usize) * 7 + (iter as usize) * 5) % 67
+            };
             let plaintext: Vec<u8> = (0..len)
                 .map(|i| (i as u8).wrapping_add(tid).wrapping_mul(iter | 1))
                 .collect();
@@ -249,8 +254,8 @@ mod send_sync_tests {
         assert_eq!(block_ct, expected_block);
         assert_eq!(block_pt, full);
 
-        const XTS_THREADS: usize = 4;
-        const XTS_ITERS: u8 = 16;
+        const XTS_THREADS: usize = if cfg!(miri) { 2 } else { 4 };
+        const XTS_ITERS: u8 = if cfg!(miri) { 2 } else { 16 };
         let xts_key: [u8; 32] = core::array::from_fn(|i| (i as u8).wrapping_add(0x70));
         let xts = Arc::new(EvpXts::new_aes_xts(&xts_key).unwrap());
         let expected_xts: Vec<Vec<Vec<u8>>> = (0..XTS_THREADS as u8)

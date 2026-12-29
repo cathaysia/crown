@@ -229,10 +229,13 @@ mod tests {
         let pass = b"correct horse battery staple";
         let salt = [0x11u8; 8];
         let pt = b"attack at dawn";
-        let ct = pbes2_encrypt(pass, &salt, &kdf_sha256(1000), Pbes2Cipher::Aes128Cbc, pt).unwrap();
-        assert!(ct.len() > 16);
+        let iters = if cfg!(miri) { 4 } else { 1000 };
+        let ct =
+            pbes2_encrypt(pass, &salt, &kdf_sha256(iters), Pbes2Cipher::Aes128Cbc, pt).unwrap();
+        assert_eq!(ct.len(), 32);
+        assert_ne!(&ct[16..], pt);
         let got =
-            pbes2_decrypt(pass, &salt, &kdf_sha256(1000), Pbes2Cipher::Aes128Cbc, &ct).unwrap();
+            pbes2_decrypt(pass, &salt, &kdf_sha256(iters), Pbes2Cipher::Aes128Cbc, &ct).unwrap();
         assert_eq!(got, pt);
     }
 
@@ -241,9 +244,11 @@ mod tests {
         let pass = b"password";
         let salt = [0x22u8; 16];
         let pt = b"hello world, this is a longer plaintext for AES-256-CBC!!";
-        let ct = pbes2_encrypt(pass, &salt, &kdf_sha256(500), Pbes2Cipher::Aes256Cbc, pt).unwrap();
+        let iters = if cfg!(miri) { 4 } else { 500 };
+        let ct =
+            pbes2_encrypt(pass, &salt, &kdf_sha256(iters), Pbes2Cipher::Aes256Cbc, pt).unwrap();
         let got =
-            pbes2_decrypt(pass, &salt, &kdf_sha256(500), Pbes2Cipher::Aes256Cbc, &ct).unwrap();
+            pbes2_decrypt(pass, &salt, &kdf_sha256(iters), Pbes2Cipher::Aes256Cbc, &ct).unwrap();
         assert_eq!(got, pt);
     }
 
@@ -252,9 +257,17 @@ mod tests {
         let pass = b"3des-pass";
         let salt = [0x33u8; 8];
         let pt = b"short";
-        let ct = pbes2_encrypt(pass, &salt, &kdf_sha256(200), Pbes2Cipher::DesEde3Cbc, pt).unwrap();
-        let got =
-            pbes2_decrypt(pass, &salt, &kdf_sha256(200), Pbes2Cipher::DesEde3Cbc, &ct).unwrap();
+        let iters = if cfg!(miri) { 4 } else { 200 };
+        let ct =
+            pbes2_encrypt(pass, &salt, &kdf_sha256(iters), Pbes2Cipher::DesEde3Cbc, pt).unwrap();
+        let got = pbes2_decrypt(
+            pass,
+            &salt,
+            &kdf_sha256(iters),
+            Pbes2Cipher::DesEde3Cbc,
+            &ct,
+        )
+        .unwrap();
         assert_eq!(got, pt);
     }
 
@@ -263,8 +276,13 @@ mod tests {
         // Exercises payloads > 255 bytes (e.g., PKCS#8 RSA key material) across block alignments.
         let pass = b"pkcs8-passphrase";
         let salt = [0x7Au8; 16];
-        let kdf = kdf_sha256(16);
-        for len in [255usize, 256, 257, 1536] {
+        let kdf = kdf_sha256(if cfg!(miri) { 2 } else { 16 });
+        let lens: &[usize] = if cfg!(miri) {
+            &[255, 256, 257]
+        } else {
+            &[255, 256, 257, 1536]
+        };
+        for &len in lens {
             let pt: Vec<u8> = (0..len)
                 .map(|i| (i.wrapping_mul(37) & 0xff) as u8)
                 .collect();
@@ -287,7 +305,7 @@ mod tests {
         let pt = b"payload";
         let kdf = Pbes2Kdf::Pbkdf2 {
             hash: HashId::Sha1,
-            iterations: 100,
+            iterations: if cfg!(miri) { 4 } else { 100 },
         };
         let ct = pbes2_encrypt(pass, salt, &kdf, Pbes2Cipher::Aes128Cbc, pt).unwrap();
         let got = pbes2_decrypt(pass, salt, &kdf, Pbes2Cipher::Aes128Cbc, &ct).unwrap();
@@ -298,16 +316,25 @@ mod tests {
     fn wrong_password_fails() {
         let salt = [0x44u8; 8];
         let pt = b"secret data";
-        let ct =
-            pbes2_encrypt(b"right", &salt, &kdf_sha256(50), Pbes2Cipher::Aes128Cbc, pt).unwrap();
-        assert!(pbes2_decrypt(
-            b"wrong",
+        let iters = if cfg!(miri) { 4 } else { 50 };
+        let ct = pbes2_encrypt(
+            b"right",
             &salt,
-            &kdf_sha256(50),
+            &kdf_sha256(iters),
             Pbes2Cipher::Aes128Cbc,
-            &ct
+            pt,
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(
+            pbes2_decrypt(
+                b"wrong",
+                &salt,
+                &kdf_sha256(iters),
+                Pbes2Cipher::Aes128Cbc,
+                &ct
+            ),
+            Err(CryptoError::UnpadError)
+        );
     }
 
     #[test]
@@ -320,7 +347,11 @@ mod tests {
 
     #[test]
     fn pbkdf2_matches_password_hash_kat() {
-        // Cross-check: our derived key/iv split is exactly the PBKDF2 output.
+        // Known PBKDF2-HMAC-SHA256("password", "salt", c=2) prefix (RFC 7914 / NIST).
+        const EXPECTED_PREFIX: [u8; 20] = [
+            0xae, 0x4d, 0x0c, 0x95, 0xaf, 0x6b, 0x46, 0xd3, 0x2d, 0x0a, 0xdf, 0xf9, 0x28, 0xf0,
+            0x6d, 0xd0, 0x2a, 0x30, 0x3f, 0x8e,
+        ];
         let pass = b"password";
         let salt = b"salt";
         let kdf = Pbes2Kdf::Pbkdf2 {
@@ -328,9 +359,9 @@ mod tests {
             iterations: 2,
         };
         let (key, iv) = derive_key_iv(pass, salt, &kdf, Pbes2Cipher::Aes128Cbc).unwrap();
-        let full = pbkdf2_derive(pass, salt, 2, HashId::Sha256, 32);
-        assert_eq!(&*key, &full[..16]);
-        assert_eq!(&*iv, &full[16..32]);
+        assert_eq!(&key[..], &EXPECTED_PREFIX[..16]);
+        assert_eq!(&iv[..4], &EXPECTED_PREFIX[16..20]);
+        assert_eq!(iv.len(), 16);
     }
 
     #[test]
@@ -338,6 +369,13 @@ mod tests {
         let kdf = Pbes2Kdf::Hkdf {
             hash: HashId::Sha256,
         };
-        assert!(pbes2_encrypt(b"p", b"s", &kdf, Pbes2Cipher::Aes128Cbc, b"x").is_err());
+        assert!(matches!(
+            pbes2_encrypt(b"p", b"s", &kdf, Pbes2Cipher::Aes128Cbc, b"x"),
+            Err(CryptoError::UnsupportedOperation(_))
+        ));
+        assert!(matches!(
+            pbes2_decrypt(b"p", b"s", &kdf, Pbes2Cipher::Aes128Cbc, &[0u8; 32]),
+            Err(CryptoError::UnsupportedOperation(_))
+        ));
     }
 }

@@ -110,13 +110,14 @@ jobs:
       - name: Run Miri memory-model & aliasing verification
         env:
           MIRIFLAGS: "-Zmiri-strict-provenance"
+          RUSTUP_TOOLCHAIN: nightly
         run: |
-          cargo miri setup
-          cargo miri test -p crown --no-default-features --lib base64
-          cargo miri test -p crown --no-default-features --lib padding
-          cargo miri test -p crown --no-default-features --lib siphash
-          cargo miri test -p crown --no-default-features --lib chacha20poly1305
-          cargo miri test -p crown --no-default-features --lib ascon
-          cargo miri test -p crown --no-default-features --lib auto_trait_tests
-          cargo miri test -p crown --no-default-features -F "alloc,password" --lib pbes2
-          cargo miri test -p crown --no-default-features -F alloc --lib envelope
+          cargo +nightly miri setup
+          cargo +nightly miri test -p crown --no-default-features --lib base64
+          cargo +nightly miri test -p crown --no-default-features --lib padding
+          cargo +nightly miri test -p crown --no-default-features --lib siphash
+          cargo +nightly miri test -p crown --no-default-features --lib chacha20poly1305
+          cargo +nightly miri test -p crown --no-default-features --lib ascon
+          cargo +nightly miri test -p crown --no-default-features --lib auto_trait_tests
+          cargo +nightly miri test -p crown --no-default-features -F "alloc,password" --lib pbes2
+          cargo +nightly miri test -p crown --no-default-features -F alloc --lib envelope
