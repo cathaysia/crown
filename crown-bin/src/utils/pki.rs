@@ -260,8 +260,7 @@ fn wrap_ec_private_key(der: &[u8]) -> anyhow::Result<PrivateKeyInfo> {
     };
     let curve = curve.ok_or_else(|| anyhow!("EC key without named-curve parameters"))?;
     let algorithm = AlgorithmIdentifier::new(
-        crown::asn1::oid::ObjectIdentifier::new(crown::asn1::oid::OID_EC_PUBLIC_KEY)
-            .expect("static oid"),
+        crown::asn1::oid::ObjectIdentifier::from_static(crown::asn1::oid::OID_EC_PUBLIC_KEY),
         Some(crown::asn1::der::oid(&curve)),
     );
     Ok(PrivateKeyInfo {
@@ -284,10 +283,9 @@ fn wrap_rsa_private_key(der: &[u8]) -> anyhow::Result<PrivateKeyInfo> {
     sequence.expect_end()?;
     reader.expect_end()?;
     Ok(PrivateKeyInfo {
-        algorithm: AlgorithmIdentifier::with_null(
-            crown::asn1::oid::ObjectIdentifier::new(crown::asn1::oid::OID_RSA_ENCRYPTION)
-                .expect("static oid"),
-        ),
+        algorithm: AlgorithmIdentifier::with_null(crown::asn1::oid::ObjectIdentifier::from_static(
+            crown::asn1::oid::OID_RSA_ENCRYPTION,
+        )),
         private_key: der.to_vec(),
         attributes: None,
         public_key: None,
@@ -337,6 +335,7 @@ pub fn hash_name(hash: Hash) -> &'static str {
         Hash::Sha3_512 => "sha3-512",
         Hash::Sm3 => "sm3",
         Hash::Ripemd160 => "ripemd160",
+        _ => "unknown",
     }
 }
 
@@ -368,6 +367,7 @@ pub fn default_signature_algorithm(
         PrivateKey::X25519(_) | PrivateKey::X448(_) => {
             bail!("key agreement keys cannot sign")
         }
+        _ => bail!("unsupported private key algorithm for signing"),
     })
 }
 
@@ -439,6 +439,7 @@ fn signature_algorithm_text(algorithm: SignatureAlgorithm) -> String {
         SignatureAlgorithm::Dsa(hash) => format!("dsa-with-{}", hash_name(hash)),
         SignatureAlgorithm::MlDsa(variant) => ml_dsa_name(variant).to_string(),
         SignatureAlgorithm::SlhDsa(variant) => variant.name().to_string(),
+        _ => algorithm.to_identifier().oid.to_string(),
     }
 }
 
@@ -461,6 +462,7 @@ pub fn public_key_text(key: &PublicKey) -> String {
         PublicKey::MlDsa(key) => ml_dsa_name(key.variant()).to_string(),
         PublicKey::SlhDsa(key) => key.variant().name().to_string(),
         PublicKey::Unknown { algorithm, .. } => algorithm.oid.to_string(),
+        other => format!("{other:?}"),
     }
 }
 
@@ -570,6 +572,7 @@ pub fn general_name_text(name: &GeneralName) -> String {
         },
         GeneralName::RegisteredId(oid) => format!("Registered ID:{oid}"),
         GeneralName::Unknown { tag, .. } => format!("Unknown([{tag}])"),
+        other => format!("{other:?}"),
     }
 }
 
@@ -718,6 +721,9 @@ fn write_extension(out: &mut String, extension: &crown::x509::Extension) {
                         }
                         PolicyQualifier::Other { oid, .. } => {
                             let _ = writeln!(out, "              Qualifier: {oid}");
+                        }
+                        other => {
+                            let _ = writeln!(out, "              Qualifier: {other:?}");
                         }
                     }
                 }
@@ -912,7 +918,7 @@ pub fn parse_name(text: &str) -> anyhow::Result<crown::x509::Name> {
             "cn" | "commonname" => (oid::OID_AT_COMMON_NAME, false),
             other => bail!("unsupported name attribute {other:?} (C/O/OU/CN)"),
         };
-        let oid = ObjectIdentifier::new(oid).expect("static oid");
+        let oid = ObjectIdentifier::from_static(oid);
         let attribute = if printable {
             AttributeTypeAndValue::from_printable(oid, value.trim())
         } else {

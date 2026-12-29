@@ -64,8 +64,8 @@ pub const OID_ID_CT_TST_INFO: &[u64] = &[1, 2, 840, 113549, 1, 9, 16, 1, 4];
 pub(crate) const OID_PKCS9_SIGNING_TIME: &[u64] = &[1, 2, 840, 113549, 1, 9, 5];
 
 /// Build a static [`ObjectIdentifier`].
-pub(crate) fn oid_of(arcs: &[u64]) -> ObjectIdentifier {
-    ObjectIdentifier::new(arcs).expect("static oid")
+pub(crate) const fn oid_of(arcs: &'static [u64]) -> ObjectIdentifier {
+    ObjectIdentifier::from_static(arcs)
 }
 
 #[cfg(test)]

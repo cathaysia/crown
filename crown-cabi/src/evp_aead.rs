@@ -105,6 +105,7 @@ macro_rules! impl_aead_cipher {
                 key: *const u8,
                 key_len: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -116,7 +117,8 @@ macro_rules! impl_aead_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $c_ocb3(
@@ -125,6 +127,7 @@ macro_rules! impl_aead_cipher {
                 tag_size: usize,
                 nonce_size: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -142,7 +145,8 @@ macro_rules! impl_aead_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $c_ccm(
@@ -151,6 +155,7 @@ macro_rules! impl_aead_cipher {
                 tag_size: usize,
                 nonce_size: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -164,7 +169,8 @@ macro_rules! impl_aead_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $c_eax(
@@ -173,6 +179,7 @@ macro_rules! impl_aead_cipher {
                 tag_size: usize,
                 nonce_size: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -186,7 +193,8 @@ macro_rules! impl_aead_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
         )*
         $(
             #[unsafe(no_mangle)]
@@ -195,6 +203,7 @@ macro_rules! impl_aead_cipher {
                 key_len: usize,
                 rounds: *const usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -207,7 +216,8 @@ macro_rules! impl_aead_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $rc_ccm(
@@ -217,6 +227,7 @@ macro_rules! impl_aead_cipher {
                 nonce_size: usize,
                 rounds: *const usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -231,7 +242,8 @@ macro_rules! impl_aead_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $rc_eax(
@@ -241,6 +253,7 @@ macro_rules! impl_aead_cipher {
                 nonce_size: usize,
                 rounds: *const usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -255,7 +268,8 @@ macro_rules! impl_aead_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
         )*
         $(
             impl_aead_cipher!(@special $special);
@@ -267,6 +281,7 @@ macro_rules! impl_aead_cipher {
             key: *const u8,
             key_len: usize,
         ) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -278,7 +293,8 @@ macro_rules! impl_aead_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
     (@special xchacha20_poly1305) => {
         #[unsafe(no_mangle)]
@@ -286,6 +302,7 @@ macro_rules! impl_aead_cipher {
             key: *const u8,
             key_len: usize,
         ) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -297,7 +314,8 @@ macro_rules! impl_aead_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
     (@special aes_gcm_siv) => {
         #[unsafe(no_mangle)]
@@ -305,6 +323,7 @@ macro_rules! impl_aead_cipher {
             key: *const u8,
             key_len: usize,
         ) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -316,7 +335,8 @@ macro_rules! impl_aead_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
     (@special ascon_aead128) => {
         #[unsafe(no_mangle)]
@@ -324,6 +344,7 @@ macro_rules! impl_aead_cipher {
             key: *const u8,
             key_len: usize,
         ) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -335,7 +356,8 @@ macro_rules! impl_aead_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
     (@special aes_siv) => {
         #[unsafe(no_mangle)]
@@ -343,6 +365,7 @@ macro_rules! impl_aead_cipher {
             key: *const u8,
             key_len: usize,
         ) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -354,7 +377,8 @@ macro_rules! impl_aead_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
 }
 
@@ -392,12 +416,12 @@ impl AeadCipher {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn aead_cipher_nonce_size(&self) -> usize {
-        self.0.nonce_size()
+        crate::ffi_catch(move || self.0.nonce_size())
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn aead_cipher_tag_size(&self) -> usize {
-        self.0.tag_size()
+        crate::ffi_catch(move || self.0.tag_size())
     }
 
     #[unsafe(no_mangle)]
@@ -412,43 +436,46 @@ impl AeadCipher {
         tag: *mut u8,
         tag_len: usize,
     ) -> i32 {
-        if inout.is_null() || nonce.is_null() || tag.is_null() {
-            return -1;
-        }
-
-        let inout_slice = unsafe { std::slice::from_raw_parts_mut(inout, inout_len) };
-        let nonce_slice = unsafe {
-            match slice_from_raw_parts(nonce, nonce_len) {
-                Some(slice) => slice,
-                None => return -1,
+        crate::ffi_catch(move || {
+            if nonce.is_null() || tag.is_null() {
+                return -1;
             }
-        };
-        let aad_slice = if aad.is_null() {
-            &[]
-        } else {
-            unsafe {
-                match slice_from_raw_parts(aad, aad_len) {
+
+            let Some(inout_slice) = (unsafe { slice_from_raw_parts_mut(inout, inout_len) }) else {
+                return -1;
+            };
+            let nonce_slice = unsafe {
+                match slice_from_raw_parts(nonce, nonce_len) {
                     Some(slice) => slice,
                     None => return -1,
                 }
+            };
+            let aad_slice = if aad.is_null() {
+                &[]
+            } else {
+                unsafe {
+                    match slice_from_raw_parts(aad, aad_len) {
+                        Some(slice) => slice,
+                        None => return -1,
+                    }
+                }
+            };
+
+            let mac = match self
+                .0
+                .seal_in_place_separate_tag(inout_slice, nonce_slice, aad_slice)
+            {
+                Ok(mac) => mac,
+                Err(_) => return -1,
+            };
+
+            if tag_len < mac.len() {
+                return -1;
             }
-        };
 
-        let mac = match self
-            .0
-            .seal_in_place_separate_tag(inout_slice, nonce_slice, aad_slice)
-        {
-            Ok(mac) => mac,
-            Err(_) => return -1,
-        };
-
-        if tag_len < mac.len() {
-            return -1;
-        }
-
-        let tag_slice = unsafe { std::slice::from_raw_parts_mut(tag, tag_len) };
-        tag_slice[..mac.len()].copy_from_slice(&mac);
-        mac.len() as i32
+            unsafe { std::ptr::copy_nonoverlapping(mac.as_ptr(), tag, mac.len()) };
+            mac.len() as i32
+        })
     }
 
     #[unsafe(no_mangle)]
@@ -463,49 +490,55 @@ impl AeadCipher {
         aad: *const u8,
         aad_len: usize,
     ) -> i32 {
-        if inout.is_null() || tag.is_null() || nonce.is_null() {
-            return -1;
-        }
+        crate::ffi_catch(move || {
+            if tag.is_null() || nonce.is_null() {
+                return -1;
+            }
 
-        let inout_slice = unsafe { std::slice::from_raw_parts_mut(inout, inout_len) };
-        let tag_slice = unsafe {
-            match slice_from_raw_parts(tag, tag_len) {
-                Some(slice) => slice,
-                None => return -1,
-            }
-        };
-        let nonce_slice = unsafe {
-            match slice_from_raw_parts(nonce, nonce_len) {
-                Some(slice) => slice,
-                None => return -1,
-            }
-        };
-        let aad_slice = if aad.is_null() {
-            &[]
-        } else {
-            unsafe {
-                match slice_from_raw_parts(aad, aad_len) {
+            let Some(inout_slice) = (unsafe { slice_from_raw_parts_mut(inout, inout_len) }) else {
+                return -1;
+            };
+            let tag_slice = unsafe {
+                match slice_from_raw_parts(tag, tag_len) {
                     Some(slice) => slice,
                     None => return -1,
                 }
-            }
-        };
+            };
+            let nonce_slice = unsafe {
+                match slice_from_raw_parts(nonce, nonce_len) {
+                    Some(slice) => slice,
+                    None => return -1,
+                }
+            };
+            let aad_slice = if aad.is_null() {
+                &[]
+            } else {
+                unsafe {
+                    match slice_from_raw_parts(aad, aad_len) {
+                        Some(slice) => slice,
+                        None => return -1,
+                    }
+                }
+            };
 
-        match self
-            .0
-            .open_in_place_separate_tag(inout_slice, tag_slice, nonce_slice, aad_slice)
-        {
-            Ok(_) => 0,
-            Err(_) => -1,
-        }
+            match self
+                .0
+                .open_in_place_separate_tag(inout_slice, tag_slice, nonce_slice, aad_slice)
+            {
+                Ok(_) => 0,
+                Err(_) => -1,
+            }
+        })
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn aead_cipher_free(cipher: *mut Self) {
-        if !cipher.is_null() {
-            unsafe {
-                let _ = Box::from_raw(cipher);
+        crate::ffi_catch(move || {
+            if !cipher.is_null() {
+                unsafe {
+                    let _ = Box::from_raw(cipher);
+                }
             }
-        }
+        })
     }
 }

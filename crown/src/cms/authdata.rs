@@ -322,7 +322,7 @@ impl AuthenticatedDataBuilder {
             content,
             mac_algorithm: mac_algorithm_for(Hash::Sha256),
             digest_algorithm: Some(AlgorithmIdentifier::with_null(
-                ObjectIdentifier::new(Hash::Sha256.oid()).expect("static oid"),
+                ObjectIdentifier::from_static(Hash::Sha256.oid()),
             )),
             recipients: Vec::new(),
         }
@@ -389,8 +389,7 @@ impl AuthenticatedDataBuilder {
                                 IssuerAndSerialNumber::of(certificate),
                             ),
                             key_encryption_algorithm: AlgorithmIdentifier::with_null(
-                                ObjectIdentifier::new(crate::asn1::oid::OID_RSA_ENCRYPTION)
-                                    .expect("static oid"),
+                                ObjectIdentifier::from_static(crate::asn1::oid::OID_RSA_ENCRYPTION),
                             ),
                             encrypted_key,
                         },
@@ -421,9 +420,9 @@ impl AuthenticatedDataBuilder {
 
         let digest_value = hash.digest(&self.content)?;
         let mut attributes = alloc::vec![
-            content_type(
-                &ObjectIdentifier::new(crate::asn1::oid::OID_PKCS7_DATA).expect("static oid"),
-            ),
+            content_type(&ObjectIdentifier::from_static(
+                crate::asn1::oid::OID_PKCS7_DATA
+            ),),
             message_digest(&digest_value),
         ];
         attributes.sort_by_key(|attribute| attribute.encode());
@@ -441,8 +440,7 @@ impl AuthenticatedDataBuilder {
             mac_algorithm: self.mac_algorithm,
             digest_algorithm: self.digest_algorithm,
             encap_content_info: EncapsulatedContentInfo {
-                content_type: ObjectIdentifier::new(crate::asn1::oid::OID_PKCS7_DATA)
-                    .expect("static oid"),
+                content_type: ObjectIdentifier::from_static(crate::asn1::oid::OID_PKCS7_DATA),
                 content: Some(self.content),
             },
             auth_attrs: attributes,

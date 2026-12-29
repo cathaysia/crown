@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 /// RFC 4648 §4 standard Base64 alphabet (`A-Z`, `a-z`, `0-9`, `+`, `/`).
+#[allow(dead_code)]
 pub(crate) const STANDARD_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -27,6 +28,7 @@ const fn build_decode_table(alphabet: &[u8; 64]) -> [u8; 256] {
     table
 }
 
+#[allow(dead_code)]
 const STANDARD_DECODE_TABLE: [u8; 256] = build_decode_table(STANDARD_ALPHABET);
 const BCRYPT_DECODE_TABLE: [u8; 256] = build_decode_table(BCRYPT_ALPHABET);
 
@@ -127,6 +129,7 @@ fn decode_with_table(
 }
 
 /// Encode `data` as standard RFC 4648 padded Base64 text.
+#[allow(dead_code)]
 pub fn encode_standard(data: &[u8]) -> String {
     let bytes = encode_with_alphabet(data, STANDARD_ALPHABET, true);
     // `STANDARD_ALPHABET` and `=` are pure ASCII, so UTF-8 conversion is infallible.
@@ -134,6 +137,7 @@ pub fn encode_standard(data: &[u8]) -> String {
 }
 
 /// Decode standard RFC 4648 padded Base64 (whitespace must already be stripped).
+#[allow(dead_code)]
 pub fn decode_standard_padded(src: &[u8]) -> Result<Vec<u8>, Base64DecodeError> {
     decode_with_table(src, &STANDARD_DECODE_TABLE, true)
 }

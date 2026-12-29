@@ -76,8 +76,7 @@ impl SignedDataMultiBuilder {
     /// An attached `id-data` builder over `content`.
     pub fn new(content: Vec<u8>) -> Self {
         SignedDataMultiBuilder {
-            content_type: ObjectIdentifier::new(crate::asn1::oid::OID_PKCS7_DATA)
-                .expect("static oid"),
+            content_type: ObjectIdentifier::from_static(crate::asn1::oid::OID_PKCS7_DATA),
             content,
             detached: false,
             certificates: Vec::new(),
@@ -124,9 +123,8 @@ impl SignedDataMultiBuilder {
             {
                 certificates.push(signer.certificate.clone());
             }
-            let digest_algorithm = AlgorithmIdentifier::with_null(
-                ObjectIdentifier::new(signer.digest.oid()).expect("static oid"),
-            );
+            let digest_algorithm =
+                AlgorithmIdentifier::with_null(ObjectIdentifier::from_static(signer.digest.oid()));
             if !digest_algorithms
                 .iter()
                 .any(|existing| existing.oid == digest_algorithm.oid)

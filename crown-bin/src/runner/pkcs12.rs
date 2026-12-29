@@ -181,6 +181,7 @@ fn bag_description(bag: &SafeBag) -> String {
         Bag::Secret { oid, .. } => format!("secret ({oid}){attributes}"),
         Bag::SafeContents(inner) => format!("safeContents ({}){attributes}", inner.len()),
         Bag::Other { oid, .. } => format!("other ({oid}){attributes}"),
+        _ => format!("other{attributes}"),
     };
     body
 }

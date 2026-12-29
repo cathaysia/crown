@@ -22,6 +22,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// Hash algorithm identifiers usable with the PBES2 KDFs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum HashId {
     /// SHA-1 digest.
     Sha1,
@@ -35,6 +36,7 @@ pub enum HashId {
 
 /// Supported PBES2 ciphers (PKCS #5 v2.1 `encryptionScheme`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Pbes2Cipher {
     /// AES-128 in CBC mode.
     Aes128Cbc,
@@ -64,6 +66,7 @@ impl Pbes2Cipher {
 /// Supported PBES2 key derivation functions.
 /// PBKDF2 is the PKCS #5 required scheme; HKDF is the PKCS #5 v2.1 optional one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Pbes2Kdf {
     /// PBKDF2-HMAC key derivation with explicit iteration count.
     Pbkdf2 {

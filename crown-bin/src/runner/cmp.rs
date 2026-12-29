@@ -77,6 +77,7 @@ pub fn run_crmf(args: ArgsCrmf) -> anyhow::Result<()> {
                         Some(ProofOfPossession::Signature(_)) => "signature",
                         Some(ProofOfPossession::KeyEncipherment(_)) => "keyEncipherment",
                         Some(ProofOfPossession::KeyAgreement(_)) => "keyAgreement",
+                        Some(_) => "other",
                     }
                 );
                 if !template.extensions.is_empty() {
@@ -141,7 +142,7 @@ fn message_report(message: &PkiMessage) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     );
-    let _ = writeln!(out, "    Body: {}", body_name(&message.body));
+    let _ = writeln!(out, "    Body: {}", message.body.name());
     match &message.body {
         PkiBody::Ir(messages)
         | PkiBody::Cr(messages)
@@ -172,25 +173,6 @@ fn message_report(message: &PkiMessage) -> String {
         let _ = writeln!(out, "        Subject: {}", certificate.subject());
     }
     out
-}
-
-fn body_name(body: &PkiBody) -> &'static str {
-    match body {
-        PkiBody::Ir(_) => "ir",
-        PkiBody::Cr(_) => "cr",
-        PkiBody::P10Cr(_) => "p10cr",
-        PkiBody::Kur(_) => "kur",
-        PkiBody::Rr(_) => "rr",
-        PkiBody::Ccr(_) => "ccr",
-        PkiBody::Pkiconf => "pkiconf",
-        PkiBody::Genm(_) => "genm",
-        PkiBody::Genp(_) => "genp",
-        PkiBody::Error(_) => "error",
-        PkiBody::CertConf(_) => "certConf",
-        PkiBody::PollReq(_) => "pollReq",
-        PkiBody::PollRep(_) => "pollRep",
-        PkiBody::Other { .. } => "other",
-    }
 }
 
 fn status_text(status: &PkiStatusInfo) -> String {

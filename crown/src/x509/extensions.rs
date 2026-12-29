@@ -187,6 +187,7 @@ impl Extension {
 
 /// A typed extension value.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParsedExtension {
     /// `basicConstraints`.
     BasicConstraints(BasicConstraints),
@@ -424,6 +425,7 @@ impl ExtendedKeyUsage {
 
 /// A `GeneralName`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GeneralName {
     /// `[0] otherName` (OID plus raw value).
     OtherName {
@@ -813,6 +815,7 @@ pub struct PolicyInformation {
 
 /// A policy qualifier of a `PolicyInformation`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PolicyQualifier {
     /// `id-qt-cps`: a certification practice statement URI.
     CpsUri(String),
@@ -936,7 +939,7 @@ impl PolicyQualifier {
                 return der::sequence(&content);
             }
         };
-        let mut content = der::oid(&ObjectIdentifier::new(qualifier_oid).expect("static oid"));
+        let mut content = der::oid(&ObjectIdentifier::from_static(qualifier_oid));
         content.extend_from_slice(&value);
         der::sequence(&content)
     }
@@ -1068,7 +1071,7 @@ impl CertificatePolicies {
 /// Build a `certificatePolicies` extension.
 pub fn certificate_policies(policies: &[PolicyInformation]) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_CERTIFICATE_POLICIES).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_CERTIFICATE_POLICIES),
         false,
         CertificatePolicies {
             policies: policies.to_vec(),
@@ -1088,7 +1091,7 @@ pub fn subject_alt_name(dns_names: &[String], ip_addresses: &[[u8; 4]]) -> Exten
         names.push(GeneralName::IpAddress(ip.to_vec()));
     }
     Extension::new(
-        ObjectIdentifier::new(oid::OID_SUBJECT_ALT_NAME).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_SUBJECT_ALT_NAME),
         false,
         encode_general_names(&names),
     )
@@ -1097,7 +1100,7 @@ pub fn subject_alt_name(dns_names: &[String], ip_addresses: &[[u8; 4]]) -> Exten
 /// Build a `basicConstraints` extension.
 pub fn basic_constraints(ca: bool, path_len: Option<u32>) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_BASIC_CONSTRAINTS),
         true,
         BasicConstraints { ca, path_len }.encode(),
     )
@@ -1106,20 +1109,20 @@ pub fn basic_constraints(ca: bool, path_len: Option<u32>) -> Extension {
 /// Build a `keyUsage` extension.
 pub fn key_usage(usage: KeyUsage) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_KEY_USAGE).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_KEY_USAGE),
         true,
         usage.encode(),
     )
 }
 
-/// Build an `extKeyUsage` extension.
-pub fn extended_key_usage(purposes: &[&[u64]]) -> Extension {
+/// Build an `extKeyUsage` extension from `'static` key-purpose OID slices.
+pub fn extended_key_usage(purposes: &[&'static [u64]]) -> Extension {
     let purposes = purposes
         .iter()
-        .map(|arcs| ObjectIdentifier::new(arcs).expect("static oid"))
+        .map(|arcs| ObjectIdentifier::from_static(arcs))
         .collect();
     Extension::new(
-        ObjectIdentifier::new(oid::OID_EXTENDED_KEY_USAGE).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_EXTENDED_KEY_USAGE),
         false,
         ExtendedKeyUsage { purposes }.encode(),
     )
@@ -1128,7 +1131,7 @@ pub fn extended_key_usage(purposes: &[&[u64]]) -> Extension {
 /// Build a `subjectKeyIdentifier` extension.
 pub fn subject_key_identifier(key_id: &[u8]) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_SUBJECT_KEY_IDENTIFIER).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_SUBJECT_KEY_IDENTIFIER),
         false,
         der::octet_string(key_id),
     )
@@ -1137,7 +1140,7 @@ pub fn subject_key_identifier(key_id: &[u8]) -> Extension {
 /// Build an `authorityKeyIdentifier` extension from a key identifier.
 pub fn authority_key_identifier(key_id: &[u8]) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_AUTHORITY_KEY_IDENTIFIER).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_AUTHORITY_KEY_IDENTIFIER),
         false,
         AuthorityKeyIdentifier {
             key_identifier: Some(key_id.to_vec()),
@@ -1748,6 +1751,7 @@ impl DeltaCrlIndicator {
 
 /// The RFC 5280 `CRLReason` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CrlReason {
     /// `unspecified` (0).
     Unspecified,
@@ -2139,7 +2143,7 @@ impl TlsFeature {
 /// Build a `subjectInfoAccess` extension.
 pub fn subject_info_access(descriptions: &[AccessDescription]) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_SUBJECT_INFO_ACCESS).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_SUBJECT_INFO_ACCESS),
         false,
         SubjectInfoAccess {
             descriptions: descriptions.to_vec(),
@@ -2151,7 +2155,7 @@ pub fn subject_info_access(descriptions: &[AccessDescription]) -> Extension {
 /// Build a `nameConstraints` extension.
 pub fn name_constraints(permitted: &[GeneralSubtree], excluded: &[GeneralSubtree]) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_NAME_CONSTRAINTS).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_NAME_CONSTRAINTS),
         true,
         NameConstraints {
             permitted: (!permitted.is_empty()).then(|| permitted.to_vec()),
@@ -2167,7 +2171,7 @@ pub fn policy_constraints(
     inhibit_policy_mapping: Option<u32>,
 ) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_POLICY_CONSTRAINTS).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_POLICY_CONSTRAINTS),
         true,
         PolicyConstraints {
             require_explicit_policy,
@@ -2180,7 +2184,7 @@ pub fn policy_constraints(
 /// Build an `inhibitAnyPolicy` extension.
 pub fn inhibit_any_policy(skip_certs: u32) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_INHIBIT_ANY_POLICY).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_INHIBIT_ANY_POLICY),
         true,
         InhibitAnyPolicy { skip_certs }.encode(),
     )
@@ -2189,7 +2193,7 @@ pub fn inhibit_any_policy(skip_certs: u32) -> Extension {
 /// Build a `policyMappings` extension.
 pub fn policy_mappings(mappings: &[PolicyMapping]) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_POLICY_MAPPINGS).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_POLICY_MAPPINGS),
         true,
         PolicyMappings {
             mappings: mappings.to_vec(),
@@ -2201,7 +2205,7 @@ pub fn policy_mappings(mappings: &[PolicyMapping]) -> Extension {
 /// Build a `cRLNumber` extension.
 pub fn crl_number(number: &[u8]) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_CRL_NUMBER).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_CRL_NUMBER),
         false,
         CrlNumber {
             number: number.to_vec(),
@@ -2213,7 +2217,7 @@ pub fn crl_number(number: &[u8]) -> Extension {
 /// Build a `reasonCode` CRL entry extension.
 pub fn reason_code(reason: CrlReason) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_REASON_CODE).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_REASON_CODE),
         false,
         reason.encode(),
     )
@@ -2222,7 +2226,7 @@ pub fn reason_code(reason: CrlReason) -> Extension {
 /// Build an `invalidityDate` CRL entry extension.
 pub fn invalidity_date(date: crate::asn1::time::Asn1Time) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_INVALIDITY_DATE).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_INVALIDITY_DATE),
         false,
         InvalidityDate { date }.encode(),
     )
@@ -2231,7 +2235,7 @@ pub fn invalidity_date(date: crate::asn1::time::Asn1Time) -> Extension {
 /// Build a `certificateIssuer` CRL entry extension.
 pub fn certificate_issuer(names: &[GeneralName]) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_CERTIFICATE_ISSUER).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_CERTIFICATE_ISSUER),
         true,
         encode_general_names(names),
     )
@@ -2240,7 +2244,7 @@ pub fn certificate_issuer(names: &[GeneralName]) -> Extension {
 /// Build a `deltaCRLIndicator` extension.
 pub fn delta_crl_indicator(base_crl_number: &[u8]) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_DELTA_CRL_INDICATOR).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_DELTA_CRL_INDICATOR),
         true,
         DeltaCrlIndicator {
             base_crl_number: base_crl_number.to_vec(),
@@ -2252,7 +2256,7 @@ pub fn delta_crl_indicator(base_crl_number: &[u8]) -> Extension {
 /// Build a `tlsfeature` extension.
 pub fn tls_feature(features: &[u64]) -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_TLS_FEATURE).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_TLS_FEATURE),
         false,
         TlsFeature {
             features: features.to_vec(),
@@ -2264,7 +2268,7 @@ pub fn tls_feature(features: &[u64]) -> Extension {
 /// Build an `OCSP no-check` extension.
 pub fn ocsp_no_check() -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_OCSP_NOCHECK).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_OCSP_NOCHECK),
         false,
         der::null(),
     )
@@ -2273,7 +2277,7 @@ pub fn ocsp_no_check() -> Extension {
 /// Build a `noRevAvail` extension.
 pub fn no_rev_avail() -> Extension {
     Extension::new(
-        ObjectIdentifier::new(oid::OID_NO_REV_AVAIL).expect("static oid"),
+        ObjectIdentifier::from_static(oid::OID_NO_REV_AVAIL),
         false,
         der::null(),
     )

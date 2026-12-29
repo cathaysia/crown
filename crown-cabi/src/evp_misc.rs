@@ -20,7 +20,7 @@ pub unsafe extern "C" fn aes_key_wrap(
     pt_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    unsafe {
+    crate::ffi_catch(move || unsafe {
         let key = match slice_from_raw_parts(key, key_len) {
             Some(s) => s,
             None => return std::ptr::null_mut(),
@@ -33,7 +33,7 @@ pub unsafe extern "C" fn aes_key_wrap(
             Ok(v) => out_vec(v, out_len),
             Err(_) => std::ptr::null_mut(),
         }
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -44,7 +44,7 @@ pub unsafe extern "C" fn aes_key_unwrap(
     ct_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    unsafe {
+    crate::ffi_catch(move || unsafe {
         let key = match slice_from_raw_parts(key, key_len) {
             Some(s) => s,
             None => return std::ptr::null_mut(),
@@ -57,7 +57,7 @@ pub unsafe extern "C" fn aes_key_unwrap(
             Ok(v) => out_vec(v, out_len),
             Err(_) => std::ptr::null_mut(),
         }
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -68,7 +68,7 @@ pub unsafe extern "C" fn aes_key_wrap_padded(
     pt_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    unsafe {
+    crate::ffi_catch(move || unsafe {
         let key = match slice_from_raw_parts(key, key_len) {
             Some(s) => s,
             None => return std::ptr::null_mut(),
@@ -81,7 +81,7 @@ pub unsafe extern "C" fn aes_key_wrap_padded(
             Ok(v) => out_vec(v, out_len),
             Err(_) => std::ptr::null_mut(),
         }
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -92,7 +92,7 @@ pub unsafe extern "C" fn aes_key_unwrap_padded(
     ct_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    unsafe {
+    crate::ffi_catch(move || unsafe {
         let key = match slice_from_raw_parts(key, key_len) {
             Some(s) => s,
             None => return std::ptr::null_mut(),
@@ -105,7 +105,7 @@ pub unsafe extern "C" fn aes_key_unwrap_padded(
             Ok(v) => out_vec(v, out_len),
             Err(_) => std::ptr::null_mut(),
         }
-    }
+    })
 }
 
 /// FF1 decimal encrypt. Returns a newly allocated ASCII string.
@@ -119,7 +119,7 @@ pub unsafe extern "C" fn ff1_encrypt_decimal(
     input_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    unsafe {
+    crate::ffi_catch(move || unsafe {
         let key = match slice_from_raw_parts(key, key_len) {
             Some(s) => s,
             None => return std::ptr::null_mut(),
@@ -140,7 +140,7 @@ pub unsafe extern "C" fn ff1_encrypt_decimal(
             Ok(v) => out_vec(v.into_bytes(), out_len),
             Err(_) => std::ptr::null_mut(),
         }
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -153,7 +153,7 @@ pub unsafe extern "C" fn ff1_decrypt_decimal(
     input_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    unsafe {
+    crate::ffi_catch(move || unsafe {
         let key = match slice_from_raw_parts(key, key_len) {
             Some(s) => s,
             None => return std::ptr::null_mut(),
@@ -174,12 +174,14 @@ pub unsafe extern "C" fn ff1_decrypt_decimal(
             Ok(v) => out_vec(v.into_bytes(), out_len),
             Err(_) => std::ptr::null_mut(),
         }
-    }
+    })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_free_buf(p: *mut u8, len: usize) {
-    if !p.is_null() {
-        unsafe { drop(Vec::from_raw_parts(p, len, len)) };
-    }
+    crate::ffi_catch(move || {
+        if !p.is_null() {
+            unsafe { drop(Vec::from_raw_parts(p, len, len)) };
+        }
+    })
 }

@@ -74,6 +74,7 @@ macro_rules! impl_hash_methods {
 /// Type-erased cryptographic hash (and HMAC) supporting runtime algorithm selection.
 pub struct EvpHash {
     inner: Box<dyn DynHash + Send + Sync>,
+    #[cfg_attr(not(feature = "asymmetric"), allow(dead_code))]
     alg: Option<EvpHashId>,
 }
 
@@ -86,6 +87,7 @@ impl core::fmt::Debug for EvpHash {
 }
 
 impl EvpHash {
+    #[cfg_attr(not(feature = "asymmetric"), allow(dead_code))]
     pub(crate) const fn algorithm_id(&self) -> Option<EvpHashId> {
         self.alg
     }

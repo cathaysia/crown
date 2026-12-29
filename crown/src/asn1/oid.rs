@@ -10,29 +10,56 @@ use core::fmt;
 
 use crate::error::{CryptoError, CryptoResult};
 
+#[derive(Clone)]
+enum OidStorage {
+    Static(&'static [u64]),
+    Owned(Vec<u64>),
+}
+
+const fn validate_oid_arcs(arcs: &[u64]) -> Result<(), &'static str> {
+    if arcs.len() < 2 {
+        return Err("asn1: oid needs at least two arcs");
+    }
+    if arcs[0] > 2 {
+        return Err("asn1: invalid oid first arc");
+    }
+    if arcs[0] < 2 && arcs[1] > 39 {
+        return Err("asn1: invalid oid second arc");
+    }
+    if arcs[0] == 2 && arcs[1] > u64::MAX - 80 {
+        return Err("asn1: invalid oid second arc");
+    }
+    Ok(())
+}
+
 /// A parsed OBJECT IDENTIFIER.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub struct ObjectIdentifier {
-    arcs: Vec<u64>,
+    arcs: OidStorage,
 }
 
 impl ObjectIdentifier {
+    /// Build a zero-allocation OID from a `'static` arc slice, validating the
+    /// first two arcs at compile time when evaluated in a `const` context.
+    ///
+    /// # Panics
+    ///
+    /// Panics (or fails to compile in a `const` context) if `arcs` has fewer
+    /// than two elements or violates ITU-T X.680 root-arc bounds.
+    pub const fn from_static(arcs: &'static [u64]) -> Self {
+        if let Err(msg) = validate_oid_arcs(arcs) {
+            panic!("{}", msg);
+        }
+        ObjectIdentifier {
+            arcs: OidStorage::Static(arcs),
+        }
+    }
+
     /// Build an OID from its arcs, validating the first two.
     pub fn new(arcs: &[u64]) -> CryptoResult<Self> {
-        if arcs.len() < 2 {
-            return Err(CryptoError::Asn1Error("asn1: oid needs at least two arcs"));
-        }
-        if arcs[0] > 2 {
-            return Err(CryptoError::Asn1Error("asn1: invalid oid first arc"));
-        }
-        if arcs[0] < 2 && arcs[1] > 39 {
-            return Err(CryptoError::Asn1Error("asn1: invalid oid second arc"));
-        }
-        if arcs[0] == 2 && arcs[1] > u64::MAX - 80 {
-            return Err(CryptoError::Asn1Error("asn1: invalid oid second arc"));
-        }
+        validate_oid_arcs(arcs).map_err(CryptoError::Asn1Error)?;
         Ok(ObjectIdentifier {
-            arcs: arcs.to_vec(),
+            arcs: OidStorage::Owned(arcs.to_vec()),
         })
     }
 
@@ -77,6 +104,7 @@ impl ObjectIdentifier {
 
     /// Encode the OID's content octets (without tag and length).
     pub fn to_der_content(&self) -> Vec<u8> {
+        let arcs = self.arcs();
         let mut out = Vec::new();
         let mut write_arc = |mut arc: u64| {
             let mut tmp = [0u8; 10];
@@ -94,8 +122,8 @@ impl ObjectIdentifier {
                 out.push(if last { b } else { b | 0x80 });
             }
         };
-        write_arc(self.arcs[0] * 40 + self.arcs[1]);
-        for &arc in &self.arcs[2..] {
+        write_arc(arcs[0] * 40 + arcs[1]);
+        for &arc in &arcs[2..] {
             write_arc(arc);
         }
         out
@@ -114,19 +142,22 @@ impl ObjectIdentifier {
     }
 
     /// The arc sequence.
-    pub fn arcs(&self) -> &[u64] {
-        &self.arcs
+    pub const fn arcs(&self) -> &[u64] {
+        match &self.arcs {
+            OidStorage::Static(arcs) => arcs,
+            OidStorage::Owned(arcs) => arcs.as_slice(),
+        }
     }
 
     /// Whether this OID equals the given arc slice.
     pub fn matches(&self, arcs: &[u64]) -> bool {
-        self.arcs == arcs
+        self.arcs() == arcs
     }
 
     /// Render as a dotted-decimal string.
     pub fn to_dotted_string(&self) -> String {
         let mut out = String::new();
-        for (i, arc) in self.arcs.iter().enumerate() {
+        for (i, arc) in self.arcs().iter().enumerate() {
             if i != 0 {
                 out.push('.');
             }
@@ -136,21 +167,44 @@ impl ObjectIdentifier {
     }
 }
 
+impl fmt::Debug for ObjectIdentifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObjectIdentifier")
+            .field("arcs", &self.arcs())
+            .finish()
+    }
+}
+
+impl PartialEq for ObjectIdentifier {
+    fn eq(&self, other: &Self) -> bool {
+        self.arcs() == other.arcs()
+    }
+}
+
+impl Eq for ObjectIdentifier {}
+
+impl core::hash::Hash for ObjectIdentifier {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.arcs().hash(state);
+    }
+}
+
 impl fmt::Display for ObjectIdentifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.to_dotted_string())
     }
 }
 
-/// Build an [`ObjectIdentifier`] from arc literals.
+/// Build an [`ObjectIdentifier`] at compile time from arc literals.
 ///
-/// The arcs are trusted literals; an invalid list panics rather than
-/// returning an error.
+/// Invalid root arcs fail compilation instead of panicking at runtime.
 #[macro_export]
 macro_rules! oid {
-    ($($arc:expr),+ $(,)?) => {
-        $crate::asn1::oid::ObjectIdentifier::new(&[$($arc),+]).expect("oid! literal arcs")
-    };
+    ($($arc:expr),+ $(,)?) => {{
+        const _OID: $crate::asn1::oid::ObjectIdentifier =
+            $crate::asn1::oid::ObjectIdentifier::from_static(&[$($arc),+]);
+        _OID
+    }};
 }
 
 // ---------------------------------------------------------------------------

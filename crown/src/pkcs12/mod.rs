@@ -82,6 +82,7 @@ impl MacData {
 /// A decoded safe bag.
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
+#[non_exhaustive]
 pub enum Bag {
     /// `keyBag`: an unencrypted PKCS#8 key.
     Key(PrivateKeyInfo),
@@ -203,41 +204,39 @@ impl SafeBag {
     pub fn encode(&self) -> Vec<u8> {
         let (oid, value) = match &self.bag {
             Bag::Key(info) => (
-                ObjectIdentifier::new(oid::OID_PKCS12_KEY_BAG).expect("static oid"),
+                ObjectIdentifier::from_static(oid::OID_PKCS12_KEY_BAG),
                 info.encode(),
             ),
             Bag::ShroudedKey(info) => (
-                ObjectIdentifier::new(oid::OID_PKCS12_SHROUDED_KEY_BAG).expect("static oid"),
+                ObjectIdentifier::from_static(oid::OID_PKCS12_SHROUDED_KEY_BAG),
                 info.encode(),
             ),
             Bag::Cert(certificate) => (
-                ObjectIdentifier::new(oid::OID_PKCS12_CERT_BAG).expect("static oid"),
+                ObjectIdentifier::from_static(oid::OID_PKCS12_CERT_BAG),
                 der::sequence(
                     &[
-                        der::oid(
-                            &ObjectIdentifier::new(oid::OID_X509_CERTIFICATE).expect("static oid"),
-                        ),
+                        der::oid(&ObjectIdentifier::from_static(oid::OID_X509_CERTIFICATE)),
                         der::explicit(0, &der::octet_string(&certificate.encode())),
                     ]
                     .concat(),
                 ),
             ),
             Bag::Crl(crl) => (
-                ObjectIdentifier::new(oid::OID_PKCS12_CRL_BAG).expect("static oid"),
+                ObjectIdentifier::from_static(oid::OID_PKCS12_CRL_BAG),
                 der::sequence(
                     &[
-                        der::oid(&ObjectIdentifier::new(oid::OID_X509_CRL).expect("static oid")),
+                        der::oid(&ObjectIdentifier::from_static(oid::OID_X509_CRL)),
                         der::explicit(0, &der::octet_string(&crl.encode())),
                     ]
                     .concat(),
                 ),
             ),
             Bag::Secret { oid, value } => (
-                ObjectIdentifier::new(oid::OID_PKCS12_SECRET_BAG).expect("static oid"),
+                ObjectIdentifier::from_static(oid::OID_PKCS12_SECRET_BAG),
                 der::sequence(&[der::oid(oid), value.clone()].concat()),
             ),
             Bag::SafeContents(bags) => (
-                ObjectIdentifier::new(oid::OID_PKCS12_SAFE_CONTENTS_BAG).expect("static oid"),
+                ObjectIdentifier::from_static(oid::OID_PKCS12_SAFE_CONTENTS_BAG),
                 encode_safe_contents(bags),
             ),
             Bag::Other { oid, value } => (oid.clone(), value.clone()),
@@ -422,12 +421,12 @@ impl Pfx {
         // SafeContents -> ContentInfo -> AuthenticatedSafe -> authSafe.
         let safe_contents = encode_safe_contents(&bags);
         let inner = crate::pkcs7::ContentInfo {
-            content_type: ObjectIdentifier::new(oid::OID_PKCS7_DATA).expect("static oid"),
+            content_type: ObjectIdentifier::from_static(oid::OID_PKCS7_DATA),
             content: der::octet_string(&safe_contents),
         };
         let authenticated_safe = der::sequence(&inner.encode());
         let auth_safe = crate::pkcs7::ContentInfo {
-            content_type: ObjectIdentifier::new(oid::OID_PKCS7_DATA).expect("static oid"),
+            content_type: ObjectIdentifier::from_static(oid::OID_PKCS7_DATA),
             content: der::octet_string(&authenticated_safe),
         };
         let hash = Hash::Sha256;
@@ -436,9 +435,9 @@ impl Pfx {
         let key = mac_key(hash, password, &salt, mac_iterations, 32)?;
         let digest = hash.hmac(&key, &authenticated_safe)?;
         let mac = MacData {
-            digest_algorithm: AlgorithmIdentifier::with_null(
-                ObjectIdentifier::new(Hash::Sha256.oid()).expect("static oid"),
-            ),
+            digest_algorithm: AlgorithmIdentifier::with_null(ObjectIdentifier::from_static(
+                Hash::Sha256.oid(),
+            )),
             digest,
             salt,
             iterations: mac_iterations,

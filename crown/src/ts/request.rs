@@ -25,7 +25,7 @@ impl MessageImprint {
     pub fn for_data(data: &[u8], hash: Hash) -> CryptoResult<Self> {
         Ok(MessageImprint {
             hash_algorithm: AlgorithmIdentifier::new(
-                ObjectIdentifier::new(hash.oid()).expect("static oid"),
+                ObjectIdentifier::from_static(hash.oid()),
                 None,
             ),
             hashed_message: hash.digest(data)?,

@@ -42,11 +42,9 @@ fn bench_dsa(c: &mut Criterion) {
     });
     group.bench_function("crown_verify", |b| {
         b.iter(|| {
-            black_box(
-                black_box(&pub_key)
-                    .verify(DigestId::Sha256, &msg, black_box(&sig))
-                    .unwrap(),
-            )
+            black_box(&pub_key)
+                .verify(DigestId::Sha256, &msg, black_box(&sig))
+                .unwrap()
         })
     });
 

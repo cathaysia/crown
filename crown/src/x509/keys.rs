@@ -28,6 +28,7 @@ use super::algorithm::{AlgorithmIdentifier, SignatureAlgorithm};
 
 /// A parsed public key of any supported type.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum PublicKey {
     /// RSA public key.
     Rsa(RsaPublicKey),
@@ -239,57 +240,41 @@ impl PublicKey {
     pub fn to_algorithm_and_key(&self) -> CryptoResult<(AlgorithmIdentifier, Vec<u8>)> {
         match self {
             PublicKey::Rsa(key) => Ok((
-                AlgorithmIdentifier::with_null(
-                    ObjectIdentifier::new(oid::OID_RSA_ENCRYPTION).expect("static oid"),
-                ),
+                AlgorithmIdentifier::with_null(ObjectIdentifier::from_static(
+                    oid::OID_RSA_ENCRYPTION,
+                )),
                 crate::rsa::der::rsa_public_key_der(&key.n(), &key.e()),
             )),
             PublicKey::Ec(key) => {
                 let curve_oid = curve_id_to_oid(key.curve());
                 Ok((
                     AlgorithmIdentifier::new(
-                        ObjectIdentifier::new(oid::OID_EC_PUBLIC_KEY).expect("static oid"),
-                        Some(der::oid(
-                            &ObjectIdentifier::new(curve_oid).expect("static oid"),
-                        )),
+                        ObjectIdentifier::from_static(oid::OID_EC_PUBLIC_KEY),
+                        Some(der::oid(&ObjectIdentifier::from_static(curve_oid))),
                     ),
                     key.to_sec1_bytes(),
                 ))
             }
             PublicKey::Ed25519(key) => Ok((
-                AlgorithmIdentifier::new(
-                    ObjectIdentifier::new(oid::OID_ED25519).expect("static oid"),
-                    None,
-                ),
+                AlgorithmIdentifier::new(ObjectIdentifier::from_static(oid::OID_ED25519), None),
                 key.as_bytes().to_vec(),
             )),
             PublicKey::Ed448(key) => Ok((
-                AlgorithmIdentifier::new(
-                    ObjectIdentifier::new(oid::OID_ED448).expect("static oid"),
-                    None,
-                ),
+                AlgorithmIdentifier::new(ObjectIdentifier::from_static(oid::OID_ED448), None),
                 key.as_bytes().to_vec(),
             )),
             PublicKey::X25519(key) => Ok((
-                AlgorithmIdentifier::new(
-                    ObjectIdentifier::new(oid::OID_X25519).expect("static oid"),
-                    None,
-                ),
+                AlgorithmIdentifier::new(ObjectIdentifier::from_static(oid::OID_X25519), None),
                 key.as_bytes().to_vec(),
             )),
             PublicKey::X448(key) => Ok((
-                AlgorithmIdentifier::new(
-                    ObjectIdentifier::new(oid::OID_X448).expect("static oid"),
-                    None,
-                ),
+                AlgorithmIdentifier::new(ObjectIdentifier::from_static(oid::OID_X448), None),
                 key.as_bytes().to_vec(),
             )),
             PublicKey::Sm2(key) => Ok((
                 AlgorithmIdentifier::new(
-                    ObjectIdentifier::new(oid::OID_EC_PUBLIC_KEY).expect("static oid"),
-                    Some(der::oid(
-                        &ObjectIdentifier::new(oid::OID_SM2).expect("static oid"),
-                    )),
+                    ObjectIdentifier::from_static(oid::OID_EC_PUBLIC_KEY),
+                    Some(der::oid(&ObjectIdentifier::from_static(oid::OID_SM2))),
                 ),
                 key.to_sec1_bytes(),
             )),
@@ -301,7 +286,7 @@ impl PublicKey {
                 params_content.extend_from_slice(&der::integer(&params.g_bytes()));
                 Ok((
                     AlgorithmIdentifier::new(
-                        ObjectIdentifier::new(oid::OID_DSA).expect("static oid"),
+                        ObjectIdentifier::from_static(oid::OID_DSA),
                         Some(der::sequence(&params_content)),
                     ),
                     der::integer(&key.y_bytes()),
@@ -309,14 +294,14 @@ impl PublicKey {
             }
             PublicKey::MlDsa(key) => Ok((
                 AlgorithmIdentifier::new(
-                    ObjectIdentifier::new(ml_dsa_oid(key.variant())).expect("static oid"),
+                    ObjectIdentifier::from_static(ml_dsa_oid(key.variant())),
                     None,
                 ),
                 key.to_bytes(),
             )),
             PublicKey::SlhDsa(key) => Ok((
                 AlgorithmIdentifier::new(
-                    ObjectIdentifier::new(slh_dsa_oid(key.variant())).expect("static oid"),
+                    ObjectIdentifier::from_static(slh_dsa_oid(key.variant())),
                     None,
                 ),
                 key.to_bytes().to_vec(),
@@ -330,6 +315,7 @@ impl PublicKey {
 ///
 /// Every variant zeroizes its own secret material on [`Drop`].
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum PrivateKey {
     /// RSA private key.
     Rsa(RsaPrivateKey),
@@ -664,7 +650,7 @@ impl EncryptedPrivateKeyInfo {
 /// key.
 #[cfg(test)]
 pub(crate) fn encode_ec_private_key(
-    curve_oid: &[u64],
+    curve_oid: &'static [u64],
     scalar: &Bn,
     public_key: Option<&[u8]>,
 ) -> CryptoResult<Vec<u8>> {
@@ -676,7 +662,7 @@ pub(crate) fn encode_ec_private_key(
     scalar_bytes.zeroize();
     content.extend_from_slice(&der::explicit(
         0,
-        &der::oid(&ObjectIdentifier::new(curve_oid).expect("static oid")),
+        &der::oid(&ObjectIdentifier::from_static(curve_oid)),
     ));
     if let Some(public_key) = public_key {
         content.extend_from_slice(&der::explicit(1, &der::bit_string(0, public_key)));
@@ -936,7 +922,7 @@ mod zeroize_tests {
     fn private_key_info_debug_is_redacted_and_zeroize_clears_bytes() {
         let mut info = PrivateKeyInfo {
             algorithm: AlgorithmIdentifier::new(
-                ObjectIdentifier::new(oid::OID_ED25519).expect("static oid"),
+                ObjectIdentifier::from_static(oid::OID_ED25519),
                 None,
             ),
             private_key: vec![0x99u8; 34],

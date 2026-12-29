@@ -17,6 +17,7 @@ macro_rules! impl_stream_cipher {
                 iv: *const u8,
                 iv_len: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -32,7 +33,8 @@ macro_rules! impl_stream_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $c_ctr(
@@ -41,6 +43,7 @@ macro_rules! impl_stream_cipher {
                 iv: *const u8,
                 iv_len: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -56,7 +59,8 @@ macro_rules! impl_stream_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $c_ofb(
@@ -65,6 +69,7 @@ macro_rules! impl_stream_cipher {
                 iv: *const u8,
                 iv_len: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -80,7 +85,8 @@ macro_rules! impl_stream_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
         )*
         $(
             #[unsafe(no_mangle)]
@@ -91,6 +97,7 @@ macro_rules! impl_stream_cipher {
                 iv_len: usize,
                 rounds: *const usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -107,7 +114,8 @@ macro_rules! impl_stream_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $rc_ctr(
@@ -117,6 +125,7 @@ macro_rules! impl_stream_cipher {
                 iv_len: usize,
                 rounds: *const usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -133,7 +142,8 @@ macro_rules! impl_stream_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
 
             #[unsafe(no_mangle)]
             pub unsafe extern "C" fn $rc_ofb(
@@ -143,6 +153,7 @@ macro_rules! impl_stream_cipher {
                 iv_len: usize,
                 rounds: *const usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -159,7 +170,8 @@ macro_rules! impl_stream_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
         )*
         $(
             impl_stream_cipher!(@special $special);
@@ -168,6 +180,7 @@ macro_rules! impl_stream_cipher {
     (@special rc4) => {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn stream_cipher_new_rc4(key: *const u8, key_len: usize) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -179,7 +192,8 @@ macro_rules! impl_stream_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
     (@special salsa20) => {
         #[unsafe(no_mangle)]
@@ -189,6 +203,7 @@ macro_rules! impl_stream_cipher {
             iv: *const u8,
             iv_len: usize,
         ) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -204,7 +219,8 @@ macro_rules! impl_stream_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
     (@special chacha20) => {
         #[unsafe(no_mangle)]
@@ -214,6 +230,7 @@ macro_rules! impl_stream_cipher {
             iv: *const u8,
             iv_len: usize,
         ) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -229,7 +246,8 @@ macro_rules! impl_stream_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
     (@special rabbit) => {
         #[unsafe(no_mangle)]
@@ -239,6 +257,7 @@ macro_rules! impl_stream_cipher {
             iv: *const u8,
             iv_len: usize,
         ) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -254,7 +273,8 @@ macro_rules! impl_stream_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
     (@special sosemanuk) => {
         #[unsafe(no_mangle)]
@@ -264,6 +284,7 @@ macro_rules! impl_stream_cipher {
             iv: *const u8,
             iv_len: usize,
         ) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -279,7 +300,8 @@ macro_rules! impl_stream_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
     (@special sober128) => {
         #[unsafe(no_mangle)]
@@ -289,6 +311,7 @@ macro_rules! impl_stream_cipher {
             iv: *const u8,
             iv_len: usize,
         ) -> *mut Self {
+crate::ffi_catch(move || {
             unsafe {
                 let key_slice = match slice_from_raw_parts(key, key_len) {
                     Some(slice) => slice,
@@ -304,7 +327,8 @@ macro_rules! impl_stream_cipher {
                     Err(_) => std::ptr::null_mut(),
                 }
             }
-        }
+        })
+}
     };
 }
 
@@ -342,36 +366,46 @@ impl StreamCipher {
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn stream_cipher_encrypt(&mut self, inout: *mut u8, len: usize) -> i32 {
-        if inout.is_null() || len == 0 {
-            return 0;
-        }
-        let inout = unsafe { std::slice::from_raw_parts_mut(inout, len) };
-        if self.0.encrypt(inout).is_err() {
-            return -1;
-        }
+        crate::ffi_catch(move || {
+            if inout.is_null() || len == 0 {
+                return 0;
+            }
+            let Some(inout) = (unsafe { slice_from_raw_parts_mut(inout, len) }) else {
+                return -1;
+            };
+            if self.0.encrypt(inout).is_err() {
+                return -1;
+            }
 
-        0
+            0
+        })
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn stream_cipher_decrypt(&mut self, inout: *mut u8, len: usize) -> i32 {
-        if inout.is_null() || len == 0 {
-            return 0;
-        }
-        let inout = unsafe { std::slice::from_raw_parts_mut(inout, len) };
-        if self.0.decrypt(inout).is_err() {
-            return -1;
-        }
+        crate::ffi_catch(move || {
+            if inout.is_null() || len == 0 {
+                return 0;
+            }
+            let Some(inout) = (unsafe { slice_from_raw_parts_mut(inout, len) }) else {
+                return -1;
+            };
+            if self.0.decrypt(inout).is_err() {
+                return -1;
+            }
 
-        0
+            0
+        })
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn stream_cipher_free(cipher: *mut Self) {
-        if !cipher.is_null() {
-            unsafe {
-                let _ = Box::from_raw(cipher);
+        crate::ffi_catch(move || {
+            if !cipher.is_null() {
+                unsafe {
+                    let _ = Box::from_raw(cipher);
+                }
             }
-        }
+        })
     }
 }

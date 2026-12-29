@@ -675,10 +675,10 @@ fn parse_general_names_in(reader: &mut Reader<'_>) -> CryptoResult<Vec<GeneralNa
 
 use super::cert::Certificate;
 
-/// Build an `Attribute` from an OID and string values (used by tests and
-/// callers of [`AttributeCertificateInfo::build`]).
-pub fn attribute_from_text(oid: &[u64], values: &[&str]) -> Attribute {
-    let oid = ObjectIdentifier::new(oid).expect("static oid");
+/// Build an `Attribute` from a `'static` OID arc slice and string values
+/// (used by tests and callers of [`AttributeCertificateInfo::build`]).
+pub fn attribute_from_text(oid: &'static [u64], values: &[&str]) -> Attribute {
+    let oid = ObjectIdentifier::from_static(oid);
     Attribute::new(
         oid,
         values.iter().map(|value| der::utf8_string(value)).collect(),

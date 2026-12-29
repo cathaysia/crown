@@ -55,6 +55,7 @@ fn hash_name(hash: Hash) -> &'static str {
         Hash::Sha3_512 => "sha3-512",
         Hash::Sm3 => "sm3",
         Hash::Ripemd160 => "ripemd160",
+        _ => "unknown",
     }
 }
 
@@ -96,6 +97,7 @@ fn signature_algorithm_text(algorithm: SignatureAlgorithm) -> String {
         SignatureAlgorithm::Dsa(hash) => format!("dsa-with-{}", hash_name(hash)),
         SignatureAlgorithm::MlDsa(variant) => ml_dsa_name(variant).to_string(),
         SignatureAlgorithm::SlhDsa(variant) => variant.name().to_string(),
+        _ => algorithm.to_identifier().oid.to_string(),
     }
 }
 
@@ -126,6 +128,7 @@ fn public_key_algorithm(key: &PublicKey) -> String {
         PublicKey::MlDsa(key) => ml_dsa_name(key.variant()).to_string(),
         PublicKey::SlhDsa(key) => key.variant().name().to_string(),
         PublicKey::Unknown { algorithm, .. } => algorithm.oid.to_string(),
+        other => format!("{other:?}"),
     }
 }
 
@@ -149,7 +152,7 @@ fn public_key_bits(key: &PublicKey) -> Option<usize> {
         PublicKey::Ed448(_) => 456,
         PublicKey::X448(_) => 448,
         PublicKey::Dsa(key) => be_bit_len(&key.params().p_bytes()),
-        PublicKey::MlDsa(_) | PublicKey::SlhDsa(_) | PublicKey::Unknown { .. } => return None,
+        PublicKey::MlDsa(_) | PublicKey::SlhDsa(_) | PublicKey::Unknown { .. } | _ => return None,
     })
 }
 
@@ -334,6 +337,7 @@ fn extension_json(extension: &crown::x509::Extension) -> Value {
                             PolicyQualifier::Other { oid, .. } => {
                                 json!({"kind": "other", "oid": oid.to_string()})
                             }
+                            _ => json!({"kind": "other"}),
                         })
                         .collect();
                     entry.insert("qualifiers".into(), json!(qualifiers));
@@ -535,6 +539,10 @@ fn pkcs7_json(pkcs7: &Pkcs7) -> Value {
             "content_type": pkcs7_content_type(&info.content_type),
             "oid": info.content_type.to_string(),
         }),
+        _ => json!({
+            "kind": "pkcs7",
+            "content_type": "other",
+        }),
     }
 }
 
@@ -646,7 +654,7 @@ pub fn pkcs12_parse(data: &[u8], password: &str) -> Result<String, JsValue> {
                 Bag::Crl(crl) => (2, Some(crl.tbs().issuer.to_string()), None),
                 Bag::Secret { .. } => (3, None, None),
                 Bag::SafeContents(_) => (4, None, None),
-                Bag::Other { .. } => (5, None, None),
+                Bag::Other { .. } | _ => (5, None, None),
             };
             json!({
                 "kind": kind,
@@ -1292,26 +1300,6 @@ pub fn cms_auth_verify(
         .map_err(js_error)
 }
 
-fn cmp_body_kind(body: &crown::cmp::PkiBody) -> &'static str {
-    use crown::cmp::PkiBody;
-    match body {
-        PkiBody::Ir(_) => "ir",
-        PkiBody::Cr(_) => "cr",
-        PkiBody::P10Cr(_) => "p10cr",
-        PkiBody::Kur(_) => "kur",
-        PkiBody::Rr(_) => "rr",
-        PkiBody::Ccr(_) => "ccr",
-        PkiBody::Pkiconf => "pkiconf",
-        PkiBody::Genm(_) => "genm",
-        PkiBody::Genp(_) => "genp",
-        PkiBody::Error(_) => "error",
-        PkiBody::CertConf(_) => "certConf",
-        PkiBody::PollReq(_) => "pollReq",
-        PkiBody::PollRep(_) => "pollRep",
-        PkiBody::Other { .. } => "other",
-    }
-}
-
 fn cmp_message_json(message: &crown::cmp::PkiMessage) -> Value {
     let header = &message.header;
     let requests = match &message.body {
@@ -1341,6 +1329,7 @@ fn cmp_message_json(message: &crown::cmp::PkiMessage) -> Value {
                         crown::crmf::ProofOfPossession::Signature(_) => "signature",
                         crown::crmf::ProofOfPossession::KeyEncipherment(_) => "keyEncipherment",
                         crown::crmf::ProofOfPossession::KeyAgreement(_) => "keyAgreement",
+                        _ => "other",
                     }),
                 })
             })
@@ -1360,7 +1349,7 @@ fn cmp_message_json(message: &crown::cmp::PkiMessage) -> Value {
         "transaction_id": header.transaction_id.as_deref().map(hex),
         "sender_nonce": header.sender_nonce.as_deref().map(hex),
         "free_text": header.free_text,
-        "body": cmp_body_kind(&message.body),
+        "body": message.body.name(),
         "requests": requests,
         "certificates": message
             .extra_certs

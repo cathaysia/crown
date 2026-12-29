@@ -51,15 +51,13 @@ fn bench_rsa(c: &mut Criterion) {
     });
     group.bench_function("crown_verify_pkcs1v15", |b| {
         b.iter(|| {
-            black_box(
-                pub2048
-                    .verify_pkcs1v15(
-                        crown::envelope::EvpHash::new_sha256,
-                        black_box(&msg),
-                        &crown_sig,
-                    )
-                    .unwrap(),
-            )
+            pub2048
+                .verify_pkcs1v15(
+                    crown::envelope::EvpHash::new_sha256,
+                    black_box(&msg),
+                    &crown_sig,
+                )
+                .unwrap()
         })
     });
     group.bench_function("crown_keygen", |b| {

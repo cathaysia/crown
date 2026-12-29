@@ -41,7 +41,7 @@ pub fn run_enc(args: ArgsEnc) -> anyhow::Result<()> {
         }
         Cipher::Block(mut cipher) => {
             cipher.set_padding(padding_mode.into());
-            cipher.encrypt_alloc(&mut infile).unwrap();
+            cipher.encrypt_alloc(&mut infile)?;
             std::fs::write(out_file, infile)?;
         }
         Cipher::Xts(cipher) => {

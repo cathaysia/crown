@@ -9,6 +9,7 @@ members = [
 ]
 package.version = "0.34.0"
 package.edition = "2021"
+package.rust-version = "1.95"
 package.description = "A cryptographic library."
 package.license = "Apache-2.0"
 package.readme = "./README.md"

@@ -48,6 +48,7 @@ const TAG_LEN: usize = 16;
 /// HPKE AEAD algorithm identifiers (RFC 9180 Section 7.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
+#[non_exhaustive]
 pub enum AeadId {
     /// AES-128-GCM (`0x0001`).
     Aes128Gcm = 0x0001,

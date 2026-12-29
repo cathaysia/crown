@@ -74,6 +74,7 @@ impl AlgorithmIdentifier {
 
 /// A supported digest algorithm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Hash {
     /// MD2.
     #[cfg(feature = "legacy")]
@@ -114,7 +115,7 @@ pub enum Hash {
 
 impl Hash {
     /// Digest algorithm OID.
-    pub fn oid(self) -> &'static [u64] {
+    pub const fn oid(self) -> &'static [u64] {
         match self {
             #[cfg(feature = "legacy")]
             Hash::Md2 => oid::OID_MD2,
@@ -259,6 +260,7 @@ impl Hash {
 
 /// A signature algorithm as used by certificates, CSRs and CMS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SignatureAlgorithm {
     /// RSASSA-PKCS1-v1_5 with the given digest.
     RsaPkcs1v15(Hash),
@@ -407,8 +409,8 @@ impl SignatureAlgorithm {
     /// Build the matching `AlgorithmIdentifier`.
     pub fn to_identifier(self) -> AlgorithmIdentifier {
         match self {
-            SignatureAlgorithm::RsaPkcs1v15(hash) => AlgorithmIdentifier::with_null(
-                ObjectIdentifier::new(match hash {
+            SignatureAlgorithm::RsaPkcs1v15(hash) => {
+                AlgorithmIdentifier::with_null(ObjectIdentifier::from_static(match hash {
                     #[cfg(feature = "legacy")]
                     Hash::Md2 => oid::OID_MD2_WITH_RSA,
                     #[cfg(feature = "legacy")]
@@ -428,23 +430,22 @@ impl SignatureAlgorithm {
                     Hash::Sha3_512 => oid::OID_SHA3_512_WITH_RSA,
                     Hash::Sm3 => oid::OID_SM3_WITH_RSA,
                     Hash::Ripemd160 => oid::OID_RIPEMD160_WITH_RSA,
-                })
-                .expect("static oid"),
-            ),
+                }))
+            }
             SignatureAlgorithm::RsaPss { hash, salt_len } => {
                 // RSASSA-PSS-params with MGF1 using the same digest.
                 let mut params = Vec::new();
                 params.extend_from_slice(&der::explicit(
                     0,
                     &der::algorithm_identifier(
-                        &ObjectIdentifier::new(hash.oid()).expect("static oid"),
+                        &ObjectIdentifier::from_static(hash.oid()),
                         Some(&der::null()),
                     ),
                 ));
                 let mgf1 = der::algorithm_identifier(
-                    &ObjectIdentifier::new(oid::OID_MGF1).expect("static oid"),
+                    &ObjectIdentifier::from_static(oid::OID_MGF1),
                     Some(&der::algorithm_identifier(
-                        &ObjectIdentifier::new(hash.oid()).expect("static oid"),
+                        &ObjectIdentifier::from_static(hash.oid()),
                         Some(&der::null()),
                     )),
                 );
@@ -454,12 +455,12 @@ impl SignatureAlgorithm {
                     &der::integer(&(salt_len as u64).to_be_bytes()),
                 ));
                 AlgorithmIdentifier::new(
-                    ObjectIdentifier::new(oid::OID_RSASSA_PSS).expect("static oid"),
+                    ObjectIdentifier::from_static(oid::OID_RSASSA_PSS),
                     Some(der::sequence(&params)),
                 )
             }
             SignatureAlgorithm::Ecdsa(hash) => AlgorithmIdentifier::new(
-                ObjectIdentifier::new(match hash {
+                ObjectIdentifier::from_static(match hash {
                     Hash::Sha1 => oid::OID_ECDSA_WITH_SHA1,
                     Hash::Sha224 => oid::OID_ECDSA_WITH_SHA224,
                     Hash::Sha256 => oid::OID_ECDSA_WITH_SHA256,
@@ -470,25 +471,21 @@ impl SignatureAlgorithm {
                     Hash::Sha3_384 => oid::OID_ECDSA_WITH_SHA3_384,
                     Hash::Sha3_512 => oid::OID_ECDSA_WITH_SHA3_512,
                     _ => oid::OID_ECDSA_WITH_SHA256,
-                })
-                .expect("static oid"),
+                }),
                 None,
             ),
-            SignatureAlgorithm::Ed25519 => AlgorithmIdentifier::new(
-                ObjectIdentifier::new(oid::OID_ED25519).expect("static oid"),
-                None,
-            ),
-            SignatureAlgorithm::Ed448 => AlgorithmIdentifier::new(
-                ObjectIdentifier::new(oid::OID_ED448).expect("static oid"),
-                None,
-            ),
-            SignatureAlgorithm::Sm2 => AlgorithmIdentifier::new(
-                ObjectIdentifier::new(oid::OID_SM2_WITH_SM3).expect("static oid"),
-                None,
-            ),
+            SignatureAlgorithm::Ed25519 => {
+                AlgorithmIdentifier::new(ObjectIdentifier::from_static(oid::OID_ED25519), None)
+            }
+            SignatureAlgorithm::Ed448 => {
+                AlgorithmIdentifier::new(ObjectIdentifier::from_static(oid::OID_ED448), None)
+            }
+            SignatureAlgorithm::Sm2 => {
+                AlgorithmIdentifier::new(ObjectIdentifier::from_static(oid::OID_SM2_WITH_SM3), None)
+            }
             #[cfg(feature = "legacy")]
             SignatureAlgorithm::Dsa(hash) => AlgorithmIdentifier::new(
-                ObjectIdentifier::new(match hash {
+                ObjectIdentifier::from_static(match hash {
                     Hash::Sha1 => oid::OID_DSA_WITH_SHA1,
                     Hash::Sha224 => oid::OID_DSA_WITH_SHA224,
                     Hash::Sha256 => oid::OID_DSA_WITH_SHA256,
@@ -499,18 +496,15 @@ impl SignatureAlgorithm {
                     Hash::Sha3_384 => oid::OID_DSA_WITH_SHA3_384,
                     Hash::Sha3_512 => oid::OID_DSA_WITH_SHA3_512,
                     _ => oid::OID_DSA_WITH_SHA256,
-                })
-                .expect("static oid"),
+                }),
                 None,
             ),
-            SignatureAlgorithm::MlDsa(variant) => AlgorithmIdentifier::new(
-                ObjectIdentifier::new(ml_dsa_oid(variant)).expect("static oid"),
-                None,
-            ),
-            SignatureAlgorithm::SlhDsa(variant) => AlgorithmIdentifier::new(
-                ObjectIdentifier::new(slh_dsa_oid(variant)).expect("static oid"),
-                None,
-            ),
+            SignatureAlgorithm::MlDsa(variant) => {
+                AlgorithmIdentifier::new(ObjectIdentifier::from_static(ml_dsa_oid(variant)), None)
+            }
+            SignatureAlgorithm::SlhDsa(variant) => {
+                AlgorithmIdentifier::new(ObjectIdentifier::from_static(slh_dsa_oid(variant)), None)
+            }
         }
     }
 
@@ -720,7 +714,7 @@ pub(crate) fn encode_ecdsa_signature(
 }
 
 /// The OID of an ML-DSA parameter set.
-fn ml_dsa_oid(variant: MlDsaVariant) -> &'static [u64] {
+const fn ml_dsa_oid(variant: MlDsaVariant) -> &'static [u64] {
     match variant {
         MlDsaVariant::MlDsa44 => oid::OID_ML_DSA_44,
         MlDsaVariant::MlDsa65 => oid::OID_ML_DSA_65,
@@ -729,7 +723,7 @@ fn ml_dsa_oid(variant: MlDsaVariant) -> &'static [u64] {
 }
 
 /// The OID of an SLH-DSA parameter set.
-fn slh_dsa_oid(variant: SlhDsaVariant) -> &'static [u64] {
+const fn slh_dsa_oid(variant: SlhDsaVariant) -> &'static [u64] {
     match variant {
         SlhDsaVariant::Sha2_128s => oid::OID_SLH_DSA_SHA2_128S,
         SlhDsaVariant::Sha2_128f => oid::OID_SLH_DSA_SHA2_128F,

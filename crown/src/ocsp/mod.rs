@@ -58,6 +58,7 @@ pub const OID_ID_PKIX_OCSP_NONCE: &[u64] = &[1, 3, 6, 1, 5, 5, 7, 48, 1, 2];
 
 /// `OCSPResponseStatus ::= ENUMERATED`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OcspResponseStatus {
     /// `successful` (0).
     Successful,
@@ -170,9 +171,9 @@ impl CertId {
         let issuer_name_hash = hash.digest(&issuer.subject().encode())?;
         let issuer_key_hash = hash.digest(&issuer.subject_public_key_info().key)?;
         Ok(CertId {
-            hash_algorithm: AlgorithmIdentifier::with_null(
-                ObjectIdentifier::new(hash.oid()).expect("static oid"),
-            ),
+            hash_algorithm: AlgorithmIdentifier::with_null(ObjectIdentifier::from_static(
+                hash.oid(),
+            )),
             issuer_name_hash,
             issuer_key_hash,
             serial_number: cert.serial_number().to_vec(),
@@ -1087,7 +1088,7 @@ impl OcspResponse {
         OcspResponse {
             status: OcspResponseStatus::Successful,
             response_bytes: Some(ResponseBytes {
-                response_type: ObjectIdentifier::new(OID_ID_PKIX_OCSP_BASIC).expect("static oid"),
+                response_type: ObjectIdentifier::from_static(OID_ID_PKIX_OCSP_BASIC),
                 response: basic.encode(),
             }),
         }
@@ -1303,7 +1304,7 @@ fn nonce_from_extensions(extensions: &[Extension]) -> CryptoResult<Option<Vec<u8
 fn set_nonce_extension(extensions: &mut Vec<Extension>, nonce: &[u8]) {
     extensions.retain(|extension| !extension.oid.matches(OID_ID_PKIX_OCSP_NONCE));
     extensions.push(Extension::new(
-        ObjectIdentifier::new(OID_ID_PKIX_OCSP_NONCE).expect("static oid"),
+        ObjectIdentifier::from_static(OID_ID_PKIX_OCSP_NONCE),
         false,
         der::octet_string(nonce),
     ));

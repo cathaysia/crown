@@ -82,7 +82,7 @@ impl ContentInfo {
     /// Wrap `id-data` content.
     pub fn data(content: &[u8]) -> Self {
         ContentInfo {
-            content_type: ObjectIdentifier::new(oid::OID_PKCS7_DATA).expect("static oid"),
+            content_type: ObjectIdentifier::from_static(oid::OID_PKCS7_DATA),
             content: der::octet_string(content),
         }
     }
@@ -375,7 +375,7 @@ impl SignedData {
     /// Wrap in an `id-signedData` `ContentInfo`.
     pub fn to_content_info(&self) -> ContentInfo {
         ContentInfo {
-            content_type: ObjectIdentifier::new(oid::OID_PKCS7_SIGNED_DATA).expect("static oid"),
+            content_type: ObjectIdentifier::from_static(oid::OID_PKCS7_SIGNED_DATA),
             content: self.encode(),
         }
     }
@@ -502,6 +502,7 @@ impl SignedData {
 
 /// A parsed PKCS#7 object.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Pkcs7 {
     /// An `id-signedData` object.
     SignedData(SignedData),
@@ -554,7 +555,7 @@ impl SignedDataBuilder {
     /// An attached `id-data` builder over `content`.
     pub fn new(content: Vec<u8>) -> Self {
         SignedDataBuilder {
-            content_type: ObjectIdentifier::new(oid::OID_PKCS7_DATA).expect("static oid"),
+            content_type: ObjectIdentifier::from_static(oid::OID_PKCS7_DATA),
             content,
             detached: false,
             certificates: Vec::new(),
@@ -638,7 +639,7 @@ impl SignedDataBuilder {
             version: 1,
             sid,
             digest_algorithm: AlgorithmIdentifier::new(
-                ObjectIdentifier::new(digest.oid()).expect("static oid"),
+                ObjectIdentifier::from_static(digest.oid()),
                 None,
             ),
             signed_attrs: Some(attributes),

@@ -77,11 +77,9 @@ fn bench_p384(c: &mut Criterion) {
     });
     group.bench_function("crown_verify", |b| {
         b.iter(|| {
-            black_box(
-                black_box(&pk)
-                    .verify(DigestId::Sha384, &msg, black_box(&crown_sig))
-                    .unwrap(),
-            )
+            black_box(&pk)
+                .verify(DigestId::Sha384, &msg, black_box(&crown_sig))
+                .unwrap()
         })
     });
     group.bench_function("rustcrypto_sign", |b| {
@@ -158,11 +156,9 @@ fn bench_p521(c: &mut Criterion) {
     });
     group.bench_function("crown_verify", |b| {
         b.iter(|| {
-            black_box(
-                black_box(&pk)
-                    .verify(DigestId::Sha512, &msg, black_box(&crown_sig))
-                    .unwrap(),
-            )
+            black_box(&pk)
+                .verify(DigestId::Sha512, &msg, black_box(&crown_sig))
+                .unwrap()
         })
     });
     group.bench_function("rustcrypto_sign", |b| {

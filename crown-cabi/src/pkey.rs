@@ -31,10 +31,10 @@ fn strip_leading_zeros(bytes: &[u8]) -> &[u8] {
 /// 2 = P-521.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_ec_curve_field_bytes(curve: u32) -> usize {
-    match curve_of(curve) {
+    crate::ffi_catch(move || match curve_of(curve) {
         Some(id) => id.field_bytes(),
         None => 0,
-    }
+    })
 }
 
 /*******************************************************************/
@@ -47,18 +47,20 @@ pub unsafe extern "C" fn crown_ec_curve_field_bytes(curve: u32) -> usize {
 /// Returns 0 on success, -1 on failure.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_x25519_public(private: *const u8, public: *mut u8) -> i32 {
-    let Some(private) = (unsafe { slice_from_raw_parts(private, 32) }) else {
-        return -1;
-    };
-    if public.is_null() {
-        return -1;
-    }
-    let Ok(sk) = X25519PrivateKey::from_slice(private) else {
-        return -1;
-    };
-    let out = sk.public_key();
-    unsafe { std::ptr::copy_nonoverlapping(out.as_bytes().as_ptr(), public, 32) };
-    0
+    crate::ffi_catch(move || {
+        let Some(private) = (unsafe { slice_from_raw_parts(private, 32) }) else {
+            return -1;
+        };
+        if public.is_null() {
+            return -1;
+        }
+        let Ok(sk) = X25519PrivateKey::from_slice(private) else {
+            return -1;
+        };
+        let out = sk.public_key();
+        unsafe { std::ptr::copy_nonoverlapping(out.as_bytes().as_ptr(), public, 32) };
+        0
+    })
 }
 
 /// X25519 key agreement. Returns 0 on success, -1 when the shared secret is
@@ -69,46 +71,50 @@ pub unsafe extern "C" fn crown_x25519(
     peer_public: *const u8,
     shared: *mut u8,
 ) -> i32 {
-    let (Some(private), Some(peer)) = (unsafe { slice_from_raw_parts(private, 32) }, unsafe {
-        slice_from_raw_parts(peer_public, 32)
-    }) else {
-        return -1;
-    };
-    if shared.is_null() {
-        return -1;
-    }
-    let (Ok(sk), Ok(peer_pk)) = (
-        X25519PrivateKey::from_slice(private),
-        X25519PublicKey::from_slice(peer),
-    ) else {
-        return -1;
-    };
-    match sk.diffie_hellman(&peer_pk) {
-        Ok(out) => {
-            unsafe { std::ptr::copy_nonoverlapping(out.as_bytes().as_ptr(), shared, 32) };
-            0
+    crate::ffi_catch(move || {
+        let (Some(private), Some(peer)) = (unsafe { slice_from_raw_parts(private, 32) }, unsafe {
+            slice_from_raw_parts(peer_public, 32)
+        }) else {
+            return -1;
+        };
+        if shared.is_null() {
+            return -1;
         }
-        Err(_) => -1,
-    }
+        let (Ok(sk), Ok(peer_pk)) = (
+            X25519PrivateKey::from_slice(private),
+            X25519PublicKey::from_slice(peer),
+        ) else {
+            return -1;
+        };
+        match sk.diffie_hellman(&peer_pk) {
+            Ok(out) => {
+                unsafe { std::ptr::copy_nonoverlapping(out.as_bytes().as_ptr(), shared, 32) };
+                0
+            }
+            Err(_) => -1,
+        }
+    })
 }
 
 /// Generate a fresh X25519 key pair into `private`/`public` (32 bytes each).
 /// Returns 0 on success, -1 on failure.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_x25519_keypair(private: *mut u8, public: *mut u8) -> i32 {
-    if private.is_null() || public.is_null() {
-        return -1;
-    }
-    let Ok(sk) = X25519PrivateKey::generate(&mut OsRng) else {
-        return -1;
-    };
-    let sk_bytes = sk.to_bytes();
-    let pk = sk.public_key();
-    unsafe {
-        std::ptr::copy_nonoverlapping(sk_bytes.as_ptr(), private, 32);
-        std::ptr::copy_nonoverlapping(pk.as_bytes().as_ptr(), public, 32);
-    }
-    0
+    crate::ffi_catch(move || {
+        if private.is_null() || public.is_null() {
+            return -1;
+        }
+        let Ok(sk) = X25519PrivateKey::generate(&mut OsRng) else {
+            return -1;
+        };
+        let sk_bytes = sk.to_bytes();
+        let pk = sk.public_key();
+        unsafe {
+            std::ptr::copy_nonoverlapping(sk_bytes.as_ptr(), private, 32);
+            std::ptr::copy_nonoverlapping(pk.as_bytes().as_ptr(), public, 32);
+        }
+        0
+    })
 }
 
 /*******************************************************************/
@@ -128,19 +134,21 @@ pub struct EcKeyHandle {
 /// Returns NULL on failure.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_ec_key_generate(curve: u32) -> *mut EcKeyHandle {
-    let Some(id) = curve_of(curve) else {
-        return std::ptr::null_mut();
-    };
-    let private = match EcdsaPrivateKey::generate(id, &mut OsRng) {
-        Ok(v) => v,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    let public = private.public_key();
-    Box::into_raw(Box::new(EcKeyHandle {
-        id,
-        private: Some(private),
-        public,
-    }))
+    crate::ffi_catch(move || {
+        let Some(id) = curve_of(curve) else {
+            return std::ptr::null_mut();
+        };
+        let private = match EcdsaPrivateKey::generate(id, &mut OsRng) {
+            Ok(v) => v,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let public = private.public_key();
+        Box::into_raw(Box::new(EcKeyHandle {
+            id,
+            private: Some(private),
+            public,
+        }))
+    })
 }
 
 /// Build a key from its components. `public_point` is the SEC1 encoding
@@ -156,55 +164,61 @@ pub unsafe extern "C" fn crown_ec_key_new(
     public_point: *const u8,
     point_len: usize,
 ) -> *mut EcKeyHandle {
-    let Some(id) = curve_of(curve) else {
-        return std::ptr::null_mut();
-    };
-    let private = match unsafe { slice_from_raw_parts(private_scalar, scalar_len) } {
-        Some(bytes) if !bytes.is_empty() => {
-            match EcdsaPrivateKey::from_bytes(id, strip_leading_zeros(bytes)) {
-                Ok(sk) => Some(sk),
-                Err(_) => return std::ptr::null_mut(),
+    crate::ffi_catch(move || {
+        let Some(id) = curve_of(curve) else {
+            return std::ptr::null_mut();
+        };
+        let private = match unsafe { slice_from_raw_parts(private_scalar, scalar_len) } {
+            Some(bytes) if !bytes.is_empty() => {
+                match EcdsaPrivateKey::from_bytes(id, strip_leading_zeros(bytes)) {
+                    Ok(sk) => Some(sk),
+                    Err(_) => return std::ptr::null_mut(),
+                }
             }
-        }
-        _ => None,
-    };
-    let public = match unsafe { slice_from_raw_parts(public_point, point_len) } {
-        Some(bytes) if !bytes.is_empty() => match EcdsaPublicKey::from_sec1_bytes(id, bytes) {
-            Ok(pk) => pk,
-            Err(_) => return std::ptr::null_mut(),
-        },
-        _ => match &private {
-            Some(sk) => sk.public_key(),
-            None => return std::ptr::null_mut(),
-        },
-    };
-    Box::into_raw(Box::new(EcKeyHandle {
-        id,
-        private,
-        public,
-    }))
+            _ => None,
+        };
+        let public = match unsafe { slice_from_raw_parts(public_point, point_len) } {
+            Some(bytes) if !bytes.is_empty() => match EcdsaPublicKey::from_sec1_bytes(id, bytes) {
+                Ok(pk) => pk,
+                Err(_) => return std::ptr::null_mut(),
+            },
+            _ => match &private {
+                Some(sk) => sk.public_key(),
+                None => return std::ptr::null_mut(),
+            },
+        };
+        Box::into_raw(Box::new(EcKeyHandle {
+            id,
+            private,
+            public,
+        }))
+    })
 }
 
 /// Curve id of a key handle (0 = P-256, 1 = P-384, 2 = P-521), or
 /// `UINT32_MAX` on a NULL argument.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_ec_key_curve(key: *const EcKeyHandle) -> u32 {
-    if key.is_null() {
-        return u32::MAX;
-    }
-    match unsafe { (*key).id } {
-        CurveId::P256 => 0,
-        CurveId::P384 => 1,
-        CurveId::P521 => 2,
-    }
+    crate::ffi_catch(move || {
+        if key.is_null() {
+            return u32::MAX;
+        }
+        match unsafe { (*key).id } {
+            CurveId::P256 => 0,
+            CurveId::P384 => 1,
+            CurveId::P521 => 2,
+        }
+    })
 }
 
 /// Release a key handle. NULL is ignored.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_ec_key_free(key: *mut EcKeyHandle) {
-    if !key.is_null() {
-        drop(unsafe { Box::from_raw(key) });
-    }
+    crate::ffi_catch(move || {
+        if !key.is_null() {
+            drop(unsafe { Box::from_raw(key) });
+        }
+    })
 }
 
 /// Write the SEC1 uncompressed public point into `out`.
@@ -217,16 +231,18 @@ pub unsafe extern "C" fn crown_ec_key_public(
     out: *mut u8,
     out_len: usize,
 ) -> usize {
-    if key.is_null() || out.is_null() {
-        return 0;
-    }
-    let key = unsafe { &*key };
-    let bytes = key.public.to_sec1_bytes();
-    if bytes.len() > out_len {
-        return 0;
-    }
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
-    bytes.len()
+    crate::ffi_catch(move || {
+        if key.is_null() || out.is_null() {
+            return 0;
+        }
+        let key = unsafe { &*key };
+        let bytes = key.public.to_sec1_bytes();
+        if bytes.len() > out_len {
+            return 0;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+        bytes.len()
+    })
 }
 
 /// ECDH: compute the shared secret (the X coordinate, left-padded to the
@@ -242,32 +258,34 @@ pub unsafe extern "C" fn crown_ecdh_compute(
     out: *mut u8,
     out_len: usize,
 ) -> usize {
-    if key.is_null() || out.is_null() || peer_point.is_null() {
-        return 0;
-    }
-    let key = unsafe { &*key };
-    let Some(private) = key.private.as_ref() else {
-        return 0;
-    };
-    let Some(peer_bytes) = (unsafe { slice_from_raw_parts(peer_point, peer_len) }) else {
-        return 0;
-    };
-    let sk_bytes = private.to_bytes();
-    let Ok(ecdh_sk) = EcdhPrivateKey::from_bytes(key.id, &sk_bytes) else {
-        return 0;
-    };
-    let Ok(peer) = EcdhPublicKey::from_sec1_bytes(key.id, peer_bytes) else {
-        return 0;
-    };
-    let Ok(shared) = ecdh_sk.diffie_hellman(&peer) else {
-        return 0;
-    };
-    let shared_bytes = shared.as_bytes();
-    if shared_bytes.len() > out_len {
-        return 0;
-    }
-    unsafe { std::ptr::copy_nonoverlapping(shared_bytes.as_ptr(), out, shared_bytes.len()) };
-    shared_bytes.len()
+    crate::ffi_catch(move || {
+        if key.is_null() || out.is_null() || peer_point.is_null() {
+            return 0;
+        }
+        let key = unsafe { &*key };
+        let Some(private) = key.private.as_ref() else {
+            return 0;
+        };
+        let Some(peer_bytes) = (unsafe { slice_from_raw_parts(peer_point, peer_len) }) else {
+            return 0;
+        };
+        let sk_bytes = private.to_bytes();
+        let Ok(ecdh_sk) = EcdhPrivateKey::from_bytes(key.id, &sk_bytes) else {
+            return 0;
+        };
+        let Ok(peer) = EcdhPublicKey::from_sec1_bytes(key.id, peer_bytes) else {
+            return 0;
+        };
+        let Ok(shared) = ecdh_sk.diffie_hellman(&peer) else {
+            return 0;
+        };
+        let shared_bytes = shared.as_bytes();
+        if shared_bytes.len() > out_len {
+            return 0;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(shared_bytes.as_ptr(), out, shared_bytes.len()) };
+        shared_bytes.len()
+    })
 }
 
 /// ECDSA signature over an already-computed digest. The signature is
@@ -283,29 +301,31 @@ pub unsafe extern "C" fn crown_ecdsa_sign_digest(
     out: *mut u8,
     out_len: usize,
 ) -> usize {
-    if key.is_null() || out.is_null() {
-        return 0;
-    }
-    let key = unsafe { &*key };
-    let Some(private) = key.private.as_ref() else {
-        return 0;
-    };
-    let Some(digest) = (unsafe { slice_from_raw_parts(digest, digest_len) }) else {
-        return 0;
-    };
-    let Ok(sig) = private.sign_prehash(digest, &mut OsRng) else {
-        return 0;
-    };
-    let Ok(fixed) = sig.to_fixed_bytes(key.id) else {
-        return 0;
-    };
-    if out_len < fixed.len() {
-        return 0;
-    }
-    unsafe {
-        std::ptr::copy_nonoverlapping(fixed.as_ptr(), out, fixed.len());
-    }
-    fixed.len()
+    crate::ffi_catch(move || {
+        if key.is_null() || out.is_null() {
+            return 0;
+        }
+        let key = unsafe { &*key };
+        let Some(private) = key.private.as_ref() else {
+            return 0;
+        };
+        let Some(digest) = (unsafe { slice_from_raw_parts(digest, digest_len) }) else {
+            return 0;
+        };
+        let Ok(sig) = private.sign_prehash(digest, &mut OsRng) else {
+            return 0;
+        };
+        let Ok(fixed) = sig.to_fixed_bytes(key.id) else {
+            return 0;
+        };
+        if out_len < fixed.len() {
+            return 0;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(fixed.as_ptr(), out, fixed.len());
+        }
+        fixed.len()
+    })
 }
 
 /// ECDSA verification over an already-computed digest. `sig` is `r || s`,
@@ -322,23 +342,25 @@ pub unsafe extern "C" fn crown_ecdsa_verify_digest(
     sig: *const u8,
     sig_len: usize,
 ) -> i32 {
-    let Some(id) = curve_of(curve) else {
-        return 0;
-    };
-    let (Some(point), Some(digest), Some(sig)) = (
-        unsafe { slice_from_raw_parts(public_point, point_len) },
-        unsafe { slice_from_raw_parts(digest, digest_len) },
-        unsafe { slice_from_raw_parts(sig, sig_len) },
-    ) else {
-        return 0;
-    };
-    let Ok(public) = EcdsaPublicKey::from_sec1_bytes(id, point) else {
-        return 0;
-    };
-    let Ok(signature) = EcdsaSignature::from_fixed_bytes(id, sig) else {
-        return 0;
-    };
-    public.verify_prehash(digest, &signature).is_ok() as i32
+    crate::ffi_catch_or(0, move || {
+        let Some(id) = curve_of(curve) else {
+            return 0;
+        };
+        let (Some(point), Some(digest), Some(sig)) = (
+            unsafe { slice_from_raw_parts(public_point, point_len) },
+            unsafe { slice_from_raw_parts(digest, digest_len) },
+            unsafe { slice_from_raw_parts(sig, sig_len) },
+        ) else {
+            return 0;
+        };
+        let Ok(public) = EcdsaPublicKey::from_sec1_bytes(id, point) else {
+            return 0;
+        };
+        let Ok(signature) = EcdsaSignature::from_fixed_bytes(id, sig) else {
+            return 0;
+        };
+        public.verify_prehash(digest, &signature).is_ok() as i32
+    })
 }
 
 /*******************************************************************/
@@ -361,18 +383,20 @@ pub unsafe extern "C" fn crown_rsa_new_public(
     e: *const u8,
     e_len: usize,
 ) -> *mut RsaKeyHandle {
-    let (Some(n), Some(e)) = (unsafe { slice_from_raw_parts(n, n_len) }, unsafe {
-        slice_from_raw_parts(e, e_len)
-    }) else {
-        return std::ptr::null_mut();
-    };
-    match RsaPublicKey::from_components(n, e) {
-        Ok(public) => Box::into_raw(Box::new(RsaKeyHandle {
-            public,
-            private: None,
-        })),
-        Err(_) => std::ptr::null_mut(),
-    }
+    crate::ffi_catch(move || {
+        let (Some(n), Some(e)) = (unsafe { slice_from_raw_parts(n, n_len) }, unsafe {
+            slice_from_raw_parts(e, e_len)
+        }) else {
+            return std::ptr::null_mut();
+        };
+        match RsaPublicKey::from_components(n, e) {
+            Ok(public) => Box::into_raw(Box::new(RsaKeyHandle {
+                public,
+                private: None,
+            })),
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
 }
 
 /// Build an RSA key from its components. `d` and the CRT parameters
@@ -400,49 +424,53 @@ pub unsafe extern "C" fn crown_rsa_new_private(
     qinv: *const u8,
     qinv_len: usize,
 ) -> *mut RsaKeyHandle {
-    let part = |ptr: *const u8, len: usize| -> Option<&[u8]> {
-        match unsafe { slice_from_raw_parts(ptr, len) } {
-            Some(bytes) if !bytes.is_empty() => Some(bytes),
-            _ => None,
+    crate::ffi_catch(move || {
+        let part = |ptr: *const u8, len: usize| -> Option<&[u8]> {
+            match unsafe { slice_from_raw_parts(ptr, len) } {
+                Some(bytes) if !bytes.is_empty() => Some(bytes),
+                _ => None,
+            }
+        };
+        let (Some(n), Some(e)) = (part(n, n_len), part(e, e_len)) else {
+            return std::ptr::null_mut();
+        };
+        let public = match RsaPublicKey::from_components(n, e) {
+            Ok(v) => v,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        let Some(d) = part(d, d_len) else {
+            return Box::into_raw(Box::new(RsaKeyHandle {
+                public,
+                private: None,
+            }));
+        };
+        match RsaPrivateKey::from_components(
+            n,
+            e,
+            d,
+            part(p, p_len),
+            part(q, q_len),
+            part(dp, dp_len),
+            part(dq, dq_len),
+            part(qinv, qinv_len),
+        ) {
+            Ok(private) => Box::into_raw(Box::new(RsaKeyHandle {
+                public,
+                private: Some(private),
+            })),
+            Err(_) => std::ptr::null_mut(),
         }
-    };
-    let (Some(n), Some(e)) = (part(n, n_len), part(e, e_len)) else {
-        return std::ptr::null_mut();
-    };
-    let public = match RsaPublicKey::from_components(n, e) {
-        Ok(v) => v,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    let Some(d) = part(d, d_len) else {
-        return Box::into_raw(Box::new(RsaKeyHandle {
-            public,
-            private: None,
-        }));
-    };
-    match RsaPrivateKey::from_components(
-        n,
-        e,
-        d,
-        part(p, p_len),
-        part(q, q_len),
-        part(dp, dp_len),
-        part(dq, dq_len),
-        part(qinv, qinv_len),
-    ) {
-        Ok(private) => Box::into_raw(Box::new(RsaKeyHandle {
-            public,
-            private: Some(private),
-        })),
-        Err(_) => std::ptr::null_mut(),
-    }
+    })
 }
 
 /// Release an RSA key handle. NULL is ignored.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_rsa_free(key: *mut RsaKeyHandle) {
-    if !key.is_null() {
-        drop(unsafe { Box::from_raw(key) });
-    }
+    crate::ffi_catch(move || {
+        if !key.is_null() {
+            drop(unsafe { Box::from_raw(key) });
+        }
+    })
 }
 
 /// Write the RSA modulus (minimal big-endian) into `out`.
@@ -454,15 +482,17 @@ pub unsafe extern "C" fn crown_rsa_n(
     out: *mut u8,
     out_len: usize,
 ) -> usize {
-    if key.is_null() || out.is_null() {
-        return 0;
-    }
-    let bytes = unsafe { (*key).public.n() };
-    if bytes.len() > out_len {
-        return 0;
-    }
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
-    bytes.len()
+    crate::ffi_catch(move || {
+        if key.is_null() || out.is_null() {
+            return 0;
+        }
+        let bytes = unsafe { (*key).public.n() };
+        if bytes.len() > out_len {
+            return 0;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+        bytes.len()
+    })
 }
 
 /// Write the RSA public exponent (minimal big-endian) into `out`.
@@ -474,24 +504,28 @@ pub unsafe extern "C" fn crown_rsa_e(
     out: *mut u8,
     out_len: usize,
 ) -> usize {
-    if key.is_null() || out.is_null() {
-        return 0;
-    }
-    let bytes = unsafe { (*key).public.e() };
-    if bytes.len() > out_len {
-        return 0;
-    }
-    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
-    bytes.len()
+    crate::ffi_catch(move || {
+        if key.is_null() || out.is_null() {
+            return 0;
+        }
+        let bytes = unsafe { (*key).public.e() };
+        if bytes.len() > out_len {
+            return 0;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+        bytes.len()
+    })
 }
 
 /// Modulus size in bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_rsa_size(key: *const RsaKeyHandle) -> usize {
-    if key.is_null() {
-        return 0;
-    }
-    unsafe { (*key).public.size() }
+    crate::ffi_catch(move || {
+        if key.is_null() {
+            return 0;
+        }
+        unsafe { (*key).public.size() }
+    })
 }
 
 /// DigestInfo prefixes (RFC 8017 section 9.2 notes) for the hashes SSH and
@@ -566,27 +600,29 @@ pub unsafe extern "C" fn crown_rsa_sign_digest(
     out: *mut u8,
     out_len: usize,
 ) -> usize {
-    if key.is_null() || out.is_null() {
-        return 0;
-    }
-    let key = unsafe { &*key };
-    let Some(private) = key.private.as_ref() else {
-        return 0;
-    };
-    let Some(digest) = (unsafe { slice_from_raw_parts(digest, digest_len) }) else {
-        return 0;
-    };
-    let Some(em) = emsa_pkcs1_v1_5(digest, key.public.size()) else {
-        return 0;
-    };
-    let Ok(sig) = private.decrypt_raw(&em) else {
-        return 0;
-    };
-    if sig.len() > out_len {
-        return 0;
-    }
-    unsafe { std::ptr::copy_nonoverlapping(sig.as_ptr(), out, sig.len()) };
-    sig.len()
+    crate::ffi_catch(move || {
+        if key.is_null() || out.is_null() {
+            return 0;
+        }
+        let key = unsafe { &*key };
+        let Some(private) = key.private.as_ref() else {
+            return 0;
+        };
+        let Some(digest) = (unsafe { slice_from_raw_parts(digest, digest_len) }) else {
+            return 0;
+        };
+        let Some(em) = emsa_pkcs1_v1_5(digest, key.public.size()) else {
+            return 0;
+        };
+        let Ok(sig) = private.decrypt_raw(&em) else {
+            return 0;
+        };
+        if sig.len() > out_len {
+            return 0;
+        }
+        unsafe { std::ptr::copy_nonoverlapping(sig.as_ptr(), out, sig.len()) };
+        sig.len()
+    })
 }
 
 /// PKCS#1 v1.5 verification of a signature over an already-computed digest.
@@ -600,27 +636,29 @@ pub unsafe extern "C" fn crown_rsa_verify_digest(
     sig: *const u8,
     sig_len: usize,
 ) -> i32 {
-    if key.is_null() {
-        return 0;
-    }
-    let key = unsafe { &*key };
-    let (Some(digest), Some(sig)) = (
-        unsafe { slice_from_raw_parts(digest, digest_len) },
-        unsafe { slice_from_raw_parts(sig, sig_len) },
-    ) else {
-        return 0;
-    };
-    let size = key.public.size();
-    if sig.len() != size {
-        return 0;
-    }
-    let Some(expected) = emsa_pkcs1_v1_5(digest, size) else {
-        return 0;
-    };
-    let Ok(recovered) = key.public.encrypt_raw(sig) else {
-        return 0;
-    };
-    constant_time_eq(&recovered, &expected) as i32
+    crate::ffi_catch_or(0, move || {
+        if key.is_null() {
+            return 0;
+        }
+        let key = unsafe { &*key };
+        let (Some(digest), Some(sig)) = (
+            unsafe { slice_from_raw_parts(digest, digest_len) },
+            unsafe { slice_from_raw_parts(sig, sig_len) },
+        ) else {
+            return 0;
+        };
+        let size = key.public.size();
+        if sig.len() != size {
+            return 0;
+        }
+        let Some(expected) = emsa_pkcs1_v1_5(digest, size) else {
+            return 0;
+        };
+        let Ok(recovered) = key.public.encrypt_raw(sig) else {
+            return 0;
+        };
+        constant_time_eq(&recovered, &expected) as i32
+    })
 }
 
 #[cfg(test)]

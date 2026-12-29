@@ -30,6 +30,7 @@ const MAX_IN_LEN: usize = 1 << 30;
 /// Key wrapping algorithms with the DER OIDs recognised by OpenSSL's
 /// `CEKALG` parameter and their KEK lengths.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CekAlg {
     /// AES-128 key wrap (`id-aes128-wrap`).
     Aes128Wrap,

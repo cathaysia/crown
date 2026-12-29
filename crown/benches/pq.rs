@@ -58,7 +58,7 @@ fn bench_ml_dsa(c: &mut Criterion) {
         b.iter(|| black_box(black_box(&sk).sign(&msg, &[], None).unwrap()))
     });
     group.bench_function("verify", |b| {
-        b.iter(|| black_box(black_box(&pk).verify(&msg, &[], black_box(&sig)).unwrap()))
+        b.iter(|| black_box(&pk).verify(&msg, &[], black_box(&sig)).unwrap())
     });
     pk.verify(&msg, &[], &sig).unwrap();
     group.finish();
@@ -87,11 +87,9 @@ fn bench_slh_dsa(c: &mut Criterion) {
     });
     group.bench_function("verify", |b| {
         b.iter(|| {
-            black_box(
-                black_box(&pk)
-                    .verify(&msg, &[], black_box(&sig), false)
-                    .unwrap(),
-            )
+            black_box(&pk)
+                .verify(&msg, &[], black_box(&sig), false)
+                .unwrap()
         })
     });
     pk.verify(&msg, &[], &sig, false).unwrap();

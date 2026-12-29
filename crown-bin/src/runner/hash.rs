@@ -1,5 +1,6 @@
 use crate::args::{ArgsHash, HashAlgorithm};
 use crate::utils::read_file;
+use anyhow::Context;
 use crown::{core::Update, envelope::EvpHash};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
@@ -15,17 +16,18 @@ macro_rules! create_hasher_match {
             $(
                 HashAlgorithm::$variant => {
                     if $use_hmac {
-                        EvpHash::$hmac_method($key.unwrap())
+                        let k = $key.ok_or_else(|| anyhow::anyhow!("--key is required when --hmac is enabled"))?;
+                        Ok(EvpHash::$hmac_method(k)?)
                     } else {
-                        EvpHash::$method()
+                        Ok(EvpHash::$method()?)
                     }
                 }
             )*
             $(
-                HashAlgorithm::$blake_variant => EvpHash::$blake_method($key, $size),
+                HashAlgorithm::$blake_variant => Ok(EvpHash::$blake_method($key, $size)?),
             )*
             $(
-                HashAlgorithm::$var_variant => EvpHash::$var_method($key, $length.unwrap_or($default_len)),
+                HashAlgorithm::$var_variant => Ok(EvpHash::$var_method($key, $length.unwrap_or($default_len))?),
             )*
         }
     };
@@ -42,17 +44,15 @@ pub fn run_hash(args_hash: ArgsHash) -> anyhow::Result<()> {
     } = args_hash;
 
     let key = if hmac {
-        key.map(|v| hex::decode(&v).unwrap())
+        let raw = key
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("--key is required when --hmac is enabled"))?;
+        Some(hex::decode(raw).context("invalid hex --key for HMAC")?)
     } else {
         None
     };
-    if hmac && key.is_none() {
-        panic!("use HMAC but not provided a key.")
-    }
 
-    calc_and_output_hash(algorithm, files, hmac, key.as_deref(), Some(length));
-
-    Ok(())
+    calc_and_output_hash(algorithm, files, hmac, key.as_deref(), Some(length))
 }
 
 pub fn create_hasher(
@@ -60,9 +60,9 @@ pub fn create_hasher(
     use_hmac: bool,
     key: Option<&[u8]>,
     length: Option<usize>,
-) -> Option<EvpHash> {
+) -> anyhow::Result<EvpHash> {
     if use_hmac && key.is_none() {
-        panic!("HMAC key is required for HMAC");
+        anyhow::bail!("--key is required when --hmac is enabled");
     }
 
     create_hasher_match!(
@@ -102,7 +102,6 @@ pub fn create_hasher(
             (Blake2s, new_blake2s, 32),
         ],
     )
-    .ok()
 }
 
 pub(crate) fn calc_and_output_hash(
@@ -111,7 +110,9 @@ pub(crate) fn calc_and_output_hash(
     use_hmac: bool,
     key: Option<&[u8]>,
     length: Option<usize>,
-) {
+) -> anyhow::Result<()> {
+    let mut first_err: Option<anyhow::Error> = None;
+
     rayon::scope(|s| {
         let (tx, rx) = std::sync::mpsc::channel();
         s.spawn(move |_| {
@@ -120,32 +121,47 @@ pub(crate) fn calc_and_output_hash(
                 .enumerate()
                 .par_bridge()
                 .for_each(|(i, path)| {
-                    let c = read_file(&path).unwrap();
-                    let content = c.as_ref();
-                    let mut hasher = create_hasher(algorithm, use_hmac, key, length)
-                        .unwrap_or_else(|| panic!("unknown hash algorithm: {algorithm}"));
-
-                    hasher.update(content);
-                    let sum = hasher.sum();
-                    tx.send((i, path, hex::encode(sum))).unwrap();
+                    let result = (|| -> anyhow::Result<String> {
+                        let c = read_file(&path)
+                            .with_context(|| format!("failed to read file: {path}"))?;
+                        let mut hasher = create_hasher(algorithm, use_hmac, key, length)?;
+                        hasher.update(c.as_ref());
+                        Ok(hex::encode(hasher.sum()))
+                    })();
+                    let _ = tx.send((i, path, result));
                 });
         });
 
         let mut buffer = BTreeMap::new();
         let mut expected = 0;
-        while let Ok((i, path, hex)) = rx.recv() {
-            buffer.insert(i, (path, hex));
-            if i <= expected {
+        while let Ok((i, path, result)) = rx.recv() {
+            buffer.insert(i, (path, result));
+            while let Some((path, result)) = buffer.remove(&expected) {
                 expected += 1;
-                for (_, (path, hex)) in buffer.range(0..expected) {
-                    println!("{hex} {path}");
+                match result {
+                    Ok(hex) => println!("{hex} {path}"),
+                    Err(err) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
                 }
-                buffer = buffer.split_off(&expected);
-                continue;
             }
         }
-        for (path, hex) in buffer.values() {
-            println!("{hex} {path}");
+        for (_, (path, result)) in buffer {
+            match result {
+                Ok(hex) => println!("{hex} {path}"),
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
         }
     });
+
+    if let Some(err) = first_err {
+        return Err(err);
+    }
+    Ok(())
 }

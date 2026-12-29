@@ -16,6 +16,7 @@ macro_rules! impl_block_cipher {
                 iv: *const u8,
                 iv_len: usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -31,7 +32,8 @@ macro_rules! impl_block_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
         )*
         $(
             #[unsafe(no_mangle)]
@@ -42,6 +44,7 @@ macro_rules! impl_block_cipher {
                 iv_len: usize,
                 rounds: *const usize,
             ) -> *mut Self {
+crate::ffi_catch(move || {
                 unsafe {
                     let key_slice = match slice_from_raw_parts(key, key_len) {
                         Some(slice) => slice,
@@ -58,7 +61,8 @@ macro_rules! impl_block_cipher {
                         Err(_) => std::ptr::null_mut(),
                     }
                 }
-            }
+            })
+}
         )*
     };
 }
@@ -103,19 +107,23 @@ impl BlockCipher {
         pos: usize,
         output_len: *mut usize,
     ) -> i32 {
-        if inout.is_null() || output_len.is_null() {
-            return -1;
-        }
-
-        let inout_slice = unsafe { std::slice::from_raw_parts_mut(inout, inout_len) };
-
-        match self.0.encrypt(inout_slice, pos) {
-            Ok(len) => {
-                unsafe { *output_len = len };
-                0
+        crate::ffi_catch(move || {
+            if output_len.is_null() {
+                return -1;
             }
-            Err(_) => -1,
-        }
+
+            let Some(inout_slice) = (unsafe { slice_from_raw_parts_mut(inout, inout_len) }) else {
+                return -1;
+            };
+
+            match self.0.encrypt(inout_slice, pos) {
+                Ok(len) => {
+                    unsafe { *output_len = len };
+                    0
+                }
+                Err(_) => -1,
+            }
+        })
     }
 
     #[unsafe(no_mangle)]
@@ -125,27 +133,33 @@ impl BlockCipher {
         inout_len: usize,
         output_len: *mut usize,
     ) -> i32 {
-        if inout.is_null() || output_len.is_null() {
-            return -1;
-        }
-
-        let inout_slice = unsafe { std::slice::from_raw_parts_mut(inout, inout_len) };
-
-        match self.0.decrypt(inout_slice) {
-            Ok(len) => {
-                unsafe { *output_len = len };
-                0
+        crate::ffi_catch(move || {
+            if output_len.is_null() {
+                return -1;
             }
-            Err(_) => -1,
-        }
+
+            let Some(inout_slice) = (unsafe { slice_from_raw_parts_mut(inout, inout_len) }) else {
+                return -1;
+            };
+
+            match self.0.decrypt(inout_slice) {
+                Ok(len) => {
+                    unsafe { *output_len = len };
+                    0
+                }
+                Err(_) => -1,
+            }
+        })
     }
 
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn block_cipher_free(cipher: *mut Self) {
-        if !cipher.is_null() {
-            unsafe {
-                let _ = Box::from_raw(cipher);
+        crate::ffi_catch(move || {
+            if !cipher.is_null() {
+                unsafe {
+                    let _ = Box::from_raw(cipher);
+                }
             }
-        }
+        })
     }
 }

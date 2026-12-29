@@ -5,19 +5,21 @@ use crown::ed25519::{Ed25519PrivateKey, Ed25519PublicKey, Ed25519Signature};
 /// Ed25519 keygen. Writes 32-byte seed to `seed`, 32-byte public to `public`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ed25519_keygen(seed: *mut u8, public: *mut u8) -> i32 {
-    if seed.is_null() || public.is_null() {
-        return -1;
-    }
-    let Ok(sk) = Ed25519PrivateKey::generate(&mut OsRng) else {
-        return -1;
-    };
-    let sk_bytes = sk.to_bytes();
-    let pk = sk.public_key();
-    unsafe {
-        std::ptr::copy_nonoverlapping(sk_bytes.as_ptr(), seed, 32);
-        std::ptr::copy_nonoverlapping(pk.as_bytes().as_ptr(), public, 32);
-    }
-    0
+    crate::ffi_catch(move || {
+        if seed.is_null() || public.is_null() {
+            return -1;
+        }
+        let Ok(sk) = Ed25519PrivateKey::generate(&mut OsRng) else {
+            return -1;
+        };
+        let sk_bytes = sk.to_bytes();
+        let pk = sk.public_key();
+        unsafe {
+            std::ptr::copy_nonoverlapping(sk_bytes.as_ptr(), seed, 32);
+            std::ptr::copy_nonoverlapping(pk.as_bytes().as_ptr(), public, 32);
+        }
+        0
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -28,28 +30,30 @@ pub unsafe extern "C" fn ed25519_sign(
     msg_len: usize,
     sig: *mut u8,
 ) -> i32 {
-    if sig.is_null() {
-        return -1;
-    }
-    unsafe {
-        let Some(secret) = slice_from_raw_parts(secret, secret_len) else {
+    crate::ffi_catch(move || {
+        if sig.is_null() {
             return -1;
-        };
-        let Ok(sk) = Ed25519PrivateKey::from_slice(secret) else {
-            return -1;
-        };
-        let msg = if msg.is_null() && msg_len == 0 {
-            &[][..]
-        } else {
-            match slice_from_raw_parts(msg, msg_len) {
-                Some(s) => s,
-                None => return -1,
-            }
-        };
-        let out = sk.sign(msg);
-        std::ptr::copy_nonoverlapping(out.as_bytes().as_ptr(), sig, 64);
-    }
-    0
+        }
+        unsafe {
+            let Some(secret) = slice_from_raw_parts(secret, secret_len) else {
+                return -1;
+            };
+            let Ok(sk) = Ed25519PrivateKey::from_slice(secret) else {
+                return -1;
+            };
+            let msg = if msg.is_null() && msg_len == 0 {
+                &[][..]
+            } else {
+                match slice_from_raw_parts(msg, msg_len) {
+                    Some(s) => s,
+                    None => return -1,
+                }
+            };
+            let out = sk.sign(msg);
+            std::ptr::copy_nonoverlapping(out.as_bytes().as_ptr(), sig, 64);
+        }
+        0
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -61,7 +65,7 @@ pub unsafe extern "C" fn ed25519_verify(
     sig: *const u8,
     sig_len: usize,
 ) -> i32 {
-    unsafe {
+    crate::ffi_catch(move || unsafe {
         let Some(public) = slice_from_raw_parts(public, public_len) else {
             return -1;
         };
@@ -87,7 +91,7 @@ pub unsafe extern "C" fn ed25519_verify(
         } else {
             0
         }
-    }
+    })
 }
 
 #[cfg(test)]

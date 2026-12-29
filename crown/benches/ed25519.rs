@@ -22,7 +22,7 @@ fn bench_ed25519(c: &mut Criterion) {
         b.iter(|| black_box(black_box(&crown_sk).sign(black_box(&msg))))
     });
     group.bench_function("crown_verify", |b| {
-        b.iter(|| black_box(black_box(&public).verify(&msg, black_box(&sig)).unwrap()))
+        b.iter(|| black_box(&public).verify(&msg, black_box(&sig)).unwrap())
     });
 
     use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
