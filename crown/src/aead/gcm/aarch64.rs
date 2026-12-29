@@ -35,7 +35,7 @@ core::arch::global_asm!(
     options(raw)
 );
 
-pub use crate::block::aes::key::AesKey;
+pub(crate) use crate::block::aes::key::AesKey;
 
 /// `{ Xi, H, Htable[16]; }` — the relative order is part of the ABI: the
 /// kernels load Xi from Xip+0 and the PMULL Htable from Xip+0x20 onwards.

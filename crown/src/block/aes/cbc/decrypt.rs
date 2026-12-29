@@ -13,6 +13,12 @@ pub struct AesCbcDecryptor {
     pub(super) iv: [u8; Aes::BLOCK_SIZE],
 }
 
+impl core::fmt::Debug for AesCbcDecryptor {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AesCbcDecryptor").finish_non_exhaustive()
+    }
+}
+
 impl Zeroize for AesCbcDecryptor {
     fn zeroize(&mut self) {
         self.iv.zeroize();

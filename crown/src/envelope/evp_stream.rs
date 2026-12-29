@@ -61,25 +61,30 @@ trait EvpStreamInner: Send + Sync {
     fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()>;
 }
 
+/// Type-erased stream cipher (or CTR/CFB/OFB stream mode) supporting runtime algorithm selection.
 pub struct EvpStreamCipher(Box<dyn EvpStreamInner>);
+
+impl core::fmt::Debug for EvpStreamCipher {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EvpStreamCipher").finish_non_exhaustive()
+    }
+}
 
 macro_rules! impl_ctr_cipher {
     (
-        basic: [$($basic:ident),* $(,)?],
-        rounds: [$($rc:ident),* $(,)?] $(,)?
+        basic: [$(($ctr_fn:ident, $basic:ident)),* $(,)?],
+        rounds: [$(($rc_ctr_fn:ident, $rc:ident)),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
-                pub fn [<new_ $basic:lower _ctr>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-                    Self::new_impl($basic::new(key)?.to_ctr(iv)?)
-                }
+            /// Create a CTR-mode stream cipher instance with `key` and `iv`.
+            pub fn $ctr_fn(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+                Self::new_impl($basic::new(key)?.to_ctr(iv)?)
             }
         )*
         $(
-            paste::paste! {
-                pub fn [<new_ $rc:lower _ctr>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                    Self::new_impl($rc::new(key, rounds)?.to_ctr(iv)?)
-                }
+            /// Create a CTR-mode stream cipher instance with `key`, `iv`, and optional round count.
+            pub fn $rc_ctr_fn(key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
+                Self::new_impl($rc::new(key, rounds)?.to_ctr(iv)?)
             }
         )*
     };
@@ -88,35 +93,35 @@ macro_rules! impl_ctr_cipher {
 #[cfg(feature = "legacy")]
 macro_rules! impl_legacy_feedback_cipher {
     (
-        basic: [$($basic:ident),* $(,)?],
-        rounds: [$($rc:ident),* $(,)?] $(,)?
+        basic: [$(($cfb_fn:ident, $ofb_fn:ident, $basic:ident)),* $(,)?],
+        rounds: [$(($rc_cfb_fn:ident, $rc_ofb_fn:ident, $rc:ident)),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
-                pub fn [<new_ $basic:lower _cfb>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-                    Self::new_cfb_mode(
-                        $basic::new(key)?.to_cfb_encryptor(iv)?,
-                        $basic::new(key)?.to_cfb_decryptor(iv)?,
-                    )
-                }
+            /// Create a CFB-mode stream cipher instance with `key` and `iv`.
+            pub fn $cfb_fn(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+                Self::new_cfb_mode(
+                    $basic::new(key)?.to_cfb_encryptor(iv)?,
+                    $basic::new(key)?.to_cfb_decryptor(iv)?,
+                )
+            }
 
-                pub fn [<new_ $basic:lower _ofb>](key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-                    Self::new_impl($basic::new(key)?.to_ofb(iv)?)
-                }
+            /// Create an OFB-mode stream cipher instance with `key` and `iv`.
+            pub fn $ofb_fn(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+                Self::new_impl($basic::new(key)?.to_ofb(iv)?)
             }
         )*
         $(
-            paste::paste! {
-                pub fn [<new_ $rc:lower _cfb>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                    Self::new_cfb_mode(
-                        $rc::new(key, rounds)?.to_cfb_encryptor(iv)?,
-                        $rc::new(key, rounds)?.to_cfb_decryptor(iv)?,
-                    )
-                }
+            /// Create a CFB-mode stream cipher instance with `key`, `iv`, and optional round count.
+            pub fn $rc_cfb_fn(key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
+                Self::new_cfb_mode(
+                    $rc::new(key, rounds)?.to_cfb_encryptor(iv)?,
+                    $rc::new(key, rounds)?.to_cfb_decryptor(iv)?,
+                )
+            }
 
-                pub fn [<new_ $rc:lower _ofb>](key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                    Self::new_impl($rc::new(key, rounds)?.to_ofb(iv)?)
-                }
+            /// Create an OFB-mode stream cipher instance with `key`, `iv`, and optional round count.
+            pub fn $rc_ofb_fn(key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
+                Self::new_impl($rc::new(key, rounds)?.to_ofb(iv)?)
             }
         )*
     };
@@ -124,14 +129,24 @@ macro_rules! impl_legacy_feedback_cipher {
 
 impl EvpStreamCipher {
     impl_ctr_cipher!(
-        basic: [Aes, Aria, Twofish, Sm4, Serpent],
-        rounds: [Camellia],
+        basic: [
+            (new_aes_ctr, Aes),
+            (new_aria_ctr, Aria),
+            (new_twofish_ctr, Twofish),
+            (new_sm4_ctr, Sm4),
+            (new_serpent_ctr, Serpent),
+        ],
+        rounds: [
+            (new_camellia_ctr, Camellia),
+        ],
     );
 
+    /// Create a Salsa20 / XSalsa20 stream cipher instance.
     pub fn new_salsa20(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
         Self::new_impl(Salsa20::new(key, iv)?)
     }
 
+    /// Create a ChaCha20 / XChaCha20 stream cipher instance.
     pub fn new_chacha20(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
         Self::new_impl(Chacha20::new(key, iv)?)
     }
@@ -153,10 +168,12 @@ impl EvpStreamCipher {
         Ok(Self(Box::new(Wrapper(stream_cipher))))
     }
 
+    /// Encrypt `inout` in place by applying the stream cipher.
     pub fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         self.0.encrypt(inout)
     }
 
+    /// Decrypt `inout` in place by applying the stream cipher.
     pub fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         self.0.decrypt(inout)
     }
@@ -165,30 +182,78 @@ impl EvpStreamCipher {
 #[cfg(feature = "legacy")]
 impl EvpStreamCipher {
     impl_ctr_cipher!(
-        basic: [Blowfish, Cast5, Des, TripleDes, Tea, Xtea, Idea, Rc6, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad],
-        rounds: [Rc2, Rc5, Multi2],
+        basic: [
+            (new_blowfish_ctr, Blowfish),
+            (new_cast5_ctr, Cast5),
+            (new_des_ctr, Des),
+            (new_tripledes_ctr, TripleDes),
+            (new_tea_ctr, Tea),
+            (new_xtea_ctr, Xtea),
+            (new_idea_ctr, Idea),
+            (new_rc6_ctr, Rc6),
+            (new_skipjack_ctr, Skipjack),
+            (new_kasumi_ctr, Kasumi),
+            (new_kseed_ctr, Kseed),
+            (new_anubis_ctr, Anubis),
+            (new_noekeon_ctr, Noekeon),
+            (new_khazad_ctr, Khazad),
+        ],
+        rounds: [
+            (new_rc2_ctr, Rc2),
+            (new_rc5_ctr, Rc5),
+            (new_multi2_ctr, Multi2),
+        ],
     );
 
     impl_legacy_feedback_cipher!(
-        basic: [Aes, Aria, Blowfish, Cast5, Des, TripleDes, Tea, Twofish, Xtea, Idea, Rc6, Sm4, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad, Serpent],
-        rounds: [Rc2, Rc5, Camellia, Multi2],
+        basic: [
+            (new_aes_cfb, new_aes_ofb, Aes),
+            (new_aria_cfb, new_aria_ofb, Aria),
+            (new_blowfish_cfb, new_blowfish_ofb, Blowfish),
+            (new_cast5_cfb, new_cast5_ofb, Cast5),
+            (new_des_cfb, new_des_ofb, Des),
+            (new_tripledes_cfb, new_tripledes_ofb, TripleDes),
+            (new_tea_cfb, new_tea_ofb, Tea),
+            (new_twofish_cfb, new_twofish_ofb, Twofish),
+            (new_xtea_cfb, new_xtea_ofb, Xtea),
+            (new_idea_cfb, new_idea_ofb, Idea),
+            (new_rc6_cfb, new_rc6_ofb, Rc6),
+            (new_sm4_cfb, new_sm4_ofb, Sm4),
+            (new_skipjack_cfb, new_skipjack_ofb, Skipjack),
+            (new_kasumi_cfb, new_kasumi_ofb, Kasumi),
+            (new_kseed_cfb, new_kseed_ofb, Kseed),
+            (new_anubis_cfb, new_anubis_ofb, Anubis),
+            (new_noekeon_cfb, new_noekeon_ofb, Noekeon),
+            (new_khazad_cfb, new_khazad_ofb, Khazad),
+            (new_serpent_cfb, new_serpent_ofb, Serpent),
+        ],
+        rounds: [
+            (new_rc2_cfb, new_rc2_ofb, Rc2),
+            (new_rc5_cfb, new_rc5_ofb, Rc5),
+            (new_camellia_cfb, new_camellia_ofb, Camellia),
+            (new_multi2_cfb, new_multi2_ofb, Multi2),
+        ],
     );
 
+    /// Create an RC4 stream cipher instance.
     pub fn new_rc4(key: &[u8]) -> CryptoResult<Self> {
         Self::new_impl(Rc4::new(key)?)
     }
 
+    /// Create a Rabbit stream cipher instance.
     pub fn new_rabbit(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
         let iv = if iv.is_empty() { None } else { Some(iv) };
         Self::new_impl(Rabbit::new(key, iv)?)
     }
 
+    /// Create a Sosemanuk stream cipher instance.
     pub fn new_sosemanuk(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
         let mut cipher = Sosemanuk::new(key)?;
         cipher.set_iv(iv)?;
         Self::new_impl(cipher)
     }
 
+    /// Create a SOBER-128 stream cipher instance.
     pub fn new_sober128(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
         let mut cipher = Sober128::new(key)?;
         cipher.set_iv(iv)?;

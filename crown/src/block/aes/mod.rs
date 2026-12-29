@@ -67,6 +67,7 @@ const AES128_ROUNDS: usize = 10;
 const AES192_ROUNDS: usize = 12;
 const AES256_ROUNDS: usize = 14;
 
+/// AES-128, AES-192, and AES-256 block cipher (FIPS 197).
 #[derive(Clone)]
 pub struct Aes {
     /// Constant-time bitsliced software schedule; serves as the fallback
@@ -87,6 +88,12 @@ pub struct Aes {
     pub(crate) hw_key: intrinsics::AesIntrinsicsKey,
 }
 
+impl core::fmt::Debug for Aes {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Aes").finish_non_exhaustive()
+    }
+}
+
 #[cfg(feature = "legacy")]
 impl OfbMarker for Aes {}
 
@@ -94,6 +101,7 @@ impl OfbMarker for Aes {}
 impl CfbMarker for Aes {}
 
 impl Aes {
+    /// AES block size in bytes (16).
     pub const BLOCK_SIZE: usize = 16;
 
     pub(crate) fn zeroize_secrets(&mut self) {
@@ -215,7 +223,7 @@ impl Aes {
     /// unavailable, in which case the schedule is unused and the caller must
     /// stay on the portable constant-time path.
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
-    pub fn enc_schedule(&self) -> (key::AesKey, bool) {
+    pub(crate) fn enc_schedule(&self) -> (key::AesKey, bool) {
         #[cfg(crown_x86_64_asm)]
         let supported = aesni::supported();
         #[cfg(crown_aarch64_asm)]
@@ -226,7 +234,7 @@ impl Aes {
         (self.enc_key, supported)
     }
 
-    pub fn encrypt_block_internal(&self, inout: &mut [u8]) {
+    pub(crate) fn encrypt_block_internal(&self, inout: &mut [u8]) {
         #[cfg(crown_x86_64_asm)]
         {
             if aesni::supported() {
@@ -287,7 +295,7 @@ impl Aes {
     /// Hardware assembly schedule for the fused mode routines (XTS, OCB): `enc`
     /// selects the forward schedule and `!enc` the inverse one.
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
-    pub fn bulk_schedule(&self, enc: bool) -> &key::AesKey {
+    pub(crate) fn bulk_schedule(&self, enc: bool) -> &key::AesKey {
         if enc {
             &self.enc_key
         } else {
@@ -321,7 +329,7 @@ impl Aes {
         all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
         all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
     ))]
-    pub fn cbc_blocks(&self, inout: &mut [u8], iv: &mut [u8; 16], enc: bool) {
+    pub(crate) fn cbc_blocks(&self, inout: &mut [u8], iv: &mut [u8; 16], enc: bool) {
         #[cfg(crown_x86_64_asm)]
         {
             if aesni::supported() {

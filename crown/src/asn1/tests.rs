@@ -92,7 +92,7 @@ fn long_lengths_encode_and_parse() {
     let mut r = Reader::new(&encoded);
     assert_eq!(r.read_octet_string().unwrap(), &data[..]);
     // 128 is the first long form.
-    let encoded = der::octet_string(&vec![7u8; 128]);
+    let encoded = der::octet_string(&[7u8; 128]);
     assert_eq!(&encoded[..3], &[0x04, 0x81, 0x80]);
 }
 

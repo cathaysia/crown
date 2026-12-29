@@ -3,8 +3,7 @@
 //! [`encode`] wraps DER bytes into the usual `-----BEGIN X-----` form with
 //! 64-character base64 lines. [`parse`] extracts every block from a text
 //! buffer, tolerating CRLF line endings, blank lines and RFC 1421 header
-//! lines. Base64 is implemented here so the PKI modules do not need the
-//! optional `base64` dependency of the `password` feature.
+//! lines.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -96,74 +95,21 @@ pub fn parse_first(input: &str) -> CryptoResult<PemBlock> {
         .ok_or(CryptoError::Asn1Error("pem: no block found"))
 }
 
-const BASE64_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
 /// Standard base64 with padding.
 pub(crate) fn base64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(BASE64_ALPHABET[(triple >> 18) as usize & 0x3f] as char);
-        out.push(BASE64_ALPHABET[(triple >> 12) as usize & 0x3f] as char);
-        if chunk.len() > 1 {
-            out.push(BASE64_ALPHABET[(triple >> 6) as usize & 0x3f] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(BASE64_ALPHABET[triple as usize & 0x3f] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
+    crate::utils::base64::encode_standard(data)
 }
 
-/// Standard base64 decoder; whitespace is ignored and padding is required.
+/// Standard base64 decoder; whitespace must already be stripped and padding is required.
 pub(crate) fn base64_decode(text: &str) -> CryptoResult<Vec<u8>> {
-    fn value(c: u8) -> Option<u32> {
-        match c {
-            b'A'..=b'Z' => Some((c - b'A') as u32),
-            b'a'..=b'z' => Some((c - b'a') as u32 + 26),
-            b'0'..=b'9' => Some((c - b'0') as u32 + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
+    use crate::utils::base64::Base64DecodeError;
+    crate::utils::base64::decode_standard_padded(text.as_bytes()).map_err(|err| match err {
+        Base64DecodeError::DataAfterPadding => {
+            CryptoError::Asn1Error("pem: base64 data after padding")
         }
-    }
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let mut acc: u32 = 0;
-    let mut bits = 0u32;
-    let mut padding = 0usize;
-    for &c in text.as_bytes() {
-        if c == b'=' {
-            padding += 1;
-            continue;
+        Base64DecodeError::InvalidCharacter => {
+            CryptoError::Asn1Error("pem: invalid base64 character")
         }
-        if padding != 0 {
-            return Err(CryptoError::Asn1Error("pem: base64 data after padding"));
-        }
-        let v = value(c).ok_or(CryptoError::Asn1Error("pem: invalid base64 character"))?;
-        acc = (acc << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-        }
-    }
-    // 6/12 leftover bits are valid (one/two padding octets); 2/4 leftover
-    // bits mean the input was malformed. Padding must be at most two `=`
-    // characters and match the leftover bit count (2 bits -> '=', 4 bits -> '==').
-    if padding > 2
-        || (padding > 0 && bits != (padding as u32) * 2)
-        || bits >= 6
-        || acc & ((1 << bits) - 1) != 0
-    {
-        return Err(CryptoError::Asn1Error("pem: invalid base64 length"));
-    }
-    Ok(out)
+        Base64DecodeError::InvalidLength => CryptoError::Asn1Error("pem: invalid base64 length"),
+    })
 }

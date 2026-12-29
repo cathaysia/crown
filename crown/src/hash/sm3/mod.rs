@@ -24,6 +24,7 @@ const SM3_F: u32 = 0x163138aa;
 const SM3_G: u32 = 0xe38dee4d;
 const SM3_H: u32 = 0xb0fb0e4e;
 
+/// ShangMi SM3 256-bit cryptographic hash function (GB/T 32905-2016).
 #[derive(Clone)]
 pub struct Sm3 {
     a: u32,
@@ -38,6 +39,12 @@ pub struct Sm3 {
     nh: u32,
     data: [u32; Self::SM3_LBLOCK],
     num: usize,
+}
+
+impl core::fmt::Debug for Sm3 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sm3").finish_non_exhaustive()
+    }
 }
 
 macro_rules! ROTATE {
@@ -142,7 +149,7 @@ impl Sm3 {
         }
     }
 
-    pub fn block_data_order(&mut self, data: &[u8], num_blocks: usize) {
+    pub(crate) fn block_data_order(&mut self, data: &[u8], num_blocks: usize) {
         #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp, crown_riscv64_asm))]
         {
             if asm::sm3_supported() {
@@ -325,7 +332,7 @@ impl Sm3 {
         ret
     }
 
-    pub fn transform(&mut self, data: &[u8]) {
+    pub(crate) fn transform(&mut self, data: &[u8]) {
         self.block_data_order(data, 1);
     }
 }
@@ -525,10 +532,12 @@ impl Sm3 {
     }
 }
 
+/// Creates a new [`Sm3`] hasher initialized to its standard IV.
 pub fn new_sm3() -> Sm3 {
     Sm3::new()
 }
 
+/// Computes the 32-byte SM3 digest of `input` in one shot.
 pub fn sum_sm3(input: &[u8]) -> [u8; 32] {
     let mut x = new_sm3();
     x.update(input);

@@ -11,15 +11,32 @@ mod generic;
 #[cfg(test)]
 mod tests;
 
+/// RC5-32 64-bit block cipher (RFC 2040).
 pub struct Rc5 {
     key: [u32; 50],
     rounds: usize,
 }
 
+impl core::fmt::Debug for Rc5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Rc5").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Rc5 {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.key.zeroize();
+        self.rounds.zeroize();
+    }
+}
+
 impl BlockCipherMarker for Rc5 {}
 
 impl Rc5 {
+    /// RC5-32 block size in bytes (8).
     pub const BLOCK_SIZE: usize = 8;
+    /// Creates a new [`Rc5`] cipher from `key` and an optional round count.
     pub fn new(key: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
         let mut sk: Self = Self {
             key: [0; 50],

@@ -11,6 +11,9 @@ pub mod bcrypt;
 #[cfg(feature = "alloc")]
 pub mod pbes2;
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub mod pbkdf2;
+/// scrypt password-based key derivation function (RFC 7914).
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub mod scrypt;

@@ -90,10 +90,6 @@ const GAMMAS_MONT_QINV: [i16; 128] = {
     out
 };
 
-/// Pre-expanded twiddle tables for inner layers (shared layout for 8-lane NEON
-/// and 16-lane AVX2): each `ZETAS[32..64]` repeated 4x (`len = 4`) and each
-/// `ZETAS[64..128]` repeated 2x (`len = 2`), plus `ZETAS[16..32]` repeated 8x
-/// (`len = 8`, used by AVX2).
 #[cfg(target_arch = "x86_64")]
 const ZETAS_L8: [i16; 128] = expand_repeat_8(&ZETAS_MONT, 16);
 #[cfg(target_arch = "x86_64")]
@@ -256,10 +252,34 @@ mod aarch64_neon {
         ZETAS_L4, ZETAS_L4_QINV, ZETAS_MONT, ZETAS_MONT_QINV,
     };
 
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn load_i16x8_u16(slice: &[u16]) -> int16x8_t {
+        debug_assert!(slice.len() >= 8);
+        // SAFETY: `u16` and `i16` share identical size and alignment, and callers pass slices of `>= 8` elements.
+        unsafe { vld1q_s16(slice.as_ptr().cast::<i16>()) }
+    }
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn load_i16x8(slice: &[i16]) -> int16x8_t {
+        debug_assert!(slice.len() >= 8);
+        // SAFETY: callers pass slices of `>= 8` `i16` elements.
+        unsafe { vld1q_s16(slice.as_ptr()) }
+    }
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn store_i16x8_u16(slice: &mut [u16], v: int16x8_t) {
+        debug_assert!(slice.len() >= 8);
+        // SAFETY: `u16` and `i16` share identical size and alignment, and callers pass mutable slices of `>= 8` elements.
+        unsafe { vst1q_s16(slice.as_mut_ptr().cast::<i16>(), v) }
+    }
+
     /// Computes `a * z * 2^{-16} mod q` using precomputed `(z, z * QINV mod 2^16)`.
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn fqmul_scalar(a: int16x8_t, z: i16, z_qinv: i16, q: int16x8_t) -> int16x8_t {
+    fn fqmul_scalar(a: int16x8_t, z: i16, z_qinv: i16, q: int16x8_t) -> int16x8_t {
         let hi = vqdmulhq_n_s16(a, z);
         let m = vmulq_n_s16(a, z_qinv);
         let mq = vqdmulhq_s16(m, q);
@@ -269,7 +289,7 @@ mod aarch64_neon {
     /// Computes `a * z * 2^{-16} mod q` with vector twiddles `(z, z * QINV mod 2^16)`.
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn fqmul_vec(a: int16x8_t, z: int16x8_t, z_qinv: int16x8_t, q: int16x8_t) -> int16x8_t {
+    fn fqmul_vec(a: int16x8_t, z: int16x8_t, z_qinv: int16x8_t, q: int16x8_t) -> int16x8_t {
         let hi = vqdmulhq_s16(a, z);
         let m = vmulq_s16(a, z_qinv);
         let mq = vqdmulhq_s16(m, q);
@@ -279,7 +299,7 @@ mod aarch64_neon {
     /// Computes `a * b * 2^{-16} mod q` for general vectors `a, b` (`|b| <= 3328`).
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn fqmul_dyn(a: int16x8_t, b: int16x8_t, qinv: int16x8_t, q: int16x8_t) -> int16x8_t {
+    fn fqmul_dyn(a: int16x8_t, b: int16x8_t, qinv: int16x8_t, q: int16x8_t) -> int16x8_t {
         let hi = vqdmulhq_s16(a, b);
         let lo = vmulq_s16(a, b);
         let m = vmulq_s16(lo, qinv);
@@ -290,7 +310,7 @@ mod aarch64_neon {
     /// Reduces any `a: i16` into `[-1665, 1665] ⊂ (-Q, Q)`.
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn barrett_reduce(a: int16x8_t, v: int16x8_t, q: int16x8_t) -> int16x8_t {
+    fn barrett_reduce(a: int16x8_t, v: int16x8_t, q: int16x8_t) -> int16x8_t {
         let t = vrshrq_n_s16::<11>(vqdmulhq_s16(a, v));
         vmlsq_s16(a, t, q)
     }
@@ -298,7 +318,7 @@ mod aarch64_neon {
     /// Maps `r ∈ (-Q, Q)` branchlessly into `[0, Q)`.
     #[target_feature(enable = "neon")]
     #[inline]
-    unsafe fn cond_add_q(r: int16x8_t, q: int16x8_t) -> int16x8_t {
+    fn cond_add_q(r: int16x8_t, q: int16x8_t) -> int16x8_t {
         let mask = vshrq_n_s16::<15>(r);
         vaddq_s16(r, vandq_s16(mask, q))
     }
@@ -306,13 +326,12 @@ mod aarch64_neon {
     /// Maps any `a: i16` branchlessly into `[0, Q)`.
     #[target_feature(enable = "neon")]
     #[inline]
-    pub(super) unsafe fn to_canonical(a: int16x8_t, v: int16x8_t, q: int16x8_t) -> int16x8_t {
+    pub(super) fn to_canonical(a: int16x8_t, v: int16x8_t, q: int16x8_t) -> int16x8_t {
         cond_add_q(barrett_reduce(a, v, q), q)
     }
 
     #[target_feature(enable = "neon")]
-    pub(super) unsafe fn ntt(f: &mut Poly) {
-        let ptr = f.as_mut_ptr().cast::<i16>();
+    pub(super) fn ntt(f: &mut Poly) {
         let q = vdupq_n_s16(Q_I16);
         let v = vdupq_n_s16(BARRETT_V);
 
@@ -328,11 +347,11 @@ mod aarch64_neon {
 
                 let mut j = start;
                 while j < start + len {
-                    let lo = vld1q_s16(ptr.add(j));
-                    let hi = vld1q_s16(ptr.add(j + len));
+                    let lo = load_i16x8_u16(&f[j..j + 8]);
+                    let hi = load_i16x8_u16(&f[j + len..j + len + 8]);
                     let t = fqmul_scalar(hi, z, z_qinv, q);
-                    vst1q_s16(ptr.add(j), vaddq_s16(lo, t));
-                    vst1q_s16(ptr.add(j + len), vsubq_s16(lo, t));
+                    store_i16x8_u16(&mut f[j..j + 8], vaddq_s16(lo, t));
+                    store_i16x8_u16(&mut f[j + len..j + len + 8], vsubq_s16(lo, t));
                     j += 8;
                 }
                 start += 2 * len;
@@ -344,14 +363,14 @@ mod aarch64_neon {
         // processing 16 coefficients (two 8-lane vectors) per iteration.
         for blk in 0..16 {
             let off = 16 * blk;
-            let v0 = vld1q_s16(ptr.add(off));
-            let v1 = vld1q_s16(ptr.add(off + 8));
+            let v0 = load_i16x8_u16(&f[off..off + 8]);
+            let v1 = load_i16x8_u16(&f[off + 8..off + 16]);
 
             // Layer len = 4: lo = [0..3, 8..11], hi = [4..7, 12..15].
             let lo4 = vcombine_s16(vget_low_s16(v0), vget_low_s16(v1));
             let hi4 = vcombine_s16(vget_high_s16(v0), vget_high_s16(v1));
-            let z4 = vld1q_s16(ZETAS_L4.as_ptr().add(8 * blk));
-            let z4_qinv = vld1q_s16(ZETAS_L4_QINV.as_ptr().add(8 * blk));
+            let z4 = load_i16x8(&ZETAS_L4[8 * blk..8 * blk + 8]);
+            let z4_qinv = load_i16x8(&ZETAS_L4_QINV[8 * blk..8 * blk + 8]);
             let t4 = fqmul_vec(hi4, z4, z4_qinv, q);
             let lo4_p = vreinterpretq_s32_s16(vaddq_s16(lo4, t4));
             let hi4_p = vreinterpretq_s32_s16(vsubq_s16(lo4, t4));
@@ -359,64 +378,62 @@ mod aarch64_neon {
             // Layer len = 2: e = [(0,1),(4,5),(8,9),(12,13)], o = [(2,3),(6,7),(10,11),(14,15)].
             let e = vreinterpretq_s16_s32(vtrn1q_s32(lo4_p, hi4_p));
             let o = vreinterpretq_s16_s32(vtrn2q_s32(lo4_p, hi4_p));
-            let z2 = vld1q_s16(ZETAS_L2.as_ptr().add(8 * blk));
-            let z2_qinv = vld1q_s16(ZETAS_L2_QINV.as_ptr().add(8 * blk));
+            let z2 = load_i16x8(&ZETAS_L2[8 * blk..8 * blk + 8]);
+            let z2_qinv = load_i16x8(&ZETAS_L2_QINV[8 * blk..8 * blk + 8]);
             let t2 = fqmul_vec(o, z2, z2_qinv, q);
             let e_out = vreinterpretq_s32_s16(to_canonical(vaddq_s16(e, t2), v, q));
             let o_out = vreinterpretq_s32_s16(to_canonical(vsubq_s16(e, t2), v, q));
 
             // Unpack back to sequential [0..7] and [8..15].
-            vst1q_s16(
-                ptr.add(off),
+            store_i16x8_u16(
+                &mut f[off..off + 8],
                 vreinterpretq_s16_s32(vzip1q_s32(e_out, o_out)),
             );
-            vst1q_s16(
-                ptr.add(off + 8),
+            store_i16x8_u16(
+                &mut f[off + 8..off + 16],
                 vreinterpretq_s16_s32(vzip2q_s32(e_out, o_out)),
             );
         }
     }
 
     #[target_feature(enable = "neon")]
-    pub(super) unsafe fn intt(f: &mut Poly) {
-        let ptr = f.as_mut_ptr().cast::<i16>();
+    pub(super) fn intt(f: &mut Poly) {
         let q = vdupq_n_s16(Q_I16);
         let v = vdupq_n_s16(BARRETT_V);
 
         // Inner layers (offset = 2 and offset = 4), 16 coefficients per iteration.
         for blk in 0..16 {
             let off = 16 * blk;
-            let v0 = vreinterpretq_s32_s16(vld1q_s16(ptr.add(off)));
-            let v1 = vreinterpretq_s32_s16(vld1q_s16(ptr.add(off + 8)));
+            let v0 = vreinterpretq_s32_s16(load_i16x8_u16(&f[off..off + 8]));
+            let v1 = vreinterpretq_s32_s16(load_i16x8_u16(&f[off + 8..off + 16]));
 
-            // Layer offset = 2: e = [(0,1),(4,5),(8,9),(12,13)], o = [(2,3),(6,7),(10,11),(14,15)].
+            // Layer offset = 2.
             let e = vreinterpretq_s16_s32(vuzp1q_s32(v0, v1));
             let o = vreinterpretq_s16_s32(vuzp2q_s32(v0, v1));
-            let iz2 = vld1q_s16(INV_ZETAS_L2.as_ptr().add(8 * blk));
-            let iz2_qinv = vld1q_s16(INV_ZETAS_L2_QINV.as_ptr().add(8 * blk));
+            let iz2 = load_i16x8(&INV_ZETAS_L2[8 * blk..8 * blk + 8]);
+            let iz2_qinv = load_i16x8(&INV_ZETAS_L2_QINV[8 * blk..8 * blk + 8]);
             let e_p = vreinterpretq_s32_s16(vaddq_s16(e, o));
             let o_p = vreinterpretq_s32_s16(fqmul_vec(vsubq_s16(e, o), iz2, iz2_qinv, q));
 
-            // Layer offset = 4: lo = [0..3, 8..11], hi = [4..7, 12..15].
+            // Layer offset = 4.
             let lo4 = vreinterpretq_s16_s32(vtrn1q_s32(e_p, o_p));
             let hi4 = vreinterpretq_s16_s32(vtrn2q_s32(e_p, o_p));
-            let iz4 = vld1q_s16(INV_ZETAS_L4.as_ptr().add(8 * blk));
-            let iz4_qinv = vld1q_s16(INV_ZETAS_L4_QINV.as_ptr().add(8 * blk));
+            let iz4 = load_i16x8(&INV_ZETAS_L4[8 * blk..8 * blk + 8]);
+            let iz4_qinv = load_i16x8(&INV_ZETAS_L4_QINV[8 * blk..8 * blk + 8]);
             let lo4_p = vaddq_s16(lo4, hi4);
             let hi4_p = fqmul_vec(vsubq_s16(lo4, hi4), iz4, iz4_qinv, q);
 
-            vst1q_s16(
-                ptr.add(off),
+            store_i16x8_u16(
+                &mut f[off..off + 8],
                 vcombine_s16(vget_low_s16(lo4_p), vget_low_s16(hi4_p)),
             );
-            vst1q_s16(
-                ptr.add(off + 8),
+            store_i16x8_u16(
+                &mut f[off + 8..off + 16],
                 vcombine_s16(vget_high_s16(lo4_p), vget_high_s16(hi4_p)),
             );
         }
 
-        // Layer offset = 8 with Barrett reduction on both outputs so |f| <= 1665
-        // before the remaining 4 doubling layers (offset = 16, 32, 64, 128).
+        // Layer offset = 8 with Barrett reduction on both outputs.
         let mut ri = 96usize;
         let mut start = 0usize;
         while start < N {
@@ -424,12 +441,12 @@ mod aarch64_neon {
             let z_qinv = INV_ZETAS_MONT_QINV[ri];
             ri += 1;
 
-            let even = vld1q_s16(ptr.add(start));
-            let odd = vld1q_s16(ptr.add(start + 8));
+            let even = load_i16x8_u16(&f[start..start + 8]);
+            let odd = load_i16x8_u16(&f[start + 8..start + 16]);
             let sum = barrett_reduce(vaddq_s16(even, odd), v, q);
             let diff = barrett_reduce(fqmul_scalar(vsubq_s16(even, odd), z, z_qinv, q), v, q);
-            vst1q_s16(ptr.add(start), sum);
-            vst1q_s16(ptr.add(start + 8), diff);
+            store_i16x8_u16(&mut f[start..start + 8], sum);
+            store_i16x8_u16(&mut f[start + 8..start + 16], diff);
             start += 16;
         }
 
@@ -444,11 +461,11 @@ mod aarch64_neon {
 
                 let mut j = start;
                 while j < start + offset {
-                    let even = vld1q_s16(ptr.add(j));
-                    let odd = vld1q_s16(ptr.add(j + offset));
-                    vst1q_s16(ptr.add(j), vaddq_s16(even, odd));
-                    vst1q_s16(
-                        ptr.add(j + offset),
+                    let even = load_i16x8_u16(&f[j..j + 8]);
+                    let odd = load_i16x8_u16(&f[j + offset..j + offset + 8]);
+                    store_i16x8_u16(&mut f[j..j + 8], vaddq_s16(even, odd));
+                    store_i16x8_u16(
+                        &mut f[j + offset..j + offset + 8],
                         fqmul_scalar(vsubq_s16(even, odd), z, z_qinv, q),
                     );
                     j += 8;
@@ -458,23 +475,19 @@ mod aarch64_neon {
             offset *= 2;
         }
 
-        // Final scaling by 128^{-1} mod q (INV_DEG_MONT = 512 yields |r| <= 1920 < Q)
-        // followed by branchless canonical mapping into [0, Q).
+        // Final scaling by 128^{-1} mod q followed by branchless canonical mapping into [0, Q).
         let mut i = 0usize;
         while i < N {
-            let x = vld1q_s16(ptr.add(i));
+            let x = load_i16x8_u16(&f[i..i + 8]);
             let scaled = fqmul_scalar(x, INV_DEG_MONT, INV_DEG_MONT_QINV, q);
-            vst1q_s16(ptr.add(i), cond_add_q(scaled, q));
+            store_i16x8_u16(&mut f[i..i + 8], cond_add_q(scaled, q));
             i += 8;
         }
     }
 
     #[target_feature(enable = "neon")]
-    pub(super) unsafe fn mul_pointwise(a: &Poly, b: &Poly) -> Poly {
+    pub(super) fn mul_pointwise(a: &Poly, b: &Poly) -> Poly {
         let mut out = [0u16; N];
-        let pa = a.as_ptr().cast::<i16>();
-        let pb = b.as_ptr().cast::<i16>();
-        let po = out.as_mut_ptr().cast::<i16>();
 
         let q = vdupq_n_s16(Q_I16);
         let qinv = vdupq_n_s16(QINV);
@@ -482,22 +495,21 @@ mod aarch64_neon {
 
         for blk in 0..16 {
             let off = 16 * blk;
-            let a_lo = vld1q_s16(pa.add(off));
-            let a_hi = vld1q_s16(pa.add(off + 8));
-            let b_lo = vld1q_s16(pb.add(off));
-            let b_hi = vld1q_s16(pb.add(off + 8));
+            let a_lo = load_i16x8_u16(&a[off..off + 8]);
+            let a_hi = load_i16x8_u16(&a[off + 8..off + 16]);
+            let b_lo = load_i16x8_u16(&b[off..off + 8]);
+            let b_hi = load_i16x8_u16(&b[off + 8..off + 16]);
 
             let a0 = vuzp1q_s16(a_lo, a_hi);
             let a1 = vuzp2q_s16(a_lo, a_hi);
             let b0 = vuzp1q_s16(b_lo, b_hi);
             let b1 = vuzp2q_s16(b_lo, b_hi);
 
-            // Convert b0, b1 into Montgomery form (b * R mod q) so fqmul(a, b_m) = a * b mod q.
             let b0_m = fqmul_scalar(b0, R2_MOD_Q, R2_MOD_Q_QINV, q);
             let b1_m = fqmul_scalar(b1, R2_MOD_Q, R2_MOD_Q_QINV, q);
 
-            let g = vld1q_s16(GAMMAS_MONT.as_ptr().add(8 * blk));
-            let g_qinv = vld1q_s16(GAMMAS_MONT_QINV.as_ptr().add(8 * blk));
+            let g = load_i16x8(&GAMMAS_MONT[8 * blk..8 * blk + 8]);
+            let g_qinv = load_i16x8(&GAMMAS_MONT_QINV[8 * blk..8 * blk + 8]);
 
             let a0b0 = fqmul_dyn(a0, b0_m, qinv, q);
             let a1b1 = fqmul_dyn(a1, b1_m, qinv, q);
@@ -508,8 +520,8 @@ mod aarch64_neon {
             let a1b0 = fqmul_dyn(a1, b0_m, qinv, q);
             let c1 = to_canonical(vaddq_s16(a0b1, a1b0), v, q);
 
-            vst1q_s16(po.add(off), vzip1q_s16(c0, c1));
-            vst1q_s16(po.add(off + 8), vzip2q_s16(c0, c1));
+            store_i16x8_u16(&mut out[off..off + 8], vzip1q_s16(c0, c1));
+            store_i16x8_u16(&mut out[off + 8..off + 16], vzip2q_s16(c0, c1));
         }
 
         out
@@ -534,10 +546,34 @@ mod x86_64_avx2 {
         ZETAS_MONT, ZETAS_MONT_QINV,
     };
 
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn load_i16x16_u16(slice: &[u16]) -> __m256i {
+        debug_assert!(slice.len() >= 16);
+        // SAFETY: callers pass slices of `>= 16` `u16`s (32 bytes) and `_mm256_loadu_si256` supports unaligned loads.
+        unsafe { _mm256_loadu_si256(slice.as_ptr().cast::<__m256i>()) }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn load_i16x16(slice: &[i16]) -> __m256i {
+        debug_assert!(slice.len() >= 16);
+        // SAFETY: callers pass slices of `>= 16` `i16`s (32 bytes) and `_mm256_loadu_si256` supports unaligned loads.
+        unsafe { _mm256_loadu_si256(slice.as_ptr().cast::<__m256i>()) }
+    }
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn store_i16x16_u16(slice: &mut [u16], v: __m256i) {
+        debug_assert!(slice.len() >= 16);
+        // SAFETY: callers pass mutable slices of `>= 16` `u16`s (32 bytes) and `_mm256_storeu_si256` supports unaligned stores.
+        unsafe { _mm256_storeu_si256(slice.as_mut_ptr().cast::<__m256i>(), v) }
+    }
+
     /// Computes `a * z * 2^{-16} mod q` with precomputed `(z, z * QINV mod 2^16)`.
     #[target_feature(enable = "avx2")]
     #[inline]
-    unsafe fn fqmul_precomp(a: __m256i, z: __m256i, z_qinv: __m256i, q: __m256i) -> __m256i {
+    fn fqmul_precomp(a: __m256i, z: __m256i, z_qinv: __m256i, q: __m256i) -> __m256i {
         let hi = _mm256_mulhi_epi16(a, z);
         let m = _mm256_mullo_epi16(a, z_qinv);
         let mq = _mm256_mulhi_epi16(m, q);
@@ -547,7 +583,7 @@ mod x86_64_avx2 {
     /// Computes `a * b * 2^{-16} mod q` for general vectors `a, b` (`|b| <= 3328`).
     #[target_feature(enable = "avx2")]
     #[inline]
-    unsafe fn fqmul_dyn(a: __m256i, b: __m256i, qinv: __m256i, q: __m256i) -> __m256i {
+    fn fqmul_dyn(a: __m256i, b: __m256i, qinv: __m256i, q: __m256i) -> __m256i {
         let hi = _mm256_mulhi_epi16(a, b);
         let lo = _mm256_mullo_epi16(a, b);
         let m = _mm256_mullo_epi16(lo, qinv);
@@ -558,7 +594,7 @@ mod x86_64_avx2 {
     /// Reduces any `a: i16` into `[-1665, 1665] ⊂ (-Q, Q)`.
     #[target_feature(enable = "avx2")]
     #[inline]
-    unsafe fn barrett_reduce(a: __m256i, v: __m256i, half: __m256i, q: __m256i) -> __m256i {
+    fn barrett_reduce(a: __m256i, v: __m256i, half: __m256i, q: __m256i) -> __m256i {
         let t = _mm256_srai_epi16::<10>(_mm256_add_epi16(_mm256_mulhi_epi16(a, v), half));
         _mm256_sub_epi16(a, _mm256_mullo_epi16(t, q))
     }
@@ -566,7 +602,7 @@ mod x86_64_avx2 {
     /// Maps `r ∈ (-Q, Q)` branchlessly into `[0, Q)`.
     #[target_feature(enable = "avx2")]
     #[inline]
-    unsafe fn cond_add_q(r: __m256i, q: __m256i) -> __m256i {
+    fn cond_add_q(r: __m256i, q: __m256i) -> __m256i {
         let mask = _mm256_srai_epi16::<15>(r);
         _mm256_add_epi16(r, _mm256_and_si256(mask, q))
     }
@@ -574,18 +610,12 @@ mod x86_64_avx2 {
     /// Maps any `a: i16` branchlessly into `[0, Q)`.
     #[target_feature(enable = "avx2")]
     #[inline]
-    pub(super) unsafe fn to_canonical(
-        a: __m256i,
-        v: __m256i,
-        half: __m256i,
-        q: __m256i,
-    ) -> __m256i {
+    pub(super) fn to_canonical(a: __m256i, v: __m256i, half: __m256i, q: __m256i) -> __m256i {
         cond_add_q(barrett_reduce(a, v, half, q), q)
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn ntt(f: &mut Poly) {
-        let ptr = f.as_mut_ptr().cast::<i16>();
+    pub(super) fn ntt(f: &mut Poly) {
         let q = _mm256_set1_epi16(Q_I16);
         let v = _mm256_set1_epi16(BARRETT_V);
         let half = _mm256_set1_epi16(512);
@@ -602,14 +632,11 @@ mod x86_64_avx2 {
 
                 let mut j = start;
                 while j < start + len {
-                    let lo = _mm256_loadu_si256(ptr.add(j).cast::<__m256i>());
-                    let hi = _mm256_loadu_si256(ptr.add(j + len).cast::<__m256i>());
+                    let lo = load_i16x16_u16(&f[j..j + 16]);
+                    let hi = load_i16x16_u16(&f[j + len..j + len + 16]);
                     let t = fqmul_precomp(hi, z, z_qinv, q);
-                    _mm256_storeu_si256(ptr.add(j).cast::<__m256i>(), _mm256_add_epi16(lo, t));
-                    _mm256_storeu_si256(
-                        ptr.add(j + len).cast::<__m256i>(),
-                        _mm256_sub_epi16(lo, t),
-                    );
+                    store_i16x16_u16(&mut f[j..j + 16], _mm256_add_epi16(lo, t));
+                    store_i16x16_u16(&mut f[j + len..j + len + 16], _mm256_sub_epi16(lo, t));
                     j += 16;
                 }
                 start += 2 * len;
@@ -621,71 +648,62 @@ mod x86_64_avx2 {
         // processing 32 coefficients (two 16-lane vectors) per iteration.
         for blk in 0..8 {
             let off = 32 * blk;
-            let v0 = _mm256_loadu_si256(ptr.add(off).cast::<__m256i>());
-            let v1 = _mm256_loadu_si256(ptr.add(off + 16).cast::<__m256i>());
+            let v0 = load_i16x16_u16(&f[off..off + 16]);
+            let v1 = load_i16x16_u16(&f[off + 16..off + 32]);
 
-            // Layer len = 8: lo8 = [0..7 | 16..23], hi8 = [8..15 | 24..31].
+            // Layer len = 8.
             let lo8 = _mm256_permute2x128_si256::<0x20>(v0, v1);
             let hi8 = _mm256_permute2x128_si256::<0x31>(v0, v1);
-            let z8 = _mm256_loadu_si256(ZETAS_L8.as_ptr().add(16 * blk).cast::<__m256i>());
-            let z8_qinv =
-                _mm256_loadu_si256(ZETAS_L8_QINV.as_ptr().add(16 * blk).cast::<__m256i>());
+            let z8 = load_i16x16(&ZETAS_L8[16 * blk..16 * blk + 16]);
+            let z8_qinv = load_i16x16(&ZETAS_L8_QINV[16 * blk..16 * blk + 16]);
             let t8 = fqmul_precomp(hi8, z8, z8_qinv, q);
             let lo8_p = _mm256_add_epi16(lo8, t8);
             let hi8_p = _mm256_sub_epi16(lo8, t8);
 
-            // Layer len = 4: lo4 = [0..3, 8..11 | 16..19, 24..27],
-            //                hi4 = [4..7, 12..15 | 20..23, 28..31].
+            // Layer len = 4.
             let lo4 = _mm256_unpacklo_epi64(lo8_p, hi8_p);
             let hi4 = _mm256_unpackhi_epi64(lo8_p, hi8_p);
-            let z4 = _mm256_loadu_si256(ZETAS_L4.as_ptr().add(16 * blk).cast::<__m256i>());
-            let z4_qinv =
-                _mm256_loadu_si256(ZETAS_L4_QINV.as_ptr().add(16 * blk).cast::<__m256i>());
+            let z4 = load_i16x16(&ZETAS_L4[16 * blk..16 * blk + 16]);
+            let z4_qinv = load_i16x16(&ZETAS_L4_QINV[16 * blk..16 * blk + 16]);
             let t4 = fqmul_precomp(hi4, z4, z4_qinv, q);
             let lo4_p = _mm256_add_epi16(lo4, t4);
             let hi4_p = _mm256_sub_epi16(lo4, t4);
 
-            // Layer len = 2:
-            //   lo2 = [(0,1),(4,5),(8,9),(12,13) | (16,17),(20,21),(24,25),(28,29)]
-            //   hi2 = [(2,3),(6,7),(10,11),(14,15) | (18,19),(22,23),(26,27),(30,31)]
+            // Layer len = 2.
             let p0 = _mm256_unpacklo_epi32(lo4_p, hi4_p);
             let p1 = _mm256_unpackhi_epi32(lo4_p, hi4_p);
             let lo2 = _mm256_unpacklo_epi64(p0, p1);
             let hi2 = _mm256_unpackhi_epi64(p0, p1);
-            let z2 = _mm256_loadu_si256(ZETAS_L2.as_ptr().add(16 * blk).cast::<__m256i>());
-            let z2_qinv =
-                _mm256_loadu_si256(ZETAS_L2_QINV.as_ptr().add(16 * blk).cast::<__m256i>());
+            let z2 = load_i16x16(&ZETAS_L2[16 * blk..16 * blk + 16]);
+            let z2_qinv = load_i16x16(&ZETAS_L2_QINV[16 * blk..16 * blk + 16]);
             let t2 = fqmul_precomp(hi2, z2, z2_qinv, q);
             let lo2_out = to_canonical(_mm256_add_epi16(lo2, t2), v, half, q);
             let hi2_out = to_canonical(_mm256_sub_epi16(lo2, t2), v, half, q);
 
-            // Unpack back to sequential [0..15] and [16..31].
             let u0 = _mm256_unpacklo_epi32(lo2_out, hi2_out);
             let u1 = _mm256_unpackhi_epi32(lo2_out, hi2_out);
-            _mm256_storeu_si256(
-                ptr.add(off).cast::<__m256i>(),
+            store_i16x16_u16(
+                &mut f[off..off + 16],
                 _mm256_permute2x128_si256::<0x20>(u0, u1),
             );
-            _mm256_storeu_si256(
-                ptr.add(off + 16).cast::<__m256i>(),
+            store_i16x16_u16(
+                &mut f[off + 16..off + 32],
                 _mm256_permute2x128_si256::<0x31>(u0, u1),
             );
         }
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn intt(f: &mut Poly) {
-        let ptr = f.as_mut_ptr().cast::<i16>();
+    pub(super) fn intt(f: &mut Poly) {
         let q = _mm256_set1_epi16(Q_I16);
         let v = _mm256_set1_epi16(BARRETT_V);
         let half = _mm256_set1_epi16(512);
 
-        // Inner layers (offset = 2, 4, 8) with Barrett reduction after offset = 8
-        // so |f| <= 1665 before the 4 outer doubling layers (16, 32, 64, 128).
+        // Inner layers (offset = 2, 4, 8) with Barrett reduction after offset = 8.
         for blk in 0..8 {
             let off = 32 * blk;
-            let v0 = _mm256_loadu_si256(ptr.add(off).cast::<__m256i>());
-            let v1 = _mm256_loadu_si256(ptr.add(off + 16).cast::<__m256i>());
+            let v0 = load_i16x16_u16(&f[off..off + 16]);
+            let v1 = load_i16x16_u16(&f[off + 16..off + 32]);
 
             let u0 = _mm256_permute2x128_si256::<0x20>(v0, v1);
             let u1 = _mm256_permute2x128_si256::<0x31>(v0, v1);
@@ -695,9 +713,8 @@ mod x86_64_avx2 {
             // Layer offset = 2:
             let lo2 = _mm256_unpacklo_epi64(u0_s, u1_s);
             let hi2 = _mm256_unpackhi_epi64(u0_s, u1_s);
-            let iz2 = _mm256_loadu_si256(INV_ZETAS_L2.as_ptr().add(16 * blk).cast::<__m256i>());
-            let iz2_qinv =
-                _mm256_loadu_si256(INV_ZETAS_L2_QINV.as_ptr().add(16 * blk).cast::<__m256i>());
+            let iz2 = load_i16x16(&INV_ZETAS_L2[16 * blk..16 * blk + 16]);
+            let iz2_qinv = load_i16x16(&INV_ZETAS_L2_QINV[16 * blk..16 * blk + 16]);
             let lo2_p = _mm256_add_epi16(lo2, hi2);
             let hi2_p = fqmul_precomp(_mm256_sub_epi16(lo2, hi2), iz2, iz2_qinv, q);
 
@@ -706,18 +723,16 @@ mod x86_64_avx2 {
             let p1 = _mm256_unpackhi_epi32(lo2_p, hi2_p);
             let lo4 = _mm256_unpacklo_epi64(p0, p1);
             let hi4 = _mm256_unpackhi_epi64(p0, p1);
-            let iz4 = _mm256_loadu_si256(INV_ZETAS_L4.as_ptr().add(16 * blk).cast::<__m256i>());
-            let iz4_qinv =
-                _mm256_loadu_si256(INV_ZETAS_L4_QINV.as_ptr().add(16 * blk).cast::<__m256i>());
+            let iz4 = load_i16x16(&INV_ZETAS_L4[16 * blk..16 * blk + 16]);
+            let iz4_qinv = load_i16x16(&INV_ZETAS_L4_QINV[16 * blk..16 * blk + 16]);
             let lo4_p = _mm256_add_epi16(lo4, hi4);
             let hi4_p = fqmul_precomp(_mm256_sub_epi16(lo4, hi4), iz4, iz4_qinv, q);
 
-            // Layer offset = 8 + Barrett reduction on both outputs:
+            // Layer offset = 8 + Barrett reduction:
             let lo8 = _mm256_unpacklo_epi64(lo4_p, hi4_p);
             let hi8 = _mm256_unpackhi_epi64(lo4_p, hi4_p);
-            let iz8 = _mm256_loadu_si256(INV_ZETAS_L8.as_ptr().add(16 * blk).cast::<__m256i>());
-            let iz8_qinv =
-                _mm256_loadu_si256(INV_ZETAS_L8_QINV.as_ptr().add(16 * blk).cast::<__m256i>());
+            let iz8 = load_i16x16(&INV_ZETAS_L8[16 * blk..16 * blk + 16]);
+            let iz8_qinv = load_i16x16(&INV_ZETAS_L8_QINV[16 * blk..16 * blk + 16]);
             let lo8_p = barrett_reduce(_mm256_add_epi16(lo8, hi8), v, half, q);
             let hi8_p = barrett_reduce(
                 fqmul_precomp(_mm256_sub_epi16(lo8, hi8), iz8, iz8_qinv, q),
@@ -726,12 +741,12 @@ mod x86_64_avx2 {
                 q,
             );
 
-            _mm256_storeu_si256(
-                ptr.add(off).cast::<__m256i>(),
+            store_i16x16_u16(
+                &mut f[off..off + 16],
                 _mm256_permute2x128_si256::<0x20>(lo8_p, hi8_p),
             );
-            _mm256_storeu_si256(
-                ptr.add(off + 16).cast::<__m256i>(),
+            store_i16x16_u16(
+                &mut f[off + 16..off + 32],
                 _mm256_permute2x128_si256::<0x31>(lo8_p, hi8_p),
             );
         }
@@ -748,11 +763,11 @@ mod x86_64_avx2 {
 
                 let mut j = start;
                 while j < start + offset {
-                    let even = _mm256_loadu_si256(ptr.add(j).cast::<__m256i>());
-                    let odd = _mm256_loadu_si256(ptr.add(j + offset).cast::<__m256i>());
-                    _mm256_storeu_si256(ptr.add(j).cast::<__m256i>(), _mm256_add_epi16(even, odd));
-                    _mm256_storeu_si256(
-                        ptr.add(j + offset).cast::<__m256i>(),
+                    let even = load_i16x16_u16(&f[j..j + 16]);
+                    let odd = load_i16x16_u16(&f[j + offset..j + offset + 16]);
+                    store_i16x16_u16(&mut f[j..j + 16], _mm256_add_epi16(even, odd));
+                    store_i16x16_u16(
+                        &mut f[j + offset..j + offset + 16],
                         fqmul_precomp(_mm256_sub_epi16(even, odd), z, z_qinv, q),
                     );
                     j += 16;
@@ -762,24 +777,21 @@ mod x86_64_avx2 {
             offset *= 2;
         }
 
-        // Final scaling by 128^{-1} mod q (|scaled| <= 1920 < Q) + canonical [0, Q).
+        // Final scaling by 128^{-1} mod q + canonical [0, Q).
         let inv_deg = _mm256_set1_epi16(INV_DEG_MONT);
         let inv_deg_qinv = _mm256_set1_epi16(INV_DEG_MONT_QINV);
         let mut i = 0usize;
         while i < N {
-            let x = _mm256_loadu_si256(ptr.add(i).cast::<__m256i>());
+            let x = load_i16x16_u16(&f[i..i + 16]);
             let scaled = fqmul_precomp(x, inv_deg, inv_deg_qinv, q);
-            _mm256_storeu_si256(ptr.add(i).cast::<__m256i>(), cond_add_q(scaled, q));
+            store_i16x16_u16(&mut f[i..i + 16], cond_add_q(scaled, q));
             i += 16;
         }
     }
 
     #[target_feature(enable = "avx2")]
-    pub(super) unsafe fn mul_pointwise(a: &Poly, b: &Poly) -> Poly {
+    pub(super) fn mul_pointwise(a: &Poly, b: &Poly) -> Poly {
         let mut out = [0u16; N];
-        let pa = a.as_ptr().cast::<i16>();
-        let pb = b.as_ptr().cast::<i16>();
-        let po = out.as_mut_ptr().cast::<i16>();
 
         let q = _mm256_set1_epi16(Q_I16);
         let qinv = _mm256_set1_epi16(QINV);
@@ -788,7 +800,6 @@ mod x86_64_avx2 {
         let r2 = _mm256_set1_epi16(R2_MOD_Q);
         let r2_qinv = _mm256_set1_epi16(R2_MOD_Q_QINV);
 
-        // Within each 128-bit lane, separates even i16s into low 64 bits and odd i16s into high 64 bits.
         let deint = _mm256_setr_epi8(
             0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15, 0, 1, 4, 5, 8, 9, 12, 13, 2, 3,
             6, 7, 10, 11, 14, 15,
@@ -796,18 +807,10 @@ mod x86_64_avx2 {
 
         for blk in 0..8 {
             let off = 32 * blk;
-            let a_v0 =
-                _mm256_shuffle_epi8(_mm256_loadu_si256(pa.add(off).cast::<__m256i>()), deint);
-            let a_v1 = _mm256_shuffle_epi8(
-                _mm256_loadu_si256(pa.add(off + 16).cast::<__m256i>()),
-                deint,
-            );
-            let b_v0 =
-                _mm256_shuffle_epi8(_mm256_loadu_si256(pb.add(off).cast::<__m256i>()), deint);
-            let b_v1 = _mm256_shuffle_epi8(
-                _mm256_loadu_si256(pb.add(off + 16).cast::<__m256i>()),
-                deint,
-            );
+            let a_v0 = _mm256_shuffle_epi8(load_i16x16_u16(&a[off..off + 16]), deint);
+            let a_v1 = _mm256_shuffle_epi8(load_i16x16_u16(&a[off + 16..off + 32]), deint);
+            let b_v0 = _mm256_shuffle_epi8(load_i16x16_u16(&b[off..off + 16]), deint);
+            let b_v1 = _mm256_shuffle_epi8(load_i16x16_u16(&b[off + 16..off + 32]), deint);
 
             let a0 = _mm256_permute4x64_epi64::<0xD8>(_mm256_unpacklo_epi64(a_v0, a_v1));
             let a1 = _mm256_permute4x64_epi64::<0xD8>(_mm256_unpackhi_epi64(a_v0, a_v1));
@@ -817,9 +820,8 @@ mod x86_64_avx2 {
             let b0_m = fqmul_precomp(b0, r2, r2_qinv, q);
             let b1_m = fqmul_precomp(b1, r2, r2_qinv, q);
 
-            let g = _mm256_loadu_si256(GAMMAS_MONT.as_ptr().add(16 * blk).cast::<__m256i>());
-            let g_qinv =
-                _mm256_loadu_si256(GAMMAS_MONT_QINV.as_ptr().add(16 * blk).cast::<__m256i>());
+            let g = load_i16x16(&GAMMAS_MONT[16 * blk..16 * blk + 16]);
+            let g_qinv = load_i16x16(&GAMMAS_MONT_QINV[16 * blk..16 * blk + 16]);
 
             let a0b0 = fqmul_dyn(a0, b0_m, qinv, q);
             let a1b1 = fqmul_dyn(a1, b1_m, qinv, q);
@@ -832,11 +834,8 @@ mod x86_64_avx2 {
 
             let ce = _mm256_permute4x64_epi64::<0xD8>(c0);
             let co = _mm256_permute4x64_epi64::<0xD8>(c1);
-            _mm256_storeu_si256(po.add(off).cast::<__m256i>(), _mm256_unpacklo_epi16(ce, co));
-            _mm256_storeu_si256(
-                po.add(off + 16).cast::<__m256i>(),
-                _mm256_unpackhi_epi16(ce, co),
-            );
+            store_i16x16_u16(&mut out[off..off + 16], _mm256_unpacklo_epi16(ce, co));
+            store_i16x16_u16(&mut out[off + 16..off + 32], _mm256_unpackhi_epi16(ce, co));
         }
 
         out
@@ -874,7 +873,7 @@ mod tests {
         }
         use core::arch::aarch64::{vdupq_n_s16, vld1q_s16, vst1q_s16};
         #[target_feature(enable = "neon")]
-        unsafe fn check_all() {
+        fn check_all() {
             let q = vdupq_n_s16(Q_I16);
             let v = vdupq_n_s16(BARRETT_V);
             let mut val = i16::MIN as i32;
@@ -883,9 +882,13 @@ mod tests {
                 for j in 0..8 {
                     inp[j] = (val + j as i32) as i16;
                 }
-                let out_v = aarch64_neon::to_canonical(vld1q_s16(inp.as_ptr()), v, q);
-                let mut out = [0i16; 8];
-                vst1q_s16(out.as_mut_ptr(), out_v);
+                // SAFETY: `inp` and `out` are valid 8-element `i16` stack arrays.
+                let out = unsafe {
+                    let out_v = aarch64_neon::to_canonical(vld1q_s16(inp.as_ptr()), v, q);
+                    let mut out = [0i16; 8];
+                    vst1q_s16(out.as_mut_ptr(), out_v);
+                    out
+                };
                 for j in 0..8 {
                     let expected = (inp[j] as i32).rem_euclid(Q as i32) as i16;
                     assert_eq!(out[j], expected, "to_canonical({})", inp[j]);
@@ -909,9 +912,8 @@ mod tests {
         use core::arch::x86_64::{
             __m256i, _mm256_loadu_si256, _mm256_set1_epi16, _mm256_storeu_si256,
         };
-        // SAFETY: `require_supported()` verified AVX2.
         #[target_feature(enable = "avx2")]
-        unsafe fn check_all() {
+        fn check_all() {
             let q = _mm256_set1_epi16(Q_I16);
             let v = _mm256_set1_epi16(BARRETT_V);
             let half = _mm256_set1_epi16(512);
@@ -921,14 +923,18 @@ mod tests {
                 for j in 0..16 {
                     inp[j] = (val + j as i32) as i16;
                 }
-                let out_v = x86_64_avx2::to_canonical(
-                    _mm256_loadu_si256(inp.as_ptr().cast::<__m256i>()),
-                    v,
-                    half,
-                    q,
-                );
-                let mut out = [0i16; 16];
-                _mm256_storeu_si256(out.as_mut_ptr().cast::<__m256i>(), out_v);
+                // SAFETY: `inp` and `out` are valid 16-element `i16` stack arrays.
+                let out = unsafe {
+                    let out_v = x86_64_avx2::to_canonical(
+                        _mm256_loadu_si256(inp.as_ptr().cast::<__m256i>()),
+                        v,
+                        half,
+                        q,
+                    );
+                    let mut out = [0i16; 16];
+                    _mm256_storeu_si256(out.as_mut_ptr().cast::<__m256i>(), out_v);
+                    out
+                };
                 for j in 0..16 {
                     let expected = (inp[j] as i32).rem_euclid(Q as i32) as i16;
                     assert_eq!(out[j], expected, "to_canonical({})", inp[j]);
@@ -937,6 +943,7 @@ mod tests {
                 val += 16;
             }
         }
+        // SAFETY: `require_supported()` verified AVX2.
         unsafe {
             check_all();
         }
@@ -948,12 +955,10 @@ mod tests {
             [Q - 1; N],
             [1u16; N],
             [Q / 2; N],
-            // Hits +/-1664 after INTT offset=8 Barrett reduction -> +/-26624 before final scaling.
             [208u16; N],
             [Q - 208; N],
         ];
 
-        // Alternating extremes [0, Q-1, 0, Q-1, ...] and [Q-1, 0, ...]
         let mut alt1 = [0u16; N];
         let mut alt2 = [0u16; N];
         for i in 0..N {
@@ -963,7 +968,6 @@ mod tests {
         polys.push(alt1);
         polys.push(alt2);
 
-        // Impulses at key positions
         for idx in [0usize, 1, 2, 3, 4, 7, 8, 15, 16, 31, 64, 127, 128, 255] {
             let mut imp = [0u16; N];
             imp[idx] = 1;
@@ -973,7 +977,6 @@ mod tests {
             polys.push(imp_max);
         }
 
-        // Deterministic pseudo-random polynomials covering the full [0, Q) domain.
         let mut state: u64 = 0x1234_5678_9abc_def0;
         for _ in 0..64 {
             let mut p = [0u16; N];
@@ -997,7 +1000,6 @@ mod tests {
         let polys = edge_and_prng_polys();
 
         for (idx, &poly) in polys.iter().enumerate() {
-            // Forward NTT
             let mut hw_f = poly;
             let mut sw_f = poly;
             ntt(&mut hw_f);
@@ -1008,7 +1010,6 @@ mod tests {
             );
             assert_eq!(hw_f, sw_f, "ntt mismatch poly={idx}");
 
-            // Inverse NTT on raw poly
             let mut hw_i = poly;
             let mut sw_i = poly;
             intt(&mut hw_i);
@@ -1019,13 +1020,11 @@ mod tests {
             );
             assert_eq!(hw_i, sw_i, "intt mismatch poly={idx}");
 
-            // Roundtrip INTT(NTT(poly)) == poly
             let mut rt = hw_f;
             intt(&mut rt);
             assert_eq!(rt, poly, "ntt/intt roundtrip poly={idx}");
         }
 
-        // Pointwise multiply across distinct pairs and self-pairs (including [Q-1; N] * [Q-1; N]).
         for i in 0..polys.len() {
             let a = &polys[i];
             for b in [a, &polys[(i * 7 + 1) % polys.len()]] {

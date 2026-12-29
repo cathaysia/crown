@@ -43,6 +43,7 @@ pub const PAD_1: u8 = 1;
 /// Padding with an always-appended `0x80` block.
 pub const PAD_2: u8 = 2;
 
+/// MDC-2 (Modification Detection Code 2) DES-based 128-bit hash (ISO/IEC 10118-2).
 #[derive(Clone)]
 pub struct Mdc2 {
     h: [u8; CHUNK],
@@ -50,6 +51,12 @@ pub struct Mdc2 {
     data: [u8; CHUNK],
     num: usize,
     pad_type: u8,
+}
+
+impl core::fmt::Debug for Mdc2 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Mdc2").finish_non_exhaustive()
+    }
 }
 
 impl Mdc2 {

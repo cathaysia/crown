@@ -1,3 +1,5 @@
+#[cfg(any(feature = "alloc", test))]
+pub(crate) mod base64;
 #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
 pub mod cpuid;
 pub mod subtle;

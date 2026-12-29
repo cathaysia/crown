@@ -38,8 +38,6 @@ pub mod cert;
 pub mod crl;
 pub mod csr;
 pub mod extensions;
-#[cfg(feature = "std")]
-pub mod http;
 pub mod keys;
 pub mod matching;
 pub mod name;

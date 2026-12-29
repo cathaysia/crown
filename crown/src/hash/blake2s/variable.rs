@@ -10,6 +10,7 @@ const MAGIC: &[u8] = b"b2s";
 #[cfg(feature = "marshal")]
 const MARSHALED_SIZE: usize = 3 + 8 * 4 + 2 * 4 + 8 + BLOCK_SIZE + 8 + BLOCK_SIZE + 8;
 
+/// Variable-output BLAKE2s hasher producing digests between 1 and 32 bytes.
 #[derive(Clone)]
 pub struct Blake2sVariable {
     h: [u32; 8],
@@ -21,7 +22,14 @@ pub struct Blake2sVariable {
     key_len: usize,
 }
 
+impl core::fmt::Debug for Blake2sVariable {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Blake2sVariable").finish_non_exhaustive()
+    }
+}
+
 impl Blake2sVariable {
+    /// Creates a new variable-output BLAKE2s hasher with optional `key` (up to 32 bytes) and `hash_size` (1..=32).
     pub fn new(key: Option<&[u8]>, hash_size: usize) -> CryptoResult<Self> {
         let key_slice = key.unwrap_or(&[]);
         if !(1..=SIZE).contains(&hash_size) {
@@ -49,7 +57,7 @@ impl Blake2sVariable {
         Ok(d)
     }
 
-    pub fn reset_impl(&mut self) {
+    pub(crate) fn reset_impl(&mut self) {
         self.h = IV;
         self.h[0] ^= self.size as u32 | ((self.key_len as u32) << 8) | (1 << 16) | (1 << 24);
         self.offset = 0;

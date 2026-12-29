@@ -11,15 +11,23 @@ use zeroize::Zeroize;
 const PHI: u32 = 0x9e3779b9;
 const ROUNDS: usize = 32;
 
+/// Serpent 128-bit block cipher (32 rounds, bitsliced S-boxes).
 #[derive(Clone)]
 pub struct Serpent {
     round_keys: [[u32; 4]; ROUNDS + 1],
+}
+
+impl core::fmt::Debug for Serpent {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Serpent").finish_non_exhaustive()
+    }
 }
 
 impl BlockCipherMarker for Serpent {}
 impl Ocb3Marker for Serpent {}
 
 impl Serpent {
+    /// Serpent block size in bytes (16).
     pub const BLOCK_SIZE: usize = 16;
 
     fn zeroize_secrets(&mut self) {
@@ -28,6 +36,7 @@ impl Serpent {
         }
     }
 
+    /// Creates a new [`Serpent`] cipher from a 16-, 24-, or 32-byte key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         let len = key.len();
         if len != 16 && len != 24 && len != 32 {

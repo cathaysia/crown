@@ -95,3 +95,28 @@ jobs:
           path: |
             tarpaulin-report.html
             cobertura.xml
+
+  miri:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: Install Rust Nightly with Miri
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: miri,rust-src
+      - name: Run Miri memory-model & aliasing verification
+        env:
+          MIRIFLAGS: "-Zmiri-strict-provenance"
+        run: |
+          cargo miri setup
+          cargo miri test -p crown --no-default-features --lib base64
+          cargo miri test -p crown --no-default-features --lib padding
+          cargo miri test -p crown --no-default-features --lib siphash
+          cargo miri test -p crown --no-default-features --lib chacha20poly1305
+          cargo miri test -p crown --no-default-features --lib ascon
+          cargo miri test -p crown --no-default-features --lib auto_trait_tests
+          cargo miri test -p crown --no-default-features -F "alloc,password" --lib pbes2
+          cargo miri test -p crown --no-default-features -F alloc --lib envelope

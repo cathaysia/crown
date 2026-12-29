@@ -21,6 +21,9 @@
 //! tag for the caller to compare (BoringSSL's detached interface).
 
 #[cfg(crown_x86_64_asm)]
+use zeroize::Zeroize;
+
+#[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -30,27 +33,47 @@ core::arch::global_asm!(
 );
 
 /// `union chacha20_poly1305_open_data` (48 bytes).
+///
+/// On return from assembly, `key[..16]` holds the computed 16-byte tag;
+/// [`Drop`] scrubs the remaining key material and nonce from the stack.
 #[cfg(crown_x86_64_asm)]
 #[repr(C)]
-#[derive(Clone, Copy)]
 pub struct OpenData {
     pub key: [u8; 32],
     pub counter: u32,
     pub nonce: [u8; 12],
-    /// After the call, the computed tag (overlaps `key`).
-    pub out_tag: [u8; 16],
+}
+
+#[cfg(crown_x86_64_asm)]
+impl Drop for OpenData {
+    fn drop(&mut self) {
+        self.key.zeroize();
+        self.counter.zeroize();
+        self.nonce.zeroize();
+    }
 }
 
 /// `union chacha20_poly1305_seal_data` (64 bytes).
+///
+/// On return from assembly, `key[..16]` holds the computed 16-byte tag;
+/// [`Drop`] scrubs the remaining key material and nonce from the stack.
 #[cfg(crown_x86_64_asm)]
 #[repr(C)]
-#[derive(Clone, Copy)]
 pub struct SealData {
     pub key: [u8; 32],
     pub counter: u32,
     pub nonce: [u8; 12],
     pub extra_ciphertext: *const u8,
     pub extra_ciphertext_len: usize,
+}
+
+#[cfg(crown_x86_64_asm)]
+impl Drop for SealData {
+    fn drop(&mut self) {
+        self.key.zeroize();
+        self.counter.zeroize();
+        self.nonce.zeroize();
+    }
 }
 
 #[cfg(crown_x86_64_asm)]
@@ -107,11 +130,11 @@ pub fn avx2_capable() -> bool {
     if crate::utils::cpuid::ia32cap(2) & ((1 << 5) | (1 << 8)) != ((1 << 5) | (1 << 8)) {
         return false;
     }
-    // XCR0[2:1] == 3: XMM and YMM state enabled.
+    // SAFETY: CPUID leaf 1 ECX bit 27 (`OSXSAVE`) was verified above, so `XGETBV` is enabled.
     (unsafe { core::arch::x86_64::_xgetbv(0) } & 0x6) == 0x6
 }
 
-/// Encrypt `in` into `out` and return the 16-byte tag.
+/// Encrypt `inp` into `out` and return the 16-byte tag.
 #[cfg(crown_x86_64_asm)]
 pub fn seal(
     out: &mut [u8],
@@ -121,6 +144,7 @@ pub fn seal(
     counter: u32,
     nonce: &[u8; 12],
 ) -> crate::error::CryptoResult<[u8; 16]> {
+    debug_assert!(sse41_capable());
     if out.len() < inp.len() {
         return Err(crate::error::CryptoError::BufferTooSmall);
     }
@@ -136,6 +160,9 @@ pub fn seal(
     } else {
         chacha20_poly1305_seal_sse41
     };
+    // SAFETY: `out` has capacity `>= inp.len()`, `inp` and `ad` are valid slices
+    // for their lengths, `data` matches BoringSSL's 64-byte `seal_data` layout,
+    // and the caller checked `sse41_capable()` (plus `avx2_capable()` for AVX2).
     unsafe {
         call(
             out.as_mut_ptr(),
@@ -146,15 +173,12 @@ pub fn seal(
             &mut data,
         );
     }
-    // The tag lands in data.out.tag, overlapping the key's first 16 bytes.
     let mut tag_out = [0u8; 16];
-    let bytes: &[u8] =
-        unsafe { core::slice::from_raw_parts(&data as *const SealData as *const u8, 16) };
-    tag_out.copy_from_slice(bytes);
+    tag_out.copy_from_slice(&data.key[..16]);
     Ok(tag_out)
 }
 
-/// Decrypt `in` into `out` and return the computed tag for the caller to
+/// Decrypt `inp` into `out` and return the computed tag for the caller to
 /// compare with the received one.
 #[cfg(crown_x86_64_asm)]
 pub fn open(
@@ -165,21 +189,23 @@ pub fn open(
     counter: u32,
     nonce: &[u8; 12],
 ) -> crate::error::CryptoResult<[u8; 16]> {
+    debug_assert!(sse41_capable());
     if out.len() < inp.len() {
         return Err(crate::error::CryptoError::BufferTooSmall);
     }
-    // `out.tag` overlaps the first 16 bytes of the union (key[0..16]).
     let mut data = OpenData {
         key: *key,
         counter,
         nonce: *nonce,
-        out_tag: [0u8; 16],
     };
     let call = if avx2_capable() {
         chacha20_poly1305_open_avx2
     } else {
         chacha20_poly1305_open_sse41
     };
+    // SAFETY: `out` has capacity `>= inp.len()`, `inp` and `ad` are valid slices
+    // for their lengths, `data` matches BoringSSL's 48-byte `open_data` layout,
+    // and the caller checked `sse41_capable()` (plus `avx2_capable()` for AVX2).
     unsafe {
         call(
             out.as_mut_ptr(),
@@ -190,12 +216,8 @@ pub fn open(
             &mut data,
         );
     }
-    // The computed tag lands at the START of the union (out.tag overlaps
-    // key[0..16]).
     let mut tag = [0u8; 16];
-    let bytes: &[u8] =
-        unsafe { core::slice::from_raw_parts(&data as *const OpenData as *const u8, 16) };
-    tag.copy_from_slice(bytes);
+    tag.copy_from_slice(&data.key[..16]);
     Ok(tag)
 }
 
@@ -207,6 +229,7 @@ pub fn seal_inplace(
     key: &[u8; 32],
     nonce: &[u8; 12],
 ) -> crate::error::CryptoResult<[u8; 16]> {
+    debug_assert!(sse41_capable());
     let mut data = SealData {
         key: *key,
         counter: 0,
@@ -219,6 +242,9 @@ pub fn seal_inplace(
     } else {
         chacha20_poly1305_seal_sse41
     };
+    // SAFETY: BoringSSL's `chacha20_poly1305_seal_*` explicitly supports
+    // identical `out == inp` in-place buffers; `ad` and `data` are valid for
+    // their lengths and CPU capabilities were verified.
     unsafe {
         call(
             inout.as_mut_ptr(),
@@ -230,9 +256,7 @@ pub fn seal_inplace(
         );
     }
     let mut tag = [0u8; 16];
-    let bytes: &[u8] =
-        unsafe { core::slice::from_raw_parts(&data as *const SealData as *const u8, 16) };
-    tag.copy_from_slice(bytes);
+    tag.copy_from_slice(&data.key[..16]);
     Ok(tag)
 }
 
@@ -244,17 +268,20 @@ pub fn open_inplace(
     key: &[u8; 32],
     nonce: &[u8; 12],
 ) -> crate::error::CryptoResult<[u8; 16]> {
+    debug_assert!(sse41_capable());
     let mut data = OpenData {
         key: *key,
         counter: 0,
         nonce: *nonce,
-        out_tag: [0u8; 16],
     };
     let call = if avx2_capable() {
         chacha20_poly1305_open_avx2
     } else {
         chacha20_poly1305_open_sse41
     };
+    // SAFETY: BoringSSL's `chacha20_poly1305_open_*` explicitly supports
+    // identical `out == inp` in-place buffers; `ad` and `data` are valid for
+    // their lengths and CPU capabilities were verified.
     unsafe {
         call(
             inout.as_mut_ptr(),
@@ -266,8 +293,6 @@ pub fn open_inplace(
         );
     }
     let mut tag = [0u8; 16];
-    let bytes: &[u8] =
-        unsafe { core::slice::from_raw_parts(&data as *const OpenData as *const u8, 16) };
-    tag.copy_from_slice(bytes);
+    tag.copy_from_slice(&data.key[..16]);
     Ok(tag)
 }

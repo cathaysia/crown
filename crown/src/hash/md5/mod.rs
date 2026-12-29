@@ -33,12 +33,19 @@ const INIT1: u32 = 0xEFCDAB89;
 const INIT2: u32 = 0x98BADCFE;
 const INIT3: u32 = 0x10325476;
 
+/// MD5 legacy 128-bit message-digest algorithm (RFC 1321).
 #[derive(Clone)]
 pub struct Md5 {
     s: [u32; 4],
     x: [u8; 64],
     nx: usize,
     len: u64,
+}
+
+impl core::fmt::Debug for Md5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Md5").finish_non_exhaustive()
+    }
 }
 
 impl Md5 {

@@ -39,8 +39,16 @@ pub struct Sha1 {
     len: u64,
 }
 
+impl core::fmt::Debug for Sha1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sha1").finish_non_exhaustive()
+    }
+}
+
 impl Sha1 {
+    /// SHA-1 digest size in bytes (20).
     pub const SIZE: usize = 20;
+    /// SHA-1 compression block size in bytes (64).
     pub const BLOCK_SIZE: usize = 64;
 
     /// Create a new SHA-1 hasher initialized to its standard IV.

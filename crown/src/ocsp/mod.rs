@@ -15,7 +15,7 @@
 //!   issuer (or a delegated responder certificate) following the semantics of
 //!   OpenSSL's `OCSP_basic_verify`;
 //! - [`OcspResponder`] signs responses with a caller-supplied
-//!   [`CryptoRng`](crate::rng::CryptoRng).
+//!   [`CryptoRng`].
 //!
 //! ```
 //! use crown::ocsp::OcspResponse;
@@ -32,8 +32,7 @@
 //!
 //! Only the `id-pkix-ocsp-basic` response type is decoded. Requests can be
 //! signed ([`OcspRequest::sign`]) and their signatures verified
-//! ([`OcspRequest::verify_signature`]); with the `std` feature a request can
-//! be posted to a responder URL ([`OcspRequest::post_to`]).
+//! ([`OcspRequest::verify_signature`]).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -549,27 +548,6 @@ impl OcspRequest {
             }
         }
         Err(CryptoError::AuthenticationFailed)
-    }
-}
-
-#[cfg(feature = "std")]
-impl OcspRequest {
-    /// `POST` the request to an OCSP responder URL and parse the response.
-    ///
-    /// Responder URLs come from a certificate's `authorityInfoAccess`
-    /// ([`Certificate::ocsp_urls`](crate::x509::Certificate::ocsp_urls)).
-    /// Only plain `http://` URLs are supported (see [`crate::x509::http`]).
-    pub fn post_to(
-        &self,
-        url: &str,
-        timeout: Option<std::time::Duration>,
-    ) -> CryptoResult<OcspResponse> {
-        let response =
-            crate::x509::http::post(url, "application/ocsp-request", &self.encode(), timeout)?;
-        if response.status != 200 {
-            return Err(CryptoError::HttpError("ocsp: HTTP error from responder"));
-        }
-        OcspResponse::parse(&response.body)
     }
 }
 

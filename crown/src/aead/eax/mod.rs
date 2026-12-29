@@ -13,6 +13,7 @@ use zeroize::Zeroize;
 
 const EAX_BLOCK_SIZE: usize = 16;
 
+/// Trait for 128-bit block ciphers that can be converted into EAX mode.
 pub trait Eax: Sized + BlockCipher {
     /// Converts a 128-bit block cipher into EAX mode with a fixed tag size.
     ///
@@ -42,6 +43,12 @@ pub struct EaxCipher<B: BlockCipher, const TAG_SIZE: usize = 16> {
     nonce_size: usize,
     subkey1: [u8; EAX_BLOCK_SIZE],
     subkey2: [u8; EAX_BLOCK_SIZE],
+}
+
+impl<B: BlockCipher, const TAG_SIZE: usize> core::fmt::Debug for EaxCipher<B, TAG_SIZE> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EaxCipher").finish_non_exhaustive()
+    }
 }
 
 impl<B: BlockCipher, const TAG_SIZE: usize> Drop for EaxCipher<B, TAG_SIZE> {

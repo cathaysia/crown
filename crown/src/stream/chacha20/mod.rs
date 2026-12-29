@@ -68,6 +68,12 @@ pub struct Chacha20 {
     p15: u32,
 }
 
+impl core::fmt::Debug for Chacha20 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Chacha20").finish_non_exhaustive()
+    }
+}
+
 impl StreamCipher for Chacha20 {
     fn apply_keystream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
         if inout.is_empty() {
@@ -244,18 +250,22 @@ impl Chacha20 {
         Ok(c)
     }
 
+    /// ChaCha20 keystream block size in bytes (64).
     pub const fn block_size() -> usize {
         64
     }
 
+    /// ChaCha20 key size in bytes (32).
     pub const fn key_size() -> usize {
         32
     }
 
+    /// IETF ChaCha20 nonce size in bytes (12).
     pub const fn nonce_size() -> usize {
         12
     }
 
+    /// XChaCha20 extended nonce size in bytes (24).
     pub const fn nonce_size_x() -> usize {
         24
     }

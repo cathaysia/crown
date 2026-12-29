@@ -1,7 +1,7 @@
 //! Core streaming primitives for cryptographic absorption and XOF squeezing.
 //!
 //! - [`Update`] — infallible streaming input shared by hashes, MACs, and XOFs.
-//! - [`IoWriter`] *(feature `std`)* — zero-cost [`std::io::Write`] adapter for
+//! - `IoWriter` *(feature `std`)* — zero-cost `std::io::Write` adapter for
 //!   bridging any [`Update`] implementor with `std::io::copy`.
 //! - [`ExtendableOutput`] and [`XofReader`] — two-phase sponge / XOF traits
 //!   whose ownership transition (`finalize_xof(self) -> Self::Reader`) makes
@@ -23,7 +23,7 @@ pub struct SharedSecret<const N: usize>([u8; N]);
 
 impl<const N: usize> SharedSecret<N> {
     #[allow(dead_code)]
-    pub(crate) fn new(bytes: [u8; N]) -> Self {
+    pub(crate) const fn new(bytes: [u8; N]) -> Self {
         Self(bytes)
     }
 
@@ -32,12 +32,24 @@ impl<const N: usize> SharedSecret<N> {
     }
 
     /// Borrow the shared secret bytes.
-    pub fn as_bytes(&self) -> &[u8; N] {
+    pub const fn as_bytes(&self) -> &[u8; N] {
         &self.0
     }
 
     /// Borrow the shared secret as a byte slice.
-    pub fn as_slice(&self) -> &[u8] {
+    pub const fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl<const N: usize> AsRef<[u8]> for SharedSecret<N> {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl<const N: usize> AsRef<[u8; N]> for SharedSecret<N> {
+    fn as_ref(&self) -> &[u8; N] {
         &self.0
     }
 }
@@ -82,6 +94,7 @@ pub trait Update {
     /// Borrow `self` as a [`std::io::Write`] adapter (for example, to stream a
     /// file via `std::io::copy`).
     #[cfg(feature = "std")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
     fn as_io_writer(&mut self) -> IoWriter<'_, Self>
     where
         Self: Sized,
@@ -92,7 +105,15 @@ pub trait Update {
 
 /// Zero-cost [`std::io::Write`] adapter around any [`Update`] implementor.
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub struct IoWriter<'a, T: Update + ?Sized>(pub &'a mut T);
+
+#[cfg(feature = "std")]
+impl<T: Update + ?Sized> core::fmt::Debug for IoWriter<'_, T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("IoWriter").finish_non_exhaustive()
+    }
+}
 
 #[cfg(feature = "std")]
 impl<T: Update + ?Sized> std::io::Write for IoWriter<'_, T> {

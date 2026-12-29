@@ -7,10 +7,17 @@ use crate::{
 };
 use zeroize::Zeroize;
 
+/// SAFER / SAFER-SK 64-bit block cipher.
 #[derive(Clone)]
 pub struct Safer {
     pub(crate) rounds: u8,
     pub(crate) expanded_key: StackBuf<256>,
+}
+
+impl core::fmt::Debug for Safer {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Safer").finish_non_exhaustive()
+    }
 }
 
 impl Zeroize for Safer {
@@ -277,9 +284,12 @@ impl BlockCipher for Safer {
 }
 
 impl Safer {
+    /// SAFER block size in bytes (8).
     pub const BLOCK_SIZE: usize = 8;
+    /// Maximum supported SAFER round count (13).
     pub const MAX_NOF_ROUNDS: u8 = 13;
 
+    /// Creates a SAFER K-64 cipher from an 8-byte key (`rounds == 0` selects the default 6 rounds).
     pub fn new_k64(key: &[u8], rounds: u8) -> CryptoResult<Self> {
         if key.len() != 8 {
             return Err(CryptoError::InvalidKeySize {
@@ -298,6 +308,7 @@ impl Safer {
         })
     }
 
+    /// Creates a strengthened SAFER SK-64 cipher from an 8-byte key (`rounds == 0` selects 6 rounds).
     pub fn new_sk64(key: &[u8], rounds: u8) -> CryptoResult<Self> {
         if key.len() != 8 {
             return Err(CryptoError::InvalidKeySize {
@@ -316,6 +327,7 @@ impl Safer {
         })
     }
 
+    /// Creates a SAFER K-128 cipher from a 16-byte key (`rounds == 0` selects 10 rounds).
     pub fn new_k128(key: &[u8], rounds: u8) -> CryptoResult<Self> {
         if key.len() != 16 {
             return Err(CryptoError::InvalidKeySize {
@@ -334,6 +346,7 @@ impl Safer {
         })
     }
 
+    /// Creates a strengthened SAFER SK-128 cipher from a 16-byte key (`rounds == 0` selects 10 rounds).
     pub fn new_sk128(key: &[u8], rounds: u8) -> CryptoResult<Self> {
         if key.len() != 16 {
             return Err(CryptoError::InvalidKeySize {

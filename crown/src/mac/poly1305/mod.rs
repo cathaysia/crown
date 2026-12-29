@@ -15,7 +15,7 @@
 mod tests;
 
 mod sum;
-pub use sum::*;
+use sum::*;
 
 use crate::core::Update;
 use crate::mac::Mac as MacTrait;
@@ -45,6 +45,12 @@ pub fn verify(mac: &[u8; Poly1305::TAG_SIZE], m: &[u8], key: &[u8; 32]) -> bool 
 /// time, and [`Drop`] zeroizes the underlying key material.
 pub struct Poly1305 {
     mac: Mac,
+}
+
+impl core::fmt::Debug for Poly1305 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Poly1305").finish_non_exhaustive()
+    }
 }
 
 impl Poly1305 {

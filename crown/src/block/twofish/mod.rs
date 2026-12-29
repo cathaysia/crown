@@ -28,10 +28,16 @@ use zeroize::Zeroize;
 const MDS_POLYNOMIAL: u32 = 0x169; // x^8 + x^6 + x^5 + x^3 + 1, see [TWOFISH] 4.2
 const RS_POLYNOMIAL: u32 = 0x14d; // x^8 + x^6 + x^3 + x^2 + 1, see [TWOFISH] 4.3
 
-// A Cipher is an instance of Twofish encryption using a particular key.
+/// Twofish 128-bit block cipher keyed with a 16-, 24-, or 32-byte key.
 pub struct Twofish {
     sbox: [[u32; 256]; 4],
     k: [u32; 40],
+}
+
+impl core::fmt::Debug for Twofish {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Twofish").finish_non_exhaustive()
+    }
 }
 
 impl BlockCipherMarker for Twofish {}

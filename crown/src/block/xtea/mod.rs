@@ -30,6 +30,19 @@ pub struct Xtea {
     table: [u32; 64],
 }
 
+impl core::fmt::Debug for Xtea {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Xtea").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Xtea {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.table.zeroize();
+    }
+}
+
 impl BlockCipherMarker for Xtea {}
 impl Ocb3Marker for Xtea {}
 

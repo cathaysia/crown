@@ -5,6 +5,7 @@ use crate::{
     mac::Mac,
     stream::StreamCipher,
 };
+use zeroize::Zeroizing;
 
 type ChaCha20 = crate::stream::chacha20::Chacha20;
 type Poly1305 = crate::mac::poly1305::Poly1305;
@@ -33,16 +34,16 @@ impl ChaCha20Poly1305 {
         nonce: &[u8],
         additional_data: &[u8],
     ) -> CryptoResult<[u8; 16]> {
-        // Generate poly1305 key using ChaCha20
-        let mut poly_key = [0u8; 32];
+        // Generate one-time Poly1305 key using ChaCha20 block 0 (scrubbed on drop).
+        let mut poly_key = Zeroizing::new([0u8; 32]);
         let mut cipher = ChaCha20::new(&self.key, nonce)?;
-        cipher.apply_keystream(&mut poly_key)?;
+        cipher.apply_keystream(&mut *poly_key)?;
 
-        // Set counter to 1, skipping first 32 bytes
+        // Set counter to 1, skipping the remaining 32 bytes of block 0.
         cipher.set_counter(1);
         cipher.apply_keystream(inout)?;
 
-        // Authenticate with Poly1305
+        // Authenticate with Poly1305.
         let mut poly = Poly1305::new(&poly_key);
         Self::write_with_padding(&mut poly, additional_data);
         Self::write_with_padding(&mut poly, inout);
@@ -66,15 +67,15 @@ impl ChaCha20Poly1305 {
             });
         }
 
-        // Generate poly1305 key using ChaCha20
-        let mut poly_key = [0u8; 32];
+        // Generate one-time Poly1305 key using ChaCha20 block 0 (scrubbed on drop).
+        let mut poly_key = Zeroizing::new([0u8; 32]);
         let mut cipher = ChaCha20::new(&self.key, nonce)?;
-        cipher.apply_keystream(&mut poly_key)?;
+        cipher.apply_keystream(&mut *poly_key)?;
 
-        // Set counter to 1, skipping first 32 bytes
+        // Set counter to 1, skipping the remaining 32 bytes of block 0.
         cipher.set_counter(1);
 
-        // Verify authentication tag
+        // Verify authentication tag before decrypting in place.
         let mut poly = Poly1305::new(&poly_key);
         Self::write_with_padding(&mut poly, additional_data);
         Self::write_with_padding(&mut poly, inout);

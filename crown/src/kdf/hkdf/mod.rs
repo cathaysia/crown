@@ -7,7 +7,7 @@
 //!   into a caller buffer via [`Hkdf::expand`] and [`Hkdf::expand_multi_info`].
 //! - [`HkdfStream`] provides incremental streaming derivation over a borrowed
 //!   `info` slice via [`HkdfStream::fill`].
-//! - Free helpers [`expand`] and [`derive`] cover single-shot derivations.
+//! - Free helpers [`expand`] and [`derive()`] cover single-shot derivations.
 
 #[cfg(test)]
 mod tests;
@@ -53,6 +53,12 @@ where
 /// Reusable, allocation-free HKDF expander holding a keyed PRK HMAC instance.
 pub struct Hkdf<const N: usize, H: Hash<N> + MaybeMarshalable> {
     expander: HMAC<N, H>,
+}
+
+impl<const N: usize, H: Hash<N> + MaybeMarshalable> core::fmt::Debug for Hkdf<N, H> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Hkdf").finish_non_exhaustive()
+    }
 }
 
 impl<const N: usize, H: Hash<N> + MaybeMarshalable> Hkdf<N, H> {
@@ -149,6 +155,12 @@ pub struct HkdfStream<'a, const N: usize, H: Hash<N> + MaybeMarshalable> {
     buf: [u8; N],
     buf_pos: usize,
     buf_len: usize,
+}
+
+impl<const N: usize, H: Hash<N> + MaybeMarshalable> core::fmt::Debug for HkdfStream<'_, N, H> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HkdfStream").finish_non_exhaustive()
+    }
 }
 
 impl<'a, const N: usize, H: Hash<N> + MaybeMarshalable> HkdfStream<'a, N, H> {

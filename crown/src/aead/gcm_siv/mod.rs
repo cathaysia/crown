@@ -162,6 +162,12 @@ pub struct AesGcmSiv {
     key_len: usize,
 }
 
+impl core::fmt::Debug for AesGcmSiv {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AesGcmSiv").finish_non_exhaustive()
+    }
+}
+
 impl AesGcmSiv {
     fn zeroize_secrets(&mut self) {
         self.key.zeroize_secrets();

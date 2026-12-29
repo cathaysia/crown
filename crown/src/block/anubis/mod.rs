@@ -223,14 +223,36 @@ const ANUBIS_RC: [u32; 19] = [
     0xf726ffed, 0xe89d6f8e, 0x19a0f089,
 ];
 
+/// Anubis 128-bit block cipher supporting 128- to 320-bit keys (in 32-bit increments).
 pub struct Anubis {
-    pub enc: [[u32; 4]; 19],
-    pub dec: [[u32; 4]; 19],
-    pub key_bits: usize,
-    pub rounds: usize,
+    pub(crate) enc: [[u32; 4]; 19],
+    pub(crate) dec: [[u32; 4]; 19],
+    pub(crate) key_bits: usize,
+    pub(crate) rounds: usize,
+}
+
+impl core::fmt::Debug for Anubis {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Anubis").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Anubis {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        for rk in &mut self.enc {
+            rk.zeroize();
+        }
+        for rk in &mut self.dec {
+            rk.zeroize();
+        }
+        self.key_bits.zeroize();
+        self.rounds.zeroize();
+    }
 }
 
 impl Anubis {
+    /// Creates a new [`Anubis`] cipher from a 16..=40 byte key (multiple of 4 bytes).
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         let mut ret = Self {
             enc: [[0; 4]; 19],

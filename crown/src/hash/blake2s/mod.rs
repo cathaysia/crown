@@ -11,11 +11,13 @@ use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::{DynHash, Hash, HashUser};
 
-pub use noasm::hash_blocks;
+use noasm::hash_blocks;
 
-// Constants
+/// BLAKE2s compression block size in bytes (64).
 pub const BLOCK_SIZE: usize = 64;
+/// BLAKE2s-256 digest size in bytes (32).
 pub const SIZE: usize = 32;
+/// BLAKE2s-128 digest size in bytes (16).
 pub const SIZE_128: usize = 16;
 
 // Initialization vector
@@ -23,10 +25,18 @@ const IV: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
+/// Fixed-output BLAKE2s hasher producing an `N`-byte digest (1..=32).
 #[derive(Clone)]
 pub struct Blake2s<const N: usize>(Blake2sVariable);
 
+impl<const N: usize> core::fmt::Debug for Blake2s<N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Blake2s").finish_non_exhaustive()
+    }
+}
+
 impl<const N: usize> Blake2s<N> {
+    /// Creates a new fixed-output BLAKE2s hasher with an optional MAC key (up to 32 bytes).
     pub fn new(key: Option<&[u8]>) -> CryptoResult<Blake2s<N>> {
         Ok(Blake2s(Blake2sVariable::new(key, N)?))
     }
@@ -86,6 +96,12 @@ macro_rules! define_blake2s_wrapper {
         #[repr(transparent)]
         #[derive(Clone)]
         pub struct $name(Blake2s<$len>);
+
+        impl core::fmt::Debug for $name {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
 
         impl $name {
             /// Create a new unkeyed BLAKE2s hasher.

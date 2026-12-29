@@ -20,6 +20,12 @@ pub struct CfbCipher<B: BlockCipher> {
     decrypt: bool,
 }
 
+impl<B: BlockCipher> core::fmt::Debug for CfbCipher<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CfbCipher").finish_non_exhaustive()
+    }
+}
+
 impl<B: BlockCipher> CfbCipher<B> {
     /// Creates a new full-block CFB encryptor with the given `iv`.
     ///
@@ -184,6 +190,12 @@ pub struct CfbBitsCipher<B: BlockCipher> {
     reg: [u8; MAX_BLOCK_SIZE],
     bits: u8,
     decrypt: bool,
+}
+
+impl<B: BlockCipher> core::fmt::Debug for CfbBitsCipher<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CfbBitsCipher").finish_non_exhaustive()
+    }
 }
 
 impl<B: BlockCipher> CfbBitsCipher<B> {

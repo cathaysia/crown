@@ -259,8 +259,5 @@ fn content_info_roundtrip() {
         panic!("not data");
     };
     assert_eq!(content, b"hello");
-    assert_eq!(
-        info.content_type.matches(crate::asn1::oid::OID_PKCS7_DATA),
-        true
-    );
+    assert!(info.content_type.matches(crate::asn1::oid::OID_PKCS7_DATA));
 }

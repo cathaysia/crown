@@ -1,7 +1,7 @@
 //! ML-DSA parameter sets (FIPS 204 Table 1 & Table 2).
 
 /// The ML-DSA parameter set / security category.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MlDsaVariant {
     /// ML-DSA-44 (security category 2).
     MlDsa44,
@@ -91,7 +91,7 @@ impl Params {
 }
 
 /// Look up the parameter set for a variant (FIPS 204 Table 1 & Table 2).
-pub(crate) fn params(variant: MlDsaVariant) -> Params {
+pub(crate) const fn params(variant: MlDsaVariant) -> Params {
     match variant {
         MlDsaVariant::MlDsa44 => Params {
             lambda: 128,

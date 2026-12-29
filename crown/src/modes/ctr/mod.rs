@@ -18,15 +18,23 @@ pub trait Ctr: Sized {
     /// Concrete CTR stream cipher type.
     type Cipher: StreamCipher + Send + Sync + 'static;
 
+    /// Converts this block cipher into a CTR stream cipher initialized with `iv`.
     fn to_ctr(self, iv: &[u8]) -> CryptoResult<Self::Cipher>;
 }
 
+/// Marker trait selecting the portable [`CtrCipher`] driver for non-AES block ciphers.
 pub trait CtrMarker {}
 impl<T: BlockCipherMarker> CtrMarker for T {}
 
 /// AES-CTR stream cipher backed by hardware-accelerated AES-CTR routines when available.
 pub struct AesCtr {
     c: aes::ctr::Ctr,
+}
+
+impl core::fmt::Debug for AesCtr {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AesCtr").finish_non_exhaustive()
+    }
 }
 
 impl AesCtr {
@@ -79,6 +87,12 @@ pub struct CtrCipher<B: BlockCipher> {
     out: [u8; STREAM_BUFFER_SIZE],
     out_len: usize,
     out_used: usize,
+}
+
+impl<B: BlockCipher> core::fmt::Debug for CtrCipher<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CtrCipher").finish_non_exhaustive()
+    }
 }
 
 impl<B: BlockCipher> CtrCipher<B> {

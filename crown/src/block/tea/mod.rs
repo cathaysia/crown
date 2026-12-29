@@ -33,6 +33,20 @@ pub struct Tea {
     rounds: usize,
 }
 
+impl core::fmt::Debug for Tea {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Tea").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Tea {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.key.zeroize();
+        self.rounds.zeroize();
+    }
+}
+
 impl BlockCipherMarker for Tea {}
 impl Ocb3Marker for Tea {}
 

@@ -23,7 +23,7 @@ use crate::{
     error::{CryptoError, CryptoResult},
 };
 
-// A Cipher is an instance of Blowfish encryption using a particular key.
+/// Blowfish 64-bit block cipher keyed with a variable-length key (1..=56 bytes).
 pub struct Blowfish {
     p: [u32; 18],
     s0: [u32; 256],
@@ -32,11 +32,29 @@ pub struct Blowfish {
     s3: [u32; 256],
 }
 
+impl core::fmt::Debug for Blowfish {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Blowfish").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Blowfish {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.p.zeroize();
+        self.s0.zeroize();
+        self.s1.zeroize();
+        self.s2.zeroize();
+        self.s3.zeroize();
+    }
+}
+
 impl BlockCipherMarker for Blowfish {}
 
 impl Ocb3Marker for Blowfish {}
 
 impl Blowfish {
+    /// Blowfish block size in bytes (8).
     pub const BLOCK_SIZE: usize = 8;
     /// Creates and returns a Blowfish cipher.
     ///

@@ -2,7 +2,7 @@
 //!
 //! Pure Ed448 (phflag = 0) and Ed448ph (phflag = 1) with a required
 //! context string (possibly empty), the `dom4` domain prefix,
-//! SHAKE256 hashing, and the edwards448 group from [`ge`]. Signatures
+//! SHAKE256 hashing, and the edwards448 group from `ge`. Signatures
 //! are represented by [`Ed448Signature`] (114 bytes, `R || S` with 57 bytes
 //! each); public keys and secret seeds are represented by [`Ed448PublicKey`]
 //! and [`Ed448PrivateKey`] (57 bytes each).
@@ -34,8 +34,11 @@ use crate::rng::CryptoRng;
 use crate::utils::subtle::constant_time_eq;
 use zeroize::{Zeroize, Zeroizing};
 
+/// Ed448 signature size in bytes (114).
 pub const SIGNATURE_SIZE: usize = 114;
+/// Ed448 compressed public key size in bytes (57).
 pub const PUBLIC_KEY_SIZE: usize = 57;
+/// Ed448 secret key seed size in bytes (57).
 pub const SECRET_KEY_SIZE: usize = 57;
 
 /// SHAKE256 prehash size used by Ed448ph (RFC 8032 §5.2, PH(x) = SHAKE256(x, 64)).
@@ -166,12 +169,12 @@ fn verify_inner(
 
 /// Ed448 signature (114-byte `R || S` encoding).
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ed448Signature([u8; SIGNATURE_SIZE]);
 
 impl Ed448Signature {
     /// Construct a signature from a 114-byte array.
-    pub fn from_bytes(bytes: [u8; SIGNATURE_SIZE]) -> Self {
+    pub const fn from_bytes(bytes: [u8; SIGNATURE_SIZE]) -> Self {
         Self(bytes)
     }
 
@@ -182,24 +185,56 @@ impl Ed448Signature {
     }
 
     /// Borrow the raw 114-byte signature.
-    pub fn as_bytes(&self) -> &[u8; SIGNATURE_SIZE] {
+    pub const fn as_bytes(&self) -> &[u8; SIGNATURE_SIZE] {
         &self.0
     }
 
     /// Copy the raw 114-byte signature.
-    pub fn to_bytes(&self) -> [u8; SIGNATURE_SIZE] {
+    pub const fn to_bytes(&self) -> [u8; SIGNATURE_SIZE] {
         self.0
+    }
+}
+
+impl From<[u8; SIGNATURE_SIZE]> for Ed448Signature {
+    fn from(bytes: [u8; SIGNATURE_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl From<Ed448Signature> for [u8; SIGNATURE_SIZE] {
+    fn from(sig: Ed448Signature) -> Self {
+        sig.0
+    }
+}
+
+impl AsRef<[u8]> for Ed448Signature {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8; SIGNATURE_SIZE]> for Ed448Signature {
+    fn as_ref(&self) -> &[u8; SIGNATURE_SIZE] {
+        &self.0
+    }
+}
+
+impl TryFrom<&[u8]> for Ed448Signature {
+    type Error = CryptoError;
+
+    fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
+        Self::from_slice(bytes)
     }
 }
 
 /// Ed448 public (verifying) key (57-byte compressed Edwards point).
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Ed448PublicKey([u8; PUBLIC_KEY_SIZE]);
 
 impl Ed448PublicKey {
     /// Construct a public key from a 57-byte array.
-    pub fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+    pub const fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
         Self(bytes)
     }
 
@@ -214,12 +249,12 @@ impl Ed448PublicKey {
     }
 
     /// Borrow the raw 57-byte public key.
-    pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+    pub const fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
         &self.0
     }
 
     /// Copy the raw 57-byte public key.
-    pub fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
+    pub const fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
         self.0
     }
 
@@ -276,6 +311,38 @@ impl core::fmt::Debug for Ed448PublicKey {
     }
 }
 
+impl From<[u8; PUBLIC_KEY_SIZE]> for Ed448PublicKey {
+    fn from(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl From<Ed448PublicKey> for [u8; PUBLIC_KEY_SIZE] {
+    fn from(pk: Ed448PublicKey) -> Self {
+        pk.0
+    }
+}
+
+impl AsRef<[u8]> for Ed448PublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8; PUBLIC_KEY_SIZE]> for Ed448PublicKey {
+    fn as_ref(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+        &self.0
+    }
+}
+
+impl TryFrom<&[u8]> for Ed448PublicKey {
+    type Error = CryptoError;
+
+    fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
+        Self::from_slice(bytes)
+    }
+}
+
 /// Ed448 private (signing) key (57-byte RFC 8032 secret seed).
 ///
 /// Redacted in [`Debug`](core::fmt::Debug) output, compared in constant time,
@@ -297,7 +364,7 @@ impl Ed448PrivateKey {
     }
 
     /// Construct a private key from a 57-byte secret seed.
-    pub fn from_bytes(bytes: [u8; SECRET_KEY_SIZE]) -> Self {
+    pub const fn from_bytes(bytes: [u8; SECRET_KEY_SIZE]) -> Self {
         Self(bytes)
     }
 
@@ -363,6 +430,20 @@ impl core::fmt::Debug for Ed448PrivateKey {
 impl Drop for Ed448PrivateKey {
     fn drop(&mut self) {
         self.zeroize_secrets();
+    }
+}
+
+impl From<[u8; SECRET_KEY_SIZE]> for Ed448PrivateKey {
+    fn from(bytes: [u8; SECRET_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl TryFrom<&[u8]> for Ed448PrivateKey {
+    type Error = CryptoError;
+
+    fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
+        Self::from_slice(bytes)
     }
 }
 

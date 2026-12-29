@@ -33,18 +33,35 @@ pub(super) fn block(state: &mut [u64; 8], blocks: &[u8]) {
 
 mod aarch64_sha512 {
     use core::arch::aarch64::{
-        vaddq_u64, vextq_u64, vld1q_u64, vld1q_u8, vreinterpretq_u64_u8, vrev64q_u8,
+        uint64x2_t, vaddq_u64, vextq_u64, vld1q_u64, vld1q_u8, vreinterpretq_u64_u8, vrev64q_u8,
         vsha512h2q_u64, vsha512hq_u64, vsha512su0q_u64, vsha512su1q_u64, vst1q_u64,
     };
 
     use super::K;
 
     #[target_feature(enable = "sha3")]
-    pub(super) unsafe fn compress(state: &mut [u64; 8], blocks: &[u8]) {
-        let mut ab = vld1q_u64(state.as_ptr());
-        let mut cd = vld1q_u64(state.as_ptr().add(2));
-        let mut ef = vld1q_u64(state.as_ptr().add(4));
-        let mut gh = vld1q_u64(state.as_ptr().add(6));
+    #[inline]
+    fn load_u64x2(words: &[u64]) -> uint64x2_t {
+        debug_assert!(words.len() >= 2);
+        // SAFETY: callers slice at least 2 `u64` words.
+        unsafe { vld1q_u64(words.as_ptr()) }
+    }
+
+    #[target_feature(enable = "sha3")]
+    #[inline]
+    fn load_be_u64x2(bytes: &[u8]) -> uint64x2_t {
+        debug_assert!(bytes.len() >= 16);
+        // SAFETY: callers slice 16-byte windows within a 128-byte block.
+        let raw = unsafe { vld1q_u8(bytes.as_ptr()) };
+        vreinterpretq_u64_u8(vrev64q_u8(raw))
+    }
+
+    #[target_feature(enable = "sha3")]
+    pub(super) fn compress(state: &mut [u64; 8], blocks: &[u8]) {
+        let mut ab = load_u64x2(&state[0..2]);
+        let mut cd = load_u64x2(&state[2..4]);
+        let mut ef = load_u64x2(&state[4..6]);
+        let mut gh = load_u64x2(&state[6..8]);
 
         for chunk in blocks.as_chunks::<128>().0 {
             let ab_save = ab;
@@ -52,19 +69,18 @@ mod aarch64_sha512 {
             let ef_save = ef;
             let gh_save = gh;
 
-            let p = chunk.as_ptr();
-            let mut s0 = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p)));
-            let mut s1 = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p.add(16))));
-            let mut s2 = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p.add(32))));
-            let mut s3 = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p.add(48))));
-            let mut s4 = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p.add(64))));
-            let mut s5 = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p.add(80))));
-            let mut s6 = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p.add(96))));
-            let mut s7 = vreinterpretq_u64_u8(vrev64q_u8(vld1q_u8(p.add(112))));
+            let mut s0 = load_be_u64x2(&chunk[0..16]);
+            let mut s1 = load_be_u64x2(&chunk[16..32]);
+            let mut s2 = load_be_u64x2(&chunk[32..48]);
+            let mut s3 = load_be_u64x2(&chunk[48..64]);
+            let mut s4 = load_be_u64x2(&chunk[64..80]);
+            let mut s5 = load_be_u64x2(&chunk[80..96]);
+            let mut s6 = load_be_u64x2(&chunk[96..112]);
+            let mut s7 = load_be_u64x2(&chunk[112..128]);
 
             macro_rules! rounds2 {
                 ($m:expr, $k:expr) => {{
-                    let wk = vaddq_u64($m, vld1q_u64(K.as_ptr().add($k)));
+                    let wk = vaddq_u64($m, load_u64x2(&K[$k..$k + 2]));
                     let wk_swap = vextq_u64::<1>(wk, wk);
                     let t0 = vaddq_u64(gh, wk_swap);
                     let fg = vextq_u64::<1>(ef, gh);
@@ -119,10 +135,13 @@ mod aarch64_sha512 {
             gh = vaddq_u64(gh, gh_save);
         }
 
-        vst1q_u64(state.as_mut_ptr(), ab);
-        vst1q_u64(state.as_mut_ptr().add(2), cd);
-        vst1q_u64(state.as_mut_ptr().add(4), ef);
-        vst1q_u64(state.as_mut_ptr().add(6), gh);
+        // SAFETY: `state` has 8 mutable `u64` words partitioned into four 2-word slices.
+        unsafe {
+            vst1q_u64(state[0..2].as_mut_ptr(), ab);
+            vst1q_u64(state[2..4].as_mut_ptr(), cd);
+            vst1q_u64(state[4..6].as_mut_ptr(), ef);
+            vst1q_u64(state[6..8].as_mut_ptr(), gh);
+        }
     }
 }
 
@@ -161,8 +180,6 @@ mod tests {
         if !require_supported() {
             return;
         }
-        // Cover exact multiples, non-empty < 128 no-op, trailing partial blocks,
-        // and unaligned slice offsets (+1 byte) for `vld1q_u8`.
         let backing: Vec<u8> = (0..17 * 128 + 129)
             .map(|i| (i as u8).wrapping_mul(31).wrapping_add(17))
             .collect();
@@ -208,7 +225,6 @@ mod tests {
                 .map(|i| (i as u8).wrapping_mul(97).wrapping_add(3))
                 .collect();
 
-            // SHA-512
             let got512 = sum512(&msg);
             let ref512 = sha2::Sha512::digest(&msg);
             assert_eq!(&got512[..], &ref512[..], "SHA-512 len={len}");
@@ -218,7 +234,6 @@ mod tests {
             }
             assert_eq!(h512.sum(), got512, "SHA-512 streaming len={len}");
 
-            // SHA-384
             let got384 = sum384(&msg);
             let ref384 = sha2::Sha384::digest(&msg);
             assert_eq!(&got384[..], &ref384[..], "SHA-384 len={len}");
@@ -228,7 +243,6 @@ mod tests {
             }
             assert_eq!(h384.sum(), got384, "SHA-384 streaming len={len}");
 
-            // SHA-512/224
             let got224 = sum512_224(&msg);
             let ref224 = sha2::Sha512_224::digest(&msg);
             assert_eq!(&got224[..], &ref224[..], "SHA-512/224 len={len}");
@@ -238,7 +252,6 @@ mod tests {
             }
             assert_eq!(h224.sum(), got224, "SHA-512/224 streaming len={len}");
 
-            // SHA-512/256
             let got256 = sum512_256(&msg);
             let ref256 = sha2::Sha512_256::digest(&msg);
             assert_eq!(&got256[..], &ref256[..], "SHA-512/256 len={len}");

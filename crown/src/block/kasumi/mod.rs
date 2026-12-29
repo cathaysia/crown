@@ -7,15 +7,36 @@ use crate::{
     error::{CryptoError, CryptoResult},
 };
 
+/// KASUMI 64-bit block cipher (3GPP TS 35.202).
 pub struct Kasumi {
-    pub kli1: [u32; 8],
-    pub kli2: [u32; 8],
-    pub koi1: [u32; 8],
-    pub koi2: [u32; 8],
-    pub koi3: [u32; 8],
-    pub kii1: [u32; 8],
-    pub kii2: [u32; 8],
-    pub kii3: [u32; 8],
+    pub(crate) kli1: [u32; 8],
+    pub(crate) kli2: [u32; 8],
+    pub(crate) koi1: [u32; 8],
+    pub(crate) koi2: [u32; 8],
+    pub(crate) koi3: [u32; 8],
+    pub(crate) kii1: [u32; 8],
+    pub(crate) kii2: [u32; 8],
+    pub(crate) kii3: [u32; 8],
+}
+
+impl core::fmt::Debug for Kasumi {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Kasumi").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Kasumi {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.kli1.zeroize();
+        self.kli2.zeroize();
+        self.koi1.zeroize();
+        self.koi2.zeroize();
+        self.koi3.zeroize();
+        self.kii1.zeroize();
+        self.kii2.zeroize();
+        self.kii3.zeroize();
+    }
 }
 
 impl super::BlockCipherMarker for Kasumi {}
@@ -74,6 +95,7 @@ fn kasumi_fi(in_0: u32, subkey: u32) -> u32 {
 }
 
 impl Kasumi {
+    /// Creates a new [`Kasumi`] cipher from a 16-byte key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         let mut ret = Self {
             kli1: [0; 8],
@@ -165,7 +187,7 @@ impl Kasumi {
         inout[4..8].copy_from_slice(&right.to_be_bytes());
     }
 
-    pub fn setup(&mut self, key: &[u8], num_rounds: usize) -> CryptoResult<()> {
+    pub(crate) fn setup(&mut self, key: &[u8], num_rounds: usize) -> CryptoResult<()> {
         const C: [u32; 8] = [
             0x123, 0x4567, 0x89ab, 0xcdef, 0xfedc, 0xba98, 0x7654, 0x3210,
         ];

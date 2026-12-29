@@ -35,7 +35,7 @@ use alloc::vec::Vec;
 use zeroize::Zeroize;
 
 #[cfg(test)]
-pub mod vectors;
+mod vectors;
 
 /// Length of the TLS record header covered by the MAC.
 pub const TLS_AAD_LEN: usize = 13;
@@ -395,10 +395,22 @@ pub struct CbcHmacSha1 {
     inner: CbcHmacCore,
 }
 
+impl core::fmt::Debug for CbcHmacSha1 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CbcHmacSha1").finish_non_exhaustive()
+    }
+}
+
 /// TLS `AES-CBC-HMAC-SHA256` AEAD (`EVP_aes_128_cbc_hmac_sha256` and
 /// `EVP_aes_256_cbc_hmac_sha256`).
 pub struct CbcHmacSha256 {
     inner: CbcHmacCore,
+}
+
+impl core::fmt::Debug for CbcHmacSha256 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("CbcHmacSha256").finish_non_exhaustive()
+    }
 }
 
 struct CbcHmacCore {

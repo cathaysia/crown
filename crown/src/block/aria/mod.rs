@@ -16,6 +16,12 @@ pub struct Aria {
     rounds: usize,
 }
 
+impl core::fmt::Debug for Aria {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Aria").finish_non_exhaustive()
+    }
+}
+
 impl super::BlockCipherMarker for Aria {}
 impl Ocb3Marker for Aria {}
 

@@ -51,11 +51,15 @@ use blake2_hash::blake2b_hash;
 // The Argon2 version implemented by this package.
 const VERSION: u32 = 0x13;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Argon2 variant selector (RFC 9106).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub enum ArgonMode {
+    /// Data-dependent Argon2d (maximizes GPU resistance; not constant-time with respect to inputs).
     ARGON2D = 0,
+    /// Data-independent Argon2i (side-channel resistant).
     ARGON2I = 1,
+    /// Hybrid Argon2id (recommended by RFC 9106 for password hashing and key derivation).
     ARGON2ID = 2,
 }
 
@@ -126,6 +130,7 @@ impl Drop for Argon2Memory {
 // adjusted to the number of available CPUs. The cost parameters should be
 // increased as memory latency and CPU parallelism increases. Remember to get a
 // good random salt.
+/// Derives a key of `key_len` bytes using Argon2i ([`ArgonMode::ARGON2I`]).
 pub fn key(
     password: &[u8],
     salt: &[u8],
@@ -167,6 +172,7 @@ pub fn key(
 // adjusted to the numbers of available CPUs. The cost parameters should be
 // increased as memory latency and CPU parallelism increases. Remember to get a
 // good random salt.
+/// Derives a key of `key_len` bytes using Argon2id ([`ArgonMode::ARGON2ID`]).
 pub fn id_key(
     password: &[u8],
     salt: &[u8],

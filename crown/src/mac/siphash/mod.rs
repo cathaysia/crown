@@ -11,6 +11,8 @@
 #[cfg(test)]
 mod tests;
 
+use zeroize::Zeroize;
+
 use crate::{
     core::Update,
     error::{CryptoError, CryptoResult},
@@ -44,7 +46,8 @@ fn sip_round(v0: &mut u64, v1: &mut u64, v2: &mut u64, v3: &mut u64) {
     *v2 = v2.rotate_left(32);
 }
 
-/// SipHash-2-4 state.
+/// Keyed SipHash-2-4 MAC / PRF state.
+#[derive(Clone)]
 pub struct SipHash {
     v0: u64,
     v1: u64,
@@ -58,16 +61,40 @@ pub struct SipHash {
     hash_size: usize,
 }
 
+impl core::fmt::Debug for SipHash {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SipHash")
+            .field("tag_size", &self.hash_size)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for SipHash {
+    fn drop(&mut self) {
+        self.v0.zeroize();
+        self.v1.zeroize();
+        self.v2.zeroize();
+        self.v3.zeroize();
+        self.total_inlen.zeroize();
+        self.leavings.zeroize();
+        self.len.zeroize();
+    }
+}
+
 impl SipHash {
     /// Create a new SipHash-2-4 instance with an 8-byte (`8`) or 16-byte
     /// (`16`) output size.
-    pub fn new(key: &[u8; 16], hash_size: usize) -> CryptoResult<Self> {
+    pub const fn new(key: &[u8; 16], hash_size: usize) -> CryptoResult<Self> {
         if hash_size != TAG_SIZE && hash_size != TAG_SIZE_128 {
             return Err(CryptoError::InvalidLength);
         }
 
-        let k0 = u64::from_le_bytes(key[0..8].try_into().unwrap());
-        let k1 = u64::from_le_bytes(key[8..16].try_into().unwrap());
+        let k0 = u64::from_le_bytes([
+            key[0], key[1], key[2], key[3], key[4], key[5], key[6], key[7],
+        ]);
+        let k1 = u64::from_le_bytes([
+            key[8], key[9], key[10], key[11], key[12], key[13], key[14], key[15],
+        ]);
 
         let mut v1 = 0x646f72616e646f6d_u64 ^ k1;
         if hash_size == TAG_SIZE_128 {
@@ -87,7 +114,7 @@ impl SipHash {
     }
 
     /// Return the configured output tag size in bytes (`8` or `16`).
-    pub fn tag_size(&self) -> usize {
+    pub const fn tag_size(&self) -> usize {
         self.hash_size
     }
 
@@ -134,8 +161,9 @@ impl SipHash {
         if out.len() < self.hash_size {
             return Err(CryptoError::BufferTooSmall);
         }
-        let full = self.finish();
+        let mut full = self.finish();
         out[..self.hash_size].copy_from_slice(&full[..self.hash_size]);
+        full.zeroize();
         Ok(self.hash_size)
     }
 
@@ -156,8 +184,10 @@ impl SipHash {
     /// Returns [`CryptoError::AuthenticationFailed`] if `expected` does not
     /// match or has the wrong length.
     pub fn verify(mut self, expected: &[u8]) -> CryptoResult<()> {
-        let full = self.finish();
-        if constant_time_eq(&full[..self.hash_size], expected) {
+        let mut full = self.finish();
+        let ok = constant_time_eq(&full[..self.hash_size], expected);
+        full.zeroize();
+        if ok {
             Ok(())
         } else {
             Err(CryptoError::AuthenticationFailed)
@@ -189,7 +219,7 @@ impl Update for SipHash {
         }
 
         while p.len() >= BLOCK_SIZE {
-            let m = u64::from_le_bytes(p[..BLOCK_SIZE].try_into().unwrap());
+            let m = u64::from_le_bytes([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]);
             self.v3 ^= m;
             for _ in 0..C_ROUNDS {
                 sip_round(&mut self.v0, &mut self.v1, &mut self.v2, &mut self.v3);
@@ -207,18 +237,21 @@ impl Update for SipHash {
 
 /// Compute the SipHash-2-4 tag of `msg` (8-byte output).
 pub fn sum(msg: &[u8], key: &[u8; 16]) -> [u8; TAG_SIZE] {
-    let mut h = SipHash::new(key, TAG_SIZE).unwrap();
+    let Ok(mut h) = SipHash::new(key, TAG_SIZE) else {
+        unreachable!()
+    };
     h.update(msg);
-    let mut out = [0u8; TAG_SIZE];
-    h.finalize_into(&mut out).unwrap();
-    out
+    let full = h.finish();
+    [
+        full[0], full[1], full[2], full[3], full[4], full[5], full[6], full[7],
+    ]
 }
 
 /// Compute the SipHash-2-4 tag of `msg` (16-byte output).
 pub fn sum128(msg: &[u8], key: &[u8; 16]) -> [u8; TAG_SIZE_128] {
-    let mut h = SipHash::new(key, TAG_SIZE_128).unwrap();
+    let Ok(mut h) = SipHash::new(key, TAG_SIZE_128) else {
+        unreachable!()
+    };
     h.update(msg);
-    let mut out = [0u8; TAG_SIZE_128];
-    h.finalize_into(&mut out).unwrap();
-    out
+    h.finish()
 }

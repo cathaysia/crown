@@ -32,16 +32,29 @@ static SBOX: [u8; 256] = [
 static KEYSTEP: [usize; 10] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0];
 static IKEYSTEP: [usize; 10] = [9, 0, 1, 2, 3, 4, 5, 6, 7, 8];
 
-/// Skipjack block cipher implement as defined in
-/// <https://en.wikipedia.org/wiki/Skipjack_(cipher)>
+/// Skipjack 64-bit block cipher keyed with an 80-bit (10-byte) key.
 pub struct Skipjack {
     key: [u8; 10],
+}
+
+impl core::fmt::Debug for Skipjack {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Skipjack").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Skipjack {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.key.zeroize();
+    }
 }
 
 impl BlockCipherMarker for Skipjack {}
 impl Ocb3Marker for Skipjack {}
 
 impl Skipjack {
+    /// Creates a new [`Skipjack`] cipher from a 10-byte key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         if key.len() != SKIPJACK_KEY_SIZE {
             return Err(CryptoError::InvalidKeySize {

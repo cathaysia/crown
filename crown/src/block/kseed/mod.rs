@@ -170,16 +170,31 @@ static KCI: [u32; 16] = [
     0x3779b99e, 0x6ef3733c, 0xdde6e678, 0xbbcdccf1, 0x779b99e3, 0xef3733c6, 0xde6e678d, 0xbcdccf1b,
 ];
 
-/// seed implementation of SEED derived from RFC4269
+/// SEED (KSEED) 128-bit block cipher (RFC 4269).
 pub struct Kseed {
-    pub k: [u32; 32],
-    pub dk: [u32; 32],
+    pub(crate) k: [u32; 32],
+    pub(crate) dk: [u32; 32],
+}
+
+impl core::fmt::Debug for Kseed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Kseed").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Kseed {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.k.zeroize();
+        self.dk.zeroize();
+    }
 }
 
 impl super::BlockCipherMarker for Kseed {}
 impl Ocb3Marker for Kseed {}
 
 impl Kseed {
+    /// Creates a new [`Kseed`] cipher from a 16-byte key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         let mut ret = Self {
             k: [0; 32],

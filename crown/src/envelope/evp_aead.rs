@@ -72,41 +72,54 @@ trait ErasedAeadInner: Send + Sync {
     ) -> CryptoResult<Vec<u8>>;
 }
 
+/// Type-erased AEAD cipher supporting runtime algorithm selection.
 pub struct EvpAeadCipher(Box<dyn ErasedAeadInner>);
+
+impl core::fmt::Debug for EvpAeadCipher {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EvpAeadCipher")
+            .field("nonce_size", &self.nonce_size())
+            .field("tag_size", &self.tag_size())
+            .finish_non_exhaustive()
+    }
+}
 
 macro_rules! impl_aead_cipher {
     (
-        basic: [$($basic:ident),* $(,)?],
-        rounds: [$($rc:ident),* $(,)?],
+        basic: [$(($gcm_fn:ident, $ocb3_fn:ident, $ccm_fn:ident, $eax_fn:ident, $basic:ident)),* $(,)?],
+        rounds: [$(($rc_gcm_fn:ident, $rc_ccm_fn:ident, $rc_eax_fn:ident, $rc:ident)),* $(,)?],
         special: [$($special:ident),* $(,)?] $(,)?
     ) => {
         $(
-            paste::paste! {
-                pub fn [<new_ $basic:lower _gcm>](key: &[u8]) -> CryptoResult<Self> {
-                    Ok(Self::new_impl($basic::new(key)?.to_gcm()?))
-                }
-                pub fn [<new_ $basic:lower _ocb3>]<const TAG_SIZE: usize, const NONCE_SIZE: usize>(key: &[u8]) -> CryptoResult<Self> {
-                    Ok(Self::new_impl($basic::new(key)?.to_ocb3::<TAG_SIZE, NONCE_SIZE>()?))
-                }
-                pub fn [<new_ $basic:lower _ccm>]<const TAG_SIZE: usize, const NONCE_SIZE: usize>(key: &[u8]) -> CryptoResult<Self> {
-                    Ok(Self::new_impl($basic::new(key)?.to_ccm::<TAG_SIZE, NONCE_SIZE>()?))
-                }
-                pub fn [<new_ $basic:lower _eax>]<const TAG_SIZE: usize>(key: &[u8], nonce_size: usize) -> CryptoResult<Self> {
-                    Ok(Self::new_impl($basic::new(key)?.to_eax::<TAG_SIZE>(nonce_size)?))
-                }
+            /// Create a GCM AEAD cipher instance with `key`.
+            pub fn $gcm_fn(key: &[u8]) -> CryptoResult<Self> {
+                Ok(Self::new_impl($basic::new(key)?.to_gcm()?))
+            }
+            /// Create an OCB3 AEAD cipher instance with `key`.
+            pub fn $ocb3_fn<const TAG_SIZE: usize, const NONCE_SIZE: usize>(key: &[u8]) -> CryptoResult<Self> {
+                Ok(Self::new_impl($basic::new(key)?.to_ocb3::<TAG_SIZE, NONCE_SIZE>()?))
+            }
+            /// Create a CCM AEAD cipher instance with `key`.
+            pub fn $ccm_fn<const TAG_SIZE: usize, const NONCE_SIZE: usize>(key: &[u8]) -> CryptoResult<Self> {
+                Ok(Self::new_impl($basic::new(key)?.to_ccm::<TAG_SIZE, NONCE_SIZE>()?))
+            }
+            /// Create an EAX AEAD cipher instance with `key` and explicit `nonce_size`.
+            pub fn $eax_fn<const TAG_SIZE: usize>(key: &[u8], nonce_size: usize) -> CryptoResult<Self> {
+                Ok(Self::new_impl($basic::new(key)?.to_eax::<TAG_SIZE>(nonce_size)?))
             }
         )*
         $(
-            paste::paste! {
-                pub fn [<new_ $rc:lower _gcm>](key: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                    Ok(Self::new_impl($rc::new(key, rounds)?.to_gcm()?))
-                }
-                pub fn [<new_ $rc:lower _ccm>]<const TAG_SIZE: usize, const NONCE_SIZE: usize>(key: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                    Ok(Self::new_impl($rc::new(key, rounds)?.to_ccm::<TAG_SIZE, NONCE_SIZE>()?))
-                }
-                pub fn [<new_ $rc:lower _eax>]<const TAG_SIZE: usize>(key: &[u8], nonce_size: usize, rounds: Option<usize>) -> CryptoResult<Self> {
-                    Ok(Self::new_impl($rc::new(key, rounds)?.to_eax::<TAG_SIZE>(nonce_size)?))
-                }
+            /// Create a GCM AEAD cipher instance with `key` and optional round count.
+            pub fn $rc_gcm_fn(key: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
+                Ok(Self::new_impl($rc::new(key, rounds)?.to_gcm()?))
+            }
+            /// Create a CCM AEAD cipher instance with `key` and optional round count.
+            pub fn $rc_ccm_fn<const TAG_SIZE: usize, const NONCE_SIZE: usize>(key: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
+                Ok(Self::new_impl($rc::new(key, rounds)?.to_ccm::<TAG_SIZE, NONCE_SIZE>()?))
+            }
+            /// Create an EAX AEAD cipher instance with `key`, `nonce_size`, and optional round count.
+            pub fn $rc_eax_fn<const TAG_SIZE: usize>(key: &[u8], nonce_size: usize, rounds: Option<usize>) -> CryptoResult<Self> {
+                Ok(Self::new_impl($rc::new(key, rounds)?.to_eax::<TAG_SIZE>(nonce_size)?))
             }
         )*
         $(
@@ -114,21 +127,25 @@ macro_rules! impl_aead_cipher {
         )*
     };
     (@special chacha20_poly1305) => {
+        /// Create a ChaCha20-Poly1305 AEAD cipher instance (RFC 8439).
         pub fn new_chacha20_poly1305(key: &[u8]) -> CryptoResult<Self> {
             Ok(Self::new_impl(crate::aead::chacha20poly1305::ChaCha20Poly1305::new(key)?))
         }
     };
     (@special xchacha20_poly1305) => {
+        /// Create an XChaCha20-Poly1305 AEAD cipher instance.
         pub fn new_xchacha20_poly1305(key: &[u8]) -> CryptoResult<Self> {
             Ok(Self::new_impl(crate::aead::chacha20poly1305::XChaCha20Poly1305::new(key)?))
         }
     };
     (@special aes_gcm_siv) => {
+        /// Create an AES-GCM-SIV AEAD cipher instance (RFC 8452).
         pub fn new_aes_gcm_siv(key: &[u8]) -> CryptoResult<Self> {
             Ok(Self::new_impl(AesGcmSiv::new(key)?))
         }
     };
     (@special ascon_aead128) => {
+        /// Create an Ascon-AEAD128 cipher instance (NIST SP 800-232).
         pub fn new_ascon_aead128(key: &[u8]) -> CryptoResult<Self> {
             if key.len() != 16 {
                 return Err(crate::error::CryptoError::InvalidKeySize {
@@ -153,8 +170,16 @@ macro_rules! impl_aead_cipher {
 
 impl EvpAeadCipher {
     impl_aead_cipher!(
-        basic: [Aes, Aria, Twofish, Sm4, Serpent],
-        rounds: [Camellia],
+        basic: [
+            (new_aes_gcm, new_aes_ocb3, new_aes_ccm, new_aes_eax, Aes),
+            (new_aria_gcm, new_aria_ocb3, new_aria_ccm, new_aria_eax, Aria),
+            (new_twofish_gcm, new_twofish_ocb3, new_twofish_ccm, new_twofish_eax, Twofish),
+            (new_sm4_gcm, new_sm4_ocb3, new_sm4_ccm, new_sm4_eax, Sm4),
+            (new_serpent_gcm, new_serpent_ocb3, new_serpent_ccm, new_serpent_eax, Serpent),
+        ],
+        rounds: [
+            (new_camellia_gcm, new_camellia_ccm, new_camellia_eax, Camellia),
+        ],
         special: [chacha20_poly1305, xchacha20_poly1305, aes_gcm_siv, ascon_aead128, aes_siv],
     );
 
@@ -255,14 +280,17 @@ impl EvpAeadCipher {
         Self(Box::new(SivWrapper(siv)))
     }
 
+    /// Return the expected nonce size in bytes (or `0` for variable-nonce schemes such as AES-SIV).
     pub fn nonce_size(&self) -> usize {
         self.0.nonce_size()
     }
 
+    /// Return the authentication tag size in bytes.
     pub fn tag_size(&self) -> usize {
         self.0.tag_size()
     }
 
+    /// Encrypt `inout` in place and return the detached authentication tag.
     pub fn seal_in_place_separate_tag(
         &self,
         inout: &mut [u8],
@@ -273,6 +301,7 @@ impl EvpAeadCipher {
             .seal_in_place_separate_tag(inout, nonce, additional_data)
     }
 
+    /// Encrypt `inout` in place and append the authentication tag.
     pub fn seal_in_place_append_tag<T>(
         &self,
         inout: &mut T,
@@ -287,6 +316,7 @@ impl EvpAeadCipher {
         Ok(())
     }
 
+    /// Authenticate `tag` and decrypt `inout` in place.
     pub fn open_in_place_separate_tag(
         &self,
         inout: &mut [u8],
@@ -298,6 +328,7 @@ impl EvpAeadCipher {
             .open_in_place_separate_tag(inout, tag, nonce, additional_data)
     }
 
+    /// Authenticate the trailing tag of `inout` and decrypt the prefix in place.
     pub fn open_in_place<'a>(
         &self,
         inout: &'a mut [u8],
@@ -318,8 +349,27 @@ impl EvpAeadCipher {
 #[cfg(feature = "legacy")]
 impl EvpAeadCipher {
     impl_aead_cipher!(
-        basic: [Blowfish, Cast5, Des, TripleDes, Tea, Xtea, Idea, Rc6, Skipjack, Kasumi, Kseed, Anubis, Noekeon, Khazad],
-        rounds: [Rc2, Rc5, Multi2],
+        basic: [
+            (new_blowfish_gcm, new_blowfish_ocb3, new_blowfish_ccm, new_blowfish_eax, Blowfish),
+            (new_cast5_gcm, new_cast5_ocb3, new_cast5_ccm, new_cast5_eax, Cast5),
+            (new_des_gcm, new_des_ocb3, new_des_ccm, new_des_eax, Des),
+            (new_tripledes_gcm, new_tripledes_ocb3, new_tripledes_ccm, new_tripledes_eax, TripleDes),
+            (new_tea_gcm, new_tea_ocb3, new_tea_ccm, new_tea_eax, Tea),
+            (new_xtea_gcm, new_xtea_ocb3, new_xtea_ccm, new_xtea_eax, Xtea),
+            (new_idea_gcm, new_idea_ocb3, new_idea_ccm, new_idea_eax, Idea),
+            (new_rc6_gcm, new_rc6_ocb3, new_rc6_ccm, new_rc6_eax, Rc6),
+            (new_skipjack_gcm, new_skipjack_ocb3, new_skipjack_ccm, new_skipjack_eax, Skipjack),
+            (new_kasumi_gcm, new_kasumi_ocb3, new_kasumi_ccm, new_kasumi_eax, Kasumi),
+            (new_kseed_gcm, new_kseed_ocb3, new_kseed_ccm, new_kseed_eax, Kseed),
+            (new_anubis_gcm, new_anubis_ocb3, new_anubis_ccm, new_anubis_eax, Anubis),
+            (new_noekeon_gcm, new_noekeon_ocb3, new_noekeon_ccm, new_noekeon_eax, Noekeon),
+            (new_khazad_gcm, new_khazad_ocb3, new_khazad_ccm, new_khazad_eax, Khazad),
+        ],
+        rounds: [
+            (new_rc2_gcm, new_rc2_ccm, new_rc2_eax, Rc2),
+            (new_rc5_gcm, new_rc5_ccm, new_rc5_eax, Rc5),
+            (new_multi2_gcm, new_multi2_ccm, new_multi2_eax, Multi2),
+        ],
         special: [],
     );
 }
@@ -358,9 +408,10 @@ mod tests {
         let evp = EvpAeadCipher::new_aes_siv(&key).unwrap();
         let direct = AesSiv::new(&key).unwrap();
 
+        type SivCase<'a> = (&'a [u8], &'a [u8], &'a [&'a [u8]]);
         let nonce: &[u8] = b"siv-envelope-nonce";
         let aad: &[u8] = b"siv-envelope-aad";
-        let cases: &[(&[u8], &[u8], &[&[u8]])] = &[
+        let cases: &[SivCase<'_>] = &[
             (&[], &[], &[]),
             (nonce, &[], &[nonce]),
             (&[], aad, &[aad]),

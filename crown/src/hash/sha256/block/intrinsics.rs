@@ -72,30 +72,46 @@ pub(super) fn block(state: &mut [u32; 8], blocks: &[u8]) {
 #[cfg(target_arch = "aarch64")]
 mod aarch64_sha2 {
     use core::arch::aarch64::{
-        vaddq_u32, vld1q_u32, vld1q_u8, vreinterpretq_u32_u8, vrev32q_u8, vsha256h2q_u32,
-        vsha256hq_u32, vsha256su0q_u32, vsha256su1q_u32, vst1q_u32,
+        uint32x4_t, vaddq_u32, vld1q_u32, vld1q_u8, vreinterpretq_u32_u8, vrev32q_u8,
+        vsha256h2q_u32, vsha256hq_u32, vsha256su0q_u32, vsha256su1q_u32, vst1q_u32,
     };
 
     use super::K32;
 
     #[target_feature(enable = "sha2")]
-    pub(super) unsafe fn compress(state: &mut [u32; 8], blocks: &[u8]) {
-        let mut abcd = vld1q_u32(state.as_ptr());
-        let mut efgh = vld1q_u32(state.as_ptr().add(4));
+    #[inline]
+    fn load_u32x4(words: &[u32]) -> uint32x4_t {
+        debug_assert!(words.len() >= 4);
+        // SAFETY: callers slice at least 4 `u32` words.
+        unsafe { vld1q_u32(words.as_ptr()) }
+    }
+
+    #[target_feature(enable = "sha2")]
+    #[inline]
+    fn load_be_u32x4(bytes: &[u8]) -> uint32x4_t {
+        debug_assert!(bytes.len() >= 16);
+        // SAFETY: callers slice 16-byte windows within a 64-byte block.
+        let raw = unsafe { vld1q_u8(bytes.as_ptr()) };
+        vreinterpretq_u32_u8(vrev32q_u8(raw))
+    }
+
+    #[target_feature(enable = "sha2")]
+    pub(super) fn compress(state: &mut [u32; 8], blocks: &[u8]) {
+        let mut abcd = load_u32x4(&state[0..4]);
+        let mut efgh = load_u32x4(&state[4..8]);
 
         for chunk in blocks.as_chunks::<64>().0 {
             let abcd_save = abcd;
             let efgh_save = efgh;
 
-            let p = chunk.as_ptr();
-            let mut m0 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p)));
-            let mut m1 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(16))));
-            let mut m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(32))));
-            let mut m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(48))));
+            let mut m0 = load_be_u32x4(&chunk[0..16]);
+            let mut m1 = load_be_u32x4(&chunk[16..32]);
+            let mut m2 = load_be_u32x4(&chunk[32..48]);
+            let mut m3 = load_be_u32x4(&chunk[48..64]);
 
             macro_rules! rounds4 {
                 ($m:expr, $k:expr) => {{
-                    let wk = vaddq_u32($m, vld1q_u32(K32.as_ptr().add($k)));
+                    let wk = vaddq_u32($m, load_u32x4(&K32[$k..$k + 4]));
                     let abcd_prev = abcd;
                     abcd = vsha256hq_u32(abcd, efgh, wk);
                     efgh = vsha256h2q_u32(efgh, abcd_prev, wk);
@@ -131,8 +147,11 @@ mod aarch64_sha2 {
             efgh = vaddq_u32(efgh, efgh_save);
         }
 
-        vst1q_u32(state.as_mut_ptr(), abcd);
-        vst1q_u32(state.as_mut_ptr().add(4), efgh);
+        // SAFETY: `state` is an 8-word mutable array (`[0..4]` and `[4..8]` are 4 `u32`s each).
+        unsafe {
+            vst1q_u32(state[0..4].as_mut_ptr(), abcd);
+            vst1q_u32(state[4..8].as_mut_ptr(), efgh);
+        }
     }
 }
 
@@ -147,17 +166,31 @@ mod x86_64_shani {
     use super::K32;
 
     #[target_feature(enable = "sha,sse4.1,ssse3,sse2")]
-    pub(super) unsafe fn compress(state: &mut [u32; 8], blocks: &[u8]) {
+    #[inline]
+    fn load_u32x4(words: &[u32]) -> __m128i {
+        debug_assert!(words.len() >= 4);
+        // SAFETY: callers pass slices of at least 4 `u32` words (16 bytes) and `_mm_loadu_si128` handles unaligned loads.
+        unsafe { _mm_loadu_si128(words.as_ptr().cast::<__m128i>()) }
+    }
+
+    #[target_feature(enable = "sha,sse4.1,ssse3,sse2")]
+    #[inline]
+    fn load_bytes16(bytes: &[u8]) -> __m128i {
+        debug_assert!(bytes.len() >= 16);
+        // SAFETY: callers pass 16-byte slices within a 64-byte block and `_mm_loadu_si128` handles unaligned loads.
+        unsafe { _mm_loadu_si128(bytes.as_ptr().cast::<__m128i>()) }
+    }
+
+    #[target_feature(enable = "sha,sse4.1,ssse3,sse2")]
+    pub(super) fn compress(state: &mut [u32; 8], blocks: &[u8]) {
         // Reverses bytes within each 32-bit word (big-endian -> little-endian).
         let shuf_mask = _mm_set_epi64x(
             0x0c0d_0e0f_0809_0a0b_u64 as i64,
             0x0405_0607_0001_0203_u64 as i64,
         );
 
-        // Pack state [a, b, c, d] and [e, f, g, h] into SHA-NI lane order:
-        // state0 = [f, e, b, a] (lane 0..3), state1 = [h, g, d, c] (lane 0..3).
-        let abcd = _mm_loadu_si128(state.as_ptr().cast::<__m128i>());
-        let efgh = _mm_loadu_si128(state.as_ptr().add(4).cast::<__m128i>());
+        let abcd = load_u32x4(&state[0..4]);
+        let efgh = load_u32x4(&state[4..8]);
         let mut state0 = _mm_shuffle_epi32::<0x1B>(_mm_unpacklo_epi64(abcd, efgh));
         let mut state1 = _mm_shuffle_epi32::<0x1B>(_mm_unpackhi_epi64(abcd, efgh));
 
@@ -165,18 +198,14 @@ mod x86_64_shani {
             let abef_save = state0;
             let cdgh_save = state1;
 
-            let p = chunk.as_ptr();
-            let mut msg0 = _mm_shuffle_epi8(_mm_loadu_si128(p.cast::<__m128i>()), shuf_mask);
-            let mut msg1 =
-                _mm_shuffle_epi8(_mm_loadu_si128(p.add(16).cast::<__m128i>()), shuf_mask);
-            let mut msg2 =
-                _mm_shuffle_epi8(_mm_loadu_si128(p.add(32).cast::<__m128i>()), shuf_mask);
-            let mut msg3 =
-                _mm_shuffle_epi8(_mm_loadu_si128(p.add(48).cast::<__m128i>()), shuf_mask);
+            let mut msg0 = _mm_shuffle_epi8(load_bytes16(&chunk[0..16]), shuf_mask);
+            let mut msg1 = _mm_shuffle_epi8(load_bytes16(&chunk[16..32]), shuf_mask);
+            let mut msg2 = _mm_shuffle_epi8(load_bytes16(&chunk[32..48]), shuf_mask);
+            let mut msg3 = _mm_shuffle_epi8(load_bytes16(&chunk[48..64]), shuf_mask);
 
             macro_rules! rounds4 {
                 ($m:expr, $k:expr) => {{
-                    let kvec = _mm_loadu_si128(K32.as_ptr().add($k).cast::<__m128i>());
+                    let kvec = load_u32x4(&K32[$k..$k + 4]);
                     let wk = _mm_add_epi32($m, kvec);
                     state1 = _mm_sha256rnds2_epu32(state1, state0, wk);
                     let wk = _mm_shuffle_epi32::<0x0E>(wk);
@@ -215,17 +244,19 @@ mod x86_64_shani {
             state1 = _mm_add_epi32(state1, cdgh_save);
         }
 
-        // Unpack [f, e, b, a] and [h, g, d, c] back to [a, b, c, d] and [e, f, g, h].
         let t0 = _mm_shuffle_epi32::<0x1B>(state0);
         let t1 = _mm_shuffle_epi32::<0x1B>(state1);
-        _mm_storeu_si128(
-            state.as_mut_ptr().cast::<__m128i>(),
-            _mm_unpacklo_epi64(t0, t1),
-        );
-        _mm_storeu_si128(
-            state.as_mut_ptr().add(4).cast::<__m128i>(),
-            _mm_unpackhi_epi64(t0, t1),
-        );
+        // SAFETY: `state` has 8 mutable `u32` words (two 16-byte halves).
+        unsafe {
+            _mm_storeu_si128(
+                state[0..4].as_mut_ptr().cast::<__m128i>(),
+                _mm_unpacklo_epi64(t0, t1),
+            );
+            _mm_storeu_si128(
+                state[4..8].as_mut_ptr().cast::<__m128i>(),
+                _mm_unpackhi_epi64(t0, t1),
+            );
+        }
     }
 }
 
@@ -293,24 +324,20 @@ mod tests {
                 .map(|i| (i as u8).wrapping_mul(97).wrapping_add(3))
                 .collect();
 
-            // One-shot SHA-256 vs RustCrypto sha2
             let got256 = sum256(&msg);
             let ref256 = sha2::Sha256::digest(&msg);
             assert_eq!(&got256[..], &ref256[..], "SHA-256 len={len}");
 
-            // Streaming SHA-256 in irregular chunks
             let mut h256 = new256();
             for chunk in msg.chunks(19) {
                 h256.update(chunk);
             }
             assert_eq!(h256.sum(), got256, "SHA-256 streaming len={len}");
 
-            // One-shot SHA-224 vs RustCrypto sha2
             let got224 = sum224(&msg);
             let ref224 = sha2::Sha224::digest(&msg);
             assert_eq!(&got224[..], &ref224[..], "SHA-224 len={len}");
 
-            // Streaming SHA-224 in irregular chunks
             let mut h224 = new224();
             for chunk in msg.chunks(23) {
                 h224.update(chunk);

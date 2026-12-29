@@ -2,7 +2,7 @@
 //! X25519 Diffie-Hellman (RFC 7748), ported from OpenSSL's
 //! `crypto/ec/curve25519.c` (`x25519_scalar_mult` / `X25519_public_from_private`).
 //!
-//! Montgomery ladder over radix-2^64 field arithmetic ([`fe64`]). With the
+//! Montgomery ladder over radix-2^64 field arithmetic (`fe64`). With the
 //! `asm` feature the hot operations dispatch to the x25519-x86_64.pl helpers
 //! (`x25519_fe64_*`); the ladder itself is the constant-time bit loop from
 //! the reference implementation.
@@ -20,8 +20,11 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub use crate::core::SharedSecret;
 
+/// X25519 public key size in bytes (32).
 pub const PUBLIC_KEY_SIZE: usize = 32;
+/// X25519 private scalar size in bytes (32).
 pub const PRIVATE_KEY_SIZE: usize = 32;
+/// X25519 shared secret size in bytes (32).
 pub const SHARED_SECRET_SIZE: usize = 32;
 
 /// Curve25519 base point `u = 9`.
@@ -101,12 +104,12 @@ fn scalar_mult(out: &mut [u8; 32], scalar: &[u8; 32], u: &[u8; 32]) {
 
 /// X25519 public key (32-byte little-endian Montgomery u-coordinate).
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct X25519PublicKey([u8; PUBLIC_KEY_SIZE]);
 
 impl X25519PublicKey {
     /// Construct a public key from a 32-byte array.
-    pub fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+    pub const fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
         Self(bytes)
     }
 
@@ -121,13 +124,45 @@ impl X25519PublicKey {
     }
 
     /// Borrow the raw 32-byte public key.
-    pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+    pub const fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
         &self.0
     }
 
     /// Copy the raw 32-byte public key.
-    pub fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
+    pub const fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
         self.0
+    }
+}
+
+impl From<[u8; PUBLIC_KEY_SIZE]> for X25519PublicKey {
+    fn from(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl From<X25519PublicKey> for [u8; PUBLIC_KEY_SIZE] {
+    fn from(pk: X25519PublicKey) -> Self {
+        pk.0
+    }
+}
+
+impl AsRef<[u8]> for X25519PublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8; PUBLIC_KEY_SIZE]> for X25519PublicKey {
+    fn as_ref(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+        &self.0
+    }
+}
+
+impl TryFrom<&[u8]> for X25519PublicKey {
+    type Error = CryptoError;
+
+    fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
+        Self::from_slice(bytes)
     }
 }
 
@@ -162,7 +197,7 @@ impl X25519PrivateKey {
     }
 
     /// Construct a private key from a 32-byte array.
-    pub fn from_bytes(bytes: [u8; PRIVATE_KEY_SIZE]) -> Self {
+    pub const fn from_bytes(bytes: [u8; PRIVATE_KEY_SIZE]) -> Self {
         Self(bytes)
     }
 
@@ -225,6 +260,20 @@ impl core::fmt::Debug for X25519PrivateKey {
 impl Drop for X25519PrivateKey {
     fn drop(&mut self) {
         self.zeroize_secrets();
+    }
+}
+
+impl From<[u8; PRIVATE_KEY_SIZE]> for X25519PrivateKey {
+    fn from(bytes: [u8; PRIVATE_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl TryFrom<&[u8]> for X25519PrivateKey {
+    type Error = CryptoError;
+
+    fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
+        Self::from_slice(bytes)
     }
 }
 

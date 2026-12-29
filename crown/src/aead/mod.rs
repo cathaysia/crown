@@ -6,22 +6,26 @@
 //! The module includes native AEAD algorithms like ChaCha20-Poly1305, as well as modes like
 //! GCM and OCB3 that can transform block ciphers and stream ciphers into AEAD constructions.
 
+/// Counter with CBC-MAC (CCM, NIST SP 800-38C / RFC 3610).
 pub mod ccm;
 
 #[cfg(all(feature = "alloc", feature = "legacy"))]
 pub mod cbc_hmac;
 pub mod chacha20poly1305;
 pub mod eax;
+/// Galois/Counter Mode (GCM, NIST SP 800-38D).
 pub mod gcm;
 
 pub mod gcm_siv;
 
 pub mod ascon;
+/// Offset Codebook Mode v3 (OCB3, RFC 7253).
 pub mod ocb3;
 pub mod siv;
 
 use crate::error::{CryptoError, CryptoResult};
 
+/// Nonce and authentication tag length metadata for an AEAD cipher instance.
 pub trait AeadUser {
     /// nonce_size returns the size of the nonce that must be passed to Seal
     /// and Open.

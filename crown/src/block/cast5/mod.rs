@@ -23,15 +23,33 @@ use crate::{
 use data::SCHEDULE;
 use data::S_BOX;
 
+/// CAST5 (CAST-128) 64-bit block cipher (RFC 2144).
 pub struct Cast5 {
     masking: [u32; 16],
     rotate: [u8; 16],
 }
+
+impl core::fmt::Debug for Cast5 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Cast5").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Cast5 {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.masking.zeroize();
+        self.rotate.zeroize();
+    }
+}
+
 impl BlockCipherMarker for Cast5 {}
 impl Ocb3Marker for Cast5 {}
 
 impl Cast5 {
+    /// CAST5 key size in bytes (16).
     pub const KEY_SIZE: usize = 16;
+    /// CAST5 block size in bytes (8).
     pub const BLOCK_SIZE: usize = 8;
     /// Create a new instance of Cast5.
     ///

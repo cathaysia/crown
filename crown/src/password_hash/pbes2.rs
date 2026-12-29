@@ -19,25 +19,33 @@ use crate::password_hash::pbkdf2;
 
 use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};
+
 /// Hash algorithm identifiers usable with the PBES2 KDFs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HashId {
+    /// SHA-1 digest.
     Sha1,
+    /// SHA-256 digest.
     Sha256,
+    /// SHA-384 digest.
     Sha384,
+    /// SHA-512 digest.
     Sha512,
 }
 
-/// Supported PBES2 ciphers (PKCS #5 v2.1 encryptionScheme).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Supported PBES2 ciphers (PKCS #5 v2.1 `encryptionScheme`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pbes2Cipher {
+    /// AES-128 in CBC mode.
     Aes128Cbc,
+    /// AES-256 in CBC mode.
     Aes256Cbc,
+    /// 3-key Triple-DES in EDE-CBC mode.
     DesEde3Cbc,
 }
 
 impl Pbes2Cipher {
-    fn key_len(self) -> usize {
+    const fn key_len(self) -> usize {
         match self {
             Pbes2Cipher::Aes128Cbc => 16,
             Pbes2Cipher::Aes256Cbc => 32,
@@ -45,7 +53,7 @@ impl Pbes2Cipher {
         }
     }
 
-    fn block_size(self) -> usize {
+    const fn block_size(self) -> usize {
         match self {
             Pbes2Cipher::Aes128Cbc | Pbes2Cipher::Aes256Cbc => 16,
             Pbes2Cipher::DesEde3Cbc => 8,
@@ -55,10 +63,20 @@ impl Pbes2Cipher {
 
 /// Supported PBES2 key derivation functions.
 /// PBKDF2 is the PKCS #5 required scheme; HKDF is the PKCS #5 v2.1 optional one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Pbes2Kdf {
-    Pbkdf2 { hash: HashId, iterations: u32 },
-    Hkdf { hash: HashId },
+    /// PBKDF2-HMAC key derivation with explicit iteration count.
+    Pbkdf2 {
+        /// Underlying HMAC digest algorithm.
+        hash: HashId,
+        /// Iteration count (`> 0`).
+        iterations: u32,
+    },
+    /// HKDF key derivation (reserved per PKCS #5 v2.1).
+    Hkdf {
+        /// Underlying HMAC digest algorithm.
+        hash: HashId,
+    },
 }
 
 fn pbkdf2_derive(
@@ -108,23 +126,6 @@ fn derive_key_iv(
     Ok((key, iv))
 }
 
-fn pkcs7_unpad_len(buf: &[u8]) -> CryptoResult<usize> {
-    // Unpad the whole buffer; Pkcs7::unpad expects a single block-ish slice
-    // but our impl validates the trailing pad bytes across the whole buffer.
-    if buf.is_empty() {
-        return Err(CryptoError::UnpadError);
-    }
-    let n = *buf.last().unwrap();
-    if n == 0 || n as usize > buf.len() {
-        return Err(CryptoError::UnpadError);
-    }
-    let s = buf.len() - n as usize;
-    if buf[s..].iter().any(|&v| v != n) {
-        return Err(CryptoError::UnpadError);
-    }
-    Ok(s)
-}
-
 fn cbc_encrypt(key: &[u8], iv: &[u8], cipher: Pbes2Cipher, buf: &mut [u8]) -> CryptoResult<()> {
     match cipher {
         Pbes2Cipher::Aes128Cbc | Pbes2Cipher::Aes256Cbc => {
@@ -166,15 +167,16 @@ pub fn pbes2_encrypt(
     let pad_len = iv_len - (pt.len() % iv_len);
     let (key, mut iv) = derive_key_iv(pass, salt, kdf, cipher)?;
 
-    // Build iv || pt in a single buffer, then pad and CBC-encrypt the
-    // ciphertext region in place.
+    // Build iv || pt in a single buffer, then PKCS#7-pad the final block and
+    // CBC-encrypt the ciphertext region in place.
     let mut out = Vec::with_capacity(iv_len + pt.len() + pad_len);
     out.extend_from_slice(&iv);
     iv.zeroize();
     out.extend_from_slice(pt);
     out.resize(out.len() + pad_len, 0);
     let (iv_prefix, ct) = out.split_at_mut(iv_len);
-    Pkcs7.pad(ct, pt.len());
+    let last_block_start = ct.len() - iv_len;
+    Pkcs7.pad(&mut ct[last_block_start..], pt.len() - last_block_start)?;
     cbc_encrypt(&key, iv_prefix, cipher, ct)?;
     Ok(out)
 }
@@ -200,7 +202,9 @@ pub fn pbes2_decrypt(
     let iv = &ct[..iv_len];
     let mut buf = Zeroizing::new(ct[iv_len..].to_vec());
     cbc_decrypt(&key, iv, cipher, &mut buf)?;
-    let unpadded = pkcs7_unpad_len(&buf)?;
+    let last_block_start = buf.len() - iv_len;
+    let tail_len = Pkcs7.unpad(&buf[last_block_start..])?.len();
+    let unpadded = last_block_start + tail_len;
     buf[unpadded..].zeroize();
     buf.truncate(unpadded);
     Ok(core::mem::take(&mut *buf))
@@ -249,6 +253,28 @@ mod tests {
         let got =
             pbes2_decrypt(pass, &salt, &kdf_sha256(200), Pbes2Cipher::DesEde3Cbc, &ct).unwrap();
         assert_eq!(got, pt);
+    }
+
+    #[test]
+    fn large_multi_block_payload_roundtrip() {
+        // Exercises payloads > 255 bytes (e.g., PKCS#8 RSA key material) across block alignments.
+        let pass = b"pkcs8-passphrase";
+        let salt = [0x7Au8; 16];
+        let kdf = kdf_sha256(16);
+        for len in [255usize, 256, 257, 1536] {
+            let pt: Vec<u8> = (0..len)
+                .map(|i| (i.wrapping_mul(37) & 0xff) as u8)
+                .collect();
+            for cipher in [
+                Pbes2Cipher::Aes128Cbc,
+                Pbes2Cipher::Aes256Cbc,
+                Pbes2Cipher::DesEde3Cbc,
+            ] {
+                let ct = pbes2_encrypt(pass, &salt, &kdf, cipher, &pt).unwrap();
+                let got = pbes2_decrypt(pass, &salt, &kdf, cipher, &ct).unwrap();
+                assert_eq!(got, pt);
+            }
+        }
     }
 
     #[test]

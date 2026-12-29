@@ -1156,3 +1156,25 @@ fn failing_crypto_rng_propagates_without_panicking() {
     );
     assert_eq!(fail_mid_gen.calls, 5);
 }
+
+#[test]
+fn pkcs1v15_accepts_distinct_wrapper_hash_factories() {
+    fn custom_sha256_wrapper_a() -> CryptoResult<EvpHash> {
+        EvpHash::new_sha256()
+    }
+    fn custom_sha256_wrapper_b() -> CryptoResult<EvpHash> {
+        EvpHash::new_sha256()
+    }
+
+    let key = private_key();
+    let msg = hex_bytes(MSG);
+    let expected_sig = hex_bytes(SIG256);
+
+    let sig = key.sign_pkcs1v15(custom_sha256_wrapper_a, &msg).unwrap();
+    assert_eq!(sig, expected_sig);
+    assert_eq!(
+        key.public()
+            .verify_pkcs1v15(custom_sha256_wrapper_b, &msg, &sig),
+        Ok(())
+    );
+}

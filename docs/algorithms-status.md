@@ -510,11 +510,9 @@ declarations that predated it.
 Still not ported (OpenSSL-only PKI surface):
 
 - Automated fetching of AIA/CRL distribution points and OCSP-based revocation
-  inside `verify_certificate`: intermediates and CRLs are caller-supplied.
-  The building blocks exist since PKI round 2 (`x509::http`, the
-  `ocsp_urls`/`ca_issuer_urls`/`crl_urls`/`freshest_crl_urls` helpers and
-  `OcspRequest::post_to`), but `verify_certificate` itself never performs
-  network I/O.
+  inside `verify_certificate`: `crown` follows a strict Sans-I/O boundary
+  (exposing URL extraction helpers `ocsp_urls`/`ca_issuer_urls`/`crl_urls`/`freshest_crl_urls`
+  and wire-format codecs while leaving HTTP transport to callers).
 - CMS `CompressedData` (needs a compression backend) and the CMP client/server
   transaction state machine (message-level support is implemented).
 
@@ -664,5 +662,5 @@ Notes:
 | certificate fetch helpers | `Certificate::ocsp_urls()`/`ca_issuer_urls()` (AIA) and `crl_urls()`/`freshest_crl_urls()` (CRL DP) extract the URLs applications need |
 | CSR `extensionRequest` | `attribute::extension_request`/`parse_extension_request`, `CertificationRequest::extensions()`, `CertificateBuilder::request_extensions()`; the OpenSSL-generated `extreq.csr` fixture parses, re-encodes byte-exactly and its requested SAN/KU/EKU are carried into an issued certificate |
 | OCSP request signing | `OcspRequest::sign` (signature over the TBSRequest, `requestorName` set to the signer subject like OpenSSL's `OCSP_request_sign`, certificates attached) and `OcspRequest::verify_signature` (explicit signer or attached certificates; a key-type mismatch is a non-match, not an error). `requestorName` is preserved on parse so OpenSSL-signed requests re-encode byte-exactly and verify |
-| HTTP fetch (std only) | `x509::http`: `get`/`post` with redirects (301/302/303/307/308), chunked decoding, body/header caps and timeouts; plain `http://` only (`https` fails explicitly — PKI payloads are caller-verifiable). `OcspRequest::post_to` posts a request to a responder URL and parses the reply. Tests drive a local `TcpListener`, no external network |
+| Sans-I/O boundary | `x509` and `ocsp` expose URL extraction helpers and DER/PEM codecs without embedding network transport inside `crown` |
 | `DisplayText`/`VisibleString` | `asn1::der` gained VisibleString (`0x1a`) decoding; `x509::DisplayText` (tag + octets) keeps notice text byte-exact, as OpenSSL emits VisibleString |

@@ -16,8 +16,11 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub use crate::core::SharedSecret;
 
+/// X448 public key size in bytes (56).
 pub const PUBLIC_KEY_SIZE: usize = 56;
+/// X448 private scalar size in bytes (56).
 pub const PRIVATE_KEY_SIZE: usize = 56;
+/// X448 shared secret size in bytes (56).
 pub const SHARED_SECRET_SIZE: usize = 56;
 
 /// Curve448 base point `u = 5`.
@@ -101,12 +104,12 @@ fn scalar_mult(out: &mut [u8; 56], scalar: &[u8; 56], u: &[u8; 56]) {
 
 /// X448 public key (56-byte little-endian Montgomery u-coordinate).
 #[repr(transparent)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct X448PublicKey([u8; PUBLIC_KEY_SIZE]);
 
 impl X448PublicKey {
     /// Construct a public key from a 56-byte array.
-    pub fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+    pub const fn from_bytes(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
         Self(bytes)
     }
 
@@ -121,13 +124,45 @@ impl X448PublicKey {
     }
 
     /// Borrow the raw 56-byte public key.
-    pub fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+    pub const fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
         &self.0
     }
 
     /// Copy the raw 56-byte public key.
-    pub fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
+    pub const fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
         self.0
+    }
+}
+
+impl From<[u8; PUBLIC_KEY_SIZE]> for X448PublicKey {
+    fn from(bytes: [u8; PUBLIC_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl From<X448PublicKey> for [u8; PUBLIC_KEY_SIZE] {
+    fn from(pk: X448PublicKey) -> Self {
+        pk.0
+    }
+}
+
+impl AsRef<[u8]> for X448PublicKey {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl AsRef<[u8; PUBLIC_KEY_SIZE]> for X448PublicKey {
+    fn as_ref(&self) -> &[u8; PUBLIC_KEY_SIZE] {
+        &self.0
+    }
+}
+
+impl TryFrom<&[u8]> for X448PublicKey {
+    type Error = CryptoError;
+
+    fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
+        Self::from_slice(bytes)
     }
 }
 
@@ -162,7 +197,7 @@ impl X448PrivateKey {
     }
 
     /// Construct a private key from a 56-byte array.
-    pub fn from_bytes(bytes: [u8; PRIVATE_KEY_SIZE]) -> Self {
+    pub const fn from_bytes(bytes: [u8; PRIVATE_KEY_SIZE]) -> Self {
         Self(bytes)
     }
 
@@ -225,6 +260,20 @@ impl core::fmt::Debug for X448PrivateKey {
 impl Drop for X448PrivateKey {
     fn drop(&mut self) {
         self.zeroize_secrets();
+    }
+}
+
+impl From<[u8; PRIVATE_KEY_SIZE]> for X448PrivateKey {
+    fn from(bytes: [u8; PRIVATE_KEY_SIZE]) -> Self {
+        Self(bytes)
+    }
+}
+
+impl TryFrom<&[u8]> for X448PrivateKey {
+    type Error = CryptoError;
+
+    fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
+        Self::from_slice(bytes)
     }
 }
 

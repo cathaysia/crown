@@ -1,3 +1,5 @@
+//! GCM (Galois/Counter Mode) authenticated-encryption mode (NIST SP 800-38D).
+
 #[cfg(crown_x86_64_asm)]
 pub(crate) mod aesni;
 
@@ -21,7 +23,9 @@ use crate::utils::{copy, subtle::constant_time_eq};
 
 // Constants
 const GCM_BLOCK_SIZE: usize = 16;
+/// Standard 96-bit (12-byte) GCM nonce size in bytes.
 pub const GCM_STANDARD_NONCE_SIZE: usize = 12;
+/// Standard 128-bit (16-byte) GCM authentication tag size in bytes.
 pub const GCM_TAG_SIZE: usize = 16;
 const GCM_MINIMUM_TAG_SIZE: usize = 12; // NIST SP 800-38D recommends tags with 12 or more bytes.
 /// NIST SP 800-38D §5.2.1.1 maximum plaintext/ciphertext length: (2^32 - 2) * 16 bytes.
@@ -34,6 +38,14 @@ const GCM_MAX_PLAINTEXT_LEN: u64 = ((1u64 << 32) - 2) * GCM_BLOCK_SIZE as u64;
 pub struct AesGcm<const NONCE_SIZE: usize = 12, const TAG_SIZE: usize = 16>(
     aes_gcm::Gcm<NONCE_SIZE, TAG_SIZE>,
 );
+
+impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> core::fmt::Debug
+    for AesGcm<NONCE_SIZE, TAG_SIZE>
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AesGcm").finish_non_exhaustive()
+    }
+}
 
 impl AesGcm<GCM_STANDARD_NONCE_SIZE, GCM_TAG_SIZE> {
     /// Creates a new AES-GCM cipher with standard 12-byte nonces and 16-byte tags.
@@ -97,14 +109,16 @@ pub trait Gcm: Sized {
         + Sync
         + 'static;
 
+    /// Converts this block cipher into GCM mode with the standard 12-byte nonce and 16-byte tag.
     fn to_gcm(self) -> CryptoResult<Self::Cipher<GCM_STANDARD_NONCE_SIZE, GCM_TAG_SIZE>>;
 
+    /// Converts this block cipher into GCM mode with custom `NONCE_SIZE` and `TAG_SIZE`.
     fn to_gcm_with_params<const NONCE_SIZE: usize, const TAG_SIZE: usize>(
         self,
     ) -> CryptoResult<Self::Cipher<NONCE_SIZE, TAG_SIZE>>;
 }
 
-// Marker trait for type system
+/// Marker trait selecting the portable [`GcmCipher`] driver for non-AES block ciphers.
 pub trait GcmMarker {}
 impl<T: BlockCipherMarker> GcmMarker for T {}
 
@@ -145,6 +159,14 @@ where
 /// Generic GCM AEAD implementation over any 128-bit [`BlockCipher`].
 pub struct GcmCipher<B: BlockCipher, const NONCE_SIZE: usize = 12, const TAG_SIZE: usize = 16> {
     cipher: B,
+}
+
+impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> core::fmt::Debug
+    for GcmCipher<B, NONCE_SIZE, TAG_SIZE>
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("GcmCipher").finish_non_exhaustive()
+    }
 }
 
 impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>

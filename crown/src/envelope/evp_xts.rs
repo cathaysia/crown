@@ -10,6 +10,12 @@ pub struct EvpXts {
     inner: XtsInner,
 }
 
+impl core::fmt::Debug for EvpXts {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EvpXts").finish_non_exhaustive()
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 enum XtsInner {
     Aes(Xts<Aes>),

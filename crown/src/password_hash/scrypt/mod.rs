@@ -220,6 +220,7 @@ impl Drop for ScryptScratch {
     }
 }
 
+/// Derives a key of `key_len` bytes from `password` and `salt` using scrypt `(n, r, p)` (RFC 7914).
 pub fn key(
     password: &[u8],
     salt: &[u8],

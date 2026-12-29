@@ -34,9 +34,24 @@ macro_rules! MUL {
     }};
 }
 
+/// IDEA 64-bit block cipher keyed with a 128-bit (16-byte) key.
 pub struct Idea {
     ek: [u16; 52],
     dk: [u16; 52],
+}
+
+impl core::fmt::Debug for Idea {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Idea").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Idea {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.ek.zeroize();
+        self.dk.zeroize();
+    }
 }
 
 impl BlockCipherMarker for Idea {}
@@ -56,6 +71,7 @@ fn s_add_inv(x: u16) -> u16 {
 }
 
 impl Idea {
+    /// Creates a new [`Idea`] cipher from a 16-byte key.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         if key.len() != 16 {
             return Err(CryptoError::InvalidKeySize {

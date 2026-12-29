@@ -15,6 +15,12 @@ pub struct EcbCipher<B: BlockCipher> {
     cipher: B,
 }
 
+impl<B: BlockCipher> core::fmt::Debug for EcbCipher<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EcbCipher").finish_non_exhaustive()
+    }
+}
+
 impl<B: BlockCipher> EcbCipher<B> {
     /// Creates a new ECB mode cipher wrapping `cipher`.
     pub fn new(cipher: B) -> Self {
@@ -27,9 +33,11 @@ pub trait Ecb: Sized {
     /// Concrete bidirectional ECB mode type.
     type Cipher: BlockMode + Send + Sync + 'static;
 
+    /// Converts this block cipher into ECB mode.
     fn to_ecb(self) -> CryptoResult<Self::Cipher>;
 }
 
+/// Marker trait selecting the generic [`EcbCipher`] adapter for block ciphers.
 pub trait EcbMarker {}
 impl<T: BlockCipherMarker> EcbMarker for T {}
 

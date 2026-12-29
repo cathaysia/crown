@@ -3,8 +3,8 @@
 //! Construction over the SM2-P-256 curve with SM3 as both the KDF and the
 //! digest:
 //!
-//! * C1 = [k]G (the ephemeral point),
-//! * (x2, y2) = [k]P (the shared point),
+//! * `C1 = [k]G` (the ephemeral point),
+//! * `(x2, y2) = [k]P` (the shared point),
 //! * t = KDF(x2 || y2, len(M)) — ANSI X9.63 with SM3, counter from 1,
 //! * C2 = M ⊕ t (all-zero KDF output restarts with a fresh k),
 //! * C3 = SM3(x2 || M || y2).
@@ -263,8 +263,11 @@ fn encode_octet_string(content: &[u8]) -> Vec<u8> {
 /// A ciphertext split into its components (C1C3C2 layout).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sm2Ciphertext {
+    /// Ephemeral curve point `C1 = (x1 || y1)` (64 bytes, uncompressed coordinates without `0x04` prefix).
     pub c1: [u8; 64],
+    /// SM3 integrity digest `C3 = SM3(x2 || M || y2)` (32 bytes).
     pub c3: [u8; C3_LEN],
+    /// Keystream-encrypted payload `C2`.
     pub c2: Vec<u8>,
 }
 

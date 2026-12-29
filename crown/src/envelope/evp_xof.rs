@@ -23,8 +23,20 @@ where
 /// Type-erased XOF in its absorbing phase.
 pub struct EvpXof(Box<dyn EvpXofInner>);
 
+impl core::fmt::Debug for EvpXof {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EvpXof").finish_non_exhaustive()
+    }
+}
+
 /// Type-erased XOF squeezing reader produced by [`EvpXof::finalize_xof`].
 pub struct EvpXofReader(Box<dyn XofReader + Send + Sync>);
+
+impl core::fmt::Debug for EvpXofReader {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EvpXofReader").finish_non_exhaustive()
+    }
+}
 
 impl EvpXof {
     fn new_impl<T>(xof: T) -> Self

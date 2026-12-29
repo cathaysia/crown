@@ -1,6 +1,6 @@
 //! Cross-OS `core::arch` hardware-accelerated GHASH (PMULL on `aarch64`,
 //! PCLMULQDQ on `x86_64`).
-//!
+
 /// Returns `true` when hardware carryless multiplication for GHASH is
 /// available on this CPU.
 #[inline]
@@ -75,30 +75,31 @@ mod aarch64_pmull {
 
     /// Converts a 16-byte NIST SP 800-38D block into standard little-endian
     /// GF(2)[x] polynomial words `(lo, hi)` where `B(x) = lo(x) + x^64 * hi(x)`.
-    ///
-    /// Reversing the bits within every byte (`vrbitq_u8`) maps bit 7 of byte `j`
-    /// (coefficient `x^{8j}`) to bit 0 of byte `j`, so reading lanes 0 and 1 as
-    /// little-endian `u64`s gives `lo` (`x^0..x^63`) and `hi` (`x^64..x^127`).
     #[target_feature(enable = "aes")]
     #[inline]
-    unsafe fn load_poly(ptr: *const u8) -> (u64, u64) {
-        let rev = vrbitq_u8(vld1q_u8(ptr));
+    fn load_poly(block: &[u8; 16]) -> (u64, u64) {
+        // SAFETY: `block` is a valid 16-byte array and `vld1q_u8` permits unaligned loads.
+        let raw = unsafe { vld1q_u8(block.as_ptr()) };
+        let rev = vrbitq_u8(raw);
         let v64 = vreinterpretq_u64_u8(rev);
         (vgetq_lane_u64::<0>(v64), vgetq_lane_u64::<1>(v64))
     }
 
     #[target_feature(enable = "aes")]
     #[inline]
-    unsafe fn store_poly(ptr: *mut u8, lo: u64, hi: u64) {
+    fn store_poly(block: &mut [u8; 16], lo: u64, hi: u64) {
         let v64 = vcombine_u64(vcreate_u64(lo), vcreate_u64(hi));
         let out = vrbitq_u8(vreinterpretq_u8_u64(v64));
-        vst1q_u8(ptr, out);
+        // SAFETY: `block` is a valid 16-byte mutable array and `vst1q_u8` permits unaligned stores.
+        unsafe {
+            vst1q_u8(block.as_mut_ptr(), out);
+        }
     }
 
     /// Computes `(y0 + x^64 y1) * (h0 + x^64 h1) mod (x^128 + x^7 + x^2 + x + 1)`.
     #[target_feature(enable = "aes")]
     #[inline]
-    unsafe fn mul_reduce(y0: u64, y1: u64, h0: u64, h1: u64, h2: u64) -> (u64, u64) {
+    fn mul_reduce(y0: u64, y1: u64, h0: u64, h1: u64, h2: u64) -> (u64, u64) {
         let p0 = vmull_p64(y0, h0);
         let p2 = vmull_p64(y1, h1);
         let p1 = vmull_p64(y0 ^ y1, h2) ^ p0 ^ p2;
@@ -122,15 +123,15 @@ mod aarch64_pmull {
     }
 
     #[target_feature(enable = "aes")]
-    pub(super) unsafe fn ghash_absorb(state: &mut [u8; 16], h: &[u8; 16], inputs: &[&[u8]]) {
-        let (mut h0, mut h1) = load_poly(h.as_ptr());
+    pub(super) fn ghash_absorb(state: &mut [u8; 16], h: &[u8; 16], inputs: &[&[u8]]) {
+        let (mut h0, mut h1) = load_poly(h);
         let mut h2 = h0 ^ h1;
-        let (mut y0, mut y1) = load_poly(state.as_ptr());
+        let (mut y0, mut y1) = load_poly(state);
 
         for &input in inputs {
             let (chunks, rem) = input.as_chunks::<16>();
             for chunk in chunks {
-                let (b0, b1) = load_poly(chunk.as_ptr());
+                let (b0, b1) = load_poly(chunk);
                 y0 ^= b0;
                 y1 ^= b1;
                 (y0, y1) = mul_reduce(y0, y1, h0, h1, h2);
@@ -138,7 +139,7 @@ mod aarch64_pmull {
             if !rem.is_empty() {
                 let mut partial = [0u8; 16];
                 partial[..rem.len()].copy_from_slice(rem);
-                let (b0, b1) = load_poly(partial.as_ptr());
+                let (b0, b1) = load_poly(&partial);
                 partial.zeroize();
                 y0 ^= b0;
                 y1 ^= b1;
@@ -146,7 +147,7 @@ mod aarch64_pmull {
             }
         }
 
-        store_poly(state.as_mut_ptr(), y0, y1);
+        store_poly(state, y0, y1);
         h0.zeroize();
         h1.zeroize();
         h2.zeroize();
@@ -164,15 +165,25 @@ mod x86_64_clmul {
     };
     use zeroize::Zeroize;
 
-    /// Reflected GF(2^128) multiplication and two-step Montgomery reduction
-    /// modulo `P*(x) = x^128 + x^127 + x^126 + x^121 + 1`.
-    ///
-    /// Both `x` and `h` are in byte-swapped reflected polynomial order
-    /// (`x_tilde(z) = z^127 * X(z^-1)`), and `h_xor` holds `h ^ swap64(h)`
-    /// precomputed outside the block loop.
     #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
     #[inline]
-    unsafe fn mul_reduce(x: __m128i, h: __m128i, h_xor: __m128i, poly: __m128i) -> __m128i {
+    fn load_128(block: &[u8; 16]) -> __m128i {
+        // SAFETY: `block` is a valid 16-byte array and `_mm_loadu_si128` permits unaligned loads.
+        unsafe { _mm_loadu_si128(block.as_ptr().cast::<__m128i>()) }
+    }
+
+    #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
+    #[inline]
+    fn store_128(block: &mut [u8; 16], v: __m128i) {
+        // SAFETY: `block` is a valid 16-byte mutable array and `_mm_storeu_si128` permits unaligned stores.
+        unsafe { _mm_storeu_si128(block.as_mut_ptr().cast::<__m128i>(), v) }
+    }
+
+    /// Reflected GF(2^128) multiplication and two-step Montgomery reduction
+    /// modulo `P*(x) = x^128 + x^127 + x^126 + x^121 + 1`.
+    #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
+    #[inline]
+    fn mul_reduce(x: __m128i, h: __m128i, h_xor: __m128i, poly: __m128i) -> __m128i {
         // Karatsuba 128x128 carryless product (lo, hi).
         let p0 = _mm_clmulepi64_si128::<0x00>(x, h);
         let p2 = _mm_clmulepi64_si128::<0x11>(x, h);
@@ -203,35 +214,30 @@ mod x86_64_clmul {
     }
 
     #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
-    pub(super) unsafe fn ghash_absorb(state: &mut [u8; 16], h: &[u8; 16], inputs: &[&[u8]]) {
+    pub(super) fn ghash_absorb(state: &mut [u8; 16], h: &[u8; 16], inputs: &[&[u8]]) {
         let bswap = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
         let poly = _mm_set_epi64x(0xc200_0000_0000_0000u64 as i64, 0);
 
-        let h_vec = _mm_shuffle_epi8(_mm_loadu_si128(h.as_ptr().cast::<__m128i>()), bswap);
+        let h_vec = _mm_shuffle_epi8(load_128(h), bswap);
         let h_xor = _mm_xor_si128(h_vec, _mm_shuffle_epi32::<0x4E>(h_vec));
-        let mut y = _mm_shuffle_epi8(_mm_loadu_si128(state.as_ptr().cast::<__m128i>()), bswap);
+        let mut y = _mm_shuffle_epi8(load_128(state), bswap);
 
         for &input in inputs {
             let (chunks, rem) = input.as_chunks::<16>();
             for chunk in chunks {
-                let blk =
-                    _mm_shuffle_epi8(_mm_loadu_si128(chunk.as_ptr().cast::<__m128i>()), bswap);
+                let blk = _mm_shuffle_epi8(load_128(chunk), bswap);
                 y = mul_reduce(_mm_xor_si128(y, blk), h_vec, h_xor, poly);
             }
             if !rem.is_empty() {
                 let mut partial = [0u8; 16];
                 partial[..rem.len()].copy_from_slice(rem);
-                let blk =
-                    _mm_shuffle_epi8(_mm_loadu_si128(partial.as_ptr().cast::<__m128i>()), bswap);
+                let blk = _mm_shuffle_epi8(load_128(&partial), bswap);
                 partial.zeroize();
                 y = mul_reduce(_mm_xor_si128(y, blk), h_vec, h_xor, poly);
             }
         }
 
-        _mm_storeu_si128(
-            state.as_mut_ptr().cast::<__m128i>(),
-            _mm_shuffle_epi8(y, bswap),
-        );
+        store_128(state, _mm_shuffle_epi8(y, bswap));
     }
 }
 
@@ -364,7 +370,6 @@ mod tests {
         assert_eq!(got, expect2);
 
         // Test Case 4 (20-byte AAD + 60-byte ciphertext + length block).
-        // Published NIST SP 800-38D Test Case 4 tag T4 = 5bc94fbc3221a5db94fae95ae7121a47.
         let k3 = decode_hex_16("feffe9928665731c6d6a8f9467308308");
         let mut sw = crate::block::aes::BlockExpanded::default();
         sw.expand(&k3);

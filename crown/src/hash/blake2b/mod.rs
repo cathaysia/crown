@@ -28,10 +28,18 @@ pub(crate) const SIZE: usize = 64;
 pub(crate) const SIZE384: usize = 48;
 pub(crate) const SIZE256: usize = 32;
 
+/// Fixed-output BLAKE2b hasher producing an `N`-byte digest (1..=64).
 #[derive(Clone)]
 pub struct Blake2b<const N: usize>(Blake2bVariable);
 
+impl<const N: usize> core::fmt::Debug for Blake2b<N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Blake2b").finish_non_exhaustive()
+    }
+}
+
 impl<const N: usize> Blake2b<N> {
+    /// Creates a new fixed-output BLAKE2b hasher with an optional MAC key (up to 64 bytes).
     pub fn new(key: Option<&[u8]>) -> CryptoResult<Blake2b<N>> {
         Ok(Self(Blake2bVariable::new(key, N)?))
     }
@@ -96,6 +104,12 @@ macro_rules! define_blake2b_wrapper {
         #[repr(transparent)]
         #[derive(Clone)]
         pub struct $name(Blake2b<$len>);
+
+        impl core::fmt::Debug for $name {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
 
         impl $name {
             /// Create a new unkeyed BLAKE2b hasher.

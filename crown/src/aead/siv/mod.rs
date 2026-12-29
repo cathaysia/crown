@@ -35,6 +35,12 @@ pub struct AesSiv {
     mac: Cmac<Aes, BLOCK_SIZE>,
 }
 
+impl core::fmt::Debug for AesSiv {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AesSiv").finish_non_exhaustive()
+    }
+}
+
 impl AesSiv {
     fn zeroize_secrets(&mut self) {
         self.k2.zeroize_secrets();

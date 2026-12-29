@@ -34,6 +34,12 @@ pub struct Gmac<B: BlockCipher> {
     bits: u64,
 }
 
+impl<B: BlockCipher> core::fmt::Debug for Gmac<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Gmac").finish_non_exhaustive()
+    }
+}
+
 impl<B: BlockCipher> Gmac<B> {
     /// The size, in bytes, of the authentication tag.
     pub const TAG_SIZE: usize = BLOCK;

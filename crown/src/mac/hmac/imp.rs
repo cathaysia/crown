@@ -30,6 +30,13 @@ pub struct HMAC<const N: usize, H: Hash<N> + MaybeMarshalable> {
     marshaled: bool,
 }
 
+impl<const N: usize, H: Hash<N> + MaybeMarshalable> core::fmt::Debug for HMAC<N, H> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HMAC").finish_non_exhaustive()
+    }
+}
+
+/// Compares two MAC slices in constant time without leaking their contents.
 pub fn equal(mac1: &[u8], mac2: &[u8]) -> bool {
     constant_time_eq(mac1, mac2)
 }
