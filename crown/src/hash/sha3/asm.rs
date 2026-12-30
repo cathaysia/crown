@@ -28,27 +28,30 @@ core::arch::global_asm!(
 extern "C" {
     /// Assembly function for the Keccak-f[1600] permutation (x86_64)
     #[cfg(crown_x86_64_asm)]
-    fn KeccakF1600(state: *mut u8);
+    fn crown_asm_KeccakF1600(state: *mut u8);
 
     /// XOR whole rate-sized blocks into the state and permute after each of
     /// them; returns the trailing bytes that did not fill a block.
-    fn SHA3_absorb(state: *mut u8, inp: *const u8, len: usize, rate: usize) -> usize;
+    fn crown_asm_SHA3_absorb(state: *mut u8, inp: *const u8, len: usize, rate: usize) -> usize;
 
     /// Copy `len` bytes (a multiple of `rate`) out of the state, permuting
     /// between blocks. `next` must be 0: the caller hands over a state that
     /// was just permuted.
-    fn SHA3_squeeze(state: *mut u8, out: *mut u8, len: usize, rate: usize, next: i32);
+    fn crown_asm_SHA3_squeeze(state: *mut u8, out: *mut u8, len: usize, rate: usize, next: i32);
 
-    /// ARMv8.2 SHA3 crypto-extension body of [`SHA3_absorb`].
+    /// ARMv8.2 SHA3 crypto-extension body of [`crown_asm_SHA3_absorb`].
     #[cfg(crown_aarch64_asm)]
-    fn SHA3_absorb_cext(state: *mut u8, inp: *const u8, len: usize, rate: usize) -> usize;
+    fn crown_asm_SHA3_absorb_cext(state: *mut u8, inp: *const u8, len: usize, rate: usize)
+        -> usize;
 }
 
 /// Permute the Keccak state using the x86_64 assembly implementation.
 #[cfg(crown_x86_64_asm)]
 pub fn keccak_f1600(da: &mut [u8; 200]) {
+    // SAFETY: `da` is a 200-byte mutable Keccak-f[1600] state array as
+    // required by `crown_asm_KeccakF1600`.
     unsafe {
-        KeccakF1600(da.as_mut_ptr());
+        crown_asm_KeccakF1600(da.as_mut_ptr());
     }
 }
 
@@ -57,27 +60,48 @@ pub fn keccak_f1600(da: &mut [u8; 200]) {
 /// current block absorbed yet); `inp` must hold at least one full block. The
 /// returned remainder is left to the caller, which buffers it in the state.
 pub fn absorb(state: &mut [u8; 200], inp: &[u8], rate: usize) -> usize {
-    debug_assert!(rate < 200 && rate.is_multiple_of(8));
-    debug_assert!(inp.len() >= rate);
+    assert!(
+        rate > 0 && rate < 200 && rate.is_multiple_of(8),
+        "invalid SHA3 rate: {rate}"
+    );
+    assert!(inp.len() >= rate, "SHA3 absorb input shorter than rate");
 
     #[cfg(crown_aarch64_asm)]
     {
         if crate::utils::cpuid::armcap() & crate::utils::cpuid::ARMV8_HAVE_SHA3_AND_WORTH_USING != 0
         {
-            return unsafe { SHA3_absorb_cext(state.as_mut_ptr(), inp.as_ptr(), inp.len(), rate) };
+            // SAFETY: `state` is 200 bytes, `rate` is a valid non-zero multiple
+            // of 8 < 200, `inp` has at least `rate` bytes, and ARMv8.2 SHA3
+            // support was verified via `armcap()`.
+            return unsafe {
+                crown_asm_SHA3_absorb_cext(state.as_mut_ptr(), inp.as_ptr(), inp.len(), rate)
+            };
         }
     }
 
-    unsafe { SHA3_absorb(state.as_mut_ptr(), inp.as_ptr(), inp.len(), rate) }
+    // SAFETY: `state` is 200 bytes, `rate` is a valid non-zero multiple of 8
+    // < 200, and `inp` has at least `rate` readable bytes.
+    unsafe { crown_asm_SHA3_absorb(state.as_mut_ptr(), inp.as_ptr(), inp.len(), rate) }
 }
 
 /// Squeeze `out.len()` bytes (a whole multiple of `rate`) from a state that
 /// was just permuted, like `SHA3_squeeze` of `crypto/sha/keccak1600.c` with
 /// `next = 0`.
 pub fn squeeze(state: &mut [u8; 200], out: &mut [u8], rate: usize) {
-    debug_assert!(rate < 200 && rate.is_multiple_of(8));
-    debug_assert!(out.len().is_multiple_of(rate));
-    unsafe { SHA3_squeeze(state.as_mut_ptr(), out.as_mut_ptr(), out.len(), rate, 0) }
+    assert!(
+        rate > 0 && rate < 200 && rate.is_multiple_of(8),
+        "invalid SHA3 rate: {rate}"
+    );
+    assert!(
+        out.len().is_multiple_of(rate),
+        "SHA3 squeeze output length must be a multiple of rate"
+    );
+    if out.is_empty() {
+        return;
+    }
+    // SAFETY: `state` is 200 bytes, `rate` is a valid non-zero multiple of 8
+    // < 200, and `out` is a non-empty multiple of `rate` writable bytes.
+    unsafe { crown_asm_SHA3_squeeze(state.as_mut_ptr(), out.as_mut_ptr(), out.len(), rate, 0) }
 }
 
 #[cfg(test)]

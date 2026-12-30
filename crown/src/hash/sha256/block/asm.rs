@@ -39,15 +39,15 @@ extern "C" {
     /// # Parameters
     /// - `state`: Pointer to SHA-256 state (8 u32 values: h0..h7)
     /// - `data`: Pointer to input data blocks
-    /// - `num_blocks`: Number of 64-byte blocks to process
+    /// - `num_blocks`: Number of 64-byte blocks to process (`size_t`)
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
-    fn sha256_block_data_order(state: *mut u32, data: *const u8, num_blocks: u32);
+    fn crown_asm_sha256_block_data_order(state: *mut u32, data: *const u8, num_blocks: usize);
 
     /// The `Zvkb + Zvknha/Zvknhb` vector body. `sha_riscv.c` selects it from
     /// the same capability test as [`supported`]; it takes the block count as
     /// a `size_t` and reads and writes only the 8 state words at `state`.
     #[cfg(crown_riscv64_asm)]
-    fn sha256_block_data_order_zvkb_zvknha_or_zvknhb(
+    fn crown_asm_sha256_block_data_order_zvkb_zvknha_or_zvknhb(
         state: *mut u32,
         data: *const u8,
         num_blocks: usize,
@@ -65,9 +65,9 @@ pub(super) fn supported() -> bool {
 /// Process SHA-256 blocks using the assembly implementation.
 ///
 /// The x86_64 and aarch64 bodies dispatch internally (on
-/// `OPENSSL_ia32cap_P` / `OPENSSL_armcap_P`, the latter published here
-/// first); the riscv64 vector body is only correct on a CPU that passes
-/// [`supported`], which the caller checks.
+/// `crown_asm_OPENSSL_ia32cap_P` / `crown_asm_OPENSSL_armcap_P`, the latter
+/// published here first); the riscv64 vector body is only correct on a CPU
+/// that passes [`supported`], which the caller checks.
 pub(super) fn block<const N: usize, const IS_224: bool>(d: &mut Sha256Core<N, IS_224>, p: &[u8]) {
     let len = p.len();
     if len == 0 {
@@ -83,10 +83,17 @@ pub(super) fn block<const N: usize, const IS_224: bool>(d: &mut Sha256Core<N, IS
     #[cfg(crown_aarch64_asm)]
     crate::utils::cpuid::armcap();
 
+    // SAFETY: `d.h` is an 8-element `u32` state array, `p` contains at least
+    // `num_blocks * 64` readable bytes (`num_blocks > 0`), and CPU capabilities
+    // are initialized (or verified by the caller via `supported()` on riscv64).
     unsafe {
         #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
-        sha256_block_data_order(d.h.as_mut_ptr(), p.as_ptr(), num_blocks as u32);
+        crown_asm_sha256_block_data_order(d.h.as_mut_ptr(), p.as_ptr(), num_blocks);
         #[cfg(crown_riscv64_asm)]
-        sha256_block_data_order_zvkb_zvknha_or_zvknhb(d.h.as_mut_ptr(), p.as_ptr(), num_blocks);
+        crown_asm_sha256_block_data_order_zvkb_zvknha_or_zvknhb(
+            d.h.as_mut_ptr(),
+            p.as_ptr(),
+            num_blocks,
+        );
     }
 }

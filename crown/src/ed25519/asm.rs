@@ -34,29 +34,34 @@ pub type Fe64 = [u64; 4];
 
 #[cfg(crown_x86_64_asm_exp)]
 extern "C" {
-    fn x25519_fe51_mul(h: *mut Fe51, f: *const Fe51, g: *const Fe51);
-    fn x25519_fe51_sqr(h: *mut Fe51, f: *const Fe51);
-    fn x25519_fe51_mul121666(h: *mut Fe51, f: *const Fe51);
-    fn x25519_fe64_mul(h: *mut Fe64, f: *const Fe64, g: *const Fe64);
-    fn x25519_fe64_sqr(h: *mut Fe64, f: *const Fe64);
-    fn x25519_fe64_mul121666(h: *mut Fe64, f: *const Fe64);
-    fn x25519_fe64_add(h: *mut Fe64, f: *const Fe64, g: *const Fe64);
-    fn x25519_fe64_sub(h: *mut Fe64, f: *const Fe64, g: *const Fe64);
-    fn x25519_fe64_tobytes(s: *mut u8, f: *const Fe64);
-    fn x25519_fe64_eligible() -> u32;
+    fn crown_asm_x25519_fe51_mul(h: *mut Fe51, f: *const Fe51, g: *const Fe51);
+    fn crown_asm_x25519_fe51_sqr(h: *mut Fe51, f: *const Fe51);
+    fn crown_asm_x25519_fe51_mul121666(h: *mut Fe51, f: *const Fe51);
+    fn crown_asm_x25519_fe64_mul(h: *mut Fe64, f: *const Fe64, g: *const Fe64);
+    fn crown_asm_x25519_fe64_sqr(h: *mut Fe64, f: *const Fe64);
+    fn crown_asm_x25519_fe64_mul121666(h: *mut Fe64, f: *const Fe64);
+    fn crown_asm_x25519_fe64_add(h: *mut Fe64, f: *const Fe64, g: *const Fe64);
+    fn crown_asm_x25519_fe64_sub(h: *mut Fe64, f: *const Fe64, g: *const Fe64);
+    fn crown_asm_x25519_fe64_tobytes(s: *mut u8, f: *const Fe64);
+    fn crown_asm_x25519_fe64_eligible() -> u32;
 }
 
 /// ADX/BMI2 support as reported by the assembly's own CPUID probe.
+/// (`x25519_fe64_eligible` returns the matched bitmask `0x80100`, not `1`.)
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_eligible() -> bool {
-    unsafe { x25519_fe64_eligible() == 1 }
+    // SAFETY: `crown_asm_x25519_fe64_eligible` only reads the initialized
+    // `crown_asm_OPENSSL_ia32cap_P` capability word.
+    unsafe { crown_asm_x25519_fe64_eligible() != 0 }
 }
 
 /// `h = f * g` (radix-2^51).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe51_mul(f: &Fe51, g: &Fe51) -> Fe51 {
     let mut h = [0u64; 5];
-    unsafe { x25519_fe51_mul(&mut h, f, g) };
+    // SAFETY: `h`, `f`, and `g` are valid `[u64; 5]` field elements matching
+    // OpenSSL's `fe51` ABI.
+    unsafe { crown_asm_x25519_fe51_mul(&mut h, f, g) };
     h
 }
 
@@ -64,7 +69,9 @@ pub fn fe51_mul(f: &Fe51, g: &Fe51) -> Fe51 {
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe51_sqr(f: &Fe51) -> Fe51 {
     let mut h = [0u64; 5];
-    unsafe { x25519_fe51_sqr(&mut h, f) };
+    // SAFETY: `h` and `f` are valid `[u64; 5]` field elements matching
+    // OpenSSL's `fe51` ABI.
+    unsafe { crown_asm_x25519_fe51_sqr(&mut h, f) };
     h
 }
 
@@ -72,31 +79,45 @@ pub fn fe51_sqr(f: &Fe51) -> Fe51 {
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe51_mul121666(f: &Fe51) -> Fe51 {
     let mut h = [0u64; 5];
-    unsafe { x25519_fe51_mul121666(&mut h, f) };
+    // SAFETY: `h` and `f` are valid `[u64; 5]` field elements matching
+    // OpenSSL's `fe51` ABI.
+    unsafe { crown_asm_x25519_fe51_mul121666(&mut h, f) };
     h
 }
 
 /// `h = f * g` (radix-2^64, partial reduction).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_mul(f: &Fe64, g: &Fe64) -> Fe64 {
+    assert!(fe64_eligible(), "ADX+BMI2 required for x25519_fe64_mul");
     let mut h = [0u64; 4];
-    unsafe { x25519_fe64_mul(&mut h, f, g) };
+    // SAFETY: `h`, `f`, and `g` are valid `[u64; 4]` field elements, and
+    // ADX+BMI2 support was verified above via `fe64_eligible()`.
+    unsafe { crown_asm_x25519_fe64_mul(&mut h, f, g) };
     h
 }
 
 /// `h = f^2` (radix-2^64, partial reduction).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_sqr(f: &Fe64) -> Fe64 {
+    assert!(fe64_eligible(), "ADX+BMI2 required for x25519_fe64_sqr");
     let mut h = [0u64; 4];
-    unsafe { x25519_fe64_sqr(&mut h, f) };
+    // SAFETY: `h` and `f` are valid `[u64; 4]` field elements, and ADX+BMI2
+    // support was verified above via `fe64_eligible()`.
+    unsafe { crown_asm_x25519_fe64_sqr(&mut h, f) };
     h
 }
 
 /// `h = f * 121666` (radix-2^64, partial reduction).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_mul121666(f: &Fe64) -> Fe64 {
+    assert!(
+        fe64_eligible(),
+        "ADX+BMI2 required for x25519_fe64_mul121666"
+    );
     let mut h = [0u64; 4];
-    unsafe { x25519_fe64_mul121666(&mut h, f) };
+    // SAFETY: `h` and `f` are valid `[u64; 4]` field elements, and ADX+BMI2
+    // support was verified above via `fe64_eligible()`.
+    unsafe { crown_asm_x25519_fe64_mul121666(&mut h, f) };
     h
 }
 
@@ -104,7 +125,9 @@ pub fn fe64_mul121666(f: &Fe64) -> Fe64 {
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_add(f: &Fe64, g: &Fe64) -> Fe64 {
     let mut h = [0u64; 4];
-    unsafe { x25519_fe64_add(&mut h, f, g) };
+    // SAFETY: `h`, `f`, and `g` are valid `[u64; 4]` field elements; `fe64_add`
+    // uses baseline x86_64 instructions.
+    unsafe { crown_asm_x25519_fe64_add(&mut h, f, g) };
     h
 }
 
@@ -112,7 +135,9 @@ pub fn fe64_add(f: &Fe64, g: &Fe64) -> Fe64 {
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_sub(f: &Fe64, g: &Fe64) -> Fe64 {
     let mut h = [0u64; 4];
-    unsafe { x25519_fe64_sub(&mut h, f, g) };
+    // SAFETY: `h`, `f`, and `g` are valid `[u64; 4]` field elements; `fe64_sub`
+    // uses baseline x86_64 instructions.
+    unsafe { crown_asm_x25519_fe64_sub(&mut h, f, g) };
     h
 }
 
@@ -120,6 +145,8 @@ pub fn fe64_sub(f: &Fe64, g: &Fe64) -> Fe64 {
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_tobytes(f: &Fe64) -> [u8; 32] {
     let mut s = [0u8; 32];
-    unsafe { x25519_fe64_tobytes(s.as_mut_ptr(), f) };
+    // SAFETY: `s` is 32 writable bytes and `f` is a valid `[u64; 4]` field
+    // element; `fe64_tobytes` uses baseline x86_64 instructions.
+    unsafe { crown_asm_x25519_fe64_tobytes(s.as_mut_ptr(), f) };
     s
 }

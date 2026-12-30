@@ -17,12 +17,18 @@ core::arch::global_asm!(
 pub(crate) use super::key::AesKey;
 
 extern "C" {
-    fn aes_v8_set_encrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
-    fn aes_v8_set_decrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
-    fn aes_v8_encrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
-    fn aes_v8_decrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
-    fn aes_v8_ecb_encrypt(inp: *const u8, out: *mut u8, len: usize, key: *const AesKey, enc: i32);
-    fn aes_v8_cbc_encrypt(
+    fn crown_asm_aes_v8_set_encrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
+    fn crown_asm_aes_v8_set_decrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
+    fn crown_asm_aes_v8_encrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
+    fn crown_asm_aes_v8_decrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
+    fn crown_asm_aes_v8_ecb_encrypt(
+        inp: *const u8,
+        out: *mut u8,
+        len: usize,
+        key: *const AesKey,
+        enc: i32,
+    );
+    fn crown_asm_aes_v8_cbc_encrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -30,14 +36,14 @@ extern "C" {
         ivec: *mut u8,
         enc: i32,
     );
-    fn aes_v8_ctr32_encrypt_blocks(
+    fn crown_asm_aes_v8_ctr32_encrypt_blocks(
         inp: *const u8,
         out: *mut u8,
         blocks: usize,
         key: *const AesKey,
         ivec: *const u8,
     );
-    fn aes_v8_xts_encrypt(
+    fn crown_asm_aes_v8_xts_encrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -45,7 +51,7 @@ extern "C" {
         key2: *const AesKey,
         iv: *const u8,
     );
-    fn aes_v8_xts_decrypt(
+    fn crown_asm_aes_v8_xts_decrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -61,46 +67,85 @@ pub fn supported() -> bool {
 }
 
 pub fn set_encrypt_key(user_key: &[u8]) -> AesKey {
+    assert!(
+        matches!(user_key.len(), 16 | 24 | 32),
+        "invalid AES key length: {}",
+        user_key.len()
+    );
+    assert!(supported(), "ARMv8 AES not supported");
     let mut key = AesKey {
         rd_key: [0; 60],
         rounds: 0,
     };
-    let rc =
-        unsafe { aes_v8_set_encrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key) };
+    // SAFETY: `user_key` is 16/24/32 bytes, `key` is a valid `AesKey`, and
+    // ARMv8 AES support was verified above.
+    let rc = unsafe {
+        crown_asm_aes_v8_set_encrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key)
+    };
     debug_assert_eq!(rc, 0, "aes_v8_set_encrypt_key failed: {rc}");
     key
 }
 
 pub fn set_decrypt_key(user_key: &[u8]) -> AesKey {
+    assert!(
+        matches!(user_key.len(), 16 | 24 | 32),
+        "invalid AES key length: {}",
+        user_key.len()
+    );
+    assert!(supported(), "ARMv8 AES not supported");
     let mut key = AesKey {
         rd_key: [0; 60],
         rounds: 0,
     };
-    let rc =
-        unsafe { aes_v8_set_decrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key) };
+    // SAFETY: `user_key` is 16/24/32 bytes, `key` is a valid `AesKey`, and
+    // ARMv8 AES support was verified above.
+    let rc = unsafe {
+        crown_asm_aes_v8_set_decrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key)
+    };
     debug_assert_eq!(rc, 0, "aes_v8_set_decrypt_key failed: {rc}");
     key
 }
 
 pub fn encrypt_block(inout: &mut [u8], key: &AesKey) {
+    assert!(inout.len() >= 16, "AES block must be at least 16 bytes");
+    assert!(supported(), "ARMv8 AES not supported");
     let p = inout.as_mut_ptr();
-    unsafe { aes_v8_encrypt(p, p, key) }
+    // SAFETY: `inout` has at least 16 bytes, `p` is derived once for valid
+    // in-place aliasing, `key` is a valid `AesKey`, and ARMv8 AES is supported.
+    unsafe { crown_asm_aes_v8_encrypt(p.cast_const(), p, key) }
 }
 
 pub fn decrypt_block(inout: &mut [u8], key: &AesKey) {
+    assert!(inout.len() >= 16, "AES block must be at least 16 bytes");
+    assert!(supported(), "ARMv8 AES not supported");
     let p = inout.as_mut_ptr();
-    unsafe { aes_v8_decrypt(p, p, key) }
+    // SAFETY: `inout` has at least 16 bytes, `p` is derived once for valid
+    // in-place aliasing, `key` is a valid `AesKey`, and ARMv8 AES is supported.
+    unsafe { crown_asm_aes_v8_decrypt(p.cast_const(), p, key) }
 }
 
 /// In-place CBC over full blocks (`enc != 0` encrypts). Updates `ivec` to the
 /// last ciphertext block, like OpenSSL. Decryption needs the inverse schedule
 /// (`aes_v8_cbc_encrypt` runs `aesd` then).
 pub fn cbc_encrypt(inout: &mut [u8], key: &AesKey, ivec: &mut [u8; 16], enc: bool) {
+    assert!(
+        inout.len().is_multiple_of(16),
+        "CBC length must be a multiple of 16"
+    );
+    if inout.is_empty() {
+        return;
+    }
+    assert!(supported(), "ARMv8 AES not supported");
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` length is a non-zero multiple of 16, `ptr` is derived
+    // once for valid in-place aliasing, `ivec` is 16 bytes, and ARMv8 AES is
+    // supported.
     unsafe {
-        aes_v8_cbc_encrypt(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
+        crown_asm_aes_v8_cbc_encrypt(
+            ptr.cast_const(),
+            ptr,
+            len,
             key,
             ivec.as_mut_ptr(),
             enc as i32,
@@ -110,18 +155,25 @@ pub fn cbc_encrypt(inout: &mut [u8], key: &AesKey, ivec: &mut [u8; 16], enc: boo
 
 /// In-place ECB over whole blocks (`enc != 0` encrypts).
 pub fn ecb_encrypt(inout: &mut [u8], key: &AesKey, enc: bool) {
+    assert!(
+        inout.len().is_multiple_of(16),
+        "ECB length must be a multiple of 16"
+    );
+    if inout.is_empty() {
+        return;
+    }
+    assert!(supported(), "ARMv8 AES not supported");
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` length is a non-zero multiple of 16, `ptr` is derived
+    // once for valid in-place aliasing, `key` is a valid `AesKey`, and ARMv8
+    // AES is supported.
     unsafe {
-        aes_v8_ecb_encrypt(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
-            key,
-            enc as i32,
-        );
+        crown_asm_aes_v8_ecb_encrypt(ptr.cast_const(), ptr, len, key, enc as i32);
     }
 }
 
-/// In-place CTR32 over `blocks` 16-byte blocks. `ivec` is the counter block,
+/// CTR32 over `blocks` 16-byte blocks. `ivec` is the counter block,
 /// read but not written back; the 32-bit counter lives in its last four bytes.
 #[allow(dead_code)]
 pub fn ctr32_encrypt_blocks(
@@ -131,9 +183,22 @@ pub fn ctr32_encrypt_blocks(
     key: &AesKey,
     ivec: &[u8; 16],
 ) {
-    debug_assert!(blocks > 0);
+    if blocks == 0 {
+        return;
+    }
+    let byte_len = blocks.checked_mul(16).expect("CTR32 length overflow");
+    assert!(inp.len() >= byte_len && out.len() >= byte_len);
+    assert!(supported(), "ARMv8 AES not supported");
+    // SAFETY: `inp` and `out` cover `blocks * 16` bytes (`blocks > 0`), `ivec`
+    // is 16 bytes, `key` is a valid `AesKey`, and ARMv8 AES is supported.
     unsafe {
-        aes_v8_ctr32_encrypt_blocks(inp.as_ptr(), out.as_mut_ptr(), blocks, key, ivec.as_ptr())
+        crown_asm_aes_v8_ctr32_encrypt_blocks(
+            inp.as_ptr(),
+            out.as_mut_ptr(),
+            blocks,
+            key,
+            ivec.as_ptr(),
+        )
     }
 }
 
@@ -145,9 +210,19 @@ pub fn ctr32_encrypt_blocks_in_place(
     key: &AesKey,
     ivec: &[u8; 16],
 ) {
-    debug_assert!(blocks > 0 && inout.len() >= blocks * 16);
+    if blocks == 0 {
+        return;
+    }
+    let byte_len = blocks.checked_mul(16).expect("CTR32 length overflow");
+    assert!(inout.len() >= byte_len);
+    assert!(supported(), "ARMv8 AES not supported");
     let ptr = inout.as_mut_ptr();
-    unsafe { aes_v8_ctr32_encrypt_blocks(ptr, ptr, blocks, key, ivec.as_ptr()) }
+    // SAFETY: `inout` covers `blocks * 16` bytes (`blocks > 0`), `ptr` is
+    // derived once for valid in-place aliasing, `ivec` is 16 bytes, and ARMv8
+    // AES is supported.
+    unsafe {
+        crown_asm_aes_v8_ctr32_encrypt_blocks(ptr.cast_const(), ptr, blocks, key, ivec.as_ptr())
+    }
 }
 
 /// In-place XTS over one data unit, ciphertext stealing included. `key1` is
@@ -155,26 +230,18 @@ pub fn ctr32_encrypt_blocks_in_place(
 /// otherwise), `key2` the tweak key (always an encryption schedule); `iv` is
 /// read but not updated, like `aes_v8_xts_encrypt`.
 pub fn xts_crypt(inout: &mut [u8], key1: &AesKey, key2: &AesKey, iv: &[u8; 16], enc: bool) {
-    debug_assert!(inout.len() >= 16);
+    assert!(inout.len() >= 16, "XTS data unit must be at least 16 bytes");
+    assert!(supported(), "ARMv8 AES not supported");
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `ptr` is derived once for valid
+    // in-place aliasing, `key1`/`key2` are valid `AesKey`s, `iv` is 16 bytes,
+    // and ARMv8 AES is supported.
     unsafe {
         if enc {
-            aes_v8_xts_encrypt(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
-                inout.len(),
-                key1,
-                key2,
-                iv.as_ptr(),
-            );
+            crown_asm_aes_v8_xts_encrypt(ptr.cast_const(), ptr, len, key1, key2, iv.as_ptr());
         } else {
-            aes_v8_xts_decrypt(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
-                inout.len(),
-                key1,
-                key2,
-                iv.as_ptr(),
-            );
+            crown_asm_aes_v8_xts_decrypt(ptr.cast_const(), ptr, len, key1, key2, iv.as_ptr());
         }
     }
 }

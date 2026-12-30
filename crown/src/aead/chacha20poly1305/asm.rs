@@ -78,7 +78,7 @@ impl Drop for SealData {
 
 #[cfg(crown_x86_64_asm)]
 extern "C" {
-    fn chacha20_poly1305_seal_sse41(
+    fn crown_asm_chacha20_poly1305_seal_sse41(
         out: *mut u8,
         inp: *const u8,
         in_len: usize,
@@ -86,7 +86,7 @@ extern "C" {
         ad_len: usize,
         data: *mut SealData,
     );
-    fn chacha20_poly1305_seal_avx2(
+    fn crown_asm_chacha20_poly1305_seal_avx2(
         out: *mut u8,
         inp: *const u8,
         in_len: usize,
@@ -94,7 +94,7 @@ extern "C" {
         ad_len: usize,
         data: *mut SealData,
     );
-    fn chacha20_poly1305_open_sse41(
+    fn crown_asm_chacha20_poly1305_open_sse41(
         out: *mut u8,
         inp: *const u8,
         in_len: usize,
@@ -102,7 +102,7 @@ extern "C" {
         ad_len: usize,
         data: *mut OpenData,
     );
-    fn chacha20_poly1305_open_avx2(
+    fn crown_asm_chacha20_poly1305_open_avx2(
         out: *mut u8,
         inp: *const u8,
         in_len: usize,
@@ -144,7 +144,7 @@ pub fn seal(
     counter: u32,
     nonce: &[u8; 12],
 ) -> crate::error::CryptoResult<[u8; 16]> {
-    debug_assert!(sse41_capable());
+    assert!(sse41_capable(), "SSE4.1 required for ChaCha20-Poly1305 asm");
     if out.len() < inp.len() {
         return Err(crate::error::CryptoError::BufferTooSmall);
     }
@@ -156,13 +156,13 @@ pub fn seal(
         extra_ciphertext_len: 0,
     };
     let call = if avx2_capable() {
-        chacha20_poly1305_seal_avx2
+        crown_asm_chacha20_poly1305_seal_avx2
     } else {
-        chacha20_poly1305_seal_sse41
+        crown_asm_chacha20_poly1305_seal_sse41
     };
     // SAFETY: `out` has capacity `>= inp.len()`, `inp` and `ad` are valid slices
     // for their lengths, `data` matches BoringSSL's 64-byte `seal_data` layout,
-    // and the caller checked `sse41_capable()` (plus `avx2_capable()` for AVX2).
+    // and SSE4.1 (plus AVX2+BMI2 when selected) was verified above.
     unsafe {
         call(
             out.as_mut_ptr(),
@@ -189,7 +189,7 @@ pub fn open(
     counter: u32,
     nonce: &[u8; 12],
 ) -> crate::error::CryptoResult<[u8; 16]> {
-    debug_assert!(sse41_capable());
+    assert!(sse41_capable(), "SSE4.1 required for ChaCha20-Poly1305 asm");
     if out.len() < inp.len() {
         return Err(crate::error::CryptoError::BufferTooSmall);
     }
@@ -199,13 +199,13 @@ pub fn open(
         nonce: *nonce,
     };
     let call = if avx2_capable() {
-        chacha20_poly1305_open_avx2
+        crown_asm_chacha20_poly1305_open_avx2
     } else {
-        chacha20_poly1305_open_sse41
+        crown_asm_chacha20_poly1305_open_sse41
     };
     // SAFETY: `out` has capacity `>= inp.len()`, `inp` and `ad` are valid slices
     // for their lengths, `data` matches BoringSSL's 48-byte `open_data` layout,
-    // and the caller checked `sse41_capable()` (plus `avx2_capable()` for AVX2).
+    // and SSE4.1 (plus AVX2+BMI2 when selected) was verified above.
     unsafe {
         call(
             out.as_mut_ptr(),
@@ -229,7 +229,7 @@ pub fn seal_inplace(
     key: &[u8; 32],
     nonce: &[u8; 12],
 ) -> crate::error::CryptoResult<[u8; 16]> {
-    debug_assert!(sse41_capable());
+    assert!(sse41_capable(), "SSE4.1 required for ChaCha20-Poly1305 asm");
     let mut data = SealData {
         key: *key,
         counter: 0,
@@ -238,22 +238,17 @@ pub fn seal_inplace(
         extra_ciphertext_len: 0,
     };
     let call = if avx2_capable() {
-        chacha20_poly1305_seal_avx2
+        crown_asm_chacha20_poly1305_seal_avx2
     } else {
-        chacha20_poly1305_seal_sse41
+        crown_asm_chacha20_poly1305_seal_sse41
     };
-    // SAFETY: BoringSSL's `chacha20_poly1305_seal_*` explicitly supports
-    // identical `out == inp` in-place buffers; `ad` and `data` are valid for
-    // their lengths and CPU capabilities were verified.
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `ptr` is derived once for valid in-place aliasing (`seal_*`
+    // supports `out == inp`), `ad` and `data` are valid for their lengths, and
+    // CPU capabilities were verified above.
     unsafe {
-        call(
-            inout.as_mut_ptr(),
-            inout.as_ptr(),
-            inout.len(),
-            ad.as_ptr(),
-            ad.len(),
-            &mut data,
-        );
+        call(ptr, ptr.cast_const(), len, ad.as_ptr(), ad.len(), &mut data);
     }
     let mut tag = [0u8; 16];
     tag.copy_from_slice(&data.key[..16]);
@@ -268,29 +263,24 @@ pub fn open_inplace(
     key: &[u8; 32],
     nonce: &[u8; 12],
 ) -> crate::error::CryptoResult<[u8; 16]> {
-    debug_assert!(sse41_capable());
+    assert!(sse41_capable(), "SSE4.1 required for ChaCha20-Poly1305 asm");
     let mut data = OpenData {
         key: *key,
         counter: 0,
         nonce: *nonce,
     };
     let call = if avx2_capable() {
-        chacha20_poly1305_open_avx2
+        crown_asm_chacha20_poly1305_open_avx2
     } else {
-        chacha20_poly1305_open_sse41
+        crown_asm_chacha20_poly1305_open_sse41
     };
-    // SAFETY: BoringSSL's `chacha20_poly1305_open_*` explicitly supports
-    // identical `out == inp` in-place buffers; `ad` and `data` are valid for
-    // their lengths and CPU capabilities were verified.
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `ptr` is derived once for valid in-place aliasing (`open_*`
+    // supports `out == inp`), `ad` and `data` are valid for their lengths, and
+    // CPU capabilities were verified above.
     unsafe {
-        call(
-            inout.as_mut_ptr(),
-            inout.as_ptr(),
-            inout.len(),
-            ad.as_ptr(),
-            ad.len(),
-            &mut data,
-        );
+        call(ptr, ptr.cast_const(), len, ad.as_ptr(), ad.len(), &mut data);
     }
     let mut tag = [0u8; 16];
     tag.copy_from_slice(&data.key[..16]);

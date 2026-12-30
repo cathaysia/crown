@@ -40,7 +40,10 @@ pub(crate) fn ghash_absorb(
 ) {
     #[cfg(crown_x86_64_asm)]
     {
-        crate::block::aes::gcm::asm::ghash_absorb(state, h, inputs);
+        if crate::block::aes::gcm::asm::ghash_clmul_supported() {
+            crate::block::aes::gcm::asm::ghash_absorb(state, h, inputs);
+            return;
+        }
     }
 
     #[cfg(crown_aarch64_asm)]
@@ -72,14 +75,22 @@ pub(crate) fn ghash_absorb(
         }
     }
 
-    #[cfg(not(crown_x86_64_asm))]
-    {
-        let mut table = GhashTable::new_with_state(h, state);
-        for input in inputs {
-            table.absorb_padded(input);
-        }
-        table.sum_into(state);
+    generic_ghash_absorb(state, h, inputs);
+}
+
+/// Portable constant-time GHASH continuing from `state`, used as the software
+/// fallback when hardware carryless multiplication is unavailable.
+#[allow(dead_code)]
+pub(crate) fn generic_ghash_absorb(
+    state: &mut [u8; GCM_BLOCK_SIZE],
+    h: &[u8; GCM_BLOCK_SIZE],
+    inputs: &[&[u8]],
+) {
+    let mut table = GhashTable::new_with_state(h, state);
+    for input in inputs {
+        table.absorb_padded(input);
     }
+    table.sum_into(state);
 }
 
 /// Portable constant-time GHASH entry point used as the software reference and

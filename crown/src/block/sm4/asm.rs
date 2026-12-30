@@ -40,29 +40,29 @@ core::arch::global_asm!(
 
 extern "C" {
     #[cfg(crown_x86_64_asm_exp)]
-    fn hw_x86_64_sm4_set_key(user_key: *const u8, key: *mut u32) -> i32;
+    fn crown_asm_hw_x86_64_sm4_set_key(user_key: *const u8, key: *mut u32) -> i32;
     #[cfg(crown_x86_64_asm_exp)]
-    fn hw_x86_64_sm4_encrypt(inp: *const u8, out: *mut u8, ks: *const u32);
+    fn crown_asm_hw_x86_64_sm4_encrypt(inp: *const u8, out: *mut u8, ks: *const u32);
     #[cfg(crown_x86_64_asm_exp)]
-    fn hw_x86_64_sm4_decrypt(inp: *const u8, out: *mut u8, ks: *const u32);
+    fn crown_asm_hw_x86_64_sm4_decrypt(inp: *const u8, out: *mut u8, ks: *const u32);
 
     #[cfg(crown_aarch64_asm_exp)]
-    fn sm4_v8_set_encrypt_key(user_key: *const u8, key: *mut u32);
+    fn crown_asm_sm4_v8_set_encrypt_key(user_key: *const u8, key: *mut u32);
     #[cfg(crown_aarch64_asm_exp)]
-    fn sm4_v8_set_decrypt_key(user_key: *const u8, key: *mut u32);
+    fn crown_asm_sm4_v8_set_decrypt_key(user_key: *const u8, key: *mut u32);
     #[cfg(crown_aarch64_asm_exp)]
-    fn sm4_v8_encrypt(inp: *const u8, out: *mut u8, ks: *const u32);
+    fn crown_asm_sm4_v8_encrypt(inp: *const u8, out: *mut u8, ks: *const u32);
     #[cfg(crown_aarch64_asm_exp)]
-    fn sm4_v8_decrypt(inp: *const u8, out: *mut u8, ks: *const u32);
+    fn crown_asm_sm4_v8_decrypt(inp: *const u8, out: *mut u8, ks: *const u32);
 
     #[cfg(crown_riscv64_asm)]
-    fn rv64i_zvksed_sm4_set_encrypt_key(user_key: *const u8, key: *mut u32) -> i32;
+    fn crown_asm_rv64i_zvksed_sm4_set_encrypt_key(user_key: *const u8, key: *mut u32) -> i32;
     #[cfg(crown_riscv64_asm)]
-    fn rv64i_zvksed_sm4_set_decrypt_key(user_key: *const u8, key: *mut u32) -> i32;
+    fn crown_asm_rv64i_zvksed_sm4_set_decrypt_key(user_key: *const u8, key: *mut u32) -> i32;
     #[cfg(crown_riscv64_asm)]
-    fn rv64i_zvksed_sm4_encrypt(inp: *const u8, out: *mut u8, ks: *const u32);
+    fn crown_asm_rv64i_zvksed_sm4_encrypt(inp: *const u8, out: *mut u8, ks: *const u32);
     #[cfg(crown_riscv64_asm)]
-    fn rv64i_zvksed_sm4_decrypt(inp: *const u8, out: *mut u8, ks: *const u32);
+    fn crown_asm_rv64i_zvksed_sm4_decrypt(inp: *const u8, out: *mut u8, ks: *const u32);
 }
 
 /// SM4-NI needs AVX2 (CPUID leaf 7.0 EBX bit 5 -> ia32cap[2] bit 5) plus
@@ -92,8 +92,13 @@ pub fn sm4_supported() -> bool {
 #[cfg(crown_x86_64_asm_exp)]
 #[allow(dead_code)] // compared against the software schedule in tests
 pub fn set_key(user_key: &[u8], key: &mut [u32]) {
+    assert!(user_key.len() >= 16, "SM4 key must be at least 16 bytes");
+    assert!(key.len() >= 32, "SM4 key schedule must hold 32 u32 words");
+    assert!(sm4_supported(), "SM4-NI not supported");
+    // SAFETY: `user_key` has at least 16 readable bytes, `key` has at least 32
+    // writable `u32` words, and SM4-NI support was verified above.
     unsafe {
-        hw_x86_64_sm4_set_key(user_key.as_ptr(), key.as_mut_ptr());
+        crown_asm_hw_x86_64_sm4_set_key(user_key.as_ptr(), key.as_mut_ptr());
     }
 }
 
@@ -102,9 +107,13 @@ pub fn set_key(user_key: &[u8], key: &mut [u32]) {
 /// alongside `Sm4.ek`/`Sm4.dk`.
 #[cfg(crown_aarch64_asm_exp)]
 pub fn set_keys(user_key: &[u8], enc: &mut [u32; 32], dec: &mut [u32; 32]) {
+    assert!(user_key.len() >= 16, "SM4 key must be at least 16 bytes");
+    assert!(sm4_supported(), "ARMv8 SM4 not supported");
+    // SAFETY: `user_key` has at least 16 readable bytes, `enc` and `dec` are
+    // 32-word `u32` arrays, and ARMv8 SM4 support was verified above.
     unsafe {
-        sm4_v8_set_encrypt_key(user_key.as_ptr(), enc.as_mut_ptr());
-        sm4_v8_set_decrypt_key(user_key.as_ptr(), dec.as_mut_ptr());
+        crown_asm_sm4_v8_set_encrypt_key(user_key.as_ptr(), enc.as_mut_ptr());
+        crown_asm_sm4_v8_set_decrypt_key(user_key.as_ptr(), dec.as_mut_ptr());
     }
 }
 
@@ -112,11 +121,15 @@ pub fn set_keys(user_key: &[u8], enc: &mut [u32; 32], dec: &mut [u32; 32]) {
 /// `SM4_KEY` pair, which `rv64i_zvksed_sm4_{en,de}crypt` consume.
 #[cfg(crown_riscv64_asm)]
 pub fn set_keys(user_key: &[u8], enc: &mut [u32; 32], dec: &mut [u32; 32]) {
+    assert!(user_key.len() >= 16, "SM4 key must be at least 16 bytes");
+    assert!(sm4_supported(), "RISC-V Zvksed SM4 not supported");
+    // SAFETY: `user_key` has at least 16 readable bytes, `enc` and `dec` are
+    // 32-word `u32` arrays, and Zvkb + Zvksed + VLEN >= 128 was verified above.
     unsafe {
         // The Zvksed writers return 1 on success, like the Zvkned ones.
-        let rc = rv64i_zvksed_sm4_set_encrypt_key(user_key.as_ptr(), enc.as_mut_ptr());
+        let rc = crown_asm_rv64i_zvksed_sm4_set_encrypt_key(user_key.as_ptr(), enc.as_mut_ptr());
         debug_assert!(rc >= 0, "rv64i_zvksed_sm4_set_encrypt_key failed: {rc}");
-        let rc = rv64i_zvksed_sm4_set_decrypt_key(user_key.as_ptr(), dec.as_mut_ptr());
+        let rc = crown_asm_rv64i_zvksed_sm4_set_decrypt_key(user_key.as_ptr(), dec.as_mut_ptr());
         debug_assert!(rc >= 0, "rv64i_zvksed_sm4_set_decrypt_key failed: {rc}");
     }
 }
@@ -124,53 +137,85 @@ pub fn set_keys(user_key: &[u8], enc: &mut [u32; 32], dec: &mut [u32; 32]) {
 /// Encrypt one 16-byte block in place.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn encrypt_block(inout: &mut [u8], ks: &[u32]) {
+    assert!(inout.len() >= 16, "SM4 block must be at least 16 bytes");
+    assert!(ks.len() >= 32, "SM4 key schedule must hold 32 u32 words");
+    assert!(sm4_supported(), "SM4-NI not supported");
     let p = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `p` is derived once for valid
+    // in-place aliasing, `ks` has 32 words, and SM4-NI is supported.
     unsafe {
-        hw_x86_64_sm4_encrypt(p, p, ks.as_ptr());
+        crown_asm_hw_x86_64_sm4_encrypt(p.cast_const(), p, ks.as_ptr());
     }
 }
 
 /// Decrypt one 16-byte block in place, using the forward key schedule.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn decrypt_block(inout: &mut [u8], ks: &[u32]) {
+    assert!(inout.len() >= 16, "SM4 block must be at least 16 bytes");
+    assert!(ks.len() >= 32, "SM4 key schedule must hold 32 u32 words");
+    assert!(sm4_supported(), "SM4-NI not supported");
     let p = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `p` is derived once for valid
+    // in-place aliasing, `ks` has 32 words, and SM4-NI is supported.
     unsafe {
-        hw_x86_64_sm4_decrypt(p, p, ks.as_ptr());
+        crown_asm_hw_x86_64_sm4_decrypt(p.cast_const(), p, ks.as_ptr());
     }
 }
 
 /// Encrypt one 16-byte block in place with the ARMv8 schedule.
 #[cfg(crown_aarch64_asm_exp)]
 pub fn encrypt_block(inout: &mut [u8], ks: &[u32]) {
+    assert!(inout.len() >= 16, "SM4 block must be at least 16 bytes");
+    assert!(ks.len() >= 32, "SM4 key schedule must hold 32 u32 words");
+    assert!(sm4_supported(), "ARMv8 SM4 not supported");
     let p = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `p` is derived once for valid
+    // in-place aliasing, `ks` has 32 words, and ARMv8 SM4 is supported.
     unsafe {
-        sm4_v8_encrypt(p, p, ks.as_ptr());
+        crown_asm_sm4_v8_encrypt(p.cast_const(), p, ks.as_ptr());
     }
 }
 
 /// Decrypt one 16-byte block in place with the ARMv8 inverse schedule.
 #[cfg(crown_aarch64_asm_exp)]
 pub fn decrypt_block(inout: &mut [u8], ks: &[u32]) {
+    assert!(inout.len() >= 16, "SM4 block must be at least 16 bytes");
+    assert!(ks.len() >= 32, "SM4 key schedule must hold 32 u32 words");
+    assert!(sm4_supported(), "ARMv8 SM4 not supported");
     let p = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `p` is derived once for valid
+    // in-place aliasing, `ks` has 32 words, and ARMv8 SM4 is supported.
     unsafe {
-        sm4_v8_decrypt(p, p, ks.as_ptr());
+        crown_asm_sm4_v8_decrypt(p.cast_const(), p, ks.as_ptr());
     }
 }
 
 /// Encrypt one 16-byte block in place with the Zvksed schedule.
 #[cfg(crown_riscv64_asm)]
 pub fn encrypt_block(inout: &mut [u8], ks: &[u32]) {
+    assert!(inout.len() >= 16, "SM4 block must be at least 16 bytes");
+    assert!(ks.len() >= 32, "SM4 key schedule must hold 32 u32 words");
+    assert!(sm4_supported(), "RISC-V Zvksed SM4 not supported");
     let p = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `p` is derived once for valid
+    // in-place aliasing, `ks` has 32 words, and Zvkb + Zvksed + VLEN >= 128
+    // was verified above.
     unsafe {
-        rv64i_zvksed_sm4_encrypt(p, p, ks.as_ptr());
+        crown_asm_rv64i_zvksed_sm4_encrypt(p.cast_const(), p, ks.as_ptr());
     }
 }
 
 /// Decrypt one 16-byte block in place with the Zvksed inverse schedule.
 #[cfg(crown_riscv64_asm)]
 pub fn decrypt_block(inout: &mut [u8], ks: &[u32]) {
+    assert!(inout.len() >= 16, "SM4 block must be at least 16 bytes");
+    assert!(ks.len() >= 32, "SM4 key schedule must hold 32 u32 words");
+    assert!(sm4_supported(), "RISC-V Zvksed SM4 not supported");
     let p = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `p` is derived once for valid
+    // in-place aliasing, `ks` has 32 words, and Zvkb + Zvksed + VLEN >= 128
+    // was verified above.
     unsafe {
-        rv64i_zvksed_sm4_decrypt(p, p, ks.as_ptr());
+        crown_asm_rv64i_zvksed_sm4_decrypt(p.cast_const(), p, ks.as_ptr());
     }
 }

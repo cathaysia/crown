@@ -39,15 +39,19 @@ extern "C" {
     /// # Parameters
     /// - `state`: Pointer to SHA-512 state (8 u64 values: h0..h7)
     /// - `data`: Pointer to input data blocks
-    /// - `num_blocks`: Number of 128-byte blocks to process
+    /// - `num_blocks`: Number of 128-byte blocks to process (`size_t`)
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
-    fn sha512_block_data_order(state: *mut u64, data: *const u8, num_blocks: u32);
+    fn crown_asm_sha512_block_data_order(state: *mut u64, data: *const u8, num_blocks: usize);
 
     /// The `Zvkb + Zvknhb` vector body. `sha_riscv.c` selects it from the
     /// same capability test as [`supported`]; the state is addressed through
     /// an indexed load/store of the 64 bytes at `state`.
     #[cfg(crown_riscv64_asm)]
-    fn sha512_block_data_order_zvkb_zvknhb(state: *mut u64, data: *const u8, num_blocks: usize);
+    fn crown_asm_sha512_block_data_order_zvkb_zvknhb(
+        state: *mut u64,
+        data: *const u8,
+        num_blocks: usize,
+    );
 }
 
 /// `sha_riscv.c`: the vector body needs `Zvkb` (`Zvbb` counts as a superset),
@@ -61,9 +65,9 @@ pub(crate) fn supported() -> bool {
 /// Process SHA-512 blocks using the assembly implementation.
 ///
 /// The x86_64 and aarch64 bodies dispatch internally (on
-/// `OPENSSL_ia32cap_P` / `OPENSSL_armcap_P`, the latter published here
-/// first); the riscv64 vector body is only correct on a CPU that passes
-/// [`supported`], which the caller checks.
+/// `crown_asm_OPENSSL_ia32cap_P` / `crown_asm_OPENSSL_armcap_P`, the latter
+/// published here first); the riscv64 vector body is only correct on a CPU
+/// that passes [`supported`], which the caller checks.
 pub(crate) fn block<const N: usize>(d: &mut Sha512Core<N>, p: &[u8]) -> CryptoResult<()> {
     let len = p.len();
     if len == 0 {
@@ -79,11 +83,14 @@ pub(crate) fn block<const N: usize>(d: &mut Sha512Core<N>, p: &[u8]) -> CryptoRe
     #[cfg(crown_aarch64_asm)]
     crate::utils::cpuid::armcap();
 
+    // SAFETY: `d.h` is an 8-element `u64` state array, `p` contains at least
+    // `num_blocks * 128` readable bytes (`num_blocks > 0`), and CPU
+    // capabilities are initialized (or verified by `supported()` on riscv64).
     unsafe {
         #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
-        sha512_block_data_order(d.h.as_mut_ptr(), p.as_ptr(), num_blocks as u32);
+        crown_asm_sha512_block_data_order(d.h.as_mut_ptr(), p.as_ptr(), num_blocks);
         #[cfg(crown_riscv64_asm)]
-        sha512_block_data_order_zvkb_zvknhb(d.h.as_mut_ptr(), p.as_ptr(), num_blocks);
+        crown_asm_sha512_block_data_order_zvkb_zvknhb(d.h.as_mut_ptr(), p.as_ptr(), num_blocks);
     }
 
     Ok(())

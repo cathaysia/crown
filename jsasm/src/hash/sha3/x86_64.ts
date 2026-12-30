@@ -300,6 +300,7 @@ code += `	mov	${C[0]},${T[0]}
 .cfi_endproc
 .size	__KeccakF1600,.-__KeccakF1600
 
+.globl	KeccakF1600
 .type	KeccakF1600,@abi-omnipotent
 .align	32
 KeccakF1600:

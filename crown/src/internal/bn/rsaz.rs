@@ -63,9 +63,9 @@ core::arch::global_asm!(
 
 #[cfg(crown_x86_64_asm_exp)]
 extern "C" {
-    fn rsaz_512_sqr(out: *mut u64, inp: *const u64, n: *const u64, n0: u64, times: i32);
-    fn rsaz_512_mul(out: *mut u64, a: *const u64, b: *const u64, n: *const u64, n0: u64);
-    fn rsaz_512_mul_gather4(
+    fn crown_asm_rsaz_512_sqr(out: *mut u64, inp: *const u64, n: *const u64, n0: u64, times: i32);
+    fn crown_asm_rsaz_512_mul(out: *mut u64, a: *const u64, b: *const u64, n: *const u64, n0: u64);
+    fn crown_asm_rsaz_512_mul_gather4(
         out: *mut u64,
         a: *const u64,
         tbl: *const u64,
@@ -73,7 +73,7 @@ extern "C" {
         n0: u64,
         power: u32,
     );
-    fn rsaz_512_mul_scatter4(
+    fn crown_asm_rsaz_512_mul_scatter4(
         out: *mut u64,
         a: *const u64,
         n: *const u64,
@@ -81,17 +81,29 @@ extern "C" {
         tbl: *mut u64,
         power: u32,
     );
-    fn rsaz_512_mul_by_one(out: *mut u64, a: *const u64, n: *const u64, n0: u64);
-    fn rsaz_512_scatter4(tbl: *mut u64, val: *const u64, power: i32);
-    fn rsaz_512_gather4(val: *mut u64, tbl: *const u64, power: i32);
+    fn crown_asm_rsaz_512_mul_by_one(out: *mut u64, a: *const u64, n: *const u64, n0: u64);
+    fn crown_asm_rsaz_512_scatter4(tbl: *mut u64, val: *const u64, power: i32);
+    fn crown_asm_rsaz_512_gather4(val: *mut u64, tbl: *const u64, power: i32);
 
-    fn rsaz_1024_sqr_avx2(rp: *mut u64, ap: *const u64, np: *const u64, n0: u64, rep: i32);
-    fn rsaz_1024_mul_avx2(rp: *mut u64, ap: *const u64, bp: *const u64, np: *const u64, n0: u64);
-    fn rsaz_1024_norm2red_avx2(red: *mut u64, norm: *const u64);
-    fn rsaz_1024_red2norm_avx2(norm: *mut u64, red: *const u64);
-    fn rsaz_1024_scatter5_avx2(tbl: *mut u64, val: *const u64, i: i32);
-    fn rsaz_1024_gather5_avx2(val: *mut u64, tbl: *const u64, i: i32);
-    fn rsaz_avx2_eligible() -> i32;
+    fn crown_asm_rsaz_1024_sqr_avx2(
+        rp: *mut u64,
+        ap: *const u64,
+        np: *const u64,
+        n0: u64,
+        rep: i32,
+    );
+    fn crown_asm_rsaz_1024_mul_avx2(
+        rp: *mut u64,
+        ap: *const u64,
+        bp: *const u64,
+        np: *const u64,
+        n0: u64,
+    );
+    fn crown_asm_rsaz_1024_norm2red_avx2(red: *mut u64, norm: *const u64);
+    fn crown_asm_rsaz_1024_red2norm_avx2(norm: *mut u64, red: *const u64);
+    fn crown_asm_rsaz_1024_scatter5_avx2(tbl: *mut u64, val: *const u64, i: i32);
+    fn crown_asm_rsaz_1024_gather5_avx2(val: *mut u64, tbl: *const u64, i: i32);
+    fn crown_asm_rsaz_avx2_eligible() -> i32;
 }
 
 /// Word count of the 512-bit helpers' operands (R = 2^512).
@@ -118,46 +130,57 @@ pub const SCATTER5_WORDS: usize = 576;
 /// square-and-multiply loop in `RSAZ_512_mod_exp`.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn sqr_512(out: &mut [u64], a: &[u64], n: &[u64], n0: u64, times: u32) {
-    debug_assert_eq!(out.len(), LIMBS_512);
-    debug_assert_eq!(a.len(), LIMBS_512);
-    debug_assert_eq!(n.len(), LIMBS_512);
+    assert_eq!(out.len(), LIMBS_512);
+    assert_eq!(a.len(), LIMBS_512);
+    assert_eq!(n.len(), LIMBS_512);
+    assert!(
+        times >= 1 && times <= i32::MAX as u32,
+        "rsaz_512_sqr requires 1 <= times <= i32::MAX"
+    );
+    // SAFETY: `out`, `a`, and `n` each hold exactly 8 `u64` limbs and `times`
+    // is a positive `i32`.
     unsafe {
-        rsaz_512_sqr(out.as_mut_ptr(), a.as_ptr(), n.as_ptr(), n0, times as i32);
+        crown_asm_rsaz_512_sqr(out.as_mut_ptr(), a.as_ptr(), n.as_ptr(), n0, times as i32);
     }
 }
 
 /// `out = a * b * R^-1 mod n` with R = 2^512 (Montgomery multiplication).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn mul_512(out: &mut [u64], a: &[u64], b: &[u64], n: &[u64], n0: u64) {
-    debug_assert_eq!(out.len(), LIMBS_512);
-    debug_assert_eq!(a.len(), LIMBS_512);
-    debug_assert_eq!(b.len(), LIMBS_512);
-    debug_assert_eq!(n.len(), LIMBS_512);
+    assert_eq!(out.len(), LIMBS_512);
+    assert_eq!(a.len(), LIMBS_512);
+    assert_eq!(b.len(), LIMBS_512);
+    assert_eq!(n.len(), LIMBS_512);
+    // SAFETY: `out`, `a`, `b`, and `n` each hold exactly 8 `u64` limbs.
     unsafe {
-        rsaz_512_mul(out.as_mut_ptr(), a.as_ptr(), b.as_ptr(), n.as_ptr(), n0);
+        crown_asm_rsaz_512_mul(out.as_mut_ptr(), a.as_ptr(), b.as_ptr(), n.as_ptr(), n0);
     }
 }
 
 /// `out = a * R^-1 mod n` (Montgomery reduction by the constant 1).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn mul_by_one_512(out: &mut [u64], a: &[u64], n: &[u64], n0: u64) {
-    debug_assert_eq!(out.len(), LIMBS_512);
-    debug_assert_eq!(a.len(), LIMBS_512);
-    debug_assert_eq!(n.len(), LIMBS_512);
+    assert_eq!(out.len(), LIMBS_512);
+    assert_eq!(a.len(), LIMBS_512);
+    assert_eq!(n.len(), LIMBS_512);
+    // SAFETY: `out`, `a`, and `n` each hold exactly 8 `u64` limbs.
     unsafe {
-        rsaz_512_mul_by_one(out.as_mut_ptr(), a.as_ptr(), n.as_ptr(), n0);
+        crown_asm_rsaz_512_mul_by_one(out.as_mut_ptr(), a.as_ptr(), n.as_ptr(), n0);
     }
 }
 
 /// `out = a * tbl[power] * R^-1 mod n`, gathering from a scattered table.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn mul_gather4_512(out: &mut [u64], a: &[u64], tbl: &[u64], n: &[u64], n0: u64, power: u32) {
-    debug_assert_eq!(out.len(), LIMBS_512);
-    debug_assert_eq!(a.len(), LIMBS_512);
-    debug_assert_eq!(n.len(), LIMBS_512);
-    debug_assert!(tbl.len() >= SCATTER4_STRIDE * LIMBS_512);
+    assert_eq!(out.len(), LIMBS_512);
+    assert_eq!(a.len(), LIMBS_512);
+    assert_eq!(n.len(), LIMBS_512);
+    assert!(tbl.len() >= SCATTER4_STRIDE * LIMBS_512);
+    assert!(power < SCATTER4_STRIDE as u32);
+    // SAFETY: `out`, `a`, `n` hold 8 limbs, `tbl` holds at least 16 * 8 limbs,
+    // and `power < 16`.
     unsafe {
-        rsaz_512_mul_gather4(
+        crown_asm_rsaz_512_mul_gather4(
             out.as_mut_ptr(),
             a.as_ptr(),
             tbl.as_ptr(),
@@ -180,12 +203,15 @@ pub fn mul_scatter4_512(
     tbl: &mut [u64],
     power: u32,
 ) {
-    debug_assert_eq!(out.len(), LIMBS_512);
-    debug_assert_eq!(a.len(), LIMBS_512);
-    debug_assert_eq!(n.len(), LIMBS_512);
-    debug_assert!(tbl.len() >= SCATTER4_STRIDE * LIMBS_512);
+    assert_eq!(out.len(), LIMBS_512);
+    assert_eq!(a.len(), LIMBS_512);
+    assert_eq!(n.len(), LIMBS_512);
+    assert!(tbl.len() >= SCATTER4_STRIDE * LIMBS_512);
+    assert!(power < SCATTER4_STRIDE as u32);
+    // SAFETY: `out`, `a`, `n` hold 8 limbs, `tbl` holds at least 16 * 8 limbs,
+    // and `power < 16`.
     unsafe {
-        rsaz_512_mul_scatter4(
+        crown_asm_rsaz_512_mul_scatter4(
             out.as_mut_ptr(),
             a.as_ptr(),
             n.as_ptr(),
@@ -200,22 +226,26 @@ pub fn mul_scatter4_512(
 /// limb `i` of entry `power` lives at `tbl[power + i * 16]`.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn scatter4_512(tbl: &mut [u64], val: &[u64], power: u32) {
-    debug_assert_eq!(val.len(), LIMBS_512);
-    debug_assert!(tbl.len() >= SCATTER4_STRIDE * LIMBS_512);
-    debug_assert!(power < SCATTER4_STRIDE as u32);
+    assert_eq!(val.len(), LIMBS_512);
+    assert!(tbl.len() >= SCATTER4_STRIDE * LIMBS_512);
+    assert!(power < SCATTER4_STRIDE as u32);
+    // SAFETY: `val` holds 8 limbs, `tbl` holds at least 16 * 8 limbs, and
+    // `power < 16`.
     unsafe {
-        rsaz_512_scatter4(tbl.as_mut_ptr(), val.as_ptr(), power as i32);
+        crown_asm_rsaz_512_scatter4(tbl.as_mut_ptr(), val.as_ptr(), power as i32);
     }
 }
 
 /// Load table entry `power` into `val` (inverse of [`scatter4_512`]).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn gather4_512(val: &mut [u64], tbl: &[u64], power: u32) {
-    debug_assert_eq!(val.len(), LIMBS_512);
-    debug_assert!(tbl.len() >= SCATTER4_STRIDE * LIMBS_512);
-    debug_assert!(power < SCATTER4_STRIDE as u32);
+    assert_eq!(val.len(), LIMBS_512);
+    assert!(tbl.len() >= SCATTER4_STRIDE * LIMBS_512);
+    assert!(power < SCATTER4_STRIDE as u32);
+    // SAFETY: `val` holds 8 limbs, `tbl` holds at least 16 * 8 limbs, and
+    // `power < 16`.
     unsafe {
-        rsaz_512_gather4(val.as_mut_ptr(), tbl.as_ptr(), power as i32);
+        crown_asm_rsaz_512_gather4(val.as_mut_ptr(), tbl.as_ptr(), power as i32);
     }
 }
 
@@ -223,12 +253,15 @@ pub fn gather4_512(val: &mut [u64], tbl: &[u64], power: u32) {
 /// (R = 2^1044). All four buffers are [`RED_LEN`] words.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn mul_1024_avx2(out: &mut [u64], a: &[u64], b: &[u64], n: &[u64], n0: u64) {
-    debug_assert_eq!(out.len(), RED_LEN);
-    debug_assert_eq!(a.len(), RED_LEN);
-    debug_assert_eq!(b.len(), RED_LEN);
-    debug_assert_eq!(n.len(), RED_LEN);
+    assert_eq!(out.len(), RED_LEN);
+    assert_eq!(a.len(), RED_LEN);
+    assert_eq!(b.len(), RED_LEN);
+    assert_eq!(n.len(), RED_LEN);
+    assert!(has_avx2(), "AVX2 required for rsaz_1024_mul_avx2");
+    // SAFETY: All four buffers hold `RED_LEN` (40) `u64` words and AVX2
+    // support was verified above via `has_avx2()`.
     unsafe {
-        rsaz_1024_mul_avx2(out.as_mut_ptr(), a.as_ptr(), b.as_ptr(), n.as_ptr(), n0);
+        crown_asm_rsaz_1024_mul_avx2(out.as_mut_ptr(), a.as_ptr(), b.as_ptr(), n.as_ptr(), n0);
     }
 }
 
@@ -236,11 +269,18 @@ pub fn mul_1024_avx2(out: &mut [u64], a: &[u64], b: &[u64], n: &[u64], n0: u64) 
 /// squarings in the redundant form.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn sqr_1024_avx2(out: &mut [u64], a: &[u64], n: &[u64], n0: u64, rep: u32) {
-    debug_assert_eq!(out.len(), RED_LEN);
-    debug_assert_eq!(a.len(), RED_LEN);
-    debug_assert_eq!(n.len(), RED_LEN);
+    assert_eq!(out.len(), RED_LEN);
+    assert_eq!(a.len(), RED_LEN);
+    assert_eq!(n.len(), RED_LEN);
+    assert!(
+        rep >= 1 && rep <= i32::MAX as u32,
+        "rsaz_1024_sqr_avx2 requires 1 <= rep <= i32::MAX"
+    );
+    assert!(has_avx2(), "AVX2 required for rsaz_1024_sqr_avx2");
+    // SAFETY: All buffers hold `RED_LEN` (40) `u64` words, `rep` is a positive
+    // `i32`, and AVX2 support was verified above via `has_avx2()`.
     unsafe {
-        rsaz_1024_sqr_avx2(out.as_mut_ptr(), a.as_ptr(), n.as_ptr(), n0, rep as i32);
+        crown_asm_rsaz_1024_sqr_avx2(out.as_mut_ptr(), a.as_ptr(), n.as_ptr(), n0, rep as i32);
     }
 }
 
@@ -248,31 +288,36 @@ pub fn sqr_1024_avx2(out: &mut [u64], a: &[u64], n: &[u64], n0: u64, rep: u32) {
 /// 29-bit-digit redundant form.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn norm2red_1024(red: &mut [u64], norm: &[u64]) {
-    debug_assert_eq!(red.len(), RED_LEN);
-    debug_assert_eq!(norm.len(), LIMBS_1024);
+    assert_eq!(red.len(), RED_LEN);
+    assert_eq!(norm.len(), LIMBS_1024);
+    // SAFETY: `red` holds 40 `u64` words and `norm` holds 16 `u64` words.
     unsafe {
-        rsaz_1024_norm2red_avx2(red.as_mut_ptr(), norm.as_ptr());
+        crown_asm_rsaz_1024_norm2red_avx2(red.as_mut_ptr(), norm.as_ptr());
     }
 }
 
 /// Convert a 40-word redundant-form value back to 16 normal limbs.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn red2norm_1024(norm: &mut [u64], red: &[u64]) {
-    debug_assert_eq!(norm.len(), LIMBS_1024);
-    debug_assert_eq!(red.len(), RED_LEN);
+    assert_eq!(norm.len(), LIMBS_1024);
+    assert_eq!(red.len(), RED_LEN);
+    // SAFETY: `norm` holds 16 `u64` words and `red` holds 40 `u64` words.
     unsafe {
-        rsaz_1024_red2norm_avx2(norm.as_mut_ptr(), red.as_ptr());
+        crown_asm_rsaz_1024_red2norm_avx2(norm.as_mut_ptr(), red.as_ptr());
     }
 }
 
 /// Store redundant-form `val` as scatter5 table entry `i` (0..32).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn scatter5_1024_avx2(tbl: &mut [u64], val: &[u64], i: u32) {
-    debug_assert_eq!(val.len(), RED_LEN);
-    debug_assert!(tbl.len() >= SCATTER5_WORDS);
-    debug_assert!(i < 32);
+    assert_eq!(val.len(), RED_LEN);
+    assert!(tbl.len() >= SCATTER5_WORDS);
+    assert!(i < 32);
+    assert!(has_avx2(), "AVX2 required for rsaz_1024_scatter5_avx2");
+    // SAFETY: `val` holds 40 words, `tbl` holds at least `SCATTER5_WORDS`,
+    // `i < 32`, and AVX2 support was verified above.
     unsafe {
-        rsaz_1024_scatter5_avx2(tbl.as_mut_ptr(), val.as_ptr(), i as i32);
+        crown_asm_rsaz_1024_scatter5_avx2(tbl.as_mut_ptr(), val.as_ptr(), i as i32);
     }
 }
 
@@ -282,24 +327,37 @@ pub fn scatter5_1024_avx2(tbl: &mut [u64], val: &[u64], i: u32) {
 /// `vmovdqa` (OpenSSL 64-byte-aligns its storage).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn gather5_1024_avx2(val: &mut [u64], tbl: &[u64], i: u32) {
-    debug_assert_eq!(val.len(), RED_LEN);
-    debug_assert!(tbl.len() >= SCATTER5_WORDS);
-    debug_assert!(i < 32);
-    debug_assert_eq!(
-        tbl.as_ptr() as usize % 32,
-        0,
+    assert_eq!(val.len(), RED_LEN);
+    assert!(tbl.len() >= SCATTER5_WORDS);
+    assert!(i < 32);
+    assert!(
+        (tbl.as_ptr() as usize).is_multiple_of(32),
         "rsaz_1024_gather5_avx2 table must be 32-byte aligned"
     );
+    assert!(has_avx2(), "AVX2 required for rsaz_1024_gather5_avx2");
+    // SAFETY: `val` holds 40 words, `tbl` holds at least `SCATTER5_WORDS` and
+    // is 32-byte aligned for `vmovdqa`, `i < 32`, and AVX2 support was verified.
     unsafe {
-        rsaz_1024_gather5_avx2(val.as_mut_ptr(), tbl.as_ptr(), i as i32);
+        crown_asm_rsaz_1024_gather5_avx2(val.as_mut_ptr(), tbl.as_ptr(), i as i32);
     }
 }
 
-/// True when the CPU exposes the AVX2 + BMI2 bits `rsaz_avx2_eligible`
-/// requires (OPENSSL_ia32cap_P+8 & 0x80100 == 0x80100 and AVX2 bit 5).
+/// True when the CPU and OS expose AVX2 (`crown_asm_OPENSSL_ia32cap_P[2]` bit 5).
+#[cfg(crown_x86_64_asm_exp)]
+#[inline]
+pub(crate) fn has_avx2() -> bool {
+    crate::utils::cpuid::ia32cap(2) & (1 << 5) != 0
+}
+
+/// True when OpenSSL's `rsaz_avx2_eligible` heuristic selects the AVX2
+/// 1024-bit RSAZ driver: AVX2 is present and BMI2+ADX are not both present
+/// (CPUs with BMI2+ADX prefer the ADX `mont5` path instead).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn avx2_eligible() -> bool {
-    unsafe { rsaz_avx2_eligible() != 0 }
+    let _ = crate::utils::cpuid::ia32cap(2);
+    // SAFETY: `crown_asm_OPENSSL_ia32cap_P` was initialized above via `ia32cap(2)`
+    // and `crown_asm_rsaz_avx2_eligible` only reads its capability word.
+    unsafe { crown_asm_rsaz_avx2_eligible() != 0 }
 }
 
 // ---------------------------------------------------------------------------

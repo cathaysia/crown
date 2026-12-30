@@ -52,20 +52,20 @@ core::arch::global_asm!(
 
 extern "C" {
     #[cfg(crown_x86_64_asm)]
-    fn gcm_init_clmul(htbl: *mut u8, h: *const u8);
+    fn crown_asm_gcm_init_clmul(htbl: *mut u8, h: *const u8);
     #[cfg(crown_x86_64_asm)]
-    fn gcm_init_avx(htbl: *mut u8, h: *const u8);
+    fn crown_asm_gcm_init_avx(htbl: *mut u8, h: *const u8);
     #[cfg(crown_x86_64_asm)]
-    fn gcm_ghash_clmul(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
+    fn crown_asm_gcm_ghash_clmul(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
     #[cfg(crown_x86_64_asm)]
-    fn gcm_ghash_avx(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
+    fn crown_asm_gcm_ghash_avx(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
 
     /// Builds the 256-byte PMULL Htable (H^1..H^8) from H in the byte-swapped
     /// form CRYPTO_gcm128_init stores in `ctx->H.u`.
     #[cfg(crown_aarch64_asm)]
-    fn gcm_init_v8(htbl: *mut u8, h: *const u8);
+    fn crown_asm_gcm_init_v8(htbl: *mut u8, h: *const u8);
     #[cfg(crown_aarch64_asm)]
-    fn gcm_ghash_v8(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
+    fn crown_asm_gcm_ghash_v8(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
 
     // ghash-riscv64.pl (Zbc scalar bit-manipulation; the `__zbb` and `__zbkb`
     // entries build the same table and run the same field arithmetic with the
@@ -73,35 +73,52 @@ extern "C" {
     // way). The modules also export `gcm_gmult_rv64i_*`, which crown does not
     // need: gcm_ghash alone covers single and multiple blocks.
     #[cfg(crown_riscv64_asm)]
-    fn gcm_init_rv64i_zbc(htbl: *mut u8, h: *const u8);
+    fn crown_asm_gcm_init_rv64i_zbc(htbl: *mut u8, h: *const u8);
     #[cfg(crown_riscv64_asm)]
-    fn gcm_init_rv64i_zbc__zbb(htbl: *mut u8, h: *const u8);
+    fn crown_asm_gcm_init_rv64i_zbc__zbb(htbl: *mut u8, h: *const u8);
     #[cfg(crown_riscv64_asm)]
-    fn gcm_init_rv64i_zbc__zbkb(htbl: *mut u8, h: *const u8);
+    fn crown_asm_gcm_init_rv64i_zbc__zbkb(htbl: *mut u8, h: *const u8);
     #[cfg(crown_riscv64_asm)]
-    fn gcm_ghash_rv64i_zbc(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
+    fn crown_asm_gcm_ghash_rv64i_zbc(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
     #[cfg(crown_riscv64_asm)]
-    fn gcm_ghash_rv64i_zbc__zbkb(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
+    fn crown_asm_gcm_ghash_rv64i_zbc__zbkb(
+        xi: *mut u8,
+        htbl: *const u8,
+        inp: *const u8,
+        len: usize,
+    );
 
     // ghash-riscv64-zvkb-zvbc.pl (Zvkb + Zvbc vector carry-less multiply).
     #[cfg(crown_riscv64_asm)]
-    fn gcm_init_rv64i_zvkb_zvbc(htbl: *mut u8, h: *const u8);
+    fn crown_asm_gcm_init_rv64i_zvkb_zvbc(htbl: *mut u8, h: *const u8);
     #[cfg(crown_riscv64_asm)]
-    fn gcm_ghash_rv64i_zvkb_zvbc(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
+    fn crown_asm_gcm_ghash_rv64i_zvkb_zvbc(
+        xi: *mut u8,
+        htbl: *const u8,
+        inp: *const u8,
+        len: usize,
+    );
 
     // ghash-riscv64-zvkg.pl (Zvkg vector GCM extension).
     #[cfg(crown_riscv64_asm)]
-    fn gcm_init_rv64i_zvkg(htbl: *mut u8, h: *const u8);
+    fn crown_asm_gcm_init_rv64i_zvkg(htbl: *mut u8, h: *const u8);
     #[cfg(crown_riscv64_asm)]
-    fn gcm_init_rv64i_zvkg_zvkb(htbl: *mut u8, h: *const u8);
+    fn crown_asm_gcm_init_rv64i_zvkg_zvkb(htbl: *mut u8, h: *const u8);
     #[cfg(crown_riscv64_asm)]
-    fn gcm_ghash_rv64i_zvkg(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
+    fn crown_asm_gcm_ghash_rv64i_zvkg(xi: *mut u8, htbl: *const u8, inp: *const u8, len: usize);
 }
 
 /// PMULL (ARMv8 crypto extensions) backs the aarch64 GHASH bodies.
 #[cfg(crown_aarch64_asm)]
 pub(crate) fn ghash_pmull_supported() -> bool {
     crate::utils::cpuid::armcap() & crate::utils::cpuid::ARMV8_PMULL != 0
+}
+
+/// PCLMULQDQ (CPUID leaf 1 ECX bit 1) backs the baseline x86_64 CLMUL GHASH
+/// bodies (`gcm_init_clmul` / `gcm_ghash_clmul`).
+#[cfg(crown_x86_64_asm)]
+pub(crate) fn ghash_clmul_supported() -> bool {
+    crate::utils::cpuid::ia32cap(1) & (1 << 1) != 0
 }
 
 /// AVX+PCLMULQDQ+OSXSAVE+YMM state — what gcm128.c's gcm_get_funcs needs
@@ -114,6 +131,8 @@ pub(crate) fn ghash_avx_supported() -> bool {
     if caps & NEEDED != NEEDED || caps & (1 << 27) == 0 {
         return false;
     }
+    // SAFETY: CPUID leaf 1 ECX bit 27 (`OSXSAVE`) was verified above, so
+    // `XGETBV` is enabled.
     (unsafe { core::arch::x86_64::_xgetbv(0) } & 0x6) == 0x6
 }
 
@@ -125,13 +144,19 @@ pub(crate) fn ghash_avx_supported() -> bool {
 /// H^1..H^4 and zeroes the rest) must not be handed to it.
 #[cfg(crown_x86_64_asm)]
 pub(crate) fn init_avx_htable(h: &[u8; GCM_BLOCK_SIZE]) -> [u8; 256] {
+    assert!(
+        ghash_avx_supported(),
+        "AVX+PCLMULQDQ required for init_avx_htable"
+    );
     let mut htable = [0u8; 256];
     let mut h_swapped = [0u8; GCM_BLOCK_SIZE];
     for i in 0..8 {
         h_swapped[i] = h[7 - i];
         h_swapped[8 + i] = h[15 - i];
     }
-    unsafe { gcm_init_avx(htable.as_mut_ptr(), h_swapped.as_ptr()) };
+    // SAFETY: `htable` is 256 bytes, `h_swapped` is 16 bytes, and AVX +
+    // PCLMULQDQ + OS YMM support was verified above.
+    unsafe { crown_asm_gcm_init_avx(htable.as_mut_ptr(), h_swapped.as_ptr()) };
     htable
 }
 
@@ -141,7 +166,10 @@ pub(crate) fn init_avx_htable(h: &[u8; GCM_BLOCK_SIZE]) -> [u8; 256] {
 /// `gcm_init_v8` consumes.
 #[cfg(crown_aarch64_asm)]
 pub(crate) fn init_v8_htable_into(htable: &mut [u8; 256], h_swapped: &[u8; GCM_BLOCK_SIZE]) {
-    unsafe { gcm_init_v8(htable.as_mut_ptr(), h_swapped.as_ptr()) };
+    assert!(ghash_pmull_supported(), "ARMv8 PMULL required");
+    // SAFETY: `htable` is 256 bytes, `h_swapped` is 16 bytes, and PMULL
+    // support was verified above.
+    unsafe { crown_asm_gcm_init_v8(htable.as_mut_ptr(), h_swapped.as_ptr()) };
 }
 
 /// GHASH over the assembly bodies. Only complete blocks are passed to the
@@ -198,25 +226,27 @@ pub(crate) fn riscv_ghash_tier() -> Option<RiscvGhashTier> {
 #[cfg(crown_riscv64_asm)]
 fn riscv_init_htable(tier: RiscvGhashTier, h_swapped: &[u8; GCM_BLOCK_SIZE]) -> [u8; 256] {
     let mut htable = [0u8; 256];
+    // SAFETY: `htable` is 256 bytes, `h_swapped` is 16 bytes, and `tier` was
+    // selected from `riscv_ghash_tier()` confirming the required extensions.
     unsafe {
         match tier {
             RiscvGhashTier::Zvkg { zvkb: true } => {
-                gcm_init_rv64i_zvkg_zvkb(htable.as_mut_ptr(), h_swapped.as_ptr())
+                crown_asm_gcm_init_rv64i_zvkg_zvkb(htable.as_mut_ptr(), h_swapped.as_ptr())
             }
             RiscvGhashTier::Zvkg { zvkb: false } => {
-                gcm_init_rv64i_zvkg(htable.as_mut_ptr(), h_swapped.as_ptr())
+                crown_asm_gcm_init_rv64i_zvkg(htable.as_mut_ptr(), h_swapped.as_ptr())
             }
             RiscvGhashTier::ZvkbZvbc => {
-                gcm_init_rv64i_zvkb_zvbc(htable.as_mut_ptr(), h_swapped.as_ptr())
+                crown_asm_gcm_init_rv64i_zvkb_zvbc(htable.as_mut_ptr(), h_swapped.as_ptr())
             }
             RiscvGhashTier::Zbc { zbkb: true, .. } => {
-                gcm_init_rv64i_zbc__zbkb(htable.as_mut_ptr(), h_swapped.as_ptr())
+                crown_asm_gcm_init_rv64i_zbc__zbkb(htable.as_mut_ptr(), h_swapped.as_ptr())
             }
             RiscvGhashTier::Zbc { zbb: true, .. } => {
-                gcm_init_rv64i_zbc__zbb(htable.as_mut_ptr(), h_swapped.as_ptr())
+                crown_asm_gcm_init_rv64i_zbc__zbb(htable.as_mut_ptr(), h_swapped.as_ptr())
             }
             RiscvGhashTier::Zbc { .. } => {
-                gcm_init_rv64i_zbc(htable.as_mut_ptr(), h_swapped.as_ptr())
+                crown_asm_gcm_init_rv64i_zbc(htable.as_mut_ptr(), h_swapped.as_ptr())
             }
         }
     }
@@ -232,19 +262,29 @@ fn riscv_ghash_blocks(
     inp: &[u8],
     len: usize,
 ) {
+    debug_assert!(len >= 16 && len.is_multiple_of(16) && inp.len() >= len);
+    // SAFETY: `xi` is 16 bytes, `htable` is the 256-byte table produced for
+    // `tier`, `inp` has at least `len` readable bytes (a non-zero multiple of
+    // 16), and `tier` confirms CPU extension support.
     unsafe {
         match tier {
             RiscvGhashTier::Zvkg { .. } => {
-                gcm_ghash_rv64i_zvkg(xi.as_mut_ptr(), htable.as_ptr(), inp.as_ptr(), len)
+                crown_asm_gcm_ghash_rv64i_zvkg(xi.as_mut_ptr(), htable.as_ptr(), inp.as_ptr(), len)
             }
-            RiscvGhashTier::ZvkbZvbc => {
-                gcm_ghash_rv64i_zvkb_zvbc(xi.as_mut_ptr(), htable.as_ptr(), inp.as_ptr(), len)
-            }
-            RiscvGhashTier::Zbc { zbkb: true, .. } => {
-                gcm_ghash_rv64i_zbc__zbkb(xi.as_mut_ptr(), htable.as_ptr(), inp.as_ptr(), len)
-            }
+            RiscvGhashTier::ZvkbZvbc => crown_asm_gcm_ghash_rv64i_zvkb_zvbc(
+                xi.as_mut_ptr(),
+                htable.as_ptr(),
+                inp.as_ptr(),
+                len,
+            ),
+            RiscvGhashTier::Zbc { zbkb: true, .. } => crown_asm_gcm_ghash_rv64i_zbc__zbkb(
+                xi.as_mut_ptr(),
+                htable.as_ptr(),
+                inp.as_ptr(),
+                len,
+            ),
             RiscvGhashTier::Zbc { .. } => {
-                gcm_ghash_rv64i_zbc(xi.as_mut_ptr(), htable.as_ptr(), inp.as_ptr(), len)
+                crown_asm_gcm_ghash_rv64i_zbc(xi.as_mut_ptr(), htable.as_ptr(), inp.as_ptr(), len)
             }
         }
     }
@@ -257,13 +297,20 @@ fn riscv_ghash_blocks(
 /// `Zvkg` is that check.
 #[cfg(crown_riscv64_asm)]
 pub(crate) fn init_zvkg_htable_into(htable: &mut [u8; 256], h_swapped: &[u8; GCM_BLOCK_SIZE]) {
-    unsafe { gcm_init_rv64i_zvkg(htable.as_mut_ptr(), h_swapped.as_ptr()) };
+    assert!(
+        matches!(riscv_ghash_tier(), Some(RiscvGhashTier::Zvkg { .. })),
+        "RISC-V Zvkg required"
+    );
+    // SAFETY: `htable` is 256 bytes, `h_swapped` is 16 bytes, and Zvkg +
+    // VLEN >= 128 was verified above.
+    unsafe { crown_asm_gcm_init_rv64i_zvkg(htable.as_mut_ptr(), h_swapped.as_ptr()) };
 }
 
 /// GHASH continuing from `state`. Accumulates into `xi`; prefers the AVX
 /// 8x body (gcm_ghash_avx over the AVX Htable) when the CPU allows it, the
 /// PMULL body (gcm_ghash_v8) on aarch64, and the Zvkg/Zvbc/Zbc bodies on
-/// riscv64.
+/// riscv64. Falls back to the portable constant-time GHASH when hardware
+/// carryless multiplication is absent.
 pub(crate) fn ghash_absorb(
     state: &mut [u8; GCM_BLOCK_SIZE],
     h: &[u8; GCM_BLOCK_SIZE],
@@ -271,6 +318,10 @@ pub(crate) fn ghash_absorb(
 ) {
     #[cfg(crown_aarch64_asm)]
     {
+        if !ghash_pmull_supported() {
+            crate::block::aes::ghash::generic_ghash_absorb(state, h, inputs);
+            return;
+        }
         // CRYPTO_gcm128_init stores H byte-swapped per qword (`ctx->H.u`) and
         // gcm_init_v8 consumes it without a swap of its own; Xi on the other
         // hand is read and written in raw byte order.
@@ -280,14 +331,19 @@ pub(crate) fn ghash_absorb(
             h_swapped[8 + i] = h[15 - i];
         }
         let mut htable = [0u8; 256];
-        unsafe { gcm_init_v8(htable.as_mut_ptr(), h_swapped.as_ptr()) };
+        // SAFETY: `htable` is 256 bytes, `h_swapped` is 16 bytes, and PMULL
+        // support was verified above.
+        unsafe { crown_asm_gcm_init_v8(htable.as_mut_ptr(), h_swapped.as_ptr()) };
 
         let mut xi = *state;
         for input in inputs {
             let full = input.len() & !15;
             if full >= 16 {
+                // SAFETY: `xi` is 16 bytes, `htable` was initialized by
+                // `gcm_init_v8`, `input` has at least `full` bytes (a non-zero
+                // multiple of 16), and PMULL is supported.
                 unsafe {
-                    gcm_ghash_v8(xi.as_mut_ptr(), htable.as_ptr(), input.as_ptr(), full);
+                    crown_asm_gcm_ghash_v8(xi.as_mut_ptr(), htable.as_ptr(), input.as_ptr(), full);
                 }
             }
 
@@ -295,8 +351,10 @@ pub(crate) fn ghash_absorb(
             if !tail.is_empty() {
                 let mut block = [0u8; GCM_BLOCK_SIZE];
                 block[..tail.len()].copy_from_slice(tail);
+                // SAFETY: `xi` and `block` are 16 bytes, `htable` is valid,
+                // and PMULL is supported.
                 unsafe {
-                    gcm_ghash_v8(xi.as_mut_ptr(), htable.as_ptr(), block.as_ptr(), 16);
+                    crown_asm_gcm_ghash_v8(xi.as_mut_ptr(), htable.as_ptr(), block.as_ptr(), 16);
                 }
             }
         }
@@ -330,11 +388,18 @@ pub(crate) fn ghash_absorb(
             }
 
             *state = xi;
+        } else {
+            crate::block::aes::ghash::generic_ghash_absorb(state, h, inputs);
         }
     }
 
     #[cfg(crown_x86_64_asm)]
     {
+        if !ghash_clmul_supported() {
+            crate::block::aes::ghash::generic_ghash_absorb(state, h, inputs);
+            return;
+        }
+
         // Mirror CRYPTO_gcm128_init: H is byte-swapped per qword before the
         // x86_64 assembly sees it.
         let mut h_swapped = [0u8; GCM_BLOCK_SIZE];
@@ -351,16 +416,31 @@ pub(crate) fn ghash_absorb(
             for input in inputs {
                 let full = input.len() & !15;
                 if full >= 16 {
+                    // SAFETY: `xi` is 16 bytes, `htable` is the 256-byte AVX
+                    // table, `input` has at least `full` bytes (non-zero
+                    // multiple of 16), and AVX+PCLMULQDQ was verified above.
                     unsafe {
-                        gcm_ghash_avx(xi.as_mut_ptr(), htable.as_ptr(), input.as_ptr(), full);
+                        crown_asm_gcm_ghash_avx(
+                            xi.as_mut_ptr(),
+                            htable.as_ptr(),
+                            input.as_ptr(),
+                            full,
+                        );
                     }
                 }
                 let tail = &input[full..];
                 if !tail.is_empty() {
                     let mut block = [0u8; GCM_BLOCK_SIZE];
                     block[..tail.len()].copy_from_slice(tail);
+                    // SAFETY: `xi` and `block` are 16 bytes, `htable` is valid,
+                    // and AVX+PCLMULQDQ was verified above.
                     unsafe {
-                        gcm_ghash_avx(xi.as_mut_ptr(), htable.as_ptr(), block.as_ptr(), 16);
+                        crown_asm_gcm_ghash_avx(
+                            xi.as_mut_ptr(),
+                            htable.as_ptr(),
+                            block.as_ptr(),
+                            16,
+                        );
                     }
                 }
             }
@@ -370,12 +450,22 @@ pub(crate) fn ghash_absorb(
 
         // gcm_init_clmul stores H^1..H^4 plus two Karatsuba salts (0x60 bytes).
         let mut htable = [0u8; 96];
-        unsafe { gcm_init_clmul(htable.as_mut_ptr(), h_swapped.as_ptr()) };
+        // SAFETY: `htable` is 96 bytes, `h_swapped` is 16 bytes, and PCLMULQDQ
+        // support was verified above via `ghash_clmul_supported()`.
+        unsafe { crown_asm_gcm_init_clmul(htable.as_mut_ptr(), h_swapped.as_ptr()) };
         for input in inputs {
             let full = input.len() & !15;
             if full >= 16 {
+                // SAFETY: `xi` is 16 bytes, `htable` was initialized by
+                // `gcm_init_clmul`, `input` has at least `full` bytes (non-zero
+                // multiple of 16), and PCLMULQDQ was verified above.
                 unsafe {
-                    gcm_ghash_clmul(xi.as_mut_ptr(), htable.as_ptr(), input.as_ptr(), full);
+                    crown_asm_gcm_ghash_clmul(
+                        xi.as_mut_ptr(),
+                        htable.as_ptr(),
+                        input.as_ptr(),
+                        full,
+                    );
                 }
             }
 
@@ -383,8 +473,10 @@ pub(crate) fn ghash_absorb(
             if !tail.is_empty() {
                 let mut block = [0u8; GCM_BLOCK_SIZE];
                 block[..tail.len()].copy_from_slice(tail);
+                // SAFETY: `xi` and `block` are 16 bytes, `htable` is valid,
+                // and PCLMULQDQ was verified above.
                 unsafe {
-                    gcm_ghash_clmul(xi.as_mut_ptr(), htable.as_ptr(), block.as_ptr(), 16);
+                    crown_asm_gcm_ghash_clmul(xi.as_mut_ptr(), htable.as_ptr(), block.as_ptr(), 16);
                 }
             }
         }

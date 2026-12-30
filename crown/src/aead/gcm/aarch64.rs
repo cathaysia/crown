@@ -51,7 +51,7 @@ pub struct GcmStitchCtx {
 }
 
 extern "C" {
-    fn aes_gcm_enc_128_kernel(
+    fn crown_asm_aes_gcm_enc_128_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -59,7 +59,7 @@ extern "C" {
         ivec: *mut u8,
         key: *const AesKey,
     );
-    fn aes_gcm_dec_128_kernel(
+    fn crown_asm_aes_gcm_dec_128_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -67,7 +67,7 @@ extern "C" {
         ivec: *mut u8,
         key: *const AesKey,
     );
-    fn aes_gcm_enc_192_kernel(
+    fn crown_asm_aes_gcm_enc_192_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -75,7 +75,7 @@ extern "C" {
         ivec: *mut u8,
         key: *const AesKey,
     );
-    fn aes_gcm_dec_192_kernel(
+    fn crown_asm_aes_gcm_dec_192_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -83,7 +83,7 @@ extern "C" {
         ivec: *mut u8,
         key: *const AesKey,
     );
-    fn aes_gcm_enc_256_kernel(
+    fn crown_asm_aes_gcm_enc_256_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -91,7 +91,7 @@ extern "C" {
         ivec: *mut u8,
         key: *const AesKey,
     );
-    fn aes_gcm_dec_256_kernel(
+    fn crown_asm_aes_gcm_dec_256_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -100,7 +100,7 @@ extern "C" {
         key: *const AesKey,
     );
 
-    fn unroll8_eor3_aes_gcm_enc_128_kernel(
+    fn crown_asm_unroll8_eor3_aes_gcm_enc_128_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -108,7 +108,7 @@ extern "C" {
         ivec: *mut u8,
         key: *const AesKey,
     );
-    fn unroll8_eor3_aes_gcm_dec_128_kernel(
+    fn crown_asm_unroll8_eor3_aes_gcm_dec_128_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -116,7 +116,7 @@ extern "C" {
         ivec: *mut u8,
         key: *const AesKey,
     );
-    fn unroll8_eor3_aes_gcm_enc_192_kernel(
+    fn crown_asm_unroll8_eor3_aes_gcm_enc_192_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -124,7 +124,7 @@ extern "C" {
         ivec: *mut u8,
         key: *const AesKey,
     );
-    fn unroll8_eor3_aes_gcm_dec_192_kernel(
+    fn crown_asm_unroll8_eor3_aes_gcm_dec_192_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -132,7 +132,7 @@ extern "C" {
         ivec: *mut u8,
         key: *const AesKey,
     );
-    fn unroll8_eor3_aes_gcm_enc_256_kernel(
+    fn crown_asm_unroll8_eor3_aes_gcm_enc_256_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -140,7 +140,7 @@ extern "C" {
         ivec: *mut u8,
         key: *const AesKey,
     );
-    fn unroll8_eor3_aes_gcm_dec_256_kernel(
+    fn crown_asm_unroll8_eor3_aes_gcm_dec_256_kernel(
         inp: *const u8,
         bits: u64,
         out: *mut u8,
@@ -197,57 +197,66 @@ pub fn encrypt_inplace(
     ctx: &mut GcmStitchCtx,
 ) -> usize {
     let bytes = inout.len() & !15;
-    if bytes == 0 {
+    if bytes == 0 || !stitch_supported() {
         return 0;
     }
     let bits = (bytes as u64) * 8;
+    let ptr = inout.as_mut_ptr();
+    // Derive from the full `GcmStitchCtx` so provenance spans both `xi` (+0)
+    // and `htable` (+0x20..+0x120).
+    let ctx_ptr = (ctx as *mut GcmStitchCtx).cast::<u8>();
+    // SAFETY: `inout` has at least `bytes` bytes (non-zero multiple of 16),
+    // `ptr` is derived once for valid in-place aliasing, `ctx_ptr` has
+    // provenance over the entire `#[repr(C)]` `GcmStitchCtx`, `ivec` is 16
+    // bytes, `key` is a valid `AesKey`, and ARMv8 AES+PMULL (plus EOR3 when
+    // `unroll8_supported()`) was verified above.
     unsafe {
         match (key.rounds, unroll8_supported()) {
-            (10, false) => aes_gcm_enc_128_kernel(
-                inout.as_ptr(),
+            (10, false) => crown_asm_aes_gcm_enc_128_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
-            (10, true) => unroll8_eor3_aes_gcm_enc_128_kernel(
-                inout.as_ptr(),
+            (10, true) => crown_asm_unroll8_eor3_aes_gcm_enc_128_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
-            (12, false) => aes_gcm_enc_192_kernel(
-                inout.as_ptr(),
+            (12, false) => crown_asm_aes_gcm_enc_192_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
-            (12, true) => unroll8_eor3_aes_gcm_enc_192_kernel(
-                inout.as_ptr(),
+            (12, true) => crown_asm_unroll8_eor3_aes_gcm_enc_192_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
-            (14, false) => aes_gcm_enc_256_kernel(
-                inout.as_ptr(),
+            (14, false) => crown_asm_aes_gcm_enc_256_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
-            (14, true) => unroll8_eor3_aes_gcm_enc_256_kernel(
-                inout.as_ptr(),
+            (14, true) => crown_asm_unroll8_eor3_aes_gcm_enc_256_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
@@ -267,57 +276,66 @@ pub fn decrypt_inplace(
     ctx: &mut GcmStitchCtx,
 ) -> usize {
     let bytes = inout.len() & !15;
-    if bytes == 0 {
+    if bytes == 0 || !stitch_supported() {
         return 0;
     }
     let bits = (bytes as u64) * 8;
+    let ptr = inout.as_mut_ptr();
+    // Derive from the full `GcmStitchCtx` so provenance spans both `xi` (+0)
+    // and `htable` (+0x20..+0x120).
+    let ctx_ptr = (ctx as *mut GcmStitchCtx).cast::<u8>();
+    // SAFETY: `inout` has at least `bytes` bytes (non-zero multiple of 16),
+    // `ptr` is derived once for valid in-place aliasing, `ctx_ptr` has
+    // provenance over the entire `#[repr(C)]` `GcmStitchCtx`, `ivec` is 16
+    // bytes, `key` is a valid `AesKey`, and ARMv8 AES+PMULL (plus EOR3 when
+    // `unroll8_supported()`) was verified above.
     unsafe {
         match (key.rounds, unroll8_supported()) {
-            (10, false) => aes_gcm_dec_128_kernel(
-                inout.as_ptr(),
+            (10, false) => crown_asm_aes_gcm_dec_128_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
-            (10, true) => unroll8_eor3_aes_gcm_dec_128_kernel(
-                inout.as_ptr(),
+            (10, true) => crown_asm_unroll8_eor3_aes_gcm_dec_128_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
-            (12, false) => aes_gcm_dec_192_kernel(
-                inout.as_ptr(),
+            (12, false) => crown_asm_aes_gcm_dec_192_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
-            (12, true) => unroll8_eor3_aes_gcm_dec_192_kernel(
-                inout.as_ptr(),
+            (12, true) => crown_asm_unroll8_eor3_aes_gcm_dec_192_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
-            (14, false) => aes_gcm_dec_256_kernel(
-                inout.as_ptr(),
+            (14, false) => crown_asm_aes_gcm_dec_256_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),
-            (14, true) => unroll8_eor3_aes_gcm_dec_256_kernel(
-                inout.as_ptr(),
+            (14, true) => crown_asm_unroll8_eor3_aes_gcm_dec_256_kernel(
+                ptr.cast_const(),
                 bits,
-                inout.as_mut_ptr(),
-                ctx.xi.as_mut_ptr(),
+                ptr,
+                ctx_ptr,
                 ivec.as_mut_ptr(),
                 key,
             ),

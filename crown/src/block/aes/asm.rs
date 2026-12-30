@@ -18,21 +18,11 @@ use super::key::AesKey;
 use crate::utils::cpuid::ia32cap;
 
 extern "C" {
-    fn vpaes_set_encrypt_key_ffi(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
-    fn vpaes_set_decrypt_key_ffi(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
-    fn vpaes_encrypt_ffi(inp: *const u8, out: *mut u8, key: *const AesKey);
-    fn vpaes_decrypt_ffi(inp: *const u8, out: *mut u8, key: *const AesKey);
+    fn crown_asm_vpaes_set_encrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
+    fn crown_asm_vpaes_set_decrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
+    fn crown_asm_vpaes_encrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
+    fn crown_asm_vpaes_decrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
 }
-
-// Aliases to the C symbols (global_asm names).
-#[cfg(crown_x86_64_asm)]
-core::arch::global_asm!(".set vpaes_set_encrypt_key_ffi, vpaes_set_encrypt_key");
-#[cfg(crown_x86_64_asm)]
-core::arch::global_asm!(".set vpaes_set_decrypt_key_ffi, vpaes_set_decrypt_key");
-#[cfg(crown_x86_64_asm)]
-core::arch::global_asm!(".set vpaes_encrypt_ffi, vpaes_encrypt");
-#[cfg(crown_x86_64_asm)]
-core::arch::global_asm!(".set vpaes_decrypt_ffi, vpaes_decrypt");
 
 /// VPAES requires SSSE3 (ECX bit 9 of CPUID leaf 1, i.e. ia32cap[1] bit 9).
 pub fn vpaes_supported() -> bool {
@@ -46,29 +36,57 @@ pub fn aesni_supported() -> bool {
 
 /// Expand into the vpaes transformed-domain schedule.
 pub fn vpaes_set_encrypt_key(user_key: &[u8]) -> AesKey {
+    assert!(
+        matches!(user_key.len(), 16 | 24 | 32),
+        "invalid AES key length: {}",
+        user_key.len()
+    );
+    assert!(vpaes_supported(), "SSSE3 required for vpaes");
     let mut key = AesKey::default();
+    // SAFETY: `user_key` is a valid 16/24/32-byte key, `key` is a valid
+    // `AesKey` (`#[repr(C)]`), and SSSE3 support was verified above.
     let rc = unsafe {
-        vpaes_set_encrypt_key_ffi(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key)
+        crown_asm_vpaes_set_encrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key)
     };
     debug_assert_eq!(rc, 0);
     key
 }
 
 pub fn vpaes_set_decrypt_key(user_key: &[u8]) -> AesKey {
+    assert!(
+        matches!(user_key.len(), 16 | 24 | 32),
+        "invalid AES key length: {}",
+        user_key.len()
+    );
+    assert!(vpaes_supported(), "SSSE3 required for vpaes");
     let mut key = AesKey::default();
+    // SAFETY: `user_key` is a valid 16/24/32-byte key, `key` is a valid
+    // `AesKey` (`#[repr(C)]`), and SSSE3 support was verified above.
     let rc = unsafe {
-        vpaes_set_decrypt_key_ffi(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key)
+        crown_asm_vpaes_set_decrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key)
     };
     debug_assert_eq!(rc, 0);
     key
 }
 
 pub fn vpaes_encrypt_block(inout: &mut [u8], key: &AesKey) {
-    unsafe { vpaes_encrypt_ffi(inout.as_ptr(), inout.as_mut_ptr(), key) }
+    assert!(inout.len() >= 16, "AES block must be at least 16 bytes");
+    assert!(vpaes_supported(), "SSSE3 required for vpaes");
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `ptr` is derived once for valid
+    // in-place aliasing (`vpaes_encrypt` supports `inp == out`), `key` is a
+    // valid `AesKey`, and SSSE3 support was verified above.
+    unsafe { crown_asm_vpaes_encrypt(ptr.cast_const(), ptr, key) }
 }
 
 pub fn vpaes_decrypt_block(inout: &mut [u8], key: &AesKey) {
-    unsafe { vpaes_decrypt_ffi(inout.as_ptr(), inout.as_mut_ptr(), key) }
+    assert!(inout.len() >= 16, "AES block must be at least 16 bytes");
+    assert!(vpaes_supported(), "SSSE3 required for vpaes");
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `ptr` is derived once for valid
+    // in-place aliasing (`vpaes_decrypt` supports `inp == out`), `key` is a
+    // valid `AesKey`, and SSSE3 support was verified above.
+    unsafe { crown_asm_vpaes_decrypt(ptr.cast_const(), ptr, key) }
 }
 
 #[cfg(test)]

@@ -62,7 +62,7 @@ pub fn set_encrypt_key(user_key: &[u8], _bits: u32) -> AesKey {
 }
 
 extern "C" {
-    fn aesni_gcm_encrypt(
+    fn crown_asm_aesni_gcm_encrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -70,7 +70,7 @@ extern "C" {
         ivp: *mut u8,
         xip: *mut GcmStitchCtx,
     ) -> usize;
-    fn aesni_gcm_decrypt(
+    fn crown_asm_aesni_gcm_decrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -95,7 +95,8 @@ pub fn avx_supported() -> bool {
     if caps & NEEDED != NEEDED || caps & (1 << 27) == 0 {
         return false; // PCLMULQDQ, MOVBE, AVX and OSXSAVE
     }
-    // XCR0[2:1] == 3: XMM and YMM state enabled by the OS.
+    // SAFETY: CPUID leaf 1 ECX bit 27 (`OSXSAVE`) was verified above, so
+    // `XGETBV` is enabled.
     (unsafe { core::arch::x86_64::_xgetbv(0) } & 0x6) == 0x6
 }
 
@@ -131,8 +132,20 @@ pub fn encrypt(
     ivp: &mut [u8],
     ctx: &mut GcmStitchCtx,
 ) -> usize {
+    assert!(out.len() >= inp.len(), "GCM output buffer too small");
+    assert!(
+        ivp.len() >= 16,
+        "GCM counter block must be at least 16 bytes"
+    );
+    assert!(
+        aesni_supported() && avx_supported(),
+        "AES-NI + AVX + PCLMULQDQ + MOVBE required"
+    );
+    // SAFETY: `out` has capacity >= `inp.len()`, `ivp` has at least 16 bytes,
+    // `ctx` matches OpenSSL's `{Xi, H, Htable}` layout, `key` is a valid
+    // `AesKey`, and CPU capabilities were verified above.
     unsafe {
-        aesni_gcm_encrypt(
+        crown_asm_aesni_gcm_encrypt(
             inp.as_ptr(),
             out.as_mut_ptr(),
             inp.len(),
@@ -151,8 +164,20 @@ pub fn decrypt(
     ivp: &mut [u8],
     ctx: &mut GcmStitchCtx,
 ) -> usize {
+    assert!(out.len() >= inp.len(), "GCM output buffer too small");
+    assert!(
+        ivp.len() >= 16,
+        "GCM counter block must be at least 16 bytes"
+    );
+    assert!(
+        aesni_supported() && avx_supported(),
+        "AES-NI + AVX + PCLMULQDQ + MOVBE required"
+    );
+    // SAFETY: `out` has capacity >= `inp.len()`, `ivp` has at least 16 bytes,
+    // `ctx` matches OpenSSL's `{Xi, H, Htable}` layout, `key` is a valid
+    // `AesKey`, and CPU capabilities were verified above.
     unsafe {
-        aesni_gcm_decrypt(
+        crown_asm_aesni_gcm_decrypt(
             inp.as_ptr(),
             out.as_mut_ptr(),
             inp.len(),
@@ -171,16 +196,20 @@ pub fn encrypt_inplace(
     ivp: &mut [u8],
     ctx: &mut GcmStitchCtx,
 ) -> usize {
-    unsafe {
-        aesni_gcm_encrypt(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
-            key,
-            ivp.as_mut_ptr(),
-            ctx,
-        )
-    }
+    assert!(
+        ivp.len() >= 16,
+        "GCM counter block must be at least 16 bytes"
+    );
+    assert!(
+        aesni_supported() && avx_supported(),
+        "AES-NI + AVX + PCLMULQDQ + MOVBE required"
+    );
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `ptr` is derived once for valid in-place aliasing (`aesni_gcm_encrypt`
+    // supports `inp == out`), `ivp` has at least 16 bytes, `ctx` has full
+    // struct provenance, `key` is valid, and CPU capabilities were verified.
+    unsafe { crown_asm_aesni_gcm_encrypt(ptr.cast_const(), ptr, len, key, ivp.as_mut_ptr(), ctx) }
 }
 
 /// In-place fused decrypt (same buffer for input and output).
@@ -191,16 +220,20 @@ pub fn decrypt_inplace(
     ivp: &mut [u8],
     ctx: &mut GcmStitchCtx,
 ) -> usize {
-    unsafe {
-        aesni_gcm_decrypt(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
-            key,
-            ivp.as_mut_ptr(),
-            ctx,
-        )
-    }
+    assert!(
+        ivp.len() >= 16,
+        "GCM counter block must be at least 16 bytes"
+    );
+    assert!(
+        aesni_supported() && avx_supported(),
+        "AES-NI + AVX + PCLMULQDQ + MOVBE required"
+    );
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `ptr` is derived once for valid in-place aliasing (`aesni_gcm_decrypt`
+    // supports `inp == out`), `ivp` has at least 16 bytes, `ctx` has full
+    // struct provenance, `key` is valid, and CPU capabilities were verified.
+    unsafe { crown_asm_aesni_gcm_decrypt(ptr.cast_const(), ptr, len, key, ivp.as_mut_ptr(), ctx) }
 }
 
 #[cfg(test)]

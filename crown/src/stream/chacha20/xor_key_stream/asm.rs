@@ -60,11 +60,17 @@ extern "C" {
     /// - `key`: Pointer to 8 little-endian u32 key words
     /// - `counter`: Pointer to the counter block: counter then 3 nonce words
     #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
-    fn ChaCha20_ctr32(out: *mut u8, inp: *const u8, len: usize, key: *const u8, counter: *const u8);
+    fn crown_asm_ChaCha20_ctr32(
+        out: *mut u8,
+        inp: *const u8,
+        len: usize,
+        key: *const u8,
+        counter: *const u8,
+    );
 
     /// The `RV64 V + Zbb` vector body of chacha-riscv64-v-zbb.pl.
     #[cfg(crown_riscv64_asm)]
-    fn ChaCha20_ctr32_v_zbb(
+    fn crown_asm_ChaCha20_ctr32_v_zbb(
         out: *mut u8,
         inp: *const u8,
         len: usize,
@@ -75,7 +81,7 @@ extern "C" {
     /// The `Zvkb` build of the same body (`perl chacha-riscv64-v-zbb.pl zvkb`),
     /// which `chacha_riscv.c` prefers when the extension is present.
     #[cfg(crown_riscv64_asm)]
-    fn ChaCha20_ctr32_v_zbb_zvkb(
+    fn crown_asm_ChaCha20_ctr32_v_zbb_zvkb(
         out: *mut u8,
         inp: *const u8,
         len: usize,
@@ -111,29 +117,35 @@ pub fn xor_key_stream_blocks(d: &mut super::super::Chacha20, inout: &mut [u8]) {
     #[cfg(crown_aarch64_asm)]
     crate::utils::cpuid::armcap();
 
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `ptr` is derived once for valid in-place aliasing (`out == inp`),
+    // `inout` has `len` valid bytes, `d.key` holds 8 `u32` words (32 bytes),
+    // `ctr_block` holds 4 `u32` words (16 bytes), and CPU capabilities were
+    // published (or verified via `supported()` on riscv64).
     unsafe {
         #[cfg(any(crown_x86_64_asm, crown_aarch64_asm))]
-        ChaCha20_ctr32(
-            inout.as_mut_ptr(),
-            inout.as_ptr(),
-            inout.len(),
+        crown_asm_ChaCha20_ctr32(
+            ptr,
+            ptr.cast_const(),
+            len,
             d.key.as_ptr() as *const u8,
             ctr_block.as_ptr() as *const u8,
         );
         #[cfg(crown_riscv64_asm)]
         if crate::utils::cpuid::has_zvkb() {
-            ChaCha20_ctr32_v_zbb_zvkb(
-                inout.as_mut_ptr(),
-                inout.as_ptr(),
-                inout.len(),
+            crown_asm_ChaCha20_ctr32_v_zbb_zvkb(
+                ptr,
+                ptr.cast_const(),
+                len,
                 d.key.as_ptr() as *const u8,
                 ctr_block.as_ptr() as *const u8,
             );
         } else {
-            ChaCha20_ctr32_v_zbb(
-                inout.as_mut_ptr(),
-                inout.as_ptr(),
-                inout.len(),
+            crown_asm_ChaCha20_ctr32_v_zbb(
+                ptr,
+                ptr.cast_const(),
+                len,
                 d.key.as_ptr() as *const u8,
                 ctr_block.as_ptr() as *const u8,
             );
@@ -186,8 +198,10 @@ mod tests {
         if riscvcap() & RISCV_ZBB == 0 || riscv_vlen() < 128 {
             return;
         }
-        let bodies: [unsafe extern "C" fn(*mut u8, *const u8, usize, *const u8, *const u8); 2] =
-            [ChaCha20_ctr32_v_zbb, ChaCha20_ctr32_v_zbb_zvkb];
+        let bodies: [unsafe extern "C" fn(*mut u8, *const u8, usize, *const u8, *const u8); 2] = [
+            crown_asm_ChaCha20_ctr32_v_zbb,
+            crown_asm_ChaCha20_ctr32_v_zbb_zvkb,
+        ];
         let n = if has_zvkb() { bodies.len() } else { 1 };
 
         for len in [128usize, 192, 320, 576, 1024] {
@@ -212,11 +226,17 @@ mod tests {
 
             for (i, body) in bodies[..n].iter().enumerate() {
                 let mut out = buf.clone();
+                let out_len = out.len();
+                let out_ptr = out.as_mut_ptr();
+                // SAFETY: `out_ptr` is derived once for valid in-place
+                // aliasing, `out` is 8-byte aligned (Vec allocation) with
+                // `len > 64`, `generic.key` is 32 bytes, `ctr_block` is 16
+                // bytes, and RV64 V+Zbb (and Zvkb for body 1) was checked.
                 unsafe {
                     body(
-                        out.as_mut_ptr(),
-                        out.as_ptr(),
-                        out.len(),
+                        out_ptr,
+                        out_ptr.cast_const(),
+                        out_len,
                         generic.key.as_ptr() as *const u8,
                         ctr_block.as_ptr() as *const u8,
                     );

@@ -32,13 +32,13 @@ core::arch::global_asm!(
 
 extern "C" {
     /// Returns non-zero when it filled `func_table` with a faster pair.
-    fn poly1305_init(ctx: *mut u64, key: *const u8, func_table: *mut u64) -> u64;
-    fn poly1305_blocks(ctx: *mut u64, inp: *const u8, len: usize, padbit: u64);
-    fn poly1305_emit(ctx: *const u64, mac: *mut u8, nonce: *const u8);
+    fn crown_asm_poly1305_init(ctx: *mut u64, key: *const u8, func_table: *mut u64) -> u64;
+    fn crown_asm_poly1305_blocks(ctx: *mut u64, inp: *const u8, len: usize, padbit: u64);
+    fn crown_asm_poly1305_emit(ctx: *const u64, mac: *mut u8, nonce: *const u8);
 }
 
 /// `func` in `struct poly1305_context`: the dispatch table filled by
-/// `poly1305_init`.
+/// `crown_asm_poly1305_init`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct FuncTable {
@@ -70,7 +70,8 @@ pub struct MacAsm {
 impl MacAsm {
     pub fn new(key: &[u8; 32]) -> Self {
         // The aarch64 `poly1305_init` picks its NEON pair from
-        // OPENSSL_armcap_P, so the capability word must be published first.
+        // crown_asm_OPENSSL_armcap_P, so the capability word must be published
+        // first.
         #[cfg(crown_aarch64_asm)]
         crate::utils::cpuid::armcap();
 
@@ -79,11 +80,15 @@ impl MacAsm {
         // an accelerated one is available (it returns 0 without touching the
         // table otherwise).
         let mut func = FuncTable {
-            blocks: poly1305_blocks,
-            emit: poly1305_emit,
+            blocks: crown_asm_poly1305_blocks,
+            emit: crown_asm_poly1305_emit,
         };
+        // SAFETY: `ctx` is a 192-byte opaque buffer (`[u64; 24]`), `key` is
+        // 32 bytes, `func` is a `#[repr(C)]` two-function-pointer table
+        // matching OpenSSL's `poly1305_context::func`, and CPU capabilities
+        // are initialized.
         unsafe {
-            poly1305_init(
+            crown_asm_poly1305_init(
                 ctx.as_mut_ptr(),
                 key.as_ptr(),
                 (&mut func as *mut FuncTable).cast(),
@@ -112,6 +117,9 @@ impl MacAsm {
             p = &p[want..];
 
             if self.used == TAG_SIZE {
+                // SAFETY: `self.ctx` was initialized by `crown_asm_poly1305_init`,
+                // `self.func.blocks` is a compatible handler for this CPU, and
+                // `self.buf` holds exactly `TAG_SIZE` (16) bytes.
                 unsafe {
                     (self.func.blocks)(self.ctx.as_mut_ptr(), self.buf.as_ptr(), TAG_SIZE, 1);
                 }
@@ -121,6 +129,9 @@ impl MacAsm {
 
         let full = p.len() & !15;
         if full > 0 {
+            // SAFETY: `self.ctx` and `self.func.blocks` were initialized by
+            // `crown_asm_poly1305_init`, and `p` has at least `full` bytes
+            // (a non-zero multiple of 16).
             unsafe {
                 (self.func.blocks)(self.ctx.as_mut_ptr(), p.as_ptr(), full, 1);
             }
@@ -142,12 +153,16 @@ impl MacAsm {
             let mut block = [0u8; TAG_SIZE];
             block[..self.used].copy_from_slice(&self.buf[..self.used]);
             block[self.used] = 1;
+            // SAFETY: `ctx` is a valid copy of the initialized Poly1305 state,
+            // and `block` is a 16-byte padded final block (`padbit = 0`).
             unsafe {
                 (self.func.blocks)(ctx.as_mut_ptr(), block.as_ptr(), TAG_SIZE, 0);
             }
         }
 
         let mut tag = [0u8; TAG_SIZE];
+        // SAFETY: `ctx` is a valid Poly1305 state, `tag` is 16 writable bytes,
+        // and `self.s` is the 16-byte nonce/key half.
         unsafe {
             (self.func.emit)(ctx.as_ptr(), tag.as_mut_ptr(), self.s.as_ptr());
         }
