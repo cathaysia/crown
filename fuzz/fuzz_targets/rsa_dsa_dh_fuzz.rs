@@ -8,11 +8,12 @@
 use std::sync::OnceLock;
 
 use arbitrary::Arbitrary;
-use crown::dh::{DhParams, DhPrivateKey, DhPublicKey};
-use crown::dsa::{DsaParams, DsaPrivateKey, DsaSignature};
 use crown::ecdsa::DigestId;
 use crown::envelope::EvpHash;
+use crown::hazmat::dh::{DhParams, DhPrivateKey, DhPublicKey};
+use crown::hazmat::envelope::EvpHashHazmatExt;
 use crown::internal::bn::Bn;
+use crown::legacy::dsa::{DsaParams, DsaPrivateKey, DsaSignature};
 use crown::rsa::RsaPrivateKey;
 use libfuzzer_sys::fuzz_target;
 

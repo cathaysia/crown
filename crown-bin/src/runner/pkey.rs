@@ -1,6 +1,6 @@
 use crate::args::{ArgsPkey, PkeyOp};
 use crate::utils::pki::{self, FileRng};
-use crown::asn1::pem;
+use crown::pki::asn1::pem;
 use crown::x509::{pbe, SubjectPublicKeyInfo};
 
 pub fn run_pkey(args: ArgsPkey) -> anyhow::Result<()> {

@@ -5,14 +5,14 @@ use std::sync::OnceLock;
 #[cfg(feature = "std")]
 mod common;
 
-use crown::asn1::der;
-use crown::asn1::oid::{self, ObjectIdentifier};
-use crown::asn1::time::Asn1Time;
 use crown::ecdsa::{CurveId, EcdsaPrivateKey};
 use crown::ed25519::Ed25519PrivateKey;
 use crown::error::CryptoResult;
 #[cfg(feature = "std")]
 use crown::ml_dsa::{MlDsaPrivateKey, MlDsaVariant};
+use crown::pki::asn1::der;
+use crown::pki::asn1::oid::{self, ObjectIdentifier};
+use crown::pki::asn1::time::Asn1Time;
 use crown::rng::CryptoRng;
 use crown::rsa::RsaPrivateKey;
 use crown::x509::extensions::{

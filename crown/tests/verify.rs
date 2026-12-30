@@ -8,7 +8,7 @@
 //! expectations (`openssl verify`), so both implementations are pinned to the
 //! same input.
 
-use crown::asn1::oid::ObjectIdentifier;
+use crown::pki::asn1::oid::ObjectIdentifier;
 use crown::x509::cert::Certificate;
 use crown::x509::crl::CertificateList;
 use crown::x509::extensions::{
@@ -217,7 +217,7 @@ fn fixture_extensions_parse_as_typed_values() {
     let intermediate = cert("inter");
     let extension = intermediate
         .tbs()
-        .extension(crown::asn1::oid::OID_NAME_CONSTRAINTS)
+        .extension(crown::pki::asn1::oid::OID_NAME_CONSTRAINTS)
         .expect("name constraints");
     match extension.parsed().expect("parse") {
         ParsedExtension::NameConstraints(constraints) => {
@@ -239,7 +239,7 @@ fn fixture_extensions_parse_as_typed_values() {
         .tbs()
         .extensions
         .iter()
-        .find(|extension| extension.oid.matches(crown::asn1::oid::OID_CRL_NUMBER))
+        .find(|extension| extension.oid.matches(crown::pki::asn1::oid::OID_CRL_NUMBER))
         .expect("CRL number");
     assert!(matches!(
         number.parsed().expect("parse"),
@@ -253,7 +253,11 @@ fn fixture_extensions_parse_as_typed_values() {
     let reason = entry
         .extensions
         .iter()
-        .find(|extension| extension.oid.matches(crown::asn1::oid::OID_REASON_CODE))
+        .find(|extension| {
+            extension
+                .oid
+                .matches(crown::pki::asn1::oid::OID_REASON_CODE)
+        })
         .expect("reason code");
     assert!(matches!(
         reason.parsed().expect("parse"),
@@ -500,7 +504,7 @@ fn issuance_and_crl_round_trip() {
             &[],
         ))
         .extension(crown::x509::extensions::extended_key_usage(&[
-            crown::asn1::oid::OID_KP_SERVER_AUTH,
+            crown::pki::asn1::oid::OID_KP_SERVER_AUTH,
         ]))
         .extension(authority_key_identifier(&intermediate_key_id))
         .sign(&intermediate_key, &mut rng)
@@ -556,7 +560,7 @@ fn issuance_and_crl_round_trip() {
         .tbs()
         .extensions
         .iter()
-        .any(|extension| extension.oid.matches(crown::asn1::oid::OID_CRL_NUMBER)));
+        .any(|extension| extension.oid.matches(crown::pki::asn1::oid::OID_CRL_NUMBER)));
     let flags = VerifyFlags {
         crl_check: true,
         ..Default::default()

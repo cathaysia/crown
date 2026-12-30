@@ -28,7 +28,7 @@ impl core::fmt::Debug for EvpMac {
 
 impl EvpMac {
     /// SipHash-2-4. `key` is 16 bytes; `output_len` is 8 or 16.
-    pub fn new_siphash(key: &[u8], output_len: usize) -> CryptoResult<Self> {
+    pub(crate) fn new_siphash_internal(key: &[u8], output_len: usize) -> CryptoResult<Self> {
         if key.len() != 16 {
             return Err(CryptoError::InvalidKeySize {
                 expected: "16",
@@ -110,7 +110,7 @@ impl EvpMac {
     }
 
     /// AES-GMAC. Key is 16/24/32 bytes, IV is 12 bytes. Tag is 16 bytes.
-    pub fn new_gmac_aes(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
+    pub(crate) fn new_gmac_aes_internal(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
         if iv.len() != 12 {
             return Err(CryptoError::InvalidIvSize(iv.len()));
         }
@@ -159,6 +159,7 @@ impl Update for EvpMac {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hazmat::envelope::EvpMacHazmatExt;
     use crate::mac::siphash;
 
     #[test]

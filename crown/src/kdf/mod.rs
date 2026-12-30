@@ -1,65 +1,40 @@
 //! # Key Derivation Functions (KDF)
 //!
-//! This module provides implementations of key derivation functions that generate
-//! cryptographic keys from input keying material such as passwords or shared secrets.
+//! General-purpose key derivation via RFC 5869 [`hkdf`] ([`Hkdf`], [`HkdfStream`]).
 //!
-//! The KDFs ported from OpenSSL's default provider take their digest as a
-//! runtime parameter. They are generic over a [`HashFactory`] (a function
-//! producing a fresh type-erased hash) or an [`HmacFactory`] (a function
-//! producing a fresh type-erased keyed hash), e.g.:
-//!
-//! ```
-//! use crown::envelope::EvpHash;
-//! use crown::kdf::sshkdf::{self, SshKdfType};
-//!
-//! let okm = sshkdf::derive(
-//!     EvpHash::new_sha256,
-//!     b"secret shared key",
-//!     b"exchange hash",
-//!     b"session id",
-//!     SshKdfType::A,
-//!     16,
-//! )
-//! .unwrap();
-//! ```
+//! Protocol-specific KDFs (`tls1_prf`, `sshkdf`, `ikev2kdf`, `krb5kdf`,
+//! `pkcs12kdf`, `srtpkdf`, `sskdf`, `kbkdf`, `x942kdf`) live under
+//! `crown::hazmat::kdf` *(feature `alloc`)*, and obsolete `pbkdf1` lives under
+//! `crown::legacy::kdf` *(features `alloc`, `legacy`)*.
 
 pub mod hkdf;
+pub use hkdf::{Hkdf, HkdfStream};
 
 #[cfg(feature = "alloc")]
-pub mod ikev2kdf;
-#[cfg(feature = "alloc")]
-pub mod kbkdf;
-#[cfg(feature = "alloc")]
-pub mod krb5kdf;
+#[path = "."]
+pub(crate) mod hidden {
+    pub mod ikev2kdf;
+    pub mod kbkdf;
+    pub mod krb5kdf;
+    #[cfg(feature = "legacy")]
+    pub mod pbkdf1;
+    pub mod pkcs12kdf;
+    pub mod srtpkdf;
+    pub mod sshkdf;
+    pub mod sskdf;
+    pub mod tls1_prf;
+    pub mod x942kdf;
+}
+
 #[cfg(all(feature = "alloc", feature = "legacy"))]
-pub mod pbkdf1;
+#[allow(unused_imports)]
+pub(crate) use hidden::pbkdf1;
 #[cfg(feature = "alloc")]
-pub mod pkcs12kdf;
-#[cfg(feature = "alloc")]
-pub mod srtpkdf;
-#[cfg(feature = "alloc")]
-pub mod sshkdf;
-#[cfg(feature = "alloc")]
-pub mod sskdf;
-#[cfg(feature = "alloc")]
-pub mod tls1_prf;
-#[cfg(feature = "alloc")]
-pub mod x942kdf;
+#[allow(unused_imports)]
+pub(crate) use hidden::{
+    ikev2kdf, kbkdf, krb5kdf, pkcs12kdf, srtpkdf, sshkdf, sskdf, tls1_prf, x942kdf,
+};
 
 #[cfg(feature = "alloc")]
-use crate::envelope::EvpHash;
-
-#[cfg(feature = "alloc")]
-use crate::error::CryptoResult;
-
-/// Factory creating a fresh type-erased hash, used by KDFs that take the
-/// digest as a runtime parameter. The `EvpHash::new_*` constructors have
-/// this shape, e.g. `EvpHash::new_sha256`.
-#[cfg(feature = "alloc")]
-pub type HashFactory = fn() -> CryptoResult<EvpHash>;
-
-/// Factory creating a fresh type-erased HMAC keyed with the given key. The
-/// `EvpHash::new_*_hmac` constructors have this shape, e.g.
-/// `EvpHash::new_sha256_hmac`.
-#[cfg(feature = "alloc")]
-pub type HmacFactory = fn(&[u8]) -> CryptoResult<EvpHash>;
+#[allow(unused_imports)]
+pub(crate) use crate::envelope::{HashFactory, HmacFactory};

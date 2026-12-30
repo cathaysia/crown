@@ -1,5 +1,7 @@
 use super::*;
 use crown::envelope::EvpAeadCipher;
+use crown::hazmat::envelope::EvpAeadHazmatExt;
+use crown::legacy::envelope::EvpAeadLegacyExt;
 
 pub struct AeadCipher(EvpAeadCipher);
 

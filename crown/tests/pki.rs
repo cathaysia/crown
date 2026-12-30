@@ -7,8 +7,8 @@
 //! skipping everything.
 
 use crown::error::CryptoError;
-use crown::pkcs12::{Bag, Pfx};
-use crown::pkcs7::{Pkcs7, SignedData};
+use crown::pki::pkcs12::{Bag, Pfx};
+use crown::pki::pkcs7::{Pkcs7, SignedData};
 use crown::x509::cert::Certificate;
 use crown::x509::crl::CertificateList;
 use crown::x509::csr::CertificationRequest;
@@ -47,7 +47,7 @@ fn pyca_x509_roots_verify() {
             .verify_signature(certificate.public_key())
             .unwrap_or_else(|err| panic!("verify {path}: {err:?}"));
         // Re-encoding is byte-exact.
-        let der = crown::asn1::pem::parse_first(&text).unwrap().data;
+        let der = crown::pki::asn1::pem::parse_first(&text).unwrap().data;
         assert_eq!(certificate.encode(), der, "{path}: re-encode");
         checked += 1;
     }
@@ -61,7 +61,7 @@ fn pyca_x509_roots_verify() {
 #[test]
 fn pyca_x509_chain_verifies() {
     let text = read_text("x509/cryptography.io.chain.pem");
-    let certificates: Vec<Certificate> = crown::asn1::pem::parse(&text)
+    let certificates: Vec<Certificate> = crown::pki::asn1::pem::parse(&text)
         .unwrap()
         .iter()
         .map(|block| Certificate::parse(&block.data).unwrap())
@@ -216,7 +216,7 @@ fn pyca_pkcs7_parses() {
         let data = read(path);
         let pkcs7 = if path.ends_with(".pem") {
             let text = String::from_utf8(data).unwrap();
-            let block = crown::asn1::pem::parse_first(&text).unwrap();
+            let block = crown::pki::asn1::pem::parse_first(&text).unwrap();
             Pkcs7::parse(&block.data)
         } else {
             Pkcs7::parse(&data)

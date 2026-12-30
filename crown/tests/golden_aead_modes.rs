@@ -8,13 +8,13 @@
 use crown::aead::ascon::AsconAead128;
 use crown::aead::gcm_siv::AesGcmSiv;
 use crown::aead::Aead;
-use crown::block::aes::Aes;
+use crown::hazmat::block::aes::Aes;
+use crown::hazmat::block::BlockCipher;
+use crown::hazmat::modes::cts::Cts;
+use crown::hazmat::modes::ff1::{ff1_decrypt, ff1_encrypt};
+use crown::hazmat::modes::kw::{key_unwrap, key_unwrap_padded, key_wrap, key_wrap_padded};
 #[cfg(feature = "legacy")]
-use crown::block::des::Desx;
-use crown::block::BlockCipher;
-use crown::modes::cts::Cts;
-use crown::modes::ff1::{ff1_decrypt, ff1_encrypt};
-use crown::modes::kw::{key_unwrap, key_unwrap_padded, key_wrap, key_wrap_padded};
+use crown::legacy::block::des::Desx;
 
 fn h(s: &str) -> Vec<u8> {
     hex::decode(s).unwrap()

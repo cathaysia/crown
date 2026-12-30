@@ -5,14 +5,14 @@ use std::sync::OnceLock;
 #[cfg(feature = "std")]
 mod common;
 
-use crown::asn1::der;
-use crown::asn1::oid::{self, ObjectIdentifier};
-use crown::asn1::time::Asn1Time;
 use crown::ecdsa::{CurveId, EcdsaPrivateKey};
 use crown::ed25519::Ed25519PrivateKey;
 use crown::error::{CryptoError, CryptoResult};
 use crown::hpke::{self as raw_hpke, AeadId, HpkeSuite as RawHpkeSuite, KdfId, KemId};
-use crown::ocsp::{
+use crown::pki::asn1::der;
+use crown::pki::asn1::oid::{self, ObjectIdentifier};
+use crown::pki::asn1::time::Asn1Time;
+use crown::pki::ocsp::{
     CertId, CertStatus, CrlReason, OcspResponder, OcspResponse, OcspResponseStatus, ResponseBytes,
     SingleResponse,
 };
@@ -1153,7 +1153,7 @@ fn ocsp_stapling_direct_verifier_matrix() {
     let corrupt_basic = OcspResponse {
         status: OcspResponseStatus::Successful,
         response_bytes: Some(ResponseBytes {
-            response_type: ObjectIdentifier::new(crown::ocsp::OID_ID_PKIX_OCSP_BASIC).unwrap(),
+            response_type: ObjectIdentifier::new(crown::pki::ocsp::OID_ID_PKIX_OCSP_BASIC).unwrap(),
             response: vec![0x30, 0x82, 0x00],
         }),
     }
@@ -1165,7 +1165,7 @@ fn ocsp_stapling_direct_verifier_matrix() {
         Error::InvalidCertificate(CertificateError::BadEncoding)
     );
     let unembedded_responder = OcspResponder::new(
-        crown::ocsp::ResponderId::for_certificate(&del_cert, false).unwrap(),
+        crown::pki::ocsp::ResponderId::for_certificate(&del_cert, false).unwrap(),
         vec![],
         del_key.private.clone(),
         del_key.sig_alg,

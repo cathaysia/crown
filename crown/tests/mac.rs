@@ -5,14 +5,16 @@
 mod utils;
 mod wycheproof;
 
-use crown::block::aes::Aes;
-use crown::block::BlockCipher;
 use crown::core::Update;
 use crown::envelope::EvpMac;
 use crown::error::CryptoError;
 use crown::hash::HashUser;
+use crown::hazmat::block::aes::Aes;
+use crown::hazmat::block::BlockCipher;
+use crown::hazmat::envelope::EvpMacHazmatExt;
+use crown::hazmat::mac::{gmac::Gmac, siphash};
 use crown::mac::cmac::Cmac as CmacMac;
-use crown::mac::{cmac::Cmac, gmac::Gmac, kmac::Kmac128, kmac::Kmac256, siphash, Mac};
+use crown::mac::{cmac::Cmac, kmac::Kmac128, kmac::Kmac256, Mac};
 use utils::{parse_vectors, read_pyca};
 use wycheproof::mac::with_iv::MacWithIvTestVectorResult;
 use wycheproof::mac::*;
@@ -72,13 +74,13 @@ fn test_wycheproof_cmac() {
                         cmac_tag_and_verify(|| Aes::new(&key), &msg, &expected, verify_full)
                     }
                     "ARIA-CMAC" => cmac_tag_and_verify(
-                        || crown::block::aria::Aria::new(&key),
+                        || crown::hazmat::block::aria::Aria::new(&key),
                         &msg,
                         &expected,
                         verify_full,
                     ),
                     "CAMELLIA-CMAC" => cmac_tag_and_verify(
-                        || crown::block::camellia::Camellia::new(&key, None),
+                        || crown::hazmat::block::camellia::Camellia::new(&key, None),
                         &msg,
                         &expected,
                         verify_full,
@@ -492,7 +494,7 @@ fn test_pyca_cmac() {
             let tag = if tripledes {
                 #[cfg(feature = "legacy")]
                 {
-                    let cipher = crown::block::des::TripleDes::new(&key).unwrap();
+                    let cipher = crown::legacy::block::des::TripleDes::new(&key).unwrap();
                     let mut mac = CmacMac::<_, 8>::new(cipher).unwrap();
                     mac.update(message);
                     mac.finalize().to_vec()
@@ -525,7 +527,7 @@ fn test_pyca_cmac() {
 
 #[test]
 fn test_pyca_poly1305() {
-    use crown::mac::poly1305;
+    use crown::hazmat::mac::poly1305;
 
     let mut checked = 0usize;
     for v in parse_vectors(&read_pyca("poly1305/rfc7539.txt")) {

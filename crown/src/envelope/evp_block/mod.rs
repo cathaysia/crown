@@ -3,41 +3,12 @@ mod block_mode;
 #[cfg(test)]
 mod tests;
 
-#[cfg(feature = "legacy")]
-use crate::block::anubis::Anubis;
 use crate::block::aria::Aria;
-#[cfg(feature = "legacy")]
-use crate::block::idea::Idea;
-#[cfg(feature = "legacy")]
-use crate::block::kasumi::Kasumi;
-#[cfg(feature = "legacy")]
-use crate::block::khazad::Khazad;
-#[cfg(feature = "legacy")]
-use crate::block::kseed::Kseed;
-#[cfg(feature = "legacy")]
-use crate::block::multi2::Multi2;
-#[cfg(feature = "legacy")]
-use crate::block::noekeon::Noekeon;
-#[cfg(feature = "legacy")]
-use crate::block::safer::Safer;
 use crate::block::serpent::Serpent;
-#[cfg(feature = "legacy")]
-use crate::block::skipjack::Skipjack;
 use crate::block::sm4::Sm4;
 use crate::modes::cbc::Cbc;
 use crate::modes::{BlockDecryptor, BlockEncryptor};
 use crate::{block::aes::Aes, block::camellia::Camellia, block::twofish::Twofish, padding::Pkcs7};
-#[cfg(feature = "legacy")]
-use crate::{
-    block::blowfish::Blowfish,
-    block::cast5::Cast5,
-    block::des::{Des, Desx, TripleDes},
-    block::rc2::Rc2,
-    block::rc5::Rc5,
-    block::rc6::Rc6,
-    block::tea::Tea,
-    block::xtea::Xtea,
-};
 use crate::{
     error::{CryptoError, CryptoResult},
     padding::Padding,
@@ -101,7 +72,7 @@ impl EvpBlockCipher {
         ]
     );
 
-    fn new_impl(
+    pub(crate) fn new_impl(
         enc: impl BlockEncryptor + Send + Sync + 'static,
         dec: impl BlockDecryptor + Send + Sync + 'static,
         padding: Box<dyn Padding>,
@@ -209,87 +180,5 @@ impl EvpBlockCipher {
         let len = self.decrypt(inout)?;
         inout.truncate(len);
         Ok(())
-    }
-}
-
-#[cfg(feature = "legacy")]
-impl EvpBlockCipher {
-    impl_newer!(
-        basic: [
-            (new_blowfish_cbc, Blowfish),
-            (new_cast5_cbc, Cast5),
-            (new_des_cbc, Des),
-            (new_tripledes_cbc, TripleDes),
-            (new_tea_cbc, Tea),
-            (new_xtea_cbc, Xtea),
-            (new_idea_cbc, Idea),
-            (new_rc6_cbc, Rc6),
-            (new_skipjack_cbc, Skipjack),
-            (new_kasumi_cbc, Kasumi),
-            (new_kseed_cbc, Kseed),
-            (new_anubis_cbc, Anubis),
-            (new_noekeon_cbc, Noekeon),
-            (new_khazad_cbc, Khazad),
-        ],
-        rounds: [
-            (new_rc2_cbc, Rc2),
-            (new_rc5_cbc, Rc5),
-            (new_multi2_cbc, Multi2),
-        ]
-    );
-
-    /// Create a PKCS#7-padded SAFER K-64 CBC cipher instance.
-    pub fn new_safer_k64_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        cbc_from_ciphers!(
-            Safer::new_k64(key, rounds)?,
-            Safer::new_k64(key, rounds)?,
-            iv
-        )
-    }
-
-    /// Create a PKCS#7-padded SAFER SK-64 CBC cipher instance.
-    pub fn new_safer_sk64_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        cbc_from_ciphers!(
-            Safer::new_sk64(key, rounds)?,
-            Safer::new_sk64(key, rounds)?,
-            iv
-        )
-    }
-
-    /// Create a PKCS#7-padded SAFER K-128 CBC cipher instance.
-    pub fn new_safer_k128_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        cbc_from_ciphers!(
-            Safer::new_k128(key, rounds)?,
-            Safer::new_k128(key, rounds)?,
-            iv
-        )
-    }
-
-    /// Create a PKCS#7-padded SAFER SK-128 CBC cipher instance.
-    pub fn new_safer_sk128_cbc(key: &[u8], iv: &[u8], rounds: u8) -> CryptoResult<Self> {
-        cbc_from_ciphers!(
-            Safer::new_sk128(key, rounds)?,
-            Safer::new_sk128(key, rounds)?,
-            iv
-        )
-    }
-
-    /// DES-X CBC. Key is 24 bytes: k1 (8) || k2 (8) || DES key (8).
-    pub fn new_desx_cbc(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-        if key.len() != 24 {
-            return Err(CryptoError::InvalidKeySize {
-                expected: "24",
-                actual: key.len(),
-            });
-        }
-        let mut k1 = [0u8; 8];
-        let mut k2 = [0u8; 8];
-        let mut dk = [0u8; 8];
-        k1.copy_from_slice(&key[0..8]);
-        k2.copy_from_slice(&key[8..16]);
-        dk.copy_from_slice(&key[16..24]);
-        let enc = Desx::new(&k1, &k2, &dk)?;
-        let dec = Desx::new(&k1, &k2, &dk)?;
-        cbc_from_ciphers!(enc, dec, iv)
     }
 }

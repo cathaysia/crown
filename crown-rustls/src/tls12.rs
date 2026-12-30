@@ -1,9 +1,6 @@
 use alloc::boxed::Box;
 
-use crown::aead::chacha20poly1305::ChaCha20Poly1305;
-use crown::aead::gcm::Gcm;
-use crown::aead::Aead;
-use crown::block::aes::Aes;
+use crown::aead::{Aead, AesGcm, ChaCha20Poly1305};
 use rustls::crypto::cipher::{
     make_tls12_aad, AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, KeyBlockShape,
     MessageDecrypter, MessageEncrypter, Nonce, OutboundOpaqueMessage, OutboundPlainMessage,
@@ -149,10 +146,7 @@ impl Tls12AeadAlgorithm for GcmAlgorithm {
         write_iv: &[u8],
         explicit: &[u8],
     ) -> Box<dyn MessageEncrypter> {
-        let aead = Aes::new(enc_key.as_ref())
-            .expect("rustls supplies valid AES key length")
-            .to_gcm()
-            .expect("AES-GCM initialization cannot fail");
+        let aead = AesGcm::new(enc_key.as_ref()).expect("rustls supplies valid AES key length");
         let iv = gcm_iv_bytes(write_iv, explicit);
         Box::new(GcmMessageEncrypter {
             aead,
@@ -162,10 +156,7 @@ impl Tls12AeadAlgorithm for GcmAlgorithm {
 
     fn decrypter(&self, dec_key: AeadKey, dec_iv: &[u8]) -> Box<dyn MessageDecrypter> {
         debug_assert_eq!(dec_iv.len(), 4);
-        let aead = Aes::new(dec_key.as_ref())
-            .expect("rustls supplies valid AES key length")
-            .to_gcm()
-            .expect("AES-GCM initialization cannot fail");
+        let aead = AesGcm::new(dec_key.as_ref()).expect("rustls supplies valid AES key length");
         let mut salt = [0u8; 4];
         salt.copy_from_slice(dec_iv);
         Box::new(GcmMessageDecrypter {
@@ -573,11 +564,11 @@ mod tests {
 
         // rustls 0.23 does not expose a public 16-byte AeadKey constructor; verify AES-128 framing directly.
         let enc128 = Box::new(GcmMessageEncrypter {
-            aead: Aes::new(&[0x33u8; 16]).unwrap().to_gcm().unwrap(),
+            aead: AesGcm::new(&[0x33u8; 16]).unwrap(),
             iv: Zeroizing::new(gcm_iv_bytes(&fixed_iv4, &explicit_iv8)),
         });
         let dec128 = Box::new(GcmMessageDecrypter {
-            aead: Aes::new(&[0x33u8; 16]).unwrap().to_gcm().unwrap(),
+            aead: AesGcm::new(&[0x33u8; 16]).unwrap(),
             dec_salt: Zeroizing::new(fixed_iv4),
         });
         verify_tls12_enc_dec(enc128, dec128, GCM_OVERHEAD);

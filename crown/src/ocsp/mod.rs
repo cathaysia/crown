@@ -18,7 +18,7 @@
 //!   [`CryptoRng`].
 //!
 //! ```
-//! use crown::ocsp::OcspResponse;
+//! use crown::pki::ocsp::OcspResponse;
 //! use crown::x509::Certificate;
 //!
 //! # let response_der = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/ocsp_response_good.der"));

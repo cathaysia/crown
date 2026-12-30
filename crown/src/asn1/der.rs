@@ -8,7 +8,7 @@
 //! `d2i_*` behaviour, but the writer always emits canonical DER.
 //!
 //! ```
-//! use crown::asn1::der::{self, Reader, INTEGER, SEQUENCE};
+//! use crown::pki::asn1::der::{self, Reader, INTEGER, SEQUENCE};
 //!
 //! let der = der::sequence(&der::integer(&[0x2a]));
 //! let mut r = Reader::new(&der);

@@ -206,8 +206,8 @@ impl fmt::Display for ObjectIdentifier {
 #[macro_export]
 macro_rules! oid {
     ($($arc:expr),+ $(,)?) => {{
-        const _OID: $crate::asn1::oid::ObjectIdentifier =
-            $crate::asn1::oid::ObjectIdentifier::from_static(&[$($arc),+]);
+        const _OID: $crate::pki::asn1::oid::ObjectIdentifier =
+            $crate::pki::asn1::oid::ObjectIdentifier::from_static(&[$($arc),+]);
         _OID
     }};
 }

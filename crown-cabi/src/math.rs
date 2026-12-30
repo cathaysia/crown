@@ -4,7 +4,7 @@
 //! modules.
 
 use super::*;
-use crown::dh;
+use crown::hazmat::dh;
 use crown::internal::bn::Bn;
 
 /// Opaque big number handle.

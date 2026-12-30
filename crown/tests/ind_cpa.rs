@@ -1,6 +1,6 @@
 mod wycheproof;
 
-use crown::envelope::EvpBlockCipher;
+use crown::hazmat::envelope::EvpBlockCipher;
 use wycheproof::ind_cpa::*;
 
 #[test]
@@ -58,8 +58,8 @@ fn test_ind_cpa() {
 /// unit tweak, little-endian inside the 128-bit tweak block).
 #[test]
 fn test_wycheproof_xts() {
-    use crown::block::aes::Aes;
-    use crown::modes::xts::Xts;
+    use crown::hazmat::block::aes::Aes;
+    use crown::hazmat::modes::xts::Xts;
 
     let mut checked = 0usize;
     for file in XTS_TESTS {

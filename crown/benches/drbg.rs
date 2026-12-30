@@ -11,7 +11,7 @@ fn bench_hmac_drbg(c: &mut Criterion) {
     group.throughput(Throughput::Bytes(1024));
 
     group.bench_function("generate_1024", |b| {
-        let mut drbg = crown::drbg::HmacDrbg::new(ENTROPY, NONCE, PERSONALIZATION);
+        let mut drbg = crown::rng::drbg::HmacDrbg::new(ENTROPY, NONCE, PERSONALIZATION);
         let mut out = [0u8; 1024];
         b.iter(|| {
             drbg.generate(&mut out, &[]).unwrap();
@@ -19,7 +19,7 @@ fn bench_hmac_drbg(c: &mut Criterion) {
         })
     });
     group.bench_function("generate_1024_additional", |b| {
-        let mut drbg = crown::drbg::HmacDrbg::new(ENTROPY, NONCE, PERSONALIZATION);
+        let mut drbg = crown::rng::drbg::HmacDrbg::new(ENTROPY, NONCE, PERSONALIZATION);
         let mut out = [0u8; 1024];
         b.iter(|| {
             drbg.generate(&mut out, ADDITIONAL).unwrap();
@@ -35,7 +35,7 @@ fn bench_hash_drbg(c: &mut Criterion) {
     group.throughput(Throughput::Bytes(1024));
 
     group.bench_function("generate_1024", |b| {
-        let mut drbg = crown::drbg::HashDrbg::new(ENTROPY, NONCE, PERSONALIZATION);
+        let mut drbg = crown::rng::drbg::HashDrbg::new(ENTROPY, NONCE, PERSONALIZATION);
         let mut out = [0u8; 1024];
         b.iter(|| {
             drbg.generate(&mut out, &[]).unwrap();
@@ -43,7 +43,7 @@ fn bench_hash_drbg(c: &mut Criterion) {
         })
     });
     group.bench_function("generate_1024_additional", |b| {
-        let mut drbg = crown::drbg::HashDrbg::new(ENTROPY, NONCE, PERSONALIZATION);
+        let mut drbg = crown::rng::drbg::HashDrbg::new(ENTROPY, NONCE, PERSONALIZATION);
         let mut out = [0u8; 1024];
         b.iter(|| {
             drbg.generate(&mut out, ADDITIONAL).unwrap();

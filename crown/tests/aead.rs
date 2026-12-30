@@ -1,6 +1,9 @@
 mod wycheproof;
 
 use crown::envelope::EvpAeadCipher;
+use crown::hazmat::envelope::EvpAeadHazmatExt;
+#[cfg(feature = "legacy")]
+use crown::legacy::envelope::EvpAeadLegacyExt;
 use wycheproof::aead::*;
 
 #[test]

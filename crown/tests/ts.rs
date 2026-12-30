@@ -21,15 +21,15 @@
 //! artifacts when the binary exists (`CROWN_OPENSSL` overrides the default
 //! path, `CROWN_OPENSSL_LIB` the library path).
 
-use crown::asn1::oid;
-use crown::cms::ContentInfo;
 use crown::error::CryptoError;
-use crown::pkcs7::SignedData;
-use crown::rng::CryptoRng;
-use crown::ts::{
+use crown::pki::asn1::oid;
+use crown::pki::cms::ContentInfo;
+use crown::pki::pkcs7::SignedData;
+use crown::pki::ts::{
     Accuracy, MessageImprint, SigningCertificateV2, TimeStampReq, TimeStampResp, TimeStampSigner,
     OID_ID_AA_SIGNING_CERTIFICATE_V2, OID_ID_CT_TST_INFO, PKI_STATUS_GRANTED,
 };
+use crown::rng::CryptoRng;
 use crown::x509::algorithm::{Hash, SignatureAlgorithm};
 use crown::x509::cert::Certificate;
 use crown::x509::extensions::{
@@ -68,7 +68,7 @@ fn certificate(name: &str) -> Certificate {
 }
 
 fn private_key(name: &str) -> PrivateKey {
-    let der = crown::asn1::pem::parse_first(&String::from_utf8(read(name)).unwrap())
+    let der = crown::pki::asn1::pem::parse_first(&String::from_utf8(read(name)).unwrap())
         .unwrap_or_else(|err| panic!("pem {name}: {err:?}"))
         .data;
     PrivateKeyInfo::parse(&der)
@@ -77,13 +77,13 @@ fn private_key(name: &str) -> PrivateKey {
         .unwrap_or_else(|err| panic!("decode {name}: {err:?}"))
 }
 
-fn sample_time() -> crown::asn1::time::Asn1Time {
+fn sample_time() -> crown::pki::asn1::time::Asn1Time {
     // `utc: true` makes the signingTime attribute a UTCTime, as OpenSSL emits.
-    crown::asn1::time::Asn1Time::new(2026, 10, 5, 12, 30, 45, true).unwrap()
+    crown::pki::asn1::time::Asn1Time::new(2026, 10, 5, 12, 30, 45, true).unwrap()
 }
 
-fn policy() -> crown::asn1::oid::ObjectIdentifier {
-    crown::asn1::oid::ObjectIdentifier::from_dotted_string(POLICY).unwrap()
+fn policy() -> crown::pki::asn1::oid::ObjectIdentifier {
+    crown::pki::asn1::oid::ObjectIdentifier::from_dotted_string(POLICY).unwrap()
 }
 
 fn openssl_tsa_signer() -> TimeStampSigner {
@@ -288,14 +288,14 @@ fn openssl_token_out_fixture_parses() {
         .matches(OID_ID_CT_TST_INFO));
     assert!(!signed_data.certificates.is_empty(), "no embedded certs");
     let info =
-        crown::ts::TstInfo::parse(signed_data.encap_content_info.content.as_deref().unwrap())
+        crown::pki::ts::TstInfo::parse(signed_data.encap_content_info.content.as_deref().unwrap())
             .unwrap();
     assert_eq!(info.policy.to_dotted_string(), POLICY);
 
     // The extracted token can be verified inside a TimeStampResp wrapper.
     let tsa = certificate("ts_tsa.pem");
     let response = TimeStampResp {
-        status: crown::ts::PkiStatusInfo::granted(),
+        status: crown::pki::ts::PkiStatusInfo::granted(),
         time_stamp_token: Some(token),
     };
     let request = TimeStampReq::parse(&read("ts_query_sha256.der")).unwrap();
@@ -436,12 +436,12 @@ fn crown_ecdsa_reply_round_trip() {
     let algorithm = SignatureAlgorithm::Ecdsa(Hash::Sha256);
     let extensions = vec![
         Extension::new(
-            crown::asn1::oid::ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).unwrap(),
+            crown::pki::asn1::oid::ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).unwrap(),
             false,
             BasicConstraints::default().encode(),
         ),
         Extension::new(
-            crown::asn1::oid::ObjectIdentifier::new(oid::OID_KEY_USAGE).unwrap(),
+            crown::pki::asn1::oid::ObjectIdentifier::new(oid::OID_KEY_USAGE).unwrap(),
             true,
             KeyUsage {
                 digital_signature: true,
@@ -450,12 +450,13 @@ fn crown_ecdsa_reply_round_trip() {
             .encode(),
         ),
         Extension::new(
-            crown::asn1::oid::ObjectIdentifier::new(oid::OID_EXTENDED_KEY_USAGE).unwrap(),
+            crown::pki::asn1::oid::ObjectIdentifier::new(oid::OID_EXTENDED_KEY_USAGE).unwrap(),
             true,
             ExtendedKeyUsage {
-                purposes: vec![
-                    crown::asn1::oid::ObjectIdentifier::new(oid::OID_KP_TIME_STAMPING).unwrap(),
-                ],
+                purposes: vec![crown::pki::asn1::oid::ObjectIdentifier::new(
+                    oid::OID_KP_TIME_STAMPING,
+                )
+                .unwrap()],
             }
             .encode(),
         ),
@@ -464,8 +465,8 @@ fn crown_ecdsa_reply_round_trip() {
         Name::from_common_name("crown EC TSA test"),
         algorithm,
         &key,
-        crown::asn1::time::Asn1Time::new(2026, 1, 1, 0, 0, 0, true).unwrap(),
-        crown::asn1::time::Asn1Time::new(2046, 1, 1, 0, 0, 0, true).unwrap(),
+        crown::pki::asn1::time::Asn1Time::new(2026, 1, 1, 0, 0, 0, true).unwrap(),
+        crown::pki::asn1::time::Asn1Time::new(2046, 1, 1, 0, 0, 0, true).unwrap(),
         extensions,
         rng,
     )
@@ -772,16 +773,16 @@ fn openssl_verifies_crown_ecdsa_response() {
         Name::from_common_name("crown EC TSA interop"),
         algorithm,
         &key,
-        crown::asn1::time::Asn1Time::new(2026, 1, 1, 0, 0, 0, true).unwrap(),
-        crown::asn1::time::Asn1Time::new(2046, 1, 1, 0, 0, 0, true).unwrap(),
+        crown::pki::asn1::time::Asn1Time::new(2026, 1, 1, 0, 0, 0, true).unwrap(),
+        crown::pki::asn1::time::Asn1Time::new(2046, 1, 1, 0, 0, 0, true).unwrap(),
         vec![
             Extension::new(
-                crown::asn1::oid::ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).unwrap(),
+                crown::pki::asn1::oid::ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).unwrap(),
                 true,
                 BasicConstraints::default().encode(),
             ),
             Extension::new(
-                crown::asn1::oid::ObjectIdentifier::new(oid::OID_KEY_USAGE).unwrap(),
+                crown::pki::asn1::oid::ObjectIdentifier::new(oid::OID_KEY_USAGE).unwrap(),
                 true,
                 KeyUsage {
                     digital_signature: true,
@@ -790,10 +791,10 @@ fn openssl_verifies_crown_ecdsa_response() {
                 .encode(),
             ),
             Extension::new(
-                crown::asn1::oid::ObjectIdentifier::new(oid::OID_EXTENDED_KEY_USAGE).unwrap(),
+                crown::pki::asn1::oid::ObjectIdentifier::new(oid::OID_EXTENDED_KEY_USAGE).unwrap(),
                 true,
                 ExtendedKeyUsage {
-                    purposes: vec![crown::asn1::oid::ObjectIdentifier::new(
+                    purposes: vec![crown::pki::asn1::oid::ObjectIdentifier::new(
                         oid::OID_KP_TIME_STAMPING,
                     )
                     .unwrap()],

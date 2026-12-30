@@ -1,4 +1,5 @@
-use crown::envelope::EvpBlockCipher;
+use crown::hazmat::envelope::EvpBlockCipher;
+use crown::legacy::envelope::EvpBlockLegacyExt;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]

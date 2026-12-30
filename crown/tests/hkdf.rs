@@ -11,7 +11,9 @@ fn derive_for_alg(
     out: &mut [u8],
 ) -> Option<CryptoResult<()>> {
     Some(match alg {
-        "SHA-1" => crown::kdf::hkdf::derive(crown::hash::sha1::new, secret, salt, info, out),
+        "SHA-1" => {
+            crown::kdf::hkdf::derive(crown::hazmat::hash::sha1::new, secret, salt, info, out)
+        }
         "SHA-256" => crown::kdf::hkdf::derive(crown::hash::sha256::new256, secret, salt, info, out),
         "SHA-384" => crown::kdf::hkdf::derive(crown::hash::sha512::new384, secret, salt, info, out),
         "SHA-512" => crown::kdf::hkdf::derive(crown::hash::sha512::new512, secret, salt, info, out),

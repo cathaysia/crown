@@ -1,7 +1,7 @@
 use crate::args::{ArgsCmp, ArgsCrmf, CmpOp, CrmfOp};
 use crate::utils::pki;
-use crown::cmp::{PkiBody, PkiMessage, PkiStatusInfo};
-use crown::crmf::{CertReqMessages, ProofOfPossession};
+use crown::pki::cmp::{PkiBody, PkiMessage, PkiStatusInfo};
+use crown::pki::crmf::{CertReqMessages, ProofOfPossession};
 
 pub fn run_cmp(args: ArgsCmp) -> anyhow::Result<()> {
     match args.op {
@@ -179,7 +179,7 @@ fn status_text(status: &PkiStatusInfo) -> String {
     let mut out = format!(
         "        Status: {} ({})\n",
         status.status,
-        crown::cmp::pki_status_name(status.status)
+        crown::pki::cmp::pki_status_name(status.status)
     );
     for text in &status.status_string {
         out.push_str(&format!("        Status String: {text}\n"));

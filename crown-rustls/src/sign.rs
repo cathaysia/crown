@@ -5,14 +5,13 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Debug, Formatter};
 
-use crown::asn1::der::{self, Reader};
-use crown::asn1::oid;
 use crown::ecdsa::{CurveId, DigestId, EcdsaPrivateKey, EcdsaPublicKey};
 use crown::ed25519::{Ed25519PrivateKey, Ed25519PublicKey};
-use crown::envelope::EvpHash;
+use crown::envelope::{EvpHash, HashFactory};
 use crown::error::CryptoError;
-use crown::kdf::HashFactory;
 use crown::ml_dsa::{MlDsaPrivateKey, MlDsaVariant};
+use crown::pki::asn1::der::{self, Reader};
+use crown::pki::asn1::oid;
 use crown::rng::{fill_os_random, OsRng};
 use crown::rsa::{der as rsa_der, RsaPrivateKey};
 use crown::x509::{PrivateKey, PrivateKeyInfo};
@@ -642,8 +641,8 @@ impl Debug for MlDsaSigner {
 
 #[cfg(test)]
 mod tests {
-    use crown::asn1::oid::ObjectIdentifier;
     use crown::error::CryptoResult;
+    use crown::pki::asn1::oid::ObjectIdentifier;
     use crown::rng::CryptoRng;
     use crown::x509::{AlgorithmIdentifier as X509AlgId, PublicKey, SubjectPublicKeyInfo};
     use rustls_pki_types::{InvalidSignature, SignatureVerificationAlgorithm};

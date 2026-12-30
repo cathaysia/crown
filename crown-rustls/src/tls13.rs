@@ -1,9 +1,6 @@
 use alloc::boxed::Box;
 
-use crown::aead::chacha20poly1305::ChaCha20Poly1305;
-use crown::aead::gcm::Gcm;
-use crown::aead::Aead;
-use crown::block::aes::Aes;
+use crown::aead::{Aead, AesGcm, ChaCha20Poly1305};
 use rustls::crypto::cipher::{
     make_tls13_aad, AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter,
     MessageEncrypter, Nonce, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload,
@@ -73,10 +70,7 @@ struct Aes128GcmAead;
 
 impl Tls13AeadAlgorithm for Aes128GcmAead {
     fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
-        let aead = Aes::new(key.as_ref())
-            .expect("rustls supplies 16-byte AES-128 key")
-            .to_gcm()
-            .expect("AES-GCM initialization cannot fail");
+        let aead = AesGcm::new(key.as_ref()).expect("rustls supplies 16-byte AES-128 key");
         Box::new(Tls13MessageEncrypter {
             aead,
             iv: iv_to_zeroizing(iv),
@@ -84,10 +78,7 @@ impl Tls13AeadAlgorithm for Aes128GcmAead {
     }
 
     fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
-        let aead = Aes::new(key.as_ref())
-            .expect("rustls supplies 16-byte AES-128 key")
-            .to_gcm()
-            .expect("AES-GCM initialization cannot fail");
+        let aead = AesGcm::new(key.as_ref()).expect("rustls supplies 16-byte AES-128 key");
         Box::new(Tls13MessageDecrypter {
             aead,
             iv: iv_to_zeroizing(iv),
@@ -111,10 +102,7 @@ struct Aes256GcmAead;
 
 impl Tls13AeadAlgorithm for Aes256GcmAead {
     fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
-        let aead = Aes::new(key.as_ref())
-            .expect("rustls supplies 32-byte AES-256 key")
-            .to_gcm()
-            .expect("AES-GCM initialization cannot fail");
+        let aead = AesGcm::new(key.as_ref()).expect("rustls supplies 32-byte AES-256 key");
         Box::new(Tls13MessageEncrypter {
             aead,
             iv: iv_to_zeroizing(iv),
@@ -122,10 +110,7 @@ impl Tls13AeadAlgorithm for Aes256GcmAead {
     }
 
     fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
-        let aead = Aes::new(key.as_ref())
-            .expect("rustls supplies 32-byte AES-256 key")
-            .to_gcm()
-            .expect("AES-GCM initialization cannot fail");
+        let aead = AesGcm::new(key.as_ref()).expect("rustls supplies 32-byte AES-256 key");
         Box::new(Tls13MessageDecrypter {
             aead,
             iv: iv_to_zeroizing(iv),
@@ -391,11 +376,11 @@ mod tests {
 
         // rustls 0.23 does not expose a public 16-byte AeadKey constructor; verify AES-128 framing directly.
         let enc128 = Box::new(Tls13MessageEncrypter {
-            aead: Aes::new(&[0x11u8; 16]).unwrap().to_gcm().unwrap(),
+            aead: AesGcm::new(&[0x11u8; 16]).unwrap(),
             iv: iv_to_zeroizing(Iv::from(iv_bytes)),
         });
         let dec128 = Box::new(Tls13MessageDecrypter {
-            aead: Aes::new(&[0x11u8; 16]).unwrap().to_gcm().unwrap(),
+            aead: AesGcm::new(&[0x11u8; 16]).unwrap(),
             iv: iv_to_zeroizing(Iv::from(iv_bytes)),
         });
         verify_enc_dec(enc128, dec128);

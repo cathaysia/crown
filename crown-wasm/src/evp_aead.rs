@@ -1,4 +1,6 @@
 use crown::envelope::EvpAeadCipher;
+use crown::hazmat::envelope::EvpAeadHazmatExt;
+use crown::legacy::envelope::EvpAeadLegacyExt;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]

@@ -2,8 +2,8 @@ use std::fmt::Write as _;
 
 use crate::args::{ArgsPkcs12, Pkcs12Op};
 use crate::utils::pki::{self, FileRng};
-use crown::asn1::pem;
-use crown::pkcs12::{Bag, Pfx, SafeBag};
+use crown::pki::asn1::pem;
+use crown::pki::pkcs12::{Bag, Pfx, SafeBag};
 use crown::x509::pbe;
 use crown::x509::{Certificate, PrivateKeyInfo};
 

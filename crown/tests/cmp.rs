@@ -9,19 +9,19 @@
 //! them (and validate/enroll one through its mock CMP server) when the
 //! binary exists (`CROWN_OPENSSL` overrides the default path).
 
-use crown::asn1::oid;
-use crown::cmp::{
+use crown::error::CryptoError;
+use crown::pki::asn1::oid;
+use crown::pki::cmp::{
     pki_status_name, CertConfirmContent, CertStatus, ErrorMsgContent, InfoTypeAndValue, PkiBody,
     PkiHeader, PkiMessage, PkiStatusInfo, PollRep, PollRepContent, PollReq, PollReqContent,
     RevReqContent, PKI_STATUS_ACCEPTED, PKI_STATUS_GRANTED_WITH_MODS,
     PKI_STATUS_KEY_UPDATE_WARNING, PKI_STATUS_REJECTION, PKI_STATUS_REVOCATION_NOTIFICATION,
     PKI_STATUS_REVOCATION_WARNING, PKI_STATUS_WAITING, PVNO_CMP2000, PVNO_CMP2021,
 };
-use crown::crmf::{
+use crown::pki::crmf::{
     CertReqMessages, CertReqMsg, CertTemplate, OptionalValidity, PbmParameter, ProofOfPossession,
     OID_ID_PASSWORD_BASED_MAC,
 };
-use crown::error::CryptoError;
 use crown::rng::CryptoRng;
 use crown::x509::algorithm::{Hash, SignatureAlgorithm};
 use crown::x509::cert::Certificate;
@@ -41,7 +41,7 @@ fn certificate(name: &str) -> Certificate {
 }
 
 fn private_key(name: &str) -> PrivateKey {
-    let der = crown::asn1::pem::parse_first(&String::from_utf8(read(name)).unwrap())
+    let der = crown::pki::asn1::pem::parse_first(&String::from_utf8(read(name)).unwrap())
         .unwrap_or_else(|err| panic!("pem {name}: {err:?}"))
         .data;
     PrivateKeyInfo::parse(&der)
@@ -258,7 +258,7 @@ fn tampered_password_fixture_is_rejected() {
 fn test_header() -> PkiHeader {
     let mut header = PkiHeader::new(directory("Crown Client"), directory("Test CA"));
     header.message_time =
-        Some(crown::asn1::time::Asn1Time::new(2026, 1, 2, 3, 4, 5, false).unwrap());
+        Some(crown::pki::asn1::time::Asn1Time::new(2026, 1, 2, 3, 4, 5, false).unwrap());
     header.sender_kid = Some(b"crown-ref".to_vec());
     header.transaction_id = Some(vec![0x11; 16]);
     header.sender_nonce = Some(vec![0x22; 16]);
@@ -332,9 +332,10 @@ fn crmf_signature_popo_round_trip() {
     template.subject = Some(Name::from_common_name("CRMF Only"));
     template.public_key =
         Some(crown::x509::keys::SubjectPublicKeyInfo::from_public_key(&public).unwrap());
-    template.validity = OptionalValidity::new()
-        .with_not_before(crown::asn1::time::Asn1Time::new(2026, 1, 1, 0, 0, 0, false).unwrap());
-    let mut request = CertReqMsg::new(crown::crmf::CertRequest::new(vec![0], template));
+    template.validity = OptionalValidity::new().with_not_before(
+        crown::pki::asn1::time::Asn1Time::new(2026, 1, 1, 0, 0, 0, false).unwrap(),
+    );
+    let mut request = CertReqMsg::new(crown::pki::crmf::CertRequest::new(vec![0], template));
     request
         .sign_popo(
             &key,
@@ -398,7 +399,10 @@ fn status_names_and_confirm_content() {
     let mut header = test_header();
     header.set_general_info(InfoTypeAndValue::implicit_confirm());
     header.set_general_info(InfoTypeAndValue::cert_profile(&["a", "b"]));
-    let message = PkiMessage::new(header, PkiBody::Genp(crown::cmp::GenRepContent::default()));
+    let message = PkiMessage::new(
+        header,
+        PkiBody::Genp(crown::pki::cmp::GenRepContent::default()),
+    );
     let der = message.encode();
     let parsed = PkiMessage::parse(&der).unwrap();
     assert_eq!(parsed, message);
@@ -408,7 +412,7 @@ fn status_names_and_confirm_content() {
     // Body variants that are not exercised by the fixtures still round trip.
     for body in [
         PkiBody::Rr(RevReqContent::default()),
-        PkiBody::Genp(crown::cmp::GenRepContent::default()),
+        PkiBody::Genp(crown::pki::cmp::GenRepContent::default()),
         PkiBody::PollReq(PollReqContent {
             requests: vec![PollReq::new(Vec::new())],
         }),
@@ -419,7 +423,7 @@ fn status_names_and_confirm_content() {
         PkiBody::Pkiconf,
         PkiBody::Other {
             tag: 1,
-            value: crown::asn1::der::sequence(&crown::asn1::der::null()),
+            value: crown::pki::asn1::der::sequence(&crown::pki::asn1::der::null()),
         },
     ] {
         let message = PkiMessage::new(test_header(), body);

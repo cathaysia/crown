@@ -1,6 +1,10 @@
 mod utils;
 
-use crown::{envelope::EvpBlockCipher, error::CryptoResult, padding::NoPadding};
+use crown::error::CryptoResult;
+use crown::hazmat::envelope::EvpBlockCipher;
+use crown::hazmat::padding::NoPadding;
+#[cfg(feature = "legacy")]
+use crown::legacy::envelope::EvpBlockLegacyExt;
 use utils::{parse_vectors, read_pyca, Vector};
 
 /// Raw CBC vectors carry no padding, so the padding is switched off and the

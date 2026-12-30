@@ -1,9 +1,9 @@
 use crate::args::{ArgsTs, TsOp};
 use crate::utils::pki::{self, FileRng};
-use crown::asn1::oid::ObjectIdentifier;
-use crown::asn1::time::Asn1Time;
+use crown::pki::asn1::oid::ObjectIdentifier;
+use crown::pki::asn1::time::Asn1Time;
+use crown::pki::ts::{TimeStampReq, TimeStampResp, TimeStampSigner};
 use crown::rng::CryptoRng;
-use crown::ts::{TimeStampReq, TimeStampResp, TimeStampSigner};
 
 pub fn run_ts(args: ArgsTs) -> anyhow::Result<()> {
     match args.op {

@@ -18,28 +18,40 @@ exclude = [
 ]
 
 [package.metadata.docs.rs]
-all-features = true
+features = [
+  "std",
+  "password",
+  "marshal",
+  "asymmetric",
+  "pqc",
+  "pki",
+  "platform-cert",
+  "rand-core",
+  "asm",
+  "legacy",
+  "document-features",
+]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["std", "password", "marshal", "asymmetric", "pqc", "pki", "asm"]
 ## Enable std (includes OS CSPRNG via `getrandom`)
 std = ["alloc", "getrandom"]
-## Enable alloc (heap-allocated APIs: envelope, DRBG, RSA, DH, DSA, Ed448, HPKE, KMAC, etc.)
+## Enable alloc (heap-allocated APIs: `envelope`, `rng::drbg`, `rsa`, `ed448`, `hpke`, `mac::kmac`, `hazmat::dh`, `hazmat::kdf`, `hazmat::modes::{cts, ff1, kw}`, etc.)
 alloc = ["zeroize/alloc"]
 ## Enable OS cryptographic randomness (`crown::rng::OsRng` and `fill_os_random`)
 getrandom = ["dep:getrandom"]
 ## Enable `rand_core` 0.9 trait interoperability for RNG and DRBG types
 rand-core = ["dep:rand_core"]
-## Password Hashing Scheme
+## Password hashing schemes (`crown::password::{argon2, scrypt, pbkdf2, bcrypt}` and `crown::hazmat::pbes2`)
 password = ["alloc"]
 ## Enable marshal support.
 marshal = []
-## Enable classical asymmetric cryptography (X25519/X448, Ed25519, ECDH/ECDSA, SM2 without alloc; plus RSA, Ed448, HPKE, DH, and legacy DSA with alloc)
+## Enable classical asymmetric cryptography (`ed25519`, `x25519`, `ecdsa`, `ecdh`, `sm2`, `x448` without `alloc`; plus `rsa`, `ed448`, `hpke`, `hazmat::dh`, and `legacy::dsa` with `alloc`)
 asymmetric = []
-## Enable post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA)
+## Enable post-quantum cryptography (`ml_kem`, `ml_dsa`, `slh_dsa`)
 pqc = ["alloc"]
-## Enable PKI and ASN.1 stack (ASN.1, X.509, PKCS#7, PKCS#12, CMS, OCSP, CMP, CRMF, RFC 3161 TS)
+## Enable PKI and ASN.1 stack (`x509` and `pki::{asn1, pkcs7, pkcs12, cms, ocsp, cmp, crmf, ts}`)
 pki = ["alloc", "asymmetric", "pqc"]
 ## Enable OS certificate verification and system root store loading (`x509::Store::system`), modeled after Go's `crypto/x509.SystemCertPool`.
 platform-cert = ["std", "pki"]
@@ -49,7 +61,7 @@ asm = []
 asm-experimental = ["asm"]
 ## Enable internal benchmark / unstable hooks
 unstable = []
-## Enable legacy and cryptographically broken algorithms (MD2/MD4/MD5/Whirlpool/MDC-2, DES/3DES/DESX/Blowfish/CAST5/IDEA/RC2/RC5/RC6/TEA/XTEA/MULTI2/KASUMI/SEED/Anubis/Khazad/Noekeon/SAFER/Skipjack, RC4/Rabbit/SOBER-128/Sosemanuk, ECB/CFB/OFB, CBC-HMAC, PBKDF1, DSA).
+## Enable legacy and cryptographically broken algorithms under `crown::legacy::*` (MD2/MD4/MD5/RIPEMD-160/Whirlpool/MDC-2, DES/3DES/DESX/Blowfish/CAST5/IDEA/RC2/RC5/RC6/TEA/XTEA/MULTI2/KASUMI/SEED/Anubis/Khazad/Noekeon/SAFER/Skipjack, RC4/Rabbit/SOBER-128/Sosemanuk, ECB/CFB/OFB, CBC-HMAC, PBKDF1, DSA).
 legacy = []
 ## Generate feature-flag documentation via `document-features` (used by docs.rs)
 document-features = ["dep:document-features"]

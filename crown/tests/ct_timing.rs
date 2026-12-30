@@ -28,14 +28,14 @@ use std::time::Instant;
 
 use crown::aead::gcm::Gcm;
 use crown::aead::Aead;
-use crown::block::aes::Aes;
-use crown::block::BlockCipher;
 use crown::core::Update;
 use crown::ecdsa::{CurveId, EcdsaPrivateKey, EcdsaSignature};
 use crown::ed25519::{self, Ed25519PrivateKey, Ed25519Signature};
 use crown::error::{CryptoError, CryptoResult};
+use crown::hazmat::block::aes::Aes;
+use crown::hazmat::block::BlockCipher;
+use crown::hazmat::mac::gmac::Gmac;
 use crown::internal::bn::Bn;
-use crown::mac::gmac::Gmac;
 use crown::mac::Mac;
 use crown::ml_kem::{MlKemPrivateKey, MlKemVariant, SharedSecret};
 use crown::rng::CryptoRng;

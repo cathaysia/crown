@@ -1,58 +1,12 @@
 use crate::block::aes::Aes;
-#[cfg(feature = "legacy")]
-use crate::block::anubis::Anubis;
 use crate::block::aria::Aria;
-#[cfg(feature = "legacy")]
-use crate::block::blowfish::Blowfish;
 use crate::block::camellia::Camellia;
-#[cfg(feature = "legacy")]
-use crate::block::cast5::Cast5;
-#[cfg(feature = "legacy")]
-use crate::block::des::Des;
-#[cfg(feature = "legacy")]
-use crate::block::des::TripleDes;
-#[cfg(feature = "legacy")]
-use crate::block::idea::Idea;
-#[cfg(feature = "legacy")]
-use crate::block::kasumi::Kasumi;
-#[cfg(feature = "legacy")]
-use crate::block::khazad::Khazad;
-#[cfg(feature = "legacy")]
-use crate::block::kseed::Kseed;
-#[cfg(feature = "legacy")]
-use crate::block::multi2::Multi2;
-#[cfg(feature = "legacy")]
-use crate::block::noekeon::Noekeon;
-#[cfg(feature = "legacy")]
-use crate::block::rc2::Rc2;
-#[cfg(feature = "legacy")]
-use crate::block::rc5::Rc5;
-#[cfg(feature = "legacy")]
-use crate::block::rc6::Rc6;
 use crate::block::serpent::Serpent;
-#[cfg(feature = "legacy")]
-use crate::block::skipjack::Skipjack;
 use crate::block::sm4::Sm4;
-#[cfg(feature = "legacy")]
-use crate::block::tea::Tea;
 use crate::block::twofish::Twofish;
-#[cfg(feature = "legacy")]
-use crate::block::xtea::Xtea;
-#[cfg(feature = "legacy")]
-use crate::modes::cfb::Cfb;
 use crate::modes::ctr::Ctr;
-#[cfg(feature = "legacy")]
-use crate::modes::ofb::Ofb;
 use crate::stream::chacha20::Chacha20;
-#[cfg(feature = "legacy")]
-use crate::stream::rabbit::Rabbit;
-#[cfg(feature = "legacy")]
-use crate::stream::rc4::Rc4;
 use crate::stream::salsa20::Salsa20;
-#[cfg(feature = "legacy")]
-use crate::stream::sober128::Sober128;
-#[cfg(feature = "legacy")]
-use crate::stream::sosemanuk::Sosemanuk;
 use crate::{error::CryptoResult, stream::StreamCipher};
 use alloc::boxed::Box;
 
@@ -90,43 +44,6 @@ macro_rules! impl_ctr_cipher {
     };
 }
 
-#[cfg(feature = "legacy")]
-macro_rules! impl_legacy_feedback_cipher {
-    (
-        basic: [$(($cfb_fn:ident, $ofb_fn:ident, $basic:ident)),* $(,)?],
-        rounds: [$(($rc_cfb_fn:ident, $rc_ofb_fn:ident, $rc:ident)),* $(,)?] $(,)?
-    ) => {
-        $(
-            /// Create a CFB-mode stream cipher instance with `key` and `iv`.
-            pub fn $cfb_fn(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-                Self::new_cfb_mode(
-                    $basic::new(key)?.to_cfb_encryptor(iv)?,
-                    $basic::new(key)?.to_cfb_decryptor(iv)?,
-                )
-            }
-
-            /// Create an OFB-mode stream cipher instance with `key` and `iv`.
-            pub fn $ofb_fn(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-                Self::new_impl($basic::new(key)?.to_ofb(iv)?)
-            }
-        )*
-        $(
-            /// Create a CFB-mode stream cipher instance with `key`, `iv`, and optional round count.
-            pub fn $rc_cfb_fn(key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                Self::new_cfb_mode(
-                    $rc::new(key, rounds)?.to_cfb_encryptor(iv)?,
-                    $rc::new(key, rounds)?.to_cfb_decryptor(iv)?,
-                )
-            }
-
-            /// Create an OFB-mode stream cipher instance with `key`, `iv`, and optional round count.
-            pub fn $rc_ofb_fn(key: &[u8], iv: &[u8], rounds: Option<usize>) -> CryptoResult<Self> {
-                Self::new_impl($rc::new(key, rounds)?.to_ofb(iv)?)
-            }
-        )*
-    };
-}
-
 impl EvpStreamCipher {
     impl_ctr_cipher!(
         basic: [
@@ -151,7 +68,9 @@ impl EvpStreamCipher {
         Self::new_impl(Chacha20::new(key, iv)?)
     }
 
-    fn new_impl(stream_cipher: impl StreamCipher + Send + Sync + 'static) -> CryptoResult<Self> {
+    pub(crate) fn new_impl(
+        stream_cipher: impl StreamCipher + Send + Sync + 'static,
+    ) -> CryptoResult<Self> {
         struct Wrapper<T>(T);
 
         impl<T> EvpStreamInner for Wrapper<T>
@@ -168,99 +87,8 @@ impl EvpStreamCipher {
         Ok(Self(Box::new(Wrapper(stream_cipher))))
     }
 
-    /// Encrypt `inout` in place by applying the stream cipher.
-    pub fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-        self.0.encrypt(inout)
-    }
-
-    /// Decrypt `inout` in place by applying the stream cipher.
-    pub fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
-        self.0.decrypt(inout)
-    }
-}
-
-#[cfg(feature = "legacy")]
-impl EvpStreamCipher {
-    impl_ctr_cipher!(
-        basic: [
-            (new_blowfish_ctr, Blowfish),
-            (new_cast5_ctr, Cast5),
-            (new_des_ctr, Des),
-            (new_tripledes_ctr, TripleDes),
-            (new_tea_ctr, Tea),
-            (new_xtea_ctr, Xtea),
-            (new_idea_ctr, Idea),
-            (new_rc6_ctr, Rc6),
-            (new_skipjack_ctr, Skipjack),
-            (new_kasumi_ctr, Kasumi),
-            (new_kseed_ctr, Kseed),
-            (new_anubis_ctr, Anubis),
-            (new_noekeon_ctr, Noekeon),
-            (new_khazad_ctr, Khazad),
-        ],
-        rounds: [
-            (new_rc2_ctr, Rc2),
-            (new_rc5_ctr, Rc5),
-            (new_multi2_ctr, Multi2),
-        ],
-    );
-
-    impl_legacy_feedback_cipher!(
-        basic: [
-            (new_aes_cfb, new_aes_ofb, Aes),
-            (new_aria_cfb, new_aria_ofb, Aria),
-            (new_blowfish_cfb, new_blowfish_ofb, Blowfish),
-            (new_cast5_cfb, new_cast5_ofb, Cast5),
-            (new_des_cfb, new_des_ofb, Des),
-            (new_tripledes_cfb, new_tripledes_ofb, TripleDes),
-            (new_tea_cfb, new_tea_ofb, Tea),
-            (new_twofish_cfb, new_twofish_ofb, Twofish),
-            (new_xtea_cfb, new_xtea_ofb, Xtea),
-            (new_idea_cfb, new_idea_ofb, Idea),
-            (new_rc6_cfb, new_rc6_ofb, Rc6),
-            (new_sm4_cfb, new_sm4_ofb, Sm4),
-            (new_skipjack_cfb, new_skipjack_ofb, Skipjack),
-            (new_kasumi_cfb, new_kasumi_ofb, Kasumi),
-            (new_kseed_cfb, new_kseed_ofb, Kseed),
-            (new_anubis_cfb, new_anubis_ofb, Anubis),
-            (new_noekeon_cfb, new_noekeon_ofb, Noekeon),
-            (new_khazad_cfb, new_khazad_ofb, Khazad),
-            (new_serpent_cfb, new_serpent_ofb, Serpent),
-        ],
-        rounds: [
-            (new_rc2_cfb, new_rc2_ofb, Rc2),
-            (new_rc5_cfb, new_rc5_ofb, Rc5),
-            (new_camellia_cfb, new_camellia_ofb, Camellia),
-            (new_multi2_cfb, new_multi2_ofb, Multi2),
-        ],
-    );
-
-    /// Create an RC4 stream cipher instance.
-    pub fn new_rc4(key: &[u8]) -> CryptoResult<Self> {
-        Self::new_impl(Rc4::new(key)?)
-    }
-
-    /// Create a Rabbit stream cipher instance.
-    pub fn new_rabbit(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-        let iv = if iv.is_empty() { None } else { Some(iv) };
-        Self::new_impl(Rabbit::new(key, iv)?)
-    }
-
-    /// Create a Sosemanuk stream cipher instance.
-    pub fn new_sosemanuk(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-        let mut cipher = Sosemanuk::new(key)?;
-        cipher.set_iv(iv)?;
-        Self::new_impl(cipher)
-    }
-
-    /// Create a SOBER-128 stream cipher instance.
-    pub fn new_sober128(key: &[u8], iv: &[u8]) -> CryptoResult<Self> {
-        let mut cipher = Sober128::new(key)?;
-        cipher.set_iv(iv)?;
-        Self::new_impl(cipher)
-    }
-
-    fn new_cfb_mode(
+    #[cfg(feature = "legacy")]
+    pub(crate) fn new_cfb_mode(
         encryptoer: impl StreamCipher + Send + Sync + 'static,
         decryptoer: impl StreamCipher + Send + Sync + 'static,
     ) -> CryptoResult<Self> {
@@ -286,11 +114,23 @@ impl EvpStreamCipher {
             decryptoer,
         })))
     }
+
+    /// Encrypt `inout` in place by applying the stream cipher.
+    pub fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+        self.0.encrypt(inout)
+    }
+
+    /// Decrypt `inout` in place by applying the stream cipher.
+    pub fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
+        self.0.decrypt(inout)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "legacy")]
+    use crate::legacy::envelope::EvpStreamLegacyExt;
 
     #[test]
     fn test_evp_chacha20() {

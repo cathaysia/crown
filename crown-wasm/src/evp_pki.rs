@@ -4,10 +4,10 @@
 use serde_json::{json, Map, Value};
 use wasm_bindgen::prelude::*;
 
-use crown::asn1::pem;
-use crown::asn1::time::Asn1Time;
-use crown::pkcs12::{Bag, SafeBag};
-use crown::pkcs7::{Pkcs7, SignerIdentifier};
+use crown::pki::asn1::pem;
+use crown::pki::asn1::time::Asn1Time;
+use crown::pki::pkcs12::{Bag, SafeBag};
+use crown::pki::pkcs7::{Pkcs7, SignerIdentifier};
 use crown::x509::{
     AlgorithmIdentifier, AuthorityKeyIdentifier, Certificate, CertificateList,
     CertificationRequest, CurveId, EncryptedPrivateKeyInfo, ExtendedKeyUsage, GeneralName, Hash,
@@ -178,7 +178,7 @@ fn key_usage_names(usage: &KeyUsage) -> Vec<&'static str> {
 }
 
 fn extended_key_usage_names(usage: &ExtendedKeyUsage) -> Vec<String> {
-    use crown::asn1::{oid, ObjectIdentifier};
+    use crown::pki::asn1::{oid, ObjectIdentifier};
     let known: &[(&[u64], &str)] = &[
         (oid::OID_KP_SERVER_AUTH, "serverAuth"),
         (oid::OID_KP_CLIENT_AUTH, "clientAuth"),
@@ -465,8 +465,8 @@ pub fn x509_parse(data: &[u8]) -> Result<String, JsValue> {
     serde_json::to_string(&value).map_err(|error| js_error(error.to_string()))
 }
 
-fn pkcs7_content_type(content_type: &crown::asn1::ObjectIdentifier) -> &'static str {
-    use crown::asn1::oid;
+fn pkcs7_content_type(content_type: &crown::pki::asn1::ObjectIdentifier) -> &'static str {
+    use crown::pki::asn1::oid;
     if content_type.matches(oid::OID_PKCS7_SIGNED_DATA) {
         "signedData"
     } else if content_type.matches(oid::OID_PKCS7_DATA) {
@@ -613,11 +613,11 @@ pub fn pkcs7_verify(
 fn load_pkcs12(
     data: &[u8],
     password: &[u8],
-) -> Result<(crown::pkcs12::Pfx, Vec<SafeBag>), JsValue> {
+) -> Result<(crown::pki::pkcs12::Pfx, Vec<SafeBag>), JsValue> {
     let pfx = if let Some(text) = is_pem(data) {
-        crown::pkcs12::Pfx::from_pem(text).map_err(js_error)?
+        crown::pki::pkcs12::Pfx::from_pem(text).map_err(js_error)?
     } else {
-        crown::pkcs12::Pfx::parse(data).map_err(js_error)?
+        crown::pki::pkcs12::Pfx::parse(data).map_err(js_error)?
     };
     let bags = pfx.decoded_bags(password).map_err(js_error)?;
     let mut decoded = Vec::with_capacity(bags.len());
@@ -891,7 +891,7 @@ pub fn cms_encrypt(
     certificate: &[u8],
     password: Option<String>,
 ) -> Result<Vec<u8>, JsValue> {
-    use crown::cms::{Cipher, EnvelopedDataBuilder};
+    use crown::pki::cms::{Cipher, EnvelopedDataBuilder};
     let certificate = parse_certificate_bytes(certificate)?;
     let mut builder = EnvelopedDataBuilder::new(content.to_vec()).add_rsa_recipient(
         &certificate,
@@ -914,9 +914,9 @@ pub fn cms_decrypt(
     certificate: Option<Vec<u8>>,
     password: Option<String>,
 ) -> Result<Vec<u8>, JsValue> {
-    let content_info = crown::pkcs7::ContentInfo::parse(data).map_err(js_error)?;
+    let content_info = crown::pki::pkcs7::ContentInfo::parse(data).map_err(js_error)?;
     let enveloped =
-        crown::cms::EnvelopedData::from_content_info(&content_info).map_err(js_error)?;
+        crown::pki::cms::EnvelopedData::from_content_info(&content_info).map_err(js_error)?;
     if let Some(password) = password.as_deref().filter(|password| !password.is_empty()) {
         return enveloped
             .decrypt_with_password(password.as_bytes())
@@ -949,8 +949,8 @@ fn parse_private_key_info(data: &[u8]) -> Result<PrivateKeyInfo, JsValue> {
 pub fn ocsp_verify(response: &[u8], issuer: &[u8]) -> Result<String, JsValue> {
     let issuer = parse_certificate_bytes(issuer)?;
     let response = match is_pem(response) {
-        Some(text) => crown::ocsp::OcspResponse::from_pem(text).map_err(js_error)?,
-        None => crown::ocsp::OcspResponse::parse(response).map_err(js_error)?,
+        Some(text) => crown::pki::ocsp::OcspResponse::from_pem(text).map_err(js_error)?,
+        None => crown::pki::ocsp::OcspResponse::parse(response).map_err(js_error)?,
     };
     let verified = response.verify(&issuer).is_ok();
     let mut value = json!({
@@ -1039,7 +1039,7 @@ mod extra_tests {
 
     #[test]
     fn attribute_certificate_and_timestamp_bindings() {
-        use crown::cms::AuthenticatedDataBuilder;
+        use crown::pki::cms::AuthenticatedDataBuilder;
 
         const TS_QUERY: &[u8] = include_bytes!("../../crown/tests/data/pki/ts_query_sha256.der");
         const TS_RESPONSE: &[u8] =
@@ -1114,7 +1114,7 @@ mod extra_tests {
         assert!(cmp_verify(CMP_IR_SIGNED, None).unwrap());
         assert!(!cmp_verify(CMP_IR_SIGNED, Some("test".to_string())).unwrap());
 
-        let mut tampered_msg = crown::cmp::PkiMessage::parse(CMP_IR_SIGNED).unwrap();
+        let mut tampered_msg = crown::pki::cmp::PkiMessage::parse(CMP_IR_SIGNED).unwrap();
         let sig = &mut tampered_msg.protection.as_mut().unwrap().value;
         let last = sig.len() - 1;
         sig[last] ^= 0x01;
@@ -1233,12 +1233,12 @@ pub fn ts_verify(
 ) -> Result<String, JsValue> {
     let tsa = parse_certificate_bytes(tsa)?;
     let response = match is_pem(response) {
-        Some(text) => crown::ts::TimeStampResp::from_pem(text).map_err(js_error)?,
-        None => crown::ts::TimeStampResp::parse(response).map_err(js_error)?,
+        Some(text) => crown::pki::ts::TimeStampResp::from_pem(text).map_err(js_error)?,
+        None => crown::pki::ts::TimeStampResp::parse(response).map_err(js_error)?,
     };
     let info = match &query {
         Some(query) => {
-            let request = crown::ts::TimeStampReq::parse(query).map_err(js_error)?;
+            let request = crown::pki::ts::TimeStampReq::parse(query).map_err(js_error)?;
             response.verify_request(&tsa, &request)
         }
         None => response.verify(&tsa),
@@ -1279,9 +1279,9 @@ pub fn cms_auth_verify(
     certificate: Option<Vec<u8>>,
     password: Option<String>,
 ) -> Result<Vec<u8>, JsValue> {
-    let content_info = crown::pkcs7::ContentInfo::parse(data).map_err(js_error)?;
+    let content_info = crown::pki::pkcs7::ContentInfo::parse(data).map_err(js_error)?;
     let authenticated =
-        crown::cms::AuthenticatedData::from_content_info(&content_info).map_err(js_error)?;
+        crown::pki::cms::AuthenticatedData::from_content_info(&content_info).map_err(js_error)?;
     if let Some(password) = password.as_deref().filter(|password| !password.is_empty()) {
         return authenticated
             .verify_with_password(password.as_bytes())
@@ -1300,13 +1300,13 @@ pub fn cms_auth_verify(
         .map_err(js_error)
 }
 
-fn cmp_message_json(message: &crown::cmp::PkiMessage) -> Value {
+fn cmp_message_json(message: &crown::pki::cmp::PkiMessage) -> Value {
     let header = &message.header;
     let requests = match &message.body {
-        crown::cmp::PkiBody::Ir(requests)
-        | crown::cmp::PkiBody::Cr(requests)
-        | crown::cmp::PkiBody::Kur(requests)
-        | crown::cmp::PkiBody::Ccr(requests) => requests
+        crown::pki::cmp::PkiBody::Ir(requests)
+        | crown::pki::cmp::PkiBody::Cr(requests)
+        | crown::pki::cmp::PkiBody::Kur(requests)
+        | crown::pki::cmp::PkiBody::Ccr(requests) => requests
             .messages
             .iter()
             .map(|request| {
@@ -1325,10 +1325,10 @@ fn cmp_message_json(message: &crown::cmp::PkiMessage) -> Value {
                         .as_ref()
                         .map(|key| public_key_algorithm(&key.public_key)),
                     "popo": request.popo.as_ref().map(|popo| match popo {
-                        crown::crmf::ProofOfPossession::RaVerified => "raVerified",
-                        crown::crmf::ProofOfPossession::Signature(_) => "signature",
-                        crown::crmf::ProofOfPossession::KeyEncipherment(_) => "keyEncipherment",
-                        crown::crmf::ProofOfPossession::KeyAgreement(_) => "keyAgreement",
+                        crown::pki::crmf::ProofOfPossession::RaVerified => "raVerified",
+                        crown::pki::crmf::ProofOfPossession::Signature(_) => "signature",
+                        crown::pki::crmf::ProofOfPossession::KeyEncipherment(_) => "keyEncipherment",
+                        crown::pki::crmf::ProofOfPossession::KeyAgreement(_) => "keyAgreement",
                         _ => "other",
                     }),
                 })
@@ -1362,7 +1362,7 @@ fn cmp_message_json(message: &crown::cmp::PkiMessage) -> Value {
 /// Parse a CMP message (DER or PEM) and return a JSON report.
 #[wasm_bindgen]
 pub fn cmp_parse(data: &[u8]) -> Result<String, JsValue> {
-    let message = crown::cmp::PkiMessage::parse(data).map_err(js_error)?;
+    let message = crown::pki::cmp::PkiMessage::parse(data).map_err(js_error)?;
     serde_json::to_string(&cmp_message_json(&message)).map_err(|error| js_error(error.to_string()))
 }
 
@@ -1370,7 +1370,7 @@ pub fn cmp_parse(data: &[u8]) -> Result<String, JsValue> {
 /// the signature against the signer in `extraCerts`.
 #[wasm_bindgen]
 pub fn cmp_verify(data: &[u8], password: Option<String>) -> Result<bool, JsValue> {
-    let message = crown::cmp::PkiMessage::parse(data).map_err(js_error)?;
+    let message = crown::pki::cmp::PkiMessage::parse(data).map_err(js_error)?;
     let result = match password.as_deref() {
         Some(password) if !password.is_empty() => message.verify_password(password.as_bytes()),
         _ => message.verify_signature(),

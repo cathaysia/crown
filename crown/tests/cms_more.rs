@@ -2,8 +2,10 @@
 //! multi-signer `SignedData` builder, cross-checked with the OpenSSL 3.5.8
 //! CLI where the CLI supports the structure.
 
-use crown::cms::{AuthenticatedData, AuthenticatedDataBuilder, SignedDataMultiBuilder, SignerSpec};
-use crown::pkcs7::Pkcs7;
+use crown::pki::cms::{
+    AuthenticatedData, AuthenticatedDataBuilder, SignedDataMultiBuilder, SignerSpec,
+};
+use crown::pki::pkcs7::Pkcs7;
 use crown::x509::cert::Certificate;
 use crown::x509::keys::PrivateKey;
 use crown::x509::{Hash, SignatureAlgorithm};
@@ -26,7 +28,7 @@ fn private_key(name: &str, _password: Option<&str>) -> PrivateKey {
     let bytes = read(name);
     let der = match core::str::from_utf8(&bytes) {
         Ok(text) if text.contains("-----BEGIN") => {
-            crown::asn1::pem::parse_first(text)
+            crown::pki::asn1::pem::parse_first(text)
                 .unwrap_or_else(|err| panic!("{name}: {err}"))
                 .data
         }
@@ -128,7 +130,7 @@ fn authenticated_data_round_trip() {
 
     // Round trips through ContentInfo/PEM.
     let der = data.to_content_info().encode();
-    let info = crown::pkcs7::ContentInfo::parse(&der).expect("content info");
+    let info = crown::pki::pkcs7::ContentInfo::parse(&der).expect("content info");
     let reparsed = AuthenticatedData::from_content_info(&info).expect("parse authdata");
     assert_eq!(reparsed.encode(), data.encode());
     let pem = data.to_pem();
@@ -273,7 +275,7 @@ fn detached_multi_signer() {
         .iter()
         .any(|attribute| attribute
             .oid
-            .matches(crown::asn1::oid::OID_PKCS9_FRIENDLY_NAME)));
+            .matches(crown::pki::asn1::oid::OID_PKCS9_FRIENDLY_NAME)));
     let der = signed.to_content_info().encode();
     let Pkcs7::SignedData(parsed) = Pkcs7::parse(&der).expect("parse") else {
         panic!("not signed data");

@@ -1,5 +1,5 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
-use crown::stream::StreamCipher;
+use crown::hazmat::stream::StreamCipher;
 use rc4::KeyInit;
 use std::hint::black_box;
 
@@ -17,7 +17,7 @@ fn bench_rc4(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(size as u64));
 
         group.bench_function(format!("crown_rc4_{size}",), |b| {
-            let mut cipher = crown::stream::rc4::Rc4::new(&KEY).unwrap();
+            let mut cipher = crown::legacy::stream::rc4::Rc4::new(&KEY).unwrap();
             let mut dst = data.clone();
             b.iter(|| {
                 let _ = cipher.apply_keystream(black_box(&mut dst));

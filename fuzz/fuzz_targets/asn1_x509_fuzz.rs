@@ -7,10 +7,10 @@
 //! matching, and RFC 5280 path validation on arbitrary untrusted inputs.
 
 use arbitrary::Arbitrary;
-use crown::asn1::der::Reader;
-use crown::asn1::oid::{self, ObjectIdentifier};
-use crown::asn1::pem;
-use crown::asn1::time::Asn1Time;
+use crown::pki::asn1::der::Reader;
+use crown::pki::asn1::oid::{self, ObjectIdentifier};
+use crown::pki::asn1::pem;
+use crown::pki::asn1::time::Asn1Time;
 use crown::x509::ac::AttributeCertificate;
 use crown::x509::algorithm::{AlgorithmIdentifier, SignatureAlgorithm};
 use crown::x509::cert::Certificate;

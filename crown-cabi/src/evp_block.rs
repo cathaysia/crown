@@ -1,5 +1,6 @@
 use super::*;
-use crown::envelope::EvpBlockCipher;
+use crown::hazmat::envelope::EvpBlockCipher;
+use crown::legacy::envelope::EvpBlockLegacyExt;
 
 pub struct BlockCipher(EvpBlockCipher);
 

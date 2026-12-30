@@ -18,12 +18,12 @@
 //! - RA-verified POP: [`ProofOfPossession::RaVerified`].
 //!
 //! ```
-//! use crown::crmf::{CertReqMsg, CertReqMessages};
+//! use crown::pki::crmf::{CertReqMsg, CertReqMessages};
 //! use crown::x509::keys::SubjectPublicKeyInfo;
 //! use crown::x509::Name;
 //!
 //! # fn main() -> Result<(), crown::error::CryptoError> {
-//! # let key_der = crown::asn1::pem::parse_first(
+//! # let key_der = crown::pki::asn1::pem::parse_first(
 //! #     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/rsa_pkcs8.pem")))?.data;
 //! # let key = crown::x509::PrivateKeyInfo::parse(&key_der)?.decode()?;
 //! let spki = SubjectPublicKeyInfo::from_public_key(&key.public_key()?)?;

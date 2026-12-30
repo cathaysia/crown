@@ -1,15 +1,33 @@
-//! # Message Authentication Code (MAC)
+//! # Message Authentication Codes (MAC)
 //!
-//! This module provides implementations of message authentication codes that ensure
-//! data integrity and authenticity using cryptographic keys.
+//! Multi-use, key-reusable message authentication codes for general-purpose
+//! integrity and authenticity verification: [`HMAC`], `Kmac128` / `Kmac256`
+//! *(feature `alloc`)*, and [`Cmac`].
+//!
+//! One-time authenticators (`poly1305`, `gmac`) and hash-table PRFs (`siphash`)
+//! live under [`crate::hazmat::mac`].
 
 pub mod cmac;
-pub mod gmac;
 pub mod hmac;
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub mod kmac;
-pub mod poly1305;
-pub mod siphash;
+
+#[path = "."]
+pub(crate) mod hidden {
+    pub mod gmac;
+    pub mod poly1305;
+    pub mod siphash;
+}
+
+#[allow(unused_imports)]
+pub(crate) use hidden::{gmac, poly1305, siphash};
+
+pub use cmac::Cmac;
+pub use hmac::HMAC;
+#[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+pub use kmac::{Kmac128, Kmac256};
 
 use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};

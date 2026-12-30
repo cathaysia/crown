@@ -7,6 +7,7 @@ mod wycheproof;
 
 use crown::envelope::EvpHash;
 use crown::error::{CryptoError, CryptoResult};
+use crown::hazmat::envelope::EvpHashHazmatExt;
 use crown::rsa::{RsaPrivateKey, RsaPublicKey};
 use wycheproof::eddsa::*;
 use wycheproof::rsa::*;

@@ -25,7 +25,7 @@ use super::{oid_of, OID_PKCS9_SIGNING_TIME};
 /// and the signature algorithm used for tokens.
 ///
 /// ```
-/// use crown::ts::TimeStampSigner;
+/// use crown::pki::ts::TimeStampSigner;
 /// use crown::x509::algorithm::{Hash, SignatureAlgorithm};
 /// use crown::x509::cert::Certificate;
 /// use crown::x509::keys::{PrivateKey, PrivateKeyInfo};
@@ -40,7 +40,7 @@ use super::{oid_of, OID_PKCS9_SIGNING_TIME};
 /// #     }
 /// # }
 /// let certificate = Certificate::from_pem(cert_pem)?;
-/// let key_der = crown::asn1::pem::parse_first(key_pem)?.data;
+/// let key_der = crown::pki::asn1::pem::parse_first(key_pem)?.data;
 /// let key = PrivateKeyInfo::parse(&key_der)?.decode()?;
 /// let signer = TimeStampSigner::new(
 ///     certificate,

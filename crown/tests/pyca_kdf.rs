@@ -5,6 +5,7 @@ mod utils;
 
 use crown::envelope::EvpHash;
 use crown::error::CryptoResult;
+use crown::hazmat::envelope::EvpHashHazmatExt;
 use crown::kdf;
 use utils::{parse_vectors, read_pyca, Vector};
 
@@ -86,7 +87,8 @@ where
 
 #[test]
 fn test_pyca_hkdf() {
-    use crown::hash::{sha1, sha256, sha512};
+    use crown::hash::{sha256, sha512};
+    use crown::hazmat::hash::sha1;
 
     for (file, min_cases) in [
         ("KDF/rfc-5869-HKDF-SHA1.txt", 2usize),
@@ -121,7 +123,7 @@ fn test_pyca_hkdf() {
 const PBKDF2_FAST_MAX_ITERATIONS: u64 = 100_000;
 
 fn check_pyca_pbkdf2(include: impl Fn(u64) -> bool) -> usize {
-    use crown::password_hash::pbkdf2;
+    use crown::password::pbkdf2;
 
     let mut checked = 0usize;
     for v in parse_vectors(&read_pyca("KDF/rfc-6070-PBKDF2-SHA1.txt")) {
@@ -144,7 +146,7 @@ fn check_pyca_pbkdf2(include: impl Fn(u64) -> bool) -> usize {
             &salt,
             u32::try_from(iterations).expect("PBKDF2 iteration count fits in u32"),
             usize::try_from(length).expect("PBKDF2 derived key length fits in usize"),
-            crown::hash::sha1::new,
+            crown::hazmat::hash::sha1::new,
         );
         assert_eq!(
             hex::encode(&out),
@@ -175,7 +177,7 @@ fn test_pyca_pbkdf2_high_iterations() {
 
 #[test]
 fn test_pyca_scrypt() {
-    use crown::password_hash::scrypt;
+    use crown::password::scrypt;
 
     let mut checked = 0usize;
     for v in parse_vectors(&read_pyca("KDF/scrypt.txt")) {
@@ -218,7 +220,7 @@ fn test_pyca_scrypt() {
 
 #[test]
 fn test_pyca_argon2id() {
-    use crown::password_hash::argon2;
+    use crown::password::argon2;
 
     let mut checked = 0usize;
     for v in parse_vectors(&read_pyca("KDF/argon2id.txt")) {
@@ -294,7 +296,8 @@ fn test_pyca_ansx963() {
             return;
         };
 
-        let out = kdf::sskdf::x963_derive_hash(hash, z, shared, key_data.len()).unwrap();
+        let out =
+            crown::hazmat::kdf::sskdf::x963_derive_hash(hash, z, shared, key_data.len()).unwrap();
         assert_eq!(
             hex::encode(&out),
             hex::encode(key_data),

@@ -9,7 +9,7 @@
 //! - [`pem`] provides PEM armour with a built-in base64 codec.
 //!
 //! ```
-//! use crown::asn1::der::{self, Reader};
+//! use crown::pki::asn1::der::{self, Reader};
 //! use crown::oid;
 //!
 //! let alg = der::algorithm_identifier(&oid!(1, 2, 840, 113549, 1, 1, 11), Some(&der::null()));

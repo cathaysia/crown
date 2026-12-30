@@ -1,42 +1,62 @@
-//! # Hash Function Implementations
+//! # Cryptographic Hash Functions
 //!
-//! This module provides implementations of various cryptographic hash functions,
-//! including both fixed-length and variable-length output algorithms.
-//!
-//! Fixed-length hash functions implement [`Hash`] and return `[u8; N]`, dynamic
-//! or variable-length digest functions implement [`DynHash`], and extendable-output
-//! functions (SHAKE, cSHAKE, KECCAK-KMAC) implement
+//! Modern, collision-resistant hash functions and extendable-output functions
+//! (XOFs). Fixed-length hashes implement [`Hash`] and return `[u8; N]`, dynamic
+//! or variable-length hashes implement [`DynHash`], and XOFs implement
 //! [`ExtendableOutput`](crate::core::ExtendableOutput).
+//!
+//! Recommended entry points are re-exported directly at this module root:
+//! [`Sha256`], [`Sha224`], [`Sha384`], [`Sha512`], [`Sha3`], [`Sha3_256`],
+//! [`Sha3_512`], [`Shake`], [`Blake2b`], [`Blake2s`], and [`Sm3`].
+//!
+//! Weak-collision `sha1` lives in [`crate::hazmat::hash`]; broken and legacy
+//! digests (`md2`, `md4`, `md5`, `md5_sha1`, `mdc2`, `ripemd160`, `whirlpool`)
+//! live in `crown::legacy::hash` *(feature `legacy`)*.
 
 /// BLAKE2b cryptographic hash function (RFC 7693).
 pub mod blake2b;
 /// BLAKE2s cryptographic hash function (RFC 7693).
 pub mod blake2s;
-#[cfg(feature = "legacy")]
-#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
-pub mod md2;
-#[cfg(feature = "legacy")]
-#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
-pub mod md4;
-#[cfg(feature = "legacy")]
-#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
-pub mod md5;
-#[cfg(feature = "legacy")]
-#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
-pub mod md5_sha1;
-#[cfg(feature = "legacy")]
-#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
-pub mod mdc2;
-pub mod ripemd160;
-pub mod sha1;
 pub mod sha256;
 pub mod sha3;
 pub mod sha512;
 /// ShangMi SM3 cryptographic hash function (GB/T 32905-2016).
 pub mod sm3;
+
+#[path = "."]
+pub(crate) mod hidden {
+    #[cfg(feature = "legacy")]
+    pub mod md2;
+    #[cfg(feature = "legacy")]
+    pub mod md4;
+    #[cfg(feature = "legacy")]
+    pub mod md5;
+    #[cfg(feature = "legacy")]
+    pub mod md5_sha1;
+    #[cfg(feature = "legacy")]
+    pub mod mdc2;
+    #[cfg(any(feature = "legacy", feature = "alloc", feature = "asymmetric", test))]
+    pub mod ripemd160;
+    pub mod sha1;
+    #[cfg(feature = "legacy")]
+    pub mod whirlpool;
+}
+
+#[cfg(any(feature = "legacy", feature = "alloc", feature = "asymmetric", test))]
+#[allow(unused_imports)]
+pub(crate) use hidden::ripemd160;
+#[allow(unused_imports)]
+pub(crate) use hidden::sha1;
 #[cfg(feature = "legacy")]
-#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
-pub mod whirlpool;
+#[allow(unused_imports)]
+pub(crate) use hidden::{md2, md4, md5, md5_sha1, mdc2, whirlpool};
+
+pub use blake2b::Blake2b;
+pub use blake2s::Blake2s;
+pub use sha256::{Sha224, Sha256};
+pub use sha3::{Sha3, Sha3_224, Sha3_256, Sha3_384, Sha3_512, Shake, ShakeReader};
+pub use sha512::{Sha384, Sha512, Sha512_224, Sha512_256};
+pub use sm3::Sm3;
 
 use crate::core::Update;
 use crate::error::CryptoResult;

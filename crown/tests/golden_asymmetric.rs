@@ -4,15 +4,15 @@
 //!
 //! Vectors are lifted from the in-module KATs (cross-checked against the RFCs).
 
-use crown::dh::{DhParams, DhPrivateKey, DhPublicKey};
-#[cfg(feature = "legacy")]
-use crown::dsa::{DsaParams, DsaPrivateKey, DsaPublicKey, DsaSignature};
 use crown::ecdh::EcdhPrivateKey;
 use crown::ecdsa::{CurveId, DigestId, EcdsaPrivateKey, EcdsaSignature};
 use crown::ed448::{self, Ed448PrivateKey, Ed448PublicKey};
 use crown::error::{CryptoError, CryptoResult};
+use crown::hazmat::dh::{DhParams, DhPrivateKey, DhPublicKey};
 use crown::internal::bn::Bn;
 use crown::internal::ec::{coord32, coord_padded};
+#[cfg(feature = "legacy")]
+use crown::legacy::dsa::{DsaParams, DsaPrivateKey, DsaPublicKey, DsaSignature};
 use crown::rng::CryptoRng;
 use crown::sm2::{Sm2PrivateKey, Sm2Signature};
 use crown::x448::{X448PrivateKey, X448PublicKey};
@@ -880,7 +880,9 @@ fn test_golden_dh_modp2048() {
 
 #[test]
 fn test_golden_rsa_new_digests() {
-    use crown::kdf::HashFactory;
+    use crown::envelope::HashFactory;
+    #[cfg(feature = "legacy")]
+    use crown::legacy::envelope::EvpHashLegacyExt;
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len())
@@ -944,6 +946,7 @@ fn test_golden_rsa_new_digests() {
             crown::envelope::EvpHash::new_sm3,
             "55cf66e688f6eaf6ab81f6493bb0b17d6eb45632a80372a88c27c944c9bae242b38bf393fab6016e351fa2c03a0c4a34638b953db76416dc5f216dfec8a21e5b78bf14a12eba083c9f4ecc44e700e191604717ebb7cf769e56a440606c2b3fa074df84573c49258a0f5d0558a0491b7b14c4643d3071d50b32002574a75b6e587596b121221cf505c2a5d1f6dbe37e2c592687b6bdbdc268fee3a011cb5a18ae1487f14d2483b4bf49273414876d358f6d7edacd9cb7a8615a2b6d920f13fc8961ea1e36a38b193061477e999743a19af7e4fbca407e5bd0de09939b3e530a5818564c4c97b8169b495107cafe9fc863493077e32cba04e8487c5d4af65d2400",
         ),
+        #[cfg(feature = "legacy")]
         (
             "ripemd160",
             crown::envelope::EvpHash::new_ripemd160,
@@ -968,7 +971,7 @@ fn test_golden_rsa_new_digests() {
         assert_eq!(ours, sig, "{name} sign parity");
         checked += 1;
     }
-    let min_expected = if cfg!(feature = "legacy") { 9 } else { 8 };
+    let min_expected = if cfg!(feature = "legacy") { 9 } else { 7 };
     assert!(
         checked >= min_expected,
         "only {checked} RSA digest vectors verified"

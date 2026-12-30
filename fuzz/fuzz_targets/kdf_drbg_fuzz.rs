@@ -5,12 +5,13 @@
 //! per-exec cost bounded.
 
 use arbitrary::Arbitrary;
-use crown::block::aes::Aes;
 use crown::envelope::EvpHash;
-use crown::kdf::kbkdf::{FixedInput, Mode};
-use crown::kdf::sshkdf::SshKdfType;
-use crown::kdf::x942kdf::CekAlg;
-use crown::password_hash::pbes2::{HashId, Pbes2Cipher, Pbes2Kdf};
+use crown::hazmat::block::aes::Aes;
+use crown::hazmat::envelope::EvpHashHazmatExt;
+use crown::hazmat::kdf::kbkdf::{FixedInput, Mode};
+use crown::hazmat::kdf::sshkdf::SshKdfType;
+use crown::hazmat::kdf::x942kdf::CekAlg;
+use crown::hazmat::pbes2::{HashId, Pbes2Cipher, Pbes2Kdf};
 use libfuzzer_sys::fuzz_target;
 
 #[path = "common/det_rng.rs"]
@@ -185,7 +186,7 @@ fuzz_target!(|action: Action| {
             len,
         } => {
             let iters = (iter as u32 % 64) + 1;
-            let out = crown::password_hash::pbkdf2::key::<32, _, _>(
+            let out = crown::password::pbkdf2::key::<32, _, _>(
                 &pass,
                 &salt,
                 iters,
@@ -201,7 +202,7 @@ fuzz_target!(|action: Action| {
             iter,
             len,
         } => {
-            let _ = crown::kdf::pbkdf1::derive(
+            let _ = crown::legacy::kdf::pbkdf1::derive(
                 hash_factory(hash),
                 &pass,
                 &salt,
@@ -217,7 +218,7 @@ fuzz_target!(|action: Action| {
             iter,
             len,
         } => {
-            let _ = crown::kdf::pkcs12kdf::derive(
+            let _ = crown::hazmat::kdf::pkcs12kdf::derive(
                 hash_factory(hash),
                 &pass,
                 &salt,
@@ -234,9 +235,14 @@ fuzz_target!(|action: Action| {
         } => {
             let n = (len as usize % 256) + 1;
             if md5_sha1 {
-                let _ = crown::kdf::tls1_prf::derive_md5_sha1(&secret, &seed, n);
+                let _ = crown::hazmat::kdf::tls1_prf::derive_md5_sha1(&secret, &seed, n);
             } else {
-                let _ = crown::kdf::tls1_prf::derive(EvpHash::new_sha384_hmac, &secret, &seed, n);
+                let _ = crown::hazmat::kdf::tls1_prf::derive(
+                    EvpHash::new_sha384_hmac,
+                    &secret,
+                    &seed,
+                    n,
+                );
             }
         }
         Action::Sskdf {
@@ -249,10 +255,15 @@ fuzz_target!(|action: Action| {
             let n = (len as usize % 256) + 1;
             match kind % 3 {
                 0 => {
-                    let _ = crown::kdf::sskdf::derive_hash(EvpHash::new_sha256, &secret, &info, n);
+                    let _ = crown::hazmat::kdf::sskdf::derive_hash(
+                        EvpHash::new_sha256,
+                        &secret,
+                        &info,
+                        n,
+                    );
                 }
                 1 => {
-                    let _ = crown::kdf::sskdf::derive_hmac(
+                    let _ = crown::hazmat::kdf::sskdf::derive_hmac(
                         EvpHash::new_sha256_hmac,
                         &salt,
                         &secret,
@@ -261,8 +272,12 @@ fuzz_target!(|action: Action| {
                     );
                 }
                 _ => {
-                    let _ =
-                        crown::kdf::sskdf::x963_derive_hash(EvpHash::new_sha512, &secret, &info, n);
+                    let _ = crown::hazmat::kdf::sskdf::x963_derive_hash(
+                        EvpHash::new_sha512,
+                        &secret,
+                        &info,
+                        n,
+                    );
                 }
             }
         }
@@ -290,10 +305,16 @@ fuzz_target!(|action: Action| {
             };
             if cmac {
                 if let Ok(cipher) = Aes::new(&ki) {
-                    let _ = crown::kdf::kbkdf::derive_cmac::<Aes, 16>(cipher, mode, &fi, n);
+                    let _ = crown::hazmat::kdf::kbkdf::derive_cmac::<Aes, 16>(cipher, mode, &fi, n);
                 }
             } else {
-                let _ = crown::kdf::kbkdf::derive_hmac(EvpHash::new_sha256_hmac, mode, &ki, &fi, n);
+                let _ = crown::hazmat::kdf::kbkdf::derive_hmac(
+                    EvpHash::new_sha256_hmac,
+                    mode,
+                    &ki,
+                    &fi,
+                    n,
+                );
             }
         }
         Action::Krb5 {
@@ -302,8 +323,11 @@ fuzz_target!(|action: Action| {
             constant,
         } => {
             if let Ok(cipher) = Aes::new(&key) {
-                let _ =
-                    crown::kdf::krb5kdf::derive(&cipher, (key_len as usize % 64) + 1, &constant);
+                let _ = crown::hazmat::kdf::krb5kdf::derive(
+                    &cipher,
+                    (key_len as usize % 64) + 1,
+                    &constant,
+                );
             }
         }
         Action::Ssh {
@@ -321,7 +345,7 @@ fuzz_target!(|action: Action| {
                 4 => SshKdfType::E,
                 _ => SshKdfType::F,
             };
-            let _ = crown::kdf::sshkdf::derive(
+            let _ = crown::hazmat::kdf::sshkdf::derive(
                 EvpHash::new_sha256,
                 &key,
                 &xcghash,
@@ -337,7 +361,13 @@ fuzz_target!(|action: Action| {
             index,
         } => {
             let salt = common::fixed::<14>(&index);
-            let _ = crown::kdf::srtpkdf::derive_aes_cm(&key, &salt, &index, kdr as u32, label % 8);
+            let _ = crown::hazmat::kdf::srtpkdf::derive_aes_cm(
+                &key,
+                &salt,
+                &index,
+                kdr as u32,
+                label % 8,
+            );
         }
         Action::Ikev2 {
             rekey,
@@ -349,7 +379,7 @@ fuzz_target!(|action: Action| {
             len,
         } => {
             if rekey {
-                let _ = crown::kdf::ikev2kdf::dkm(
+                let _ = crown::hazmat::kdf::ikev2kdf::dkm(
                     EvpHash::new_sha256_hmac,
                     &key,
                     &ni,
@@ -364,7 +394,12 @@ fuzz_target!(|action: Action| {
                     (len as usize % 512) + 1,
                 );
             } else {
-                let _ = crown::kdf::ikev2kdf::seedkey_gen(EvpHash::new_sha256_hmac, &key, &ni, &nr);
+                let _ = crown::hazmat::kdf::ikev2kdf::seedkey_gen(
+                    EvpHash::new_sha256_hmac,
+                    &key,
+                    &ni,
+                    &nr,
+                );
             }
         }
         Action::X942 {
@@ -382,7 +417,7 @@ fuzz_target!(|action: Action| {
                 2 => CekAlg::Aes256Wrap,
                 _ => CekAlg::Des3Wrap,
             };
-            let _ = crown::kdf::x942kdf::derive(
+            let _ = crown::hazmat::kdf::x942kdf::derive(
                 EvpHash::new_sha256,
                 &secret,
                 cek,
@@ -405,8 +440,7 @@ fuzz_target!(|action: Action| {
             let n = 1usize << (2 + (n_exp % 7) as usize);
             let rr = 1 + (r % 8) as usize;
             let pp = 1 + (p % 2) as usize;
-            let _ =
-                crown::password_hash::scrypt::key(&pass, &salt, n, rr, pp, (len as usize % 64) + 1);
+            let _ = crown::password::scrypt::key(&pass, &salt, n, rr, pp, (len as usize % 64) + 1);
         }
         Action::Argon2 {
             pass,
@@ -417,7 +451,7 @@ fuzz_target!(|action: Action| {
         } => {
             let memory = 64 + (m % 16) as u32 * 64;
             let salt = common::fixed::<16>(&salt);
-            let _ = crown::password_hash::argon2::id_key(
+            let _ = crown::password::argon2::id_key(
                 &pass,
                 &salt,
                 (t % 2) as u32 + 1,
@@ -428,16 +462,15 @@ fuzz_target!(|action: Action| {
         }
         Action::Bcrypt { pass, cost } => {
             let cost = 4 + (cost % 3) as u32;
-            if let Ok(hashed) = crown::password_hash::bcrypt::generate_from_password(&pass, cost) {
-                crown::password_hash::bcrypt::compare_hash_and_password(&hashed, &pass)
+            if let Ok(hashed) = crown::password::bcrypt::generate_from_password(&pass, cost) {
+                crown::password::bcrypt::compare_hash_and_password(&hashed, &pass)
                     .expect("bcrypt round trip");
                 let wrong = [pass.as_slice(), b"x"].concat();
                 assert!(
-                    crown::password_hash::bcrypt::compare_hash_and_password(&hashed, &wrong)
-                        .is_err(),
+                    crown::password::bcrypt::compare_hash_and_password(&hashed, &wrong).is_err(),
                     "bcrypt accepted the wrong password"
                 );
-                assert_eq!(crown::password_hash::bcrypt::cost(&hashed).unwrap(), cost);
+                assert_eq!(crown::password::bcrypt::cost(&hashed).unwrap(), cost);
             }
         }
         Action::Pbes2 {
@@ -464,12 +497,9 @@ fuzz_target!(|action: Action| {
                 1 => Pbes2Cipher::Aes256Cbc,
                 _ => Pbes2Cipher::DesEde3Cbc,
             };
-            if let Ok(ct) =
-                crown::password_hash::pbes2::pbes2_encrypt(&pass, &salt, &kdf, cipher, &pt)
-            {
+            if let Ok(ct) = crown::hazmat::pbes2::pbes2_encrypt(&pass, &salt, &kdf, cipher, &pt) {
                 let back =
-                    crown::password_hash::pbes2::pbes2_decrypt(&pass, &salt, &kdf, cipher, &ct)
-                        .unwrap();
+                    crown::hazmat::pbes2::pbes2_decrypt(&pass, &salt, &kdf, cipher, &ct).unwrap();
                 assert_eq!(back, pt, "pbes2 round trip mismatch");
             }
         }
@@ -480,7 +510,7 @@ fuzz_target!(|action: Action| {
             extra,
             len,
         } => {
-            let mut drbg = crown::drbg::HmacDrbg::new(&entropy, &nonce, &pers);
+            let mut drbg = crown::rng::drbg::HmacDrbg::new(&entropy, &nonce, &pers);
             let mut out = vec![0u8; (len as usize % 128) + 1];
             drbg.generate(&mut out, &extra).unwrap();
             drbg.reseed(&entropy, &extra);
@@ -493,7 +523,7 @@ fuzz_target!(|action: Action| {
             extra,
             len,
         } => {
-            let mut drbg = crown::drbg::HashDrbg::new(&entropy, &nonce, &pers);
+            let mut drbg = crown::rng::drbg::HashDrbg::new(&entropy, &nonce, &pers);
             let mut out = vec![0u8; (len as usize % 128) + 1];
             drbg.generate(&mut out, &extra).unwrap();
             drbg.reseed(&entropy, &extra);

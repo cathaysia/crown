@@ -1,12 +1,12 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
-use crown::aead::ccm::Ccm;
-use crown::aead::eax::Eax;
 use crown::aead::gcm::Gcm;
-use crown::aead::ocb3::Ocb3;
 use crown::aead::Aead;
-use crown::block::aes::Aes;
+use crown::hazmat::aead::ccm::Ccm;
+use crown::hazmat::aead::eax::Eax;
+use crown::hazmat::aead::ocb3::Ocb3;
+use crown::hazmat::block::aes::Aes;
 
 fn bench_gcm(c: &mut Criterion) {
     let key = [0x42u8; 32];
@@ -69,7 +69,7 @@ fn bench_poly1305(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(size as u64));
 
         group.bench_function(format!("crown_{size}"), |b| {
-            b.iter(|| black_box(crown::mac::poly1305::sum(black_box(&data), &key)))
+            b.iter(|| black_box(crown::hazmat::mac::poly1305::sum(black_box(&data), &key)))
         });
         group.bench_function(format!("rustcrypto_{size}"), |b| {
             use poly1305::universal_hash::{KeyInit, UniversalHash};

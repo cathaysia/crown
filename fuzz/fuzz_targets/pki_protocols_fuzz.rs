@@ -4,19 +4,21 @@
 //! RFC 3161 Timestamping (TS).
 
 use arbitrary::Arbitrary;
-use crown::asn1::der::Reader;
-use crown::asn1::oid;
-use crown::asn1::pem;
-use crown::cmp::PkiMessage;
-use crown::cms::{
+use crown::pki::asn1::der::Reader;
+use crown::pki::asn1::oid;
+use crown::pki::asn1::pem;
+use crown::pki::cmp::PkiMessage;
+use crown::pki::cms::{
     AuthEnvelopedData, AuthenticatedData, DigestedData, EncryptedData, EnvelopedData,
     PasswordRecipientInfo, RecipientInfo,
 };
-use crown::crmf::{CertReqMessages, CertTemplate, EncryptedValue, PbmParameter};
-use crown::ocsp::{BasicOcspResponse, OcspRequest, OcspResponse};
-use crown::pkcs12::{self, Pfx};
-use crown::pkcs7::{ContentInfo, Pkcs7, SignedData};
-use crown::ts::{SigningCertificate, SigningCertificateV2, TimeStampReq, TimeStampResp, TstInfo};
+use crown::pki::crmf::{CertReqMessages, CertTemplate, EncryptedValue, PbmParameter};
+use crown::pki::ocsp::{BasicOcspResponse, OcspRequest, OcspResponse};
+use crown::pki::pkcs12::{self, Pfx};
+use crown::pki::pkcs7::{ContentInfo, Pkcs7, SignedData};
+use crown::pki::ts::{
+    SigningCertificate, SigningCertificateV2, TimeStampReq, TimeStampResp, TstInfo,
+};
 use crown::x509::cert::Certificate;
 use crown::x509::pbe::{LegacyPbe, Pbes2};
 use libfuzzer_sys::fuzz_target;

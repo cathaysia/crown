@@ -6,11 +6,11 @@
 //! direction runs the OpenSSL CLI over crown-built artifacts when the binary
 //! exists (`CROWN_OPENSSL` overrides the default path).
 
-use crown::cms::{
+use crown::error::CryptoError;
+use crown::pki::cms::{
     AuthEnvelopedData, Cipher, ContentInfo, DigestedData, EncryptedData, EnvelopedData,
     EnvelopedDataBuilder,
 };
-use crown::error::CryptoError;
 use crown::rng::CryptoRng;
 use crown::x509::algorithm::Hash;
 use crown::x509::cert::Certificate;
@@ -48,7 +48,7 @@ fn certificate(name: &str) -> Certificate {
 }
 
 fn private_key(name: &str) -> PrivateKey {
-    let der = crown::asn1::pem::parse_first(&String::from_utf8(read(name)).unwrap())
+    let der = crown::pki::asn1::pem::parse_first(&String::from_utf8(read(name)).unwrap())
         .unwrap_or_else(|err| panic!("pem {name}: {err:?}"))
         .data;
     PrivateKeyInfo::parse(&der)
@@ -98,12 +98,12 @@ fn openssl_rsa_enveloped_fixtures_decrypt() {
         assert!(
             data.encrypted_content_info
                 .content_type
-                .matches(crown::asn1::oid::OID_PKCS7_DATA),
+                .matches(crown::pki::asn1::oid::OID_PKCS7_DATA),
             "{name}: content type"
         );
         assert_eq!(data.recipient_infos.len(), 1, "{name}: recipients");
         assert_eq!(data.to_content_info().encode(), der, "{name}: re-encode");
-        let cipher = crown::cms::ContentCipher::parse(
+        let cipher = crown::pki::cms::ContentCipher::parse(
             &data.encrypted_content_info.content_encryption_algorithm,
         )
         .unwrap();
@@ -125,7 +125,7 @@ fn openssl_password_fixture_decrypts() {
     assert_eq!(data.version, 3);
     assert!(matches!(
         data.recipient_infos.first(),
-        Some(crown::cms::RecipientInfo::Password(_))
+        Some(crown::pki::cms::RecipientInfo::Password(_))
     ));
     assert_eq!(
         data.decrypt_with_password(b"crown-test").unwrap(),
@@ -159,7 +159,7 @@ fn openssl_kek_fixture_decrypts() {
     assert_eq!(data.version, 2);
     let kek = [0u8; 32];
     assert_eq!(&data.recipient_infos.len(), &1);
-    let Some(crown::cms::RecipientInfo::Kek(info)) = data.recipient_infos.first() else {
+    let Some(crown::pki::cms::RecipientInfo::Kek(info)) = data.recipient_infos.first() else {
         panic!("expected a KEK recipient");
     };
     assert_eq!(info.version, 4);
@@ -321,22 +321,22 @@ fn crown_password_enveloped_round_trip() {
         Err(CryptoError::AuthenticationFailed)
     );
     // The password recipient derives its KEK from PBKDF2-SHA-256.
-    let Some(crown::cms::RecipientInfo::Password(info)) = built
+    let Some(crown::pki::cms::RecipientInfo::Password(info)) = built
         .recipient_infos
         .iter()
-        .find(|ri| matches!(ri, crown::cms::RecipientInfo::Password(_)))
+        .find(|ri| matches!(ri, crown::pki::cms::RecipientInfo::Password(_)))
     else {
         panic!("missing password recipient");
     };
     let kdf = info.key_derivation_algorithm.as_ref().unwrap();
-    assert!(kdf.oid.matches(crown::asn1::oid::OID_PBKDF2));
+    assert!(kdf.oid.matches(crown::pki::asn1::oid::OID_PBKDF2));
     let params = kdf.parameters.as_ref().unwrap();
-    let mut reader = crown::asn1::der::Reader::new(params);
+    let mut reader = crown::pki::asn1::der::Reader::new(params);
     let mut seq = reader.read_sequence().unwrap();
     seq.read_octet_string().unwrap(); // salt
     seq.read_integer_i64().unwrap(); // iterations
     let prf = crown::x509::algorithm::AlgorithmIdentifier::parse(&mut seq).unwrap();
-    assert!(prf.oid.matches(crown::asn1::oid::OID_HMAC_SHA256));
+    assert!(prf.oid.matches(crown::pki::asn1::oid::OID_HMAC_SHA256));
 }
 
 #[test]
@@ -374,7 +374,7 @@ fn crown_key_agreement_round_trip() {
         .unwrap();
     assert_eq!(built.version, 2);
     // The ephemeral originator key is emitted with the curve OID.
-    let Some(crown::cms::RecipientInfo::KeyAgree(info)) = built.recipient_infos.first() else {
+    let Some(crown::pki::cms::RecipientInfo::KeyAgree(info)) = built.recipient_infos.first() else {
         panic!("expected a key agreement recipient");
     };
     assert_eq!(info.version, 3);

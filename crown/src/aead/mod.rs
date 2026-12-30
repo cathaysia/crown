@@ -1,27 +1,45 @@
 //! # Authenticated Encryption with Associated Data (AEAD)
 //!
-//! This module provides AEAD cipher implementations that combine encryption and authentication
-//! in a single operation. AEAD ciphers ensure both confidentiality and authenticity of data.
+//! Modern, recommended authenticated encryption ciphers providing both
+//! confidentiality and integrity in a single operation.
 //!
-//! The module includes native AEAD algorithms like ChaCha20-Poly1305, as well as modes like
-//! GCM and OCB3 that can transform block ciphers and stream ciphers into AEAD constructions.
-
-/// Counter with CBC-MAC (CCM, NIST SP 800-38C / RFC 3610).
-pub mod ccm;
-
-#[cfg(all(feature = "alloc", feature = "legacy"))]
-pub mod cbc_hmac;
-pub mod chacha20poly1305;
-pub mod eax;
-/// Galois/Counter Mode (GCM, NIST SP 800-38D).
-pub mod gcm;
-
-pub mod gcm_siv;
+//! Recommended entry points are re-exported directly at this module root:
+//! [`AesGcm`], [`ChaCha20Poly1305`], [`XChaCha20Poly1305`], [`AesGcmSiv`],
+//! [`AesSiv`], and [`AsconAead128`].
+//!
+//! Specialized AEAD modes (`ccm`, `eax`, `ocb3`) live under
+//! [`crate::hazmat::aead`], and legacy TLS CBC-HMAC constructions live under
+//! `crown::legacy::aead` *(feature `legacy`)*.
 
 pub mod ascon;
-/// Offset Codebook Mode v3 (OCB3, RFC 7253).
-pub mod ocb3;
+pub mod chacha20poly1305;
+/// Galois/Counter Mode (GCM, NIST SP 800-38D).
+pub mod gcm;
+pub mod gcm_siv;
 pub mod siv;
+
+#[path = "."]
+pub(crate) mod hidden {
+    #[cfg(all(feature = "alloc", feature = "legacy"))]
+    pub mod cbc_hmac;
+    /// Counter with CBC-MAC (CCM, NIST SP 800-38C / RFC 3610).
+    pub mod ccm;
+    pub mod eax;
+    /// Offset Codebook Mode v3 (OCB3, RFC 7253).
+    pub mod ocb3;
+}
+
+#[cfg(all(feature = "alloc", feature = "legacy"))]
+#[allow(unused_imports)]
+pub(crate) use hidden::cbc_hmac;
+#[allow(unused_imports)]
+pub(crate) use hidden::{ccm, eax, ocb3};
+
+pub use ascon::AsconAead128;
+pub use chacha20poly1305::{ChaCha20Poly1305, XChaCha20Poly1305};
+pub use gcm::AesGcm;
+pub use gcm_siv::AesGcmSiv;
+pub use siv::AesSiv;
 
 use crate::error::{CryptoError, CryptoResult};
 

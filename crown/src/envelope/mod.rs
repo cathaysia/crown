@@ -1,15 +1,33 @@
 //! # High-Level Cryptographic Interface
 //!
-//! This module provides a unified, high-level interface for cryptographic operations,
-//! abstracting away the complexity of individual algorithms and modes.
+//! This module provides unified, type-erased runtime-dispatch interfaces for
+//! modern, safe-by-default cryptographic operations:
 //!
-//! ## Modules
+//! - [`EvpHash`] — Modern cryptographic hashes and HMAC variants (`SHA-2`, `SHA-3`, `BLAKE2`, `SM3`)
+//! - [`EvpXof`] / [`EvpXofReader`] — Type-erased extendable-output functions (`SHAKE`, `cSHAKE`, `KMAC-XOF`)
+//! - [`EvpMac`] — Multi-use keyed MACs (`KMAC128`, `KMAC256`, `AES-CMAC`)
+//! - [`EvpAeadCipher`] — Modern authenticated encryption (`AES-GCM`, `ChaCha20-Poly1305`, `XChaCha20-Poly1305`, `AES-GCM-SIV`, `AES-SIV`, `Ascon-AEAD128`, etc.)
+//! - [`HashFactory`] / [`HmacFactory`] — Function-pointer factories for runtime hash/HMAC selection
 //!
-//! - [`EvpHash`] - Unified hash function interface supporting MD5, SHA-1, SHA-2, SHA-3, BLAKE2, and HMAC variants
-//! - [`EvpXof`] / [`EvpXofReader`] - Type-erased extendable-output functions (SHAKE, cSHAKE, KMAC-XOF)
-//! - [`EvpAeadCipher`] - Authenticated encryption with associated data (AEAD) for secure encryption
-//! - [`EvpStreamCipher`] - Stream cipher interface for continuous encryption/decryption
-//! - [`EvpBlockCipher`] - Block cipher interface with padding support for fixed-size data blocks
+//! For unauthenticated dynamic ciphers (`EvpBlockCipher`, `EvpStreamCipher`,
+//! `EvpXts`, Key Wrap, FF1) and specialized/interoperability constructors
+//! (`SHA-1`, `GMAC`, `SipHash`, `CCM`, `EAX`, `OCB3`), see
+//! [`crate::hazmat::envelope`]. For legacy/broken algorithm constructors, see
+//! `crown::legacy::envelope` *(feature `legacy`)*.
+
+use crate::error::CryptoResult;
+
+/// Factory creating a fresh type-erased hash, used by algorithms that take a
+/// digest as a runtime parameter (such as RSA, X.509, and protocol KDFs).
+///
+/// The `EvpHash::new_*` constructors have this shape, e.g. `EvpHash::new_sha256`.
+pub type HashFactory = fn() -> CryptoResult<EvpHash>;
+
+/// Factory creating a fresh type-erased HMAC keyed with the given key.
+///
+/// The `EvpHash::new_*_hmac` constructors have this shape, e.g.
+/// `EvpHash::new_sha256_hmac`.
+pub type HmacFactory = fn(&[u8]) -> CryptoResult<EvpHash>;
 
 mod evp_hash;
 pub use evp_hash::*;
@@ -20,17 +38,13 @@ pub use evp_xof::*;
 mod evp_aead;
 pub use evp_aead::*;
 
-mod evp_stream;
-pub use evp_stream::*;
+pub(crate) mod evp_stream;
 
-mod evp_block;
-pub use evp_block::*;
+pub(crate) mod evp_block;
 
-mod evp_xts;
-pub use evp_xts::*;
+pub(crate) mod evp_xts;
 
-mod evp_misc;
-pub use evp_misc::*;
+pub(crate) mod evp_misc;
 
 mod evp_mac;
 pub use evp_mac::*;
@@ -38,6 +52,7 @@ pub use evp_mac::*;
 #[cfg(test)]
 mod send_sync_tests {
     use super::*;
+    use crate::hazmat::envelope::{EvpBlockCipher, EvpStreamCipher, EvpXts};
 
     fn assert_send_sync<T: Send + Sync>() {}
 

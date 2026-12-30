@@ -29,7 +29,7 @@ pub unsafe extern "C" fn aes_key_wrap(
             Some(s) => s,
             None => return std::ptr::null_mut(),
         };
-        match crown::envelope::aes_key_wrap(key, pt) {
+        match crown::hazmat::envelope::aes_key_wrap(key, pt) {
             Ok(v) => out_vec(v, out_len),
             Err(_) => std::ptr::null_mut(),
         }
@@ -53,7 +53,7 @@ pub unsafe extern "C" fn aes_key_unwrap(
             Some(s) => s,
             None => return std::ptr::null_mut(),
         };
-        match crown::envelope::aes_key_unwrap(key, ct) {
+        match crown::hazmat::envelope::aes_key_unwrap(key, ct) {
             Ok(v) => out_vec(v, out_len),
             Err(_) => std::ptr::null_mut(),
         }
@@ -77,7 +77,7 @@ pub unsafe extern "C" fn aes_key_wrap_padded(
             Some(s) => s,
             None => return std::ptr::null_mut(),
         };
-        match crown::envelope::aes_key_wrap_padded(key, pt) {
+        match crown::hazmat::envelope::aes_key_wrap_padded(key, pt) {
             Ok(v) => out_vec(v, out_len),
             Err(_) => std::ptr::null_mut(),
         }
@@ -101,7 +101,7 @@ pub unsafe extern "C" fn aes_key_unwrap_padded(
             Some(s) => s,
             None => return std::ptr::null_mut(),
         };
-        match crown::envelope::aes_key_unwrap_padded(key, ct) {
+        match crown::hazmat::envelope::aes_key_unwrap_padded(key, ct) {
             Ok(v) => out_vec(v, out_len),
             Err(_) => std::ptr::null_mut(),
         }
@@ -136,7 +136,7 @@ pub unsafe extern "C" fn ff1_encrypt_decimal(
             Ok(s) => s,
             Err(_) => return std::ptr::null_mut(),
         };
-        match crown::envelope::ff1_encrypt_decimal(key, tweak, s) {
+        match crown::hazmat::envelope::ff1_encrypt_decimal(key, tweak, s) {
             Ok(v) => out_vec(v.into_bytes(), out_len),
             Err(_) => std::ptr::null_mut(),
         }
@@ -170,7 +170,7 @@ pub unsafe extern "C" fn ff1_decrypt_decimal(
             Ok(s) => s,
             Err(_) => return std::ptr::null_mut(),
         };
-        match crown::envelope::ff1_decrypt_decimal(key, tweak, s) {
+        match crown::hazmat::envelope::ff1_decrypt_decimal(key, tweak, s) {
             Ok(v) => out_vec(v.into_bytes(), out_len),
             Err(_) => std::ptr::null_mut(),
         }

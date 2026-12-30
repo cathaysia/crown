@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::args::{ArgsX509, X509Op};
 use crate::utils::pki::{self, FileRng};
-use crown::asn1::time::Asn1Time;
+use crown::pki::asn1::time::Asn1Time;
 use crown::x509::extensions::{crl_number, CrlReason};
 use crown::x509::{
     CertificateBuilder, CertificateList, RevokedCertificate, Store, VerifyFlags, VerifyOptions,

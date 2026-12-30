@@ -36,7 +36,7 @@ pub fn run_rand(args_hash: ArgsRand) -> anyhow::Result<()> {
     if hex {
         write!(out, "{}", hex::encode(&buf))?;
     } else if base64 {
-        write!(out, "{}", crown::asn1::pem::base64_encode(&buf))?;
+        write!(out, "{}", crown::pki::asn1::pem::base64_encode(&buf))?;
     } else {
         out.write_all(&buf)?;
     };

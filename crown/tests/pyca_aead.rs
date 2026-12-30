@@ -1,5 +1,6 @@
 mod utils;
 
+use crown::hazmat::envelope::EvpAeadHazmatExt;
 use crown::{envelope::EvpAeadCipher, error::CryptoResult};
 use utils::{parse_vectors, read_pyca, Vector};
 

@@ -1,4 +1,4 @@
-use crown::envelope::EvpXts;
+use crown::hazmat::envelope::EvpXts;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]

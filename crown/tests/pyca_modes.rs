@@ -3,10 +3,10 @@
 
 mod utils;
 
-use crown::block::aes::Aes;
-use crown::modes::xts::Xts;
+use crown::hazmat::block::aes::Aes;
+use crown::hazmat::modes::xts::Xts;
 #[cfg(feature = "legacy")]
-use crown::stream::StreamCipher;
+use crown::hazmat::stream::StreamCipher;
 use utils::{parse_vectors, read_pyca};
 
 /// XTS: `Key`, `i` (either a 128-bit tweak or a decimal data unit sequence
@@ -118,14 +118,14 @@ fn test_pyca_siv() {
 /// `BlockCipherMarker`, so there is no AES `to_ecb`).
 #[test]
 fn test_pyca_ecb() {
+    use crown::hazmat::block::sm4::Sm4;
+    use crown::hazmat::block::BlockCipher;
     #[cfg(feature = "legacy")]
-    use crown::block::des::TripleDes;
-    use crown::block::sm4::Sm4;
-    use crown::block::BlockCipher;
+    use crown::hazmat::modes::{BlockDecryptor, BlockEncryptor};
     #[cfg(feature = "legacy")]
-    use crown::modes::ecb::Ecb;
+    use crown::legacy::block::des::TripleDes;
     #[cfg(feature = "legacy")]
-    use crown::modes::{BlockDecryptor, BlockEncryptor};
+    use crown::legacy::modes::ecb::Ecb;
 
     fn block_ecb(cipher: &impl BlockCipher, input: &[u8], encrypt: bool) -> Vec<u8> {
         let bs = cipher.block_size();
@@ -251,7 +251,7 @@ fn test_pyca_ecb() {
 #[cfg(feature = "legacy")]
 #[test]
 fn test_pyca_arc4() {
-    use crown::stream::rc4::Rc4;
+    use crown::legacy::stream::rc4::Rc4;
 
     let mut checked = 0usize;
     for file in [
