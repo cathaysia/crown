@@ -21,8 +21,8 @@ pub(crate) use super::key::AesKey;
 
 extern "C" {
     /// Non-zero when the CPU has the VAES/AVX512 feature set the bodies need.
-    fn aesni_xts_avx512_eligible() -> i32;
-    fn aesni_xts_128_encrypt_avx512(
+    fn crown_asm_aesni_xts_avx512_eligible() -> i32;
+    fn crown_asm_aesni_xts_128_encrypt_avx512(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -30,7 +30,7 @@ extern "C" {
         key2: *const AesKey,
         iv: *const u8,
     );
-    fn aesni_xts_128_decrypt_avx512(
+    fn crown_asm_aesni_xts_128_decrypt_avx512(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -38,7 +38,7 @@ extern "C" {
         key2: *const AesKey,
         iv: *const u8,
     );
-    fn aesni_xts_256_encrypt_avx512(
+    fn crown_asm_aesni_xts_256_encrypt_avx512(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -46,7 +46,7 @@ extern "C" {
         key2: *const AesKey,
         iv: *const u8,
     );
-    fn aesni_xts_256_decrypt_avx512(
+    fn crown_asm_aesni_xts_256_decrypt_avx512(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -58,7 +58,9 @@ extern "C" {
 
 /// CPU support probe; forwards to the assembly checker.
 pub fn eligible() -> bool {
-    unsafe { aesni_xts_avx512_eligible() != 0 }
+    // SAFETY: `crown_asm_aesni_xts_avx512_eligible` only reads the initialized
+    // `crown_asm_OPENSSL_ia32cap_P` words.
+    unsafe { crown_asm_aesni_xts_avx512_eligible() != 0 }
 }
 
 /// In-place XTS over one data unit. Returns `false` when the CPU is not
@@ -76,21 +78,19 @@ pub fn xts_crypt(inout: &mut [u8], key1: &AesKey, key2: &AesKey, iv: &[u8; 16], 
         *const AesKey,
         *const u8,
     ) = match (key1.rounds, enc) {
-        (10, true) => aesni_xts_128_encrypt_avx512,
-        (10, false) => aesni_xts_128_decrypt_avx512,
-        (14, true) => aesni_xts_256_encrypt_avx512,
-        (14, false) => aesni_xts_256_decrypt_avx512,
+        (10, true) => crown_asm_aesni_xts_128_encrypt_avx512,
+        (10, false) => crown_asm_aesni_xts_128_decrypt_avx512,
+        (14, true) => crown_asm_aesni_xts_256_encrypt_avx512,
+        (14, false) => crown_asm_aesni_xts_256_decrypt_avx512,
         _ => return false,
     };
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `ptr` is derived once for valid
+    // in-place aliasing, `key1`/`key2` are valid `AesKey`s, `iv` is 16 bytes,
+    // and `eligible()` verified AVX-512 + VAES + VPCLMULQDQ + VBMI2 support.
     unsafe {
-        f(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
-            key1,
-            key2,
-            iv.as_ptr(),
-        );
+        f(ptr.cast_const(), ptr, len, key1, key2, iv.as_ptr());
     }
     true
 }

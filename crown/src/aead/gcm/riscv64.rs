@@ -47,7 +47,7 @@ pub struct GcmStitchCtx {
 }
 
 extern "C" {
-    fn rv64i_zvkb_zvkg_zvkned_aes_gcm_encrypt(
+    fn crown_asm_rv64i_zvkb_zvkg_zvkned_aes_gcm_encrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -55,7 +55,7 @@ extern "C" {
         ivec: *mut u8,
         xi: *mut u8,
     ) -> usize;
-    fn rv64i_zvkb_zvkg_zvkned_aes_gcm_decrypt(
+    fn crown_asm_rv64i_zvkb_zvkg_zvkned_aes_gcm_decrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -115,14 +115,26 @@ pub fn encrypt_inplace(
     ivec: &mut [u8; 16],
     ctx: &mut GcmStitchCtx,
 ) -> usize {
+    if !stitch_supported() || inout.len() < 16 {
+        return 0;
+    }
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // Derive from the full `GcmStitchCtx` so provenance spans both `xi` (+0)
+    // and `htable` (+32..+288).
+    let ctx_ptr = (ctx as *mut GcmStitchCtx).cast::<u8>();
+    // SAFETY: `ptr` is derived once for valid in-place aliasing, `ctx_ptr`
+    // retains full provenance over the `#[repr(C, align(16))]` `GcmStitchCtx`,
+    // `ivec` is 16 bytes, `key` is a valid `AesKey`, and Zvkb + Zvkg + Zvkned
+    // + VLEN >= 128 was verified above via `stitch_supported()`.
     unsafe {
-        rv64i_zvkb_zvkg_zvkned_aes_gcm_encrypt(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
+        crown_asm_rv64i_zvkb_zvkg_zvkned_aes_gcm_encrypt(
+            ptr.cast_const(),
+            ptr,
+            len,
             key,
             ivec.as_mut_ptr(),
-            ctx.xi.as_mut_ptr(),
+            ctx_ptr,
         )
     }
 }
@@ -137,14 +149,26 @@ pub fn decrypt_inplace(
     ivec: &mut [u8; 16],
     ctx: &mut GcmStitchCtx,
 ) -> usize {
+    if !stitch_supported() || inout.len() < 16 {
+        return 0;
+    }
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // Derive from the full `GcmStitchCtx` so provenance spans both `xi` (+0)
+    // and `htable` (+32..+288).
+    let ctx_ptr = (ctx as *mut GcmStitchCtx).cast::<u8>();
+    // SAFETY: `ptr` is derived once for valid in-place aliasing, `ctx_ptr`
+    // retains full provenance over the `#[repr(C, align(16))]` `GcmStitchCtx`,
+    // `ivec` is 16 bytes, `key` is a valid `AesKey`, and Zvkb + Zvkg + Zvkned
+    // + VLEN >= 128 was verified above via `stitch_supported()`.
     unsafe {
-        rv64i_zvkb_zvkg_zvkned_aes_gcm_decrypt(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
+        crown_asm_rv64i_zvkb_zvkg_zvkned_aes_gcm_decrypt(
+            ptr.cast_const(),
+            ptr,
+            len,
             key,
             ivec.as_mut_ptr(),
-            ctx.xi.as_mut_ptr(),
+            ctx_ptr,
         )
     }
 }

@@ -8,7 +8,7 @@
 //! same way as upstream, with `MIDR_EL1` read from user space when the
 //! kernel advertises `HWCAP_CPUID`.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 extern "C" {
     /// Linux `getauxval`; an unknown key reads as 0, which the HWCAP probes
@@ -16,18 +16,24 @@ extern "C" {
     fn getauxval(type_: usize) -> usize;
 }
 
-/// The global the assembly reads. The modules declare it `.hidden`, so the
-/// definition stays private to the final artifact.
+/// The global the assembly reads. Marked `.hidden` so the definition stays
+/// private to the final artifact, and typed as `AtomicU32` (same 4-byte
+/// layout as `u32`) to eliminate `static mut` data races.
 #[no_mangle]
 #[allow(non_upper_case_globals)]
-static mut OPENSSL_armcap_P: u32 = 0;
+static crown_asm_OPENSSL_armcap_P: AtomicU32 = AtomicU32::new(0);
 
 /// `OPENSSL_armv8_rsa_neonized` of `crypto/armcap.c`: set when the CPU is one
 /// whose NEON Montgomery multiplication beats the scalar one. `bn_mul_mont`
 /// reads it directly.
 #[no_mangle]
 #[allow(non_upper_case_globals)]
-static mut OPENSSL_armv8_rsa_neonized: u32 = 0;
+static crown_asm_OPENSSL_armv8_rsa_neonized: AtomicU32 = AtomicU32::new(0);
+
+core::arch::global_asm!(
+    ".hidden crown_asm_OPENSSL_armcap_P",
+    ".hidden crown_asm_OPENSSL_armv8_rsa_neonized",
+);
 
 // Feature bits, from crypto/arm_arch.h.
 pub(crate) const ARMV7_NEON: u32 = 1 << 0;
@@ -86,28 +92,35 @@ const fn midr_is_cpu_model(midr: u32, imp: u32, partnum: u32) -> bool {
     (midr & MIDR_CPU_MODEL_MASK) == midr_cpu_model(imp, partnum)
 }
 
-/// The cached capability word. `u32::MAX` marks "not probed yet"; the
-/// assember reads the global, so any probe must publish before use.
-static CACHE: AtomicU32 = AtomicU32::new(u32::MAX);
+/// Initialization state: 0 = uninitialized, 1 = probing, 2 = published.
+/// Serializes writes to `crown_asm_OPENSSL_armcap_P` and
+/// `crown_asm_OPENSSL_armv8_rsa_neonized` so assembly callers never race with
+/// concurrent writers (and big.LITTLE cores cannot publish inconsistent values).
+static INIT_STATE: AtomicU8 = AtomicU8::new(0);
 
-/// The `OPENSSL_armcap_P` feature bits, probed once.
+/// The `crown_asm_OPENSSL_armcap_P` feature bits, probed once.
 pub(crate) fn armcap() -> u32 {
-    let cached = CACHE.load(Ordering::Relaxed);
-    if cached != u32::MAX {
-        return cached;
+    if INIT_STATE.load(Ordering::Acquire) == 2 {
+        return crown_asm_OPENSSL_armcap_P.load(Ordering::Acquire);
     }
 
-    let (cap, midr) = detect();
-    // Publish for the assembly before returning: every Rust call site probes
-    // through here first, and the assembly reads the globals at entry.
-    let neonized =
-        u32::from(cap & ARMV7_NEON != 0 && cap & ARMV8_CPUID != 0 && is_neonized_midr(midr));
-    unsafe {
-        *core::ptr::addr_of_mut!(OPENSSL_armcap_P) = cap;
-        *core::ptr::addr_of_mut!(OPENSSL_armv8_rsa_neonized) = neonized;
+    if INIT_STATE
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let (cap, midr) = detect();
+        let neonized =
+            u32::from(cap & ARMV7_NEON != 0 && cap & ARMV8_CPUID != 0 && is_neonized_midr(midr));
+        crown_asm_OPENSSL_armcap_P.store(cap, Ordering::Release);
+        crown_asm_OPENSSL_armv8_rsa_neonized.store(neonized, Ordering::Release);
+        INIT_STATE.store(2, Ordering::Release);
+        cap
+    } else {
+        while INIT_STATE.load(Ordering::Acquire) != 2 {
+            core::hint::spin_loop();
+        }
+        crown_asm_OPENSSL_armcap_P.load(Ordering::Acquire)
     }
-    CACHE.store(cap, Ordering::Relaxed);
-    cap
 }
 
 /// `OPENSSL_armv8_rsa_neonized`: the CPUs whose NEON Montgomery multiplication
@@ -206,6 +219,9 @@ fn detect() -> (u32, u32) {
 /// `MIDR_EL1`, readable from EL0 when the kernel advertises `HWCAP_CPUID`.
 fn read_midr() -> u32 {
     let midr: u64;
+    // SAFETY: Caller checked `HWCAP_CPUID` (`ARMV8_CPUID`), so the Linux kernel
+    // emulates/permits EL0 reads of `MIDR_EL1`; the instruction touches no
+    // memory, stack, or condition flags.
     unsafe {
         core::arch::asm!("mrs {}, MIDR_EL1", out(reg) midr, options(nomem, nostack, preserves_flags));
     }

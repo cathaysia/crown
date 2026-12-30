@@ -15,7 +15,7 @@ pub(crate) use super::key::AesKey;
 use crate::utils::cpuid::ia32cap;
 
 extern "C" {
-    fn aesni_cbc_encrypt(
+    fn crown_asm_aesni_cbc_encrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -23,12 +23,18 @@ extern "C" {
         ivec: *mut u8,
         enc: i32,
     );
-    fn aesni_set_encrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
-    fn aesni_set_decrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
-    fn aesni_encrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
-    fn aesni_decrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
-    fn aesni_ecb_encrypt(inp: *const u8, out: *mut u8, len: usize, key: *const AesKey, enc: i32);
-    fn aesni_ocb_encrypt(
+    fn crown_asm_aesni_set_encrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
+    fn crown_asm_aesni_set_decrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
+    fn crown_asm_aesni_encrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
+    fn crown_asm_aesni_decrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
+    fn crown_asm_aesni_ecb_encrypt(
+        inp: *const u8,
+        out: *mut u8,
+        len: usize,
+        key: *const AesKey,
+        enc: i32,
+    );
+    fn crown_asm_aesni_ocb_encrypt(
         inp: *const u8,
         out: *mut u8,
         blocks: usize,
@@ -38,7 +44,7 @@ extern "C" {
         l: *const u8,
         checksum: *mut u8,
     );
-    fn aesni_ocb_decrypt(
+    fn crown_asm_aesni_ocb_decrypt(
         inp: *const u8,
         out: *mut u8,
         blocks: usize,
@@ -48,7 +54,7 @@ extern "C" {
         l: *const u8,
         checksum: *mut u8,
     );
-    fn aesni_ccm64_encrypt_blocks(
+    fn crown_asm_aesni_ccm64_encrypt_blocks(
         inp: *const u8,
         out: *mut u8,
         blocks: usize,
@@ -56,7 +62,7 @@ extern "C" {
         ivec: *const u8,
         cmac: *mut u8,
     );
-    fn aesni_ccm64_decrypt_blocks(
+    fn crown_asm_aesni_ccm64_decrypt_blocks(
         inp: *const u8,
         out: *mut u8,
         blocks: usize,
@@ -64,7 +70,7 @@ extern "C" {
         ivec: *const u8,
         cmac: *mut u8,
     );
-    fn aesni_xts_encrypt(
+    fn crown_asm_aesni_xts_encrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -72,7 +78,7 @@ extern "C" {
         key2: *const AesKey,
         iv: *const u8,
     );
-    fn aesni_xts_decrypt(
+    fn crown_asm_aesni_xts_decrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -81,7 +87,7 @@ extern "C" {
         iv: *const u8,
     );
     #[allow(dead_code)]
-    fn aesni_ctr32_encrypt_blocks(
+    fn crown_asm_aesni_ctr32_encrypt_blocks(
         inp: *const u8,
         out: *mut u8,
         blocks: usize,
@@ -96,29 +102,55 @@ pub fn supported() -> bool {
 }
 
 pub fn set_encrypt_key(user_key: &[u8]) -> AesKey {
+    assert!(
+        matches!(user_key.len(), 16 | 24 | 32),
+        "invalid AES key length: {}",
+        user_key.len()
+    );
+    assert!(supported(), "AES-NI not supported");
     let mut key = AesKey::default();
-    let rc =
-        unsafe { aesni_set_encrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key) };
+    // SAFETY: `user_key` is 16/24/32 bytes, `key` is a valid `#[repr(C)]`
+    // `AesKey`, and AES-NI support was verified above.
+    let rc = unsafe {
+        crown_asm_aesni_set_encrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key)
+    };
     debug_assert_eq!(rc, 0, "aesni_set_encrypt_key failed: {rc}");
     key
 }
 
 pub fn set_decrypt_key(user_key: &[u8]) -> AesKey {
+    assert!(
+        matches!(user_key.len(), 16 | 24 | 32),
+        "invalid AES key length: {}",
+        user_key.len()
+    );
+    assert!(supported(), "AES-NI not supported");
     let mut key = AesKey::default();
-    let rc =
-        unsafe { aesni_set_decrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key) };
+    // SAFETY: `user_key` is 16/24/32 bytes, `key` is a valid `#[repr(C)]`
+    // `AesKey`, and AES-NI support was verified above.
+    let rc = unsafe {
+        crown_asm_aesni_set_decrypt_key(user_key.as_ptr(), (user_key.len() * 8) as i32, &mut key)
+    };
     debug_assert_eq!(rc, 0, "aesni_set_decrypt_key failed: {rc}");
     key
 }
 
 pub fn encrypt_block(inout: &mut [u8], key: &AesKey) {
+    assert!(inout.len() >= 16, "AES block must be at least 16 bytes");
+    assert!(supported(), "AES-NI not supported");
     let p = inout.as_mut_ptr();
-    unsafe { aesni_encrypt(p, p, key) }
+    // SAFETY: `inout` has at least 16 bytes, `p` is derived once for valid
+    // in-place aliasing, `key` is a valid `AesKey`, and AES-NI is supported.
+    unsafe { crown_asm_aesni_encrypt(p.cast_const(), p, key) }
 }
 
 pub fn decrypt_block(inout: &mut [u8], key: &AesKey) {
+    assert!(inout.len() >= 16, "AES block must be at least 16 bytes");
+    assert!(supported(), "AES-NI not supported");
     let p = inout.as_mut_ptr();
-    unsafe { aesni_decrypt(p, p, key) }
+    // SAFETY: `inout` has at least 16 bytes, `p` is derived once for valid
+    // in-place aliasing, `key` is a valid `AesKey`, and AES-NI is supported.
+    unsafe { crown_asm_aesni_decrypt(p.cast_const(), p, key) }
 }
 
 /// Encrypt `blocks` 16-byte blocks in CTR32 mode. `ivec` is the 16-byte
@@ -132,8 +164,22 @@ pub fn ctr32_encrypt_blocks(
     key: &AesKey,
     ivec: &[u8; 16],
 ) {
+    if blocks == 0 {
+        return;
+    }
+    let byte_len = blocks.checked_mul(16).expect("CTR32 length overflow");
+    assert!(inp.len() >= byte_len && out.len() >= byte_len);
+    assert!(supported(), "AES-NI not supported");
+    // SAFETY: `inp` and `out` cover at least `blocks * 16` bytes, `ivec` is
+    // 16 bytes, `key` is a valid `AesKey`, and AES-NI is supported.
     unsafe {
-        aesni_ctr32_encrypt_blocks(inp.as_ptr(), out.as_mut_ptr(), blocks, key, ivec.as_ptr());
+        crown_asm_aesni_ctr32_encrypt_blocks(
+            inp.as_ptr(),
+            out.as_mut_ptr(),
+            blocks,
+            key,
+            ivec.as_ptr(),
+        );
     }
 }
 
@@ -145,21 +191,41 @@ pub fn ctr32_encrypt_blocks_in_place(
     key: &AesKey,
     ivec: &[u8; 16],
 ) {
-    debug_assert!(inout.len() >= blocks * 16);
+    if blocks == 0 {
+        return;
+    }
+    let byte_len = blocks.checked_mul(16).expect("CTR32 length overflow");
+    assert!(inout.len() >= byte_len);
+    assert!(supported(), "AES-NI not supported");
     let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` covers `blocks * 16` bytes, `ptr` is derived once for
+    // valid in-place aliasing, `ivec` is 16 bytes, and AES-NI is supported.
     unsafe {
-        aesni_ctr32_encrypt_blocks(ptr, ptr, blocks, key, ivec.as_ptr());
+        crown_asm_aesni_ctr32_encrypt_blocks(ptr.cast_const(), ptr, blocks, key, ivec.as_ptr());
     }
 }
 
 /// In-place CBC encrypt/decrypt over full blocks (`enc != 0` encrypts).
 /// Updates `ivec` to the last ciphertext block, like OpenSSL.
 pub fn cbc_encrypt(inout: &mut [u8], key: &AesKey, ivec: &mut [u8; 16], enc: bool) {
+    assert!(
+        inout.len().is_multiple_of(16),
+        "CBC length must be a multiple of 16"
+    );
+    if inout.is_empty() {
+        return;
+    }
+    assert!(supported(), "AES-NI not supported");
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` length is a non-zero multiple of 16, `ptr` is derived
+    // once for valid in-place aliasing, `ivec` is 16 bytes, and AES-NI is
+    // supported.
     unsafe {
-        aesni_cbc_encrypt(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
+        crown_asm_aesni_cbc_encrypt(
+            ptr.cast_const(),
+            ptr,
+            len,
             key,
             ivec.as_mut_ptr(),
             enc as i32,
@@ -169,14 +235,21 @@ pub fn cbc_encrypt(inout: &mut [u8], key: &AesKey, ivec: &mut [u8; 16], enc: boo
 
 /// In-place ECB over whole blocks (`enc != 0` encrypts).
 pub fn ecb_encrypt(inout: &mut [u8], key: &AesKey, enc: bool) {
+    assert!(
+        inout.len().is_multiple_of(16),
+        "ECB length must be a multiple of 16"
+    );
+    if inout.is_empty() {
+        return;
+    }
+    assert!(supported(), "AES-NI not supported");
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` length is a non-zero multiple of 16, `ptr` is derived
+    // once for valid in-place aliasing, `key` is a valid `AesKey`, and AES-NI
+    // is supported.
     unsafe {
-        aesni_ecb_encrypt(
-            inout.as_ptr(),
-            inout.as_mut_ptr(),
-            inout.len(),
-            key,
-            enc as i32,
-        );
+        crown_asm_aesni_ecb_encrypt(ptr.cast_const(), ptr, len, key, enc as i32);
     }
 }
 
@@ -193,21 +266,30 @@ pub fn ccm64_crypt(
     cmac: &mut [u8; 16],
     enc: bool,
 ) {
-    debug_assert!(inout.len() >= blocks * 16);
+    if blocks == 0 {
+        return;
+    }
+    let byte_len = blocks.checked_mul(16).expect("CCM length overflow");
+    assert!(inout.len() >= byte_len);
+    assert!(supported(), "AES-NI not supported");
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least `blocks * 16` bytes, `ptr` is derived once
+    // for valid in-place aliasing, `ivec` and `cmac` are 16 bytes, `key` is a
+    // valid `AesKey`, and AES-NI is supported.
     unsafe {
         if enc {
-            aesni_ccm64_encrypt_blocks(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
+            crown_asm_aesni_ccm64_encrypt_blocks(
+                ptr.cast_const(),
+                ptr,
                 blocks,
                 key,
                 ivec.as_ptr(),
                 cmac.as_mut_ptr(),
             );
         } else {
-            aesni_ccm64_decrypt_blocks(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
+            crown_asm_aesni_ccm64_decrypt_blocks(
+                ptr.cast_const(),
+                ptr,
                 blocks,
                 key,
                 ivec.as_ptr(),
@@ -235,12 +317,21 @@ pub fn ocb_crypt(
     checksum: &mut [u8; 16],
     enc: bool,
 ) {
-    debug_assert!(inout.len() >= blocks * 16);
+    if blocks == 0 {
+        return;
+    }
+    let byte_len = blocks.checked_mul(16).expect("OCB length overflow");
+    assert!(inout.len() >= byte_len);
+    assert!(supported(), "AES-NI not supported");
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least `blocks * 16` bytes, `ptr` is derived once
+    // for valid in-place aliasing, `l` holds all 64 possible `ntz` entries,
+    // `offset` and `checksum` are 16 bytes, and AES-NI is supported.
     unsafe {
         if enc {
-            aesni_ocb_encrypt(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
+            crown_asm_aesni_ocb_encrypt(
+                ptr.cast_const(),
+                ptr,
                 blocks,
                 key,
                 start_block_num,
@@ -249,9 +340,9 @@ pub fn ocb_crypt(
                 checksum.as_mut_ptr(),
             );
         } else {
-            aesni_ocb_decrypt(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
+            crown_asm_aesni_ocb_decrypt(
+                ptr.cast_const(),
+                ptr,
                 blocks,
                 key,
                 start_block_num,
@@ -268,26 +359,18 @@ pub fn ocb_crypt(
 /// otherwise), `key2` the tweak key (always an encryption schedule); `iv` is
 /// read but not updated, like `aesni_xts_encrypt`.
 pub fn xts_crypt(inout: &mut [u8], key1: &AesKey, key2: &AesKey, iv: &[u8; 16], enc: bool) {
-    debug_assert!(inout.len() >= 16);
+    assert!(inout.len() >= 16, "XTS data unit must be at least 16 bytes");
+    assert!(supported(), "AES-NI not supported");
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `ptr` is derived once for valid
+    // in-place aliasing, `key1`/`key2` are valid `AesKey`s, `iv` is 16 bytes,
+    // and AES-NI is supported.
     unsafe {
         if enc {
-            aesni_xts_encrypt(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
-                inout.len(),
-                key1,
-                key2,
-                iv.as_ptr(),
-            );
+            crown_asm_aesni_xts_encrypt(ptr.cast_const(), ptr, len, key1, key2, iv.as_ptr());
         } else {
-            aesni_xts_decrypt(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
-                inout.len(),
-                key1,
-                key2,
-                iv.as_ptr(),
-            );
+            crown_asm_aesni_xts_decrypt(ptr.cast_const(), ptr, len, key1, key2, iv.as_ptr());
         }
     }
 }

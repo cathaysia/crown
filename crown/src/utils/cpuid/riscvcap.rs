@@ -133,7 +133,7 @@ fn hwprobe_ext_0() -> Option<u64> {
             options(nostack)
         );
     }
-    if (ret as isize) < 0 {
+    if (ret as isize) < 0 || pairs[0].key != RISCV_HWPROBE_KEY_IMA_EXT_0 {
         None
     } else {
         Some(pairs[0].value)
@@ -147,23 +147,27 @@ static VLEN: AtomicU32 = AtomicU32::new(0);
 
 /// The `RISCV_HAS_*()` capability word, probed once.
 pub(crate) fn riscvcap() -> u32 {
-    let cached = CACHE.load(Ordering::Relaxed);
+    let cached = CACHE.load(Ordering::Acquire);
     if cached != u32::MAX {
         return cached;
     }
 
     let cap = detect();
     if cap & RISCV_V != 0 {
-        VLEN.store(read_vlen(), Ordering::Relaxed);
+        // `detect()` only leaves `RISCV_V` set when `AT_HWCAP & HWCAP_ISA_V != 0`,
+        // so `read_vlen()` cannot trap even under a forged environment override.
+        VLEN.store(read_vlen(), Ordering::Release);
     }
-    CACHE.store(cap, Ordering::Relaxed);
+    CACHE.store(cap, Ordering::Release);
     cap
 }
 
 /// `riscv_vlen()`: the length of a vector register in bits (0 without `V`).
 pub(crate) fn riscv_vlen() -> usize {
-    riscvcap();
-    VLEN.load(Ordering::Relaxed) as usize
+    if CACHE.load(Ordering::Acquire) == u32::MAX {
+        riscvcap();
+    }
+    VLEN.load(Ordering::Acquire) as usize
 }
 
 /// `RISCV_HAS_ZVKB()`: `Zvbb` is a superset of `Zvkb`, and the macro in
@@ -173,23 +177,32 @@ pub(crate) fn has_zvkb() -> bool {
     cap & (RISCV_ZVKB | RISCV_ZVBB) != 0
 }
 
-/// The capability word: the `OPENSSL_riscvcap` override when it is set, else
-/// `riscv_hwprobe` plus the `AT_HWCAP` vector bit.
+/// The capability word: the `CROWN_RISCVCAP` / `OPENSSL_riscvcap` override
+/// when set, else `riscv_hwprobe` plus the `AT_HWCAP` vector bit.
 fn detect() -> u32 {
-    if let Some(cap) = env_cap() {
+    // `VECTOR_CAPABLE` of crypto/riscv_arch.h: the vector-crypto bits and
+    // `csrr vlenb` are only safe when `AT_HWCAP` reports the V extension.
+    // SAFETY: getauxval has no preconditions; unknown keys read as 0.
+    let hwcap_v = unsafe { getauxval(AT_HWCAP) } & HWCAP_ISA_V != 0;
+
+    if let Some(mut cap) = env_cap() {
+        // Guard against forged env vars claiming V / Zv* when the hardware or
+        // kernel did not enable the vector extension, preventing SIGILL on
+        // `csrr vlenb` or vector instructions.
+        if !hwcap_v {
+            cap &= !(RISCV_V | ZVX_MASK);
+        } else if cap & RISCV_V == 0 {
+            cap &= !ZVX_MASK;
+        }
         return cap;
     }
 
-    // `VECTOR_CAPABLE` of crypto/riscv_arch.h: the vector-crypto bits are
-    // only trusted when AT_HWCAP reports the V extension.
-    // SAFETY: getauxval has no preconditions; unknown keys read as 0.
-    let hwcap_v = unsafe { getauxval(AT_HWCAP) } & HWCAP_ISA_V != 0;
     let mut cap = if hwcap_v { RISCV_V } else { 0 };
 
     if let Some(ima_ext_0) = hwprobe_ext_0() {
         for (_, bit, hwprobe_bit) in CAPS {
-            // `IS_IN_DEPEND_VECTOR`.
-            if *bit & ZVX_MASK != 0 && !hwcap_v {
+            // `VECTOR_CAPABLE` / `IS_IN_DEPEND_VECTOR`.
+            if *bit & (RISCV_V | ZVX_MASK) != 0 && !hwcap_v {
                 continue;
             }
             if *hwprobe_bit != 0 && ima_ext_0 & *hwprobe_bit != 0 {
@@ -200,17 +213,25 @@ fn detect() -> u32 {
     cap
 }
 
-/// `parse_env()` of `riscvcap.c`: `OPENSSL_riscvcap` holds an ISA string such
-/// as `rv64gc_v_zba_zbb_zvkned_zvkg_zvkb`; every `_<extension>` found in it
+/// `parse_env()` of `riscvcap.c`: checks `CROWN_RISCVCAP` first and falls back
+/// to `OPENSSL_riscvcap`. The variable holds an ISA string such as
+/// `rv64gc_v_zba_zbb_zvkned_zvkg_zvkb`; every `_<extension>` found in it
 /// (case insensitively) sets that capability, and nothing is ever cleared.
 // A byte string rather than a `c"..."` literal: the pre-commit hook runs
 // rustfmt without an edition argument, and rustfmt's parser rejects C string
 // literals outside edition 2021+.
 #[allow(clippy::manual_c_str_literals)]
 fn env_cap() -> Option<u32> {
-    // SAFETY: the name is NUL-terminated; getenv returns null or a
-    // NUL-terminated C string.
-    let ptr = unsafe { getenv(b"OPENSSL_riscvcap\0".as_ptr().cast()) };
+    // SAFETY: Both names are NUL-terminated static byte strings; `getenv`
+    // returns null or a valid NUL-terminated C string.
+    let ptr = unsafe {
+        let p = getenv(b"CROWN_RISCVCAP\0".as_ptr().cast());
+        if !p.is_null() {
+            p
+        } else {
+            getenv(b"OPENSSL_riscvcap\0".as_ptr().cast())
+        }
+    };
     if ptr.is_null() {
         return None;
     }

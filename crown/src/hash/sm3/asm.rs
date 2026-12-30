@@ -38,13 +38,17 @@ extern "C" {
     /// - `data`: Pointer to the input data blocks
     /// - `num_blocks`: Number of 64-byte blocks to process
     #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
-    fn ossl_hwsm3_block_data_order(state: *mut u32, data: *const u8, num_blocks: usize);
+    fn crown_asm_ossl_hwsm3_block_data_order(state: *mut u32, data: *const u8, num_blocks: usize);
 
     /// The `Zvkb + Zvksh` vector body; `sm3_riscv.c` selects it from the same
     /// capability test as [`sm3_supported`]. It reads and writes the state
     /// words at offset 0 of the context it is handed.
     #[cfg(crown_riscv64_asm)]
-    fn ossl_hwsm3_block_data_order_zvksh(state: *mut u32, data: *const u8, num_blocks: usize);
+    fn crown_asm_ossl_hwsm3_block_data_order_zvksh(
+        state: *mut u32,
+        data: *const u8,
+        num_blocks: usize,
+    );
 }
 
 /// SM3-NI is enumerated in CPUID(EAX=7, ECX=1).EBX bit 0, which the cpuid
@@ -70,12 +74,24 @@ pub fn sm3_supported() -> bool {
 /// Process SM3 blocks using the SM3 extension assembly, mirroring
 /// block_data_order's scalar loop over complete blocks.
 pub fn block_data_order(d: &mut super::Sm3, data: &[u8], num_blocks: usize) {
+    if num_blocks == 0 {
+        return;
+    }
+    let byte_len = num_blocks
+        .checked_mul(64)
+        .expect("SM3 block byte count overflow");
+    assert!(data.len() >= byte_len, "SM3 input buffer too short");
+    assert!(sm3_supported(), "SM3 hardware extension not supported");
+
     let mut state = [d.a, d.b, d.c, d.d, d.e, d.f, d.g, d.h];
+    // SAFETY: `state` is an 8-word `u32` array, `data` has at least
+    // `num_blocks * 64` readable bytes (`num_blocks > 0`), and hardware SM3
+    // support was verified above via `sm3_supported()`.
     unsafe {
         #[cfg(any(crown_x86_64_asm_exp, crown_aarch64_asm_exp))]
-        ossl_hwsm3_block_data_order(state.as_mut_ptr(), data.as_ptr(), num_blocks);
+        crown_asm_ossl_hwsm3_block_data_order(state.as_mut_ptr(), data.as_ptr(), num_blocks);
         #[cfg(crown_riscv64_asm)]
-        ossl_hwsm3_block_data_order_zvksh(state.as_mut_ptr(), data.as_ptr(), num_blocks);
+        crown_asm_ossl_hwsm3_block_data_order_zvksh(state.as_mut_ptr(), data.as_ptr(), num_blocks);
     }
     [d.a, d.b, d.c, d.d, d.e, d.f, d.g, d.h] = state;
 }

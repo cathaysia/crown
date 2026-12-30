@@ -265,14 +265,18 @@ pub(crate) fn mul_limbs(px: &Fe, py: &Fe, infinity: bool, k: &Fe) -> (Fe, Fe, bo
 
 extern "C" {
     /// The 37 × 64 affine generator multiples emitted by
-    /// `ecp_nistz256-x86_64.pl` (151 552 bytes).
-    static ecp_nistz256_precomputed: [u64; 37 * 512];
+    /// `ecp_nistz256-x86_64.pl` / `ecp_nistz256-armv8.pl` (151 552 bytes).
+    static crown_asm_ecp_nistz256_precomputed: [u64; 37 * 512];
 }
 
 /// Test hook: a row of the precomputed generator table.
 #[cfg(all(test, feature = "alloc"))]
 pub(crate) fn precomputed_row_for_test(i: usize) -> &'static [u64] {
-    let table = core::ptr::addr_of!(ecp_nistz256_precomputed);
+    assert!(i < 37, "precomputed row index out of bounds: {i}");
+    let table = core::ptr::addr_of!(crown_asm_ecp_nistz256_precomputed);
+    // SAFETY: `crown_asm_ecp_nistz256_precomputed` is a static immutable `.rodata`
+    // array of `37 * 512` `u64` words emitted by the nistz256 assembly, and
+    // `i < 37` was bounds-checked above.
     unsafe { core::slice::from_raw_parts(table.cast::<u64>().add(i * 512), 512) }
 }
 
@@ -284,10 +288,12 @@ pub(crate) fn mul_base_limbs(k: &Fe) -> (Fe, Fe, bool) {
         return ([0u64; LIMBS], [0u64; LIMBS], true);
     }
     let scalar = Zeroizing::new(scalar_bytes_from_limbs(&k_red));
-    let table = core::ptr::addr_of!(ecp_nistz256_precomputed);
+    let table = core::ptr::addr_of!(crown_asm_ecp_nistz256_precomputed);
     let row = |i: usize| -> &'static [u64] {
-        // SAFETY: the symbol is a static blob of 37 * 512 u64 emitted by
-        // the assembly; each row is 64 affine points of 8 limbs.
+        debug_assert!(i < 37);
+        // SAFETY: `crown_asm_ecp_nistz256_precomputed` is a static immutable
+        // blob of `37 * 512` `u64` words emitted by the assembly; each row is
+        // 64 affine points of 8 limbs, and callers pass `i in 0..37`.
         unsafe { core::slice::from_raw_parts(table.cast::<u64>().add(i * 512), 512) }
     };
 

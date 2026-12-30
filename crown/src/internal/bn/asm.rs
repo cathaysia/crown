@@ -48,7 +48,7 @@ core::arch::global_asm!(
 
 #[cfg(crown_aarch64_asm_exp)]
 extern "C" {
-    fn bn_mul_mont(
+    fn crown_asm_bn_mul_mont(
         rp: *mut u64,
         ap: *const u64,
         bp: *const u64,
@@ -60,7 +60,7 @@ extern "C" {
 
 #[cfg(crown_x86_64_asm_exp)]
 extern "C" {
-    fn bn_mul_mont(
+    fn crown_asm_bn_mul_mont(
         rp: *mut u64,
         ap: *const u64,
         bp: *const u64,
@@ -68,9 +68,9 @@ extern "C" {
         n0: *const u64,
         num: i32,
     ) -> i32;
-    fn bn_scatter5(inp: *const u64, num: i32, tbl: *mut u64, idx: i32);
-    fn bn_gather5(out: *mut u64, num: i32, tbl: *const u64, idx: i32);
-    fn bn_mul_mont_gather5(
+    fn crown_asm_bn_scatter5(inp: *const u64, num: i32, tbl: *mut u64, idx: i32);
+    fn crown_asm_bn_gather5(out: *mut u64, num: i32, tbl: *const u64, idx: i32);
+    fn crown_asm_bn_mul_mont_gather5(
         rp: *mut u64,
         ap: *const u64,
         tbl: *const u64,
@@ -79,7 +79,7 @@ extern "C" {
         num: i32,
         idx: i32,
     ) -> i32;
-    fn bn_power5(
+    fn crown_asm_bn_power5(
         rp: *mut u64,
         ap: *const u64,
         tbl: *const u64,
@@ -96,23 +96,53 @@ pub const GATHER5_STRIDE: usize = 256;
 /// Store `inp` (num limbs) as table entry `idx` in the scattered power table.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn scatter5(inp: &[u64], tbl: &mut [u64], idx: usize) {
+    if inp.is_empty() {
+        return;
+    }
+    assert!(idx < 32, "scatter5 index out of range: {idx}");
+    assert!(
+        inp.len() <= i32::MAX as usize,
+        "scatter5 limb count exceeds i32::MAX"
+    );
+    let needed = inp
+        .len()
+        .checked_mul(32)
+        .expect("scatter5 table length overflow");
+    assert!(tbl.len() >= needed, "scatter5 table too small");
     let num = inp.len() as i32;
+    // SAFETY: `inp` has `num` readable limbs, `idx < 32`, and `tbl` has at
+    // least `num * 32` writable `u64` slots matching the 256-byte limb stride.
     unsafe {
-        bn_scatter5(inp.as_ptr(), num, tbl.as_mut_ptr(), idx as i32);
+        crown_asm_bn_scatter5(inp.as_ptr(), num, tbl.as_mut_ptr(), idx as i32);
     }
 }
 
 /// Load table entry `idx` into `out` (num limbs).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn gather5(out: &mut [u64], tbl: &[u64], idx: usize) {
+    if out.is_empty() {
+        return;
+    }
+    assert!(idx < 32, "gather5 index out of range: {idx}");
+    assert!(
+        out.len() <= i32::MAX as usize,
+        "gather5 limb count exceeds i32::MAX"
+    );
+    let needed = out
+        .len()
+        .checked_mul(32)
+        .expect("gather5 table length overflow");
+    assert!(tbl.len() >= needed, "gather5 table too small");
     let num = out.len() as i32;
+    // SAFETY: `out` has `num` writable limbs, `idx < 32`, and `tbl` has at
+    // least `num * 32` readable `u64` slots.
     unsafe {
-        bn_gather5(out.as_mut_ptr(), num, tbl.as_ptr(), idx as i32);
+        crown_asm_bn_gather5(out.as_mut_ptr(), num, tbl.as_ptr(), idx as i32);
     }
 }
 
-/// `rp = ap * table[idx]` (Montgomery). Returns false when the limb count
-/// is rejected.
+/// `rp = ap * table[idx]` (Montgomery). Returns `None` when the limb count,
+/// table size, or window index is unsupported.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn mul_mont_gather5(
     ap: &[u64],
@@ -122,13 +152,19 @@ pub fn mul_mont_gather5(
     idx: usize,
 ) -> Option<Vec<u64>> {
     let num = n.len();
-    if ap.len() != num {
+    if num < 2 || num > i32::MAX as usize || ap.len() != num || idx >= 32 {
+        return None;
+    }
+    let needed = num.checked_mul(32)?;
+    if tbl.len() < needed {
         return None;
     }
     let mut rp = alloc::vec![0u64; num];
     let n0p = [n0, 0u64];
+    // SAFETY: `rp`, `ap`, and `n` each hold `num >= 2` limbs, `tbl` holds at
+    // least `num * 32` limbs, `idx < 32`, and `n0p` is a 2-word array.
     let ok = unsafe {
-        bn_mul_mont_gather5(
+        crown_asm_bn_mul_mont_gather5(
             rp.as_mut_ptr(),
             ap.as_ptr(),
             tbl.as_ptr(),
@@ -152,13 +188,21 @@ pub fn mul_mont_gather5(
 #[cfg(crown_x86_64_asm_exp)]
 pub fn power5(ap: &[u64], tbl: &[u64], n: &[u64], n0: u64, pwr: usize) -> Option<Vec<u64>> {
     let num = n.len();
-    if ap.len() != num {
+    if num < 8 || !num.is_multiple_of(8) || num > i32::MAX as usize || ap.len() != num || pwr >= 32
+    {
+        return None;
+    }
+    let needed = num.checked_mul(32)?;
+    if tbl.len() < needed {
         return None;
     }
     let mut rp = alloc::vec![0u64; num];
     let n0p = [n0, 0u64];
+    // SAFETY: `rp`, `ap`, and `n` each hold `num` limbs (a positive multiple
+    // of 8), `tbl` holds at least `num * 32` limbs, `pwr < 32`, and `n0p` is
+    // a 2-word array.
     let ok = unsafe {
-        bn_power5(
+        crown_asm_bn_power5(
             rp.as_mut_ptr(),
             ap.as_ptr(),
             tbl.as_ptr(),
@@ -180,13 +224,11 @@ pub fn power5(ap: &[u64], tbl: &[u64], n: &[u64], n0: u64, pwr: usize) -> Option
 
 /// Montgomery multiplication of `a` by `b` modulo `n` using the ARMv8
 /// routine. `n0` is `-n^-1 mod 2^64`; the assembly reads only its first word
-/// (`bn_mont.c` zeroes `n0[1]` on 64-bit platforms). The scalar and NEON
-/// bodies cover every limb count, so unlike the x86_64 routine this cannot
-/// reject one.
+/// (`bn_mont.c` zeroes `n0[1]` on 64-bit platforms). Requires `num >= 2`.
 #[cfg(crown_aarch64_asm_exp)]
 pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
     let num = n.len();
-    if num == 0 || a.len() != num || b.len() != num {
+    if num < 2 || num > i32::MAX as usize || a.len() != num || b.len() != num {
         return None;
     }
     // The 8x NEON body is only entered when the MIDR hint says so; publish
@@ -195,8 +237,10 @@ pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
 
     let mut rp = alloc::vec![0u64; num];
     let n0p = [n0, 0u64];
+    // SAFETY: `rp`, `a`, `b`, and `n` each hold `num >= 2` limbs, `n0p` is a
+    // 2-word array, and `armcap()` published `crown_asm_OPENSSL_armv8_rsa_neonized`.
     let ok = unsafe {
-        bn_mul_mont(
+        crown_asm_bn_mul_mont(
             rp.as_mut_ptr(),
             a.as_ptr(),
             b.as_ptr(),
@@ -217,17 +261,19 @@ pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
 
 /// Montgomery multiplication of `a` by `b` modulo `n` using the assembly
 /// routine. `n0` is `-n^-1 mod 2^64`. Returns `None` when `bn_mul_mont`
-/// rejects the limb count.
+/// rejects the limb count (or `num < 2`).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
     let num = n.len();
-    if a.len() != num || b.len() != num {
+    if num < 2 || num > i32::MAX as usize || a.len() != num || b.len() != num {
         return None;
     }
     let mut rp = alloc::vec![0u64; num];
     let n0p = [n0, 0u64];
+    // SAFETY: `rp`, `a`, `b`, and `n` each hold `num >= 2` limbs and `n0p` is
+    // a 2-word array matching OpenSSL's `bn_mul_mont` ABI.
     let ok = unsafe {
-        bn_mul_mont(
+        crown_asm_bn_mul_mont(
             rp.as_mut_ptr(),
             a.as_ptr(),
             b.as_ptr(),

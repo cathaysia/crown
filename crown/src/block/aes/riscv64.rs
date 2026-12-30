@@ -63,17 +63,33 @@ core::arch::global_asm!(
 
 extern "C" {
     // aes-riscv64-zkn.pl (Zknd/Zkne scalar crypto).
-    fn rv64i_zkne_set_encrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
-    fn rv64i_zknd_set_decrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
-    fn rv64i_zkne_encrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
-    fn rv64i_zknd_decrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
+    fn crown_asm_rv64i_zkne_set_encrypt_key(
+        user_key: *const u8,
+        bits: i32,
+        key: *mut AesKey,
+    ) -> i32;
+    fn crown_asm_rv64i_zknd_set_decrypt_key(
+        user_key: *const u8,
+        bits: i32,
+        key: *mut AesKey,
+    ) -> i32;
+    fn crown_asm_rv64i_zkne_encrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
+    fn crown_asm_rv64i_zknd_decrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
 
     // aes-riscv64-zvkned.pl (Zvkned vector crypto).
-    fn rv64i_zvkned_set_encrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
-    fn rv64i_zvkned_set_decrypt_key(user_key: *const u8, bits: i32, key: *mut AesKey) -> i32;
-    fn rv64i_zvkned_encrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
-    fn rv64i_zvkned_decrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
-    fn rv64i_zvkned_cbc_encrypt(
+    fn crown_asm_rv64i_zvkned_set_encrypt_key(
+        user_key: *const u8,
+        bits: i32,
+        key: *mut AesKey,
+    ) -> i32;
+    fn crown_asm_rv64i_zvkned_set_decrypt_key(
+        user_key: *const u8,
+        bits: i32,
+        key: *mut AesKey,
+    ) -> i32;
+    fn crown_asm_rv64i_zvkned_encrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
+    fn crown_asm_rv64i_zvkned_decrypt(inp: *const u8, out: *mut u8, key: *const AesKey);
+    fn crown_asm_rv64i_zvkned_cbc_encrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -81,7 +97,7 @@ extern "C" {
         ivec: *mut u8,
         enc: i32,
     );
-    fn rv64i_zvkned_cbc_decrypt(
+    fn crown_asm_rv64i_zvkned_cbc_decrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -89,14 +105,14 @@ extern "C" {
         ivec: *mut u8,
         enc: i32,
     );
-    fn rv64i_zvkned_ecb_encrypt(
+    fn crown_asm_rv64i_zvkned_ecb_encrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
         key: *const AesKey,
         enc: i32,
     );
-    fn rv64i_zvkned_ecb_decrypt(
+    fn crown_asm_rv64i_zvkned_ecb_decrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -105,7 +121,7 @@ extern "C" {
     );
 
     // aes-riscv64-zvkb-zvkned.pl (Zvkb + Zvkned CTR32).
-    fn rv64i_zvkb_zvkned_ctr32_encrypt_blocks(
+    fn crown_asm_rv64i_zvkb_zvkned_ctr32_encrypt_blocks(
         inp: *const u8,
         out: *mut u8,
         blocks: usize,
@@ -114,7 +130,7 @@ extern "C" {
     );
 
     // aes-riscv64-zvbb-zvkg-zvkned.pl (Zvbb + Zvkg + Zvkned XTS).
-    fn rv64i_zvbb_zvkg_zvkned_aes_xts_encrypt(
+    fn crown_asm_rv64i_zvbb_zvkg_zvkned_aes_xts_encrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -122,7 +138,7 @@ extern "C" {
         key2: *const AesKey,
         iv: *const u8,
     );
-    fn rv64i_zvbb_zvkg_zvkned_aes_xts_decrypt(
+    fn crown_asm_rv64i_zvbb_zvkg_zvkned_aes_xts_decrypt(
         inp: *const u8,
         out: *mut u8,
         len: usize,
@@ -177,11 +193,20 @@ fn zvkned_key_bits(bits: usize) -> bool {
 
 /// Build the forward schedule for a 16/24/32-byte key on active hardware tiers.
 pub(crate) fn set_encrypt_key(user_key: &[u8]) -> AesKey {
+    assert!(
+        matches!(user_key.len(), 16 | 24 | 32),
+        "invalid AES key length: {}",
+        user_key.len()
+    );
     let bits = (user_key.len() * 8) as i32;
     let mut key = AesKey::default();
     match tier() {
         Tier::Zvkned if zvkned_key_bits(bits as usize) => {
-            let rc = unsafe { rv64i_zvkned_set_encrypt_key(user_key.as_ptr(), bits, &mut key) };
+            // SAFETY: `user_key` is 16 or 32 bytes, `key` is a valid `AesKey`,
+            // and `tier() == Tier::Zvkned` verified Zvkned + VLEN >= 128.
+            let rc = unsafe {
+                crown_asm_rv64i_zvkned_set_encrypt_key(user_key.as_ptr(), bits, &mut key)
+            };
             debug_assert!(rc >= 0, "set_encrypt_key failed: {rc}");
         }
         // AES-192: Zvkned has no key-expansion routine for 192-bit keys, so
@@ -192,7 +217,10 @@ pub(crate) fn set_encrypt_key(user_key: &[u8]) -> AesKey {
             key.rounds = rounds;
         }
         Tier::Zkn => {
-            let rc = unsafe { rv64i_zkne_set_encrypt_key(user_key.as_ptr(), bits, &mut key) };
+            // SAFETY: `user_key` is 16/24/32 bytes, `key` is a valid `AesKey`,
+            // and `tier() == Tier::Zkn` verified Zknd + Zkne.
+            let rc =
+                unsafe { crown_asm_rv64i_zkne_set_encrypt_key(user_key.as_ptr(), bits, &mut key) };
             debug_assert!(rc >= 0, "set_encrypt_key failed: {rc}");
         }
         Tier::Software => {}
@@ -203,11 +231,20 @@ pub(crate) fn set_encrypt_key(user_key: &[u8]) -> AesKey {
 /// Build the inverse schedule for a 16/24/32-byte key on active hardware tiers.
 /// In the `Zvkned` tier the hardware bodies decrypt with the *forward* schedule.
 pub(crate) fn set_decrypt_key(user_key: &[u8]) -> AesKey {
+    assert!(
+        matches!(user_key.len(), 16 | 24 | 32),
+        "invalid AES key length: {}",
+        user_key.len()
+    );
     let bits = (user_key.len() * 8) as i32;
     let mut key = AesKey::default();
     match tier() {
         Tier::Zvkned if zvkned_key_bits(bits as usize) => {
-            let rc = unsafe { rv64i_zvkned_set_decrypt_key(user_key.as_ptr(), bits, &mut key) };
+            // SAFETY: `user_key` is 16 or 32 bytes, `key` is a valid `AesKey`,
+            // and `tier() == Tier::Zvkned` verified Zvkned + VLEN >= 128.
+            let rc = unsafe {
+                crown_asm_rv64i_zvkned_set_decrypt_key(user_key.as_ptr(), bits, &mut key)
+            };
             debug_assert!(rc >= 0, "set_decrypt_key failed: {rc}");
         }
         Tier::Zvkned => {
@@ -216,7 +253,10 @@ pub(crate) fn set_decrypt_key(user_key: &[u8]) -> AesKey {
             key.rounds = rounds;
         }
         Tier::Zkn => {
-            let rc = unsafe { rv64i_zknd_set_decrypt_key(user_key.as_ptr(), bits, &mut key) };
+            // SAFETY: `user_key` is 16/24/32 bytes, `key` is a valid `AesKey`,
+            // and `tier() == Tier::Zkn` verified Zknd + Zkne.
+            let rc =
+                unsafe { crown_asm_rv64i_zknd_set_decrypt_key(user_key.as_ptr(), bits, &mut key) };
             debug_assert!(rc >= 0, "set_decrypt_key failed: {rc}");
         }
         Tier::Software => {}
@@ -227,14 +267,22 @@ pub(crate) fn set_decrypt_key(user_key: &[u8]) -> AesKey {
 /// Encrypt one block in place with the forward schedule when a hardware tier is
 /// active; returns `false` on [`Tier::Software`] so the caller runs bitsliced AES.
 pub(crate) fn encrypt_block(inout: &mut [u8], key: &AesKey) -> bool {
+    assert!(
+        inout.len() >= BLOCK_SIZE,
+        "AES block must be at least 16 bytes"
+    );
     let p = inout.as_mut_ptr();
     match tier() {
         Tier::Zvkned => {
-            unsafe { rv64i_zvkned_encrypt(p, p, key) };
+            // SAFETY: `inout` has at least 16 bytes, `p` is derived once for
+            // valid in-place aliasing, and Zvkned + VLEN >= 128 was verified.
+            unsafe { crown_asm_rv64i_zvkned_encrypt(p.cast_const(), p, key) };
             true
         }
         Tier::Zkn => {
-            unsafe { rv64i_zkne_encrypt(p, p, key) };
+            // SAFETY: `inout` has at least 16 bytes, `p` is derived once for
+            // valid in-place aliasing, and Zknd/Zkne was verified.
+            unsafe { crown_asm_rv64i_zkne_encrypt(p.cast_const(), p, key) };
             true
         }
         Tier::Software => false,
@@ -244,14 +292,22 @@ pub(crate) fn encrypt_block(inout: &mut [u8], key: &AesKey) -> bool {
 /// Decrypt one block in place with the inverse schedule ([`set_decrypt_key`])
 /// when a hardware tier is active; returns `false` on [`Tier::Software`].
 pub(crate) fn decrypt_block(inout: &mut [u8], key: &AesKey) -> bool {
+    assert!(
+        inout.len() >= BLOCK_SIZE,
+        "AES block must be at least 16 bytes"
+    );
     let p = inout.as_mut_ptr();
     match tier() {
         Tier::Zvkned => {
-            unsafe { rv64i_zvkned_decrypt(p, p, key) };
+            // SAFETY: `inout` has at least 16 bytes, `p` is derived once for
+            // valid in-place aliasing, and Zvkned + VLEN >= 128 was verified.
+            unsafe { crown_asm_rv64i_zvkned_decrypt(p.cast_const(), p, key) };
             true
         }
         Tier::Zkn => {
-            unsafe { rv64i_zknd_decrypt(p, p, key) };
+            // SAFETY: `inout` has at least 16 bytes, `p` is derived once for
+            // valid in-place aliasing, and Zknd/Zkne was verified.
+            unsafe { crown_asm_rv64i_zknd_decrypt(p.cast_const(), p, key) };
             true
         }
         Tier::Software => false,
@@ -265,21 +321,29 @@ pub(crate) fn cbc_encrypt(inout: &mut [u8], key: &AesKey, ivec: &mut [u8; 16], e
     if tier() != Tier::Zvkned || !inout.len().is_multiple_of(BLOCK_SIZE) {
         return false;
     }
+    if inout.is_empty() {
+        return true;
+    }
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` length is a non-zero multiple of 16, `ptr` is derived
+    // once for valid in-place aliasing, `ivec` is 16 bytes, and Zvkned +
+    // VLEN >= 128 was verified above.
     unsafe {
         if enc {
-            rv64i_zvkned_cbc_encrypt(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
-                inout.len(),
+            crown_asm_rv64i_zvkned_cbc_encrypt(
+                ptr.cast_const(),
+                ptr,
+                len,
                 key,
                 ivec.as_mut_ptr(),
                 1,
             );
         } else {
-            rv64i_zvkned_cbc_decrypt(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
-                inout.len(),
+            crown_asm_rv64i_zvkned_cbc_decrypt(
+                ptr.cast_const(),
+                ptr,
+                len,
                 key,
                 ivec.as_mut_ptr(),
                 0,
@@ -295,11 +359,18 @@ pub(crate) fn ecb_encrypt(inout: &mut [u8], key: &AesKey, enc: bool) -> bool {
     if tier() != Tier::Zvkned || !inout.len().is_multiple_of(BLOCK_SIZE) {
         return false;
     }
+    if inout.is_empty() {
+        return true;
+    }
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` length is a non-zero multiple of 16, `ptr` is derived
+    // once for valid in-place aliasing, and Zvkned + VLEN >= 128 was verified.
     unsafe {
         if enc {
-            rv64i_zvkned_ecb_encrypt(inout.as_ptr(), inout.as_mut_ptr(), inout.len(), key, 1);
+            crown_asm_rv64i_zvkned_ecb_encrypt(ptr.cast_const(), ptr, len, key, 1);
         } else {
-            rv64i_zvkned_ecb_decrypt(inout.as_ptr(), inout.as_mut_ptr(), inout.len(), key, 0);
+            crown_asm_rv64i_zvkned_ecb_decrypt(ptr.cast_const(), ptr, len, key, 0);
         }
     }
     true
@@ -319,9 +390,17 @@ pub(crate) fn ctr32_encrypt_blocks(
     if tier() != Tier::Zvkned || !crate::utils::cpuid::has_zvkb() {
         return false;
     }
-    debug_assert!(blocks > 0);
+    if blocks == 0 {
+        return true;
+    }
+    let byte_len = blocks
+        .checked_mul(BLOCK_SIZE)
+        .expect("CTR32 length overflow");
+    assert!(inp.len() >= byte_len && out.len() >= byte_len);
+    // SAFETY: `inp` and `out` cover `blocks * 16` bytes (`blocks > 0`), `ivec`
+    // is 16 bytes, and Zvkb + Zvkned + VLEN >= 128 was verified above.
     unsafe {
-        rv64i_zvkb_zvkned_ctr32_encrypt_blocks(
+        crown_asm_rv64i_zvkb_zvkned_ctr32_encrypt_blocks(
             inp.as_ptr(),
             out.as_mut_ptr(),
             blocks,
@@ -343,10 +422,25 @@ pub(crate) fn ctr32_encrypt_blocks_in_place(
     if tier() != Tier::Zvkned || !crate::utils::cpuid::has_zvkb() {
         return false;
     }
-    debug_assert!(blocks > 0 && inout.len() >= blocks * 16);
+    if blocks == 0 {
+        return true;
+    }
+    let byte_len = blocks
+        .checked_mul(BLOCK_SIZE)
+        .expect("CTR32 length overflow");
+    assert!(inout.len() >= byte_len);
     let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` covers `blocks * 16` bytes (`blocks > 0`), `ptr` is
+    // derived once for valid in-place aliasing, `ivec` is 16 bytes, and Zvkb +
+    // Zvkned + VLEN >= 128 was verified above.
     unsafe {
-        rv64i_zvkb_zvkned_ctr32_encrypt_blocks(ptr, ptr, blocks, key, ivec.as_ptr());
+        crown_asm_rv64i_zvkb_zvkned_ctr32_encrypt_blocks(
+            ptr.cast_const(),
+            ptr,
+            blocks,
+            key,
+            ivec.as_ptr(),
+        );
     }
     true
 }
@@ -361,25 +455,29 @@ pub(crate) fn xts_crypt(
     iv: &[u8; 16],
     enc: bool,
 ) -> bool {
-    if !xts_supported() {
+    if !xts_supported() || inout.len() < BLOCK_SIZE {
         return false;
     }
-    debug_assert!(inout.len() >= 16);
+    let len = inout.len();
+    let ptr = inout.as_mut_ptr();
+    // SAFETY: `inout` has at least 16 bytes, `ptr` is derived once for valid
+    // in-place aliasing, `key1`/`key2` are valid `AesKey`s, `iv` is 16 bytes,
+    // and Zvbb + Zvkg + Zvkned + VLEN >= 128 was verified via `xts_supported()`.
     unsafe {
         if enc {
-            rv64i_zvbb_zvkg_zvkned_aes_xts_encrypt(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
-                inout.len(),
+            crown_asm_rv64i_zvbb_zvkg_zvkned_aes_xts_encrypt(
+                ptr.cast_const(),
+                ptr,
+                len,
                 key1,
                 key2,
                 iv.as_ptr(),
             );
         } else {
-            rv64i_zvbb_zvkg_zvkned_aes_xts_decrypt(
-                inout.as_ptr(),
-                inout.as_mut_ptr(),
-                inout.len(),
+            crown_asm_rv64i_zvbb_zvkg_zvkned_aes_xts_decrypt(
+                ptr.cast_const(),
+                ptr,
+                len,
                 key1,
                 key2,
                 iv.as_ptr(),
@@ -469,8 +567,14 @@ mod tests {
             let mut key = alloc::vec![0u8; key_len];
             rand::fill(&mut key[..]);
             let mut zvkned = AesKey::default();
+            // SAFETY: `key` has length `key_len` (16/24/32), `zvkned` is a
+            // valid `AesKey`, and `tier() == Tier::Zvkned` was checked above.
             unsafe {
-                rv64i_zvkned_set_encrypt_key(key.as_ptr(), (key_len * 8) as i32, &mut zvkned);
+                crown_asm_rv64i_zvkned_set_encrypt_key(
+                    key.as_ptr(),
+                    (key_len * 8) as i32,
+                    &mut zvkned,
+                );
             }
             let (ct_words, ct_rounds) = generic::expand_fips197_le_words(&key);
             if key_len == 24 {

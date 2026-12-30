@@ -351,8 +351,7 @@ mod rsaz_tests {
     }
 
     fn has_avx2() -> bool {
-        // Architectural AVX2 bit: CPUID.7.0:EBX[5].
-        core::arch::x86_64::__cpuid_count(7, 0).ebx & (1 << 5) != 0
+        rsaz::has_avx2()
     }
 
     // Odd 512-bit modulus (primality irrelevant for Montgomery).

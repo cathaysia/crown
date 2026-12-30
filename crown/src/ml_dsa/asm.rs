@@ -20,28 +20,36 @@ core::arch::global_asm!(
 
 #[cfg(crown_x86_64_asm_exp)]
 extern "C" {
-    fn ml_dsa_ntt_avx2_capable() -> i32;
-    fn ml_dsa_poly_ntt_avx2(p: *mut u32, zetas: *const u32);
-    fn ml_dsa_poly_ntt_inverse_avx2(p: *mut u32);
-    fn ml_dsa_poly_ntt_mult_avx2(a: *const u32, b: *const u32, out: *mut u32);
+    fn crown_asm_ml_dsa_ntt_avx2_capable() -> i32;
+    fn crown_asm_ml_dsa_poly_ntt_avx2(p: *mut u32, zetas: *const u32);
+    fn crown_asm_ml_dsa_poly_ntt_inverse_avx2(p: *mut u32);
+    fn crown_asm_ml_dsa_poly_ntt_mult_avx2(a: *const u32, b: *const u32, out: *mut u32);
 }
 
 /// Whether the CPU supports the AVX2 routines.
 #[cfg(crown_x86_64_asm_exp)]
 pub(crate) fn capable() -> bool {
-    unsafe { ml_dsa_ntt_avx2_capable() != 0 }
+    // SAFETY: `crown_asm_ml_dsa_ntt_avx2_capable` only reads the initialized
+    // `crown_asm_OPENSSL_ia32cap_P` capability word.
+    unsafe { crown_asm_ml_dsa_ntt_avx2_capable() != 0 }
 }
 
 /// Forward NTT in place (AVX2), using the FIPS 204 Montgomery zeta table.
 #[cfg(crown_x86_64_asm_exp)]
 pub(crate) fn ntt(p: &mut [u32; super::params::N], zetas: &[u32; 256]) {
-    unsafe { ml_dsa_poly_ntt_avx2(p.as_mut_ptr(), zetas.as_ptr()) };
+    assert!(capable(), "AVX2 required for ml_dsa_poly_ntt_avx2");
+    // SAFETY: `p` and `zetas` are 256-element `u32` arrays (`N == 256`) and
+    // AVX2 support was verified above via `capable()`.
+    unsafe { crown_asm_ml_dsa_poly_ntt_avx2(p.as_mut_ptr(), zetas.as_ptr()) };
 }
 
 /// Inverse NTT in place (AVX2).
 #[cfg(crown_x86_64_asm_exp)]
 pub(crate) fn ntt_inverse(p: &mut [u32; super::params::N]) {
-    unsafe { ml_dsa_poly_ntt_inverse_avx2(p.as_mut_ptr()) };
+    assert!(capable(), "AVX2 required for ml_dsa_poly_ntt_inverse_avx2");
+    // SAFETY: `p` is a 256-element `u32` array (`N == 256`) and AVX2 support
+    // was verified above via `capable()`.
+    unsafe { crown_asm_ml_dsa_poly_ntt_inverse_avx2(p.as_mut_ptr()) };
 }
 
 /// Pointwise Montgomery multiplication (AVX2).
@@ -51,5 +59,8 @@ pub(crate) fn ntt_mult(
     rhs: &[u32; super::params::N],
     out: &mut [u32; super::params::N],
 ) {
-    unsafe { ml_dsa_poly_ntt_mult_avx2(lhs.as_ptr(), rhs.as_ptr(), out.as_mut_ptr()) };
+    assert!(capable(), "AVX2 required for ml_dsa_poly_ntt_mult_avx2");
+    // SAFETY: `lhs`, `rhs`, and `out` are 256-element `u32` arrays (`N == 256`)
+    // and AVX2 support was verified above via `capable()`.
+    unsafe { crown_asm_ml_dsa_poly_ntt_mult_avx2(lhs.as_ptr(), rhs.as_ptr(), out.as_mut_ptr()) };
 }
