@@ -16,9 +16,14 @@ fn test_ind_cpa() {
         )
     };
 
+    let mut valid_checked = 0usize;
+    let mut invalid_checked = 0usize;
+
     for file in IND_CPA_TESTS {
         let test = get_ind_cpa_test(file);
-        let algorithm = test.algorithm.unwrap().replace("HKDF-", "");
+        let algorithm = test.algorithm.unwrap();
+        let mut file_valid = 0usize;
+        let mut file_invalid = 0usize;
 
         for g in test.test_groups {
             for (idx, t) in g.tests.iter().enumerate() {
@@ -29,29 +34,51 @@ fn test_ind_cpa() {
                 )
                 .unwrap();
 
-                let mut out = hex::decode(t.msg.as_deref().unwrap()).unwrap();
-                h.encrypt_alloc(&mut out)
-                    .unwrap_or_else(|_| panic!("test: {idx} failed."));
-
                 let is_valid = matches!(t.result.unwrap(), IndCpaTestVectorResult::Valid);
-                if !is_valid {
-                    continue;
+                if is_valid {
+                    let mut out = hex::decode(t.msg.as_deref().unwrap()).unwrap();
+                    h.encrypt_alloc(&mut out)
+                        .unwrap_or_else(|_| panic!("{file} test {idx} encrypt failed."));
+
+                    assert_eq!(
+                        hex::encode(&out),
+                        t.ct.as_deref().unwrap(),
+                        "{file} test {idx} failed. expected: {:?}, got: {:?}, {}",
+                        t.ct.as_deref().unwrap(),
+                        hex::encode(&out),
+                        t.comment.as_deref().unwrap_or("")
+                    );
+
+                    h.decrypt_alloc(&mut out).unwrap();
+                    assert_eq!(&hex::encode(out), t.msg.as_deref().unwrap());
+                    file_valid += 1;
+                } else {
+                    let mut ct_buf = hex::decode(t.ct.as_deref().unwrap()).unwrap();
+                    assert!(
+                        h.decrypt_alloc(&mut ct_buf).is_err(),
+                        "{file} test {idx} (tcId {:?}, {:?}) unexpectedly accepted invalid ciphertext/padding",
+                        t.tc_id,
+                        t.comment.as_deref().unwrap_or("")
+                    );
+                    file_invalid += 1;
                 }
-
-                assert_eq!(
-                    hex::encode(&out),
-                    t.ct.as_deref().unwrap(),
-                    "test: {idx} failed. expected: {:?}, got: {:?}, {}",
-                    t.ct.as_deref().unwrap(),
-                    hex::encode(&out),
-                    t.comment.as_ref().unwrap()
-                );
-
-                h.decrypt_alloc(&mut out).unwrap();
-                assert_eq!(&hex::encode(out), t.msg.as_deref().unwrap());
             }
         }
+
+        assert!(
+            file_valid > 0,
+            "{file}: no valid IND-CPA vectors were verified"
+        );
+        assert!(
+            file_invalid > 0,
+            "{file}: no invalid IND-CPA vectors were verified"
+        );
+        valid_checked += file_valid;
+        invalid_checked += file_invalid;
     }
+
+    assert!(valid_checked > 0, "no valid IND-CPA vectors verified");
+    assert!(invalid_checked > 0, "no invalid IND-CPA vectors verified");
 }
 
 /// AES-XTS from wycheproof (`IndCpaTest` shape, the 64-bit `iv` is the data
@@ -71,48 +98,70 @@ fn test_wycheproof_xts() {
                 let iv = hex::decode(t.iv.as_deref().unwrap_or_default()).unwrap();
                 let msg = hex::decode(t.msg.as_deref().unwrap()).unwrap();
                 let ct = hex::decode(t.ct.as_deref().unwrap()).unwrap();
-                if iv.len() > 16 {
-                    continue;
-                }
+                assert!(
+                    iv.len() <= 16,
+                    "{file} tc {idx}: unexpected tweak length {}",
+                    iv.len()
+                );
 
                 let mut tweak = [0u8; 16];
                 tweak[..iv.len()].copy_from_slice(&iv);
 
-                // Half-key size 24 (AES-192) is not supported by crown's XTS.
-                let Ok(cipher) = Xts::<Aes>::new(&key) else {
+                // Half-key size 24 (AES-192) is explicitly unsupported by crown's XTS.
+                if key.len() == 48 {
+                    assert!(matches!(
+                        Xts::<Aes>::new(&key),
+                        Err(crown::error::CryptoError::InvalidKeySize { .. })
+                    ));
                     continue;
-                };
-                let mut buf = msg.clone();
-                let encrypted: Option<Vec<u8>> = match cipher.encrypt(&tweak, &mut buf) {
-                    Ok(()) => Some(buf),
-                    Err(_) => None,
-                };
-
-                let is_valid = matches!(t.result.unwrap(), IndCpaTestVectorResult::Valid);
-                if is_valid {
-                    assert_eq!(
-                        hex::encode(encrypted.as_ref().unwrap()),
-                        hex::encode(&ct),
-                        "{file} tc {idx}"
-                    );
-
-                    let mut buf = ct.clone();
-                    cipher.decrypt(&tweak, &mut buf).unwrap();
-                    assert_eq!(
-                        hex::encode(&buf),
-                        hex::encode(&msg),
-                        "{file} tc {idx} decrypt"
-                    );
-                } else {
-                    assert!(
-                        encrypted.as_deref() != Some(ct.as_slice()),
-                        "{file}: invalid XTS case accepted (tc {idx})"
-                    );
                 }
+                let cipher = Xts::<Aes>::new(&key).unwrap_or_else(|e| {
+                    panic!(
+                        "{file} tc {idx}: Xts::new failed for key len {}: {e:?}",
+                        key.len()
+                    )
+                });
+                assert!(
+                    matches!(t.result.unwrap(), IndCpaTestVectorResult::Valid),
+                    "{file} tc {idx}: unexpected non-valid XTS vector"
+                );
+                let mut buf = msg.clone();
+                cipher.encrypt(&tweak, &mut buf).unwrap();
+                assert_eq!(hex::encode(&buf), hex::encode(&ct), "{file} tc {idx}");
+
+                let mut dec = ct.clone();
+                cipher.decrypt(&tweak, &mut dec).unwrap();
+                assert_eq!(
+                    hex::encode(&dec),
+                    hex::encode(&msg),
+                    "{file} tc {idx} decrypt"
+                );
                 checked += 1;
             }
         }
     }
 
     assert!(checked >= 82, "only {checked} XTS vectors were verified");
+
+    // Explicit negative XTS cases: short plaintext (< 16 bytes) and identical key halves.
+    let xts = Xts::<Aes>::new(
+        &[0x11u8; 16]
+            .into_iter()
+            .chain([0x22u8; 16])
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let mut short = [0u8; 15];
+    assert_eq!(
+        xts.encrypt(&[0u8; 16], &mut short),
+        Err(crown::error::CryptoError::InvalidLength)
+    );
+    assert_eq!(
+        xts.decrypt(&[0u8; 16], &mut short),
+        Err(crown::error::CryptoError::InvalidLength)
+    );
+    assert!(matches!(
+        Xts::<Aes>::new(&[0x33u8; 32]),
+        Err(crown::error::CryptoError::InvalidKey(_))
+    ));
 }

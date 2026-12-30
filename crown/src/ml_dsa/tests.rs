@@ -78,27 +78,15 @@ fn testdata_dir() -> std::path::PathBuf {
     if let Ok(d) = std::env::var("CROWN_ML_DSA_TESTDATA") {
         return std::path::PathBuf::from(d);
     }
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        candidates.push(
-            std::path::PathBuf::from(home).join("crown-ref/openssl/test/recipes/30-test_evp_data"),
-        );
-    }
-    candidates
-        .push(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/ml_dsa/testdata"));
-    candidates.push(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../crown-ref/openssl/test/recipes/30-test_evp_data"),
-    );
-    for c in &candidates {
-        if c.is_dir() {
-            return c.clone();
-        }
+    // Prefer the vendored in-repo testdata so local developer machines and CI
+    // execute the exact same deterministic vector set.
+    let vendored = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/ml_dsa/testdata");
+    if vendored.is_dir() {
+        return vendored;
     }
     panic!(
-        "ML-DSA test vectors not found; set CROWN_ML_DSA_TESTDATA \
-         (tried {:?})",
-        candidates
+        "ML-DSA test vectors not found at {:?}; set CROWN_ML_DSA_TESTDATA",
+        vendored
     );
 }
 
@@ -171,7 +159,9 @@ fn acvp_keygen_all_variants() {
         counts[idx] += 1;
     }
     // OpenSSL's `evppkey_ml_dsa_keygen.txt` carries 4 ML-DSA-44 keygen KATs;
-    // ML-DSA-65 and ML-DSA-87 are covered by `acvp_siggen_all_variants` and
+    // ML-DSA-44, ML-DSA-65, and ML-DSA-87 keygen + sign/verify (positive and
+    // negative) are covered by `wycheproof_seed_keygen_sign_verify_all_variants`,
+    // `wycheproof_sign_vectors`, `wycheproof_verify_vectors`, and
     // `generate_matches_from_seed`.
     assert_eq!(
         counts[0], 4,
@@ -514,7 +504,125 @@ fn wycheproof_verify_vectors() {
             accepts >= 1,
             "{file}: expected at least 1 accepting vector, got {accepts}"
         );
-        let _ = rejects;
+        assert!(
+            rejects >= 1,
+            "{file}: expected at least 1 rejecting (VERIFY_ERROR) vector, got {rejects}"
+        );
+    }
+}
+
+#[test]
+fn wycheproof_seed_keygen_sign_verify_all_variants() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("src/ml_dsa/testdata/wycheproof_seed_kats.txt");
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    let blocks = parse_evp_file(&raw);
+
+    let variant_idx = |v: MlDsaVariant| match v {
+        MlDsaVariant::MlDsa44 => 0,
+        MlDsaVariant::MlDsa65 => 1,
+        MlDsaVariant::MlDsa87 => 2,
+    };
+
+    let mut keygen_counts = [0usize; 3];
+    let mut sign_valid_counts = [0usize; 3];
+    let mut sign_invalid_counts = [0usize; 3];
+    let mut verify_invalid_counts = [0usize; 3];
+
+    for b in &blocks {
+        if let Some(variant_name) = b.get("SeedKey") {
+            let variant = variant_from_name(variant_name);
+            let seed: [u8; 32] = hex_to_bytes(b.get("PrivateSeed").expect("PrivateSeed"))
+                .try_into()
+                .expect("32-byte seed");
+            let expected_pk = hex_to_bytes(b.get("PublicKey").expect("PublicKey"));
+            let sk = MlDsaPrivateKey::from_seed(variant, &seed).expect("from_seed");
+            assert_eq!(
+                sk.public_key().to_bytes(),
+                expected_pk,
+                "{variant_name}: keygen public key mismatch against Wycheproof seed"
+            );
+            keygen_counts[variant_idx(variant)] += 1;
+        } else if let Some(variant_name) = b.get("SeedSign") {
+            let variant = variant_from_name(variant_name);
+            let tc_id = b.get("TcId").unwrap_or("?");
+            let seed: [u8; 32] = hex_to_bytes(b.get("PrivateSeed").expect("PrivateSeed"))
+                .try_into()
+                .expect("32-byte seed");
+            let msg = hex_to_bytes(b.get("Msg").unwrap_or(""));
+            let ctx = hex_to_bytes(b.get("Ctx").unwrap_or(""));
+            let expected_sig = hex_to_bytes(b.get("Sig").unwrap_or(""));
+            let result = b.get("Result").expect("Result");
+
+            let sk = MlDsaPrivateKey::from_seed(variant, &seed).expect("from_seed");
+            let pk = sk.public_key();
+            match result {
+                "valid" => {
+                    let sig = sk.sign(&msg, &ctx, None).unwrap_or_else(|e| {
+                        panic!("{variant_name} tc {tc_id}: sign failed: {e:?}")
+                    });
+                    assert_eq!(
+                        sig, expected_sig,
+                        "{variant_name} tc {tc_id}: signature mismatch"
+                    );
+                    assert_eq!(
+                        pk.verify(&msg, &ctx, &sig),
+                        Ok(()),
+                        "{variant_name} tc {tc_id}: verify failed on valid signature"
+                    );
+                    sign_valid_counts[variant_idx(variant)] += 1;
+                }
+                "invalid" => {
+                    assert_eq!(
+                        sk.sign(&msg, &ctx, None),
+                        Err(CryptoError::InvalidParameter(
+                            "ml-dsa context string too long"
+                        )),
+                        "{variant_name} tc {tc_id}: expected overlong context rejection"
+                    );
+                    sign_invalid_counts[variant_idx(variant)] += 1;
+                }
+                other => panic!("{variant_name} tc {tc_id}: unexpected result {other}"),
+            }
+        } else if let Some(variant_name) = b.get("InvalidVerify") {
+            let variant = variant_from_name(variant_name);
+            let tc_id = b.get("TcId").unwrap_or("?");
+            let pk_bytes = hex_to_bytes(b.get("PublicKey").expect("PublicKey"));
+            let msg = hex_to_bytes(b.get("Msg").unwrap_or(""));
+            let ctx = hex_to_bytes(b.get("Ctx").unwrap_or(""));
+            let sig = hex_to_bytes(b.get("Sig").unwrap_or(""));
+
+            let pk = MlDsaPublicKey::from_bytes(variant, &pk_bytes).expect("pk decode");
+            assert_eq!(
+                pk.verify(&msg, &ctx, &sig),
+                Err(CryptoError::AuthenticationFailed),
+                "{variant_name} tc {tc_id}: invalid signature was not rejected"
+            );
+            verify_invalid_counts[variant_idx(variant)] += 1;
+        }
+    }
+
+    for (idx, name) in ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"].iter().enumerate() {
+        assert!(
+            keygen_counts[idx] >= 1,
+            "{name}: missing seed keygen vector"
+        );
+        assert!(
+            sign_valid_counts[idx] >= 3,
+            "{name}: expected >= 3 valid sign vectors, got {}",
+            sign_valid_counts[idx]
+        );
+        assert!(
+            sign_invalid_counts[idx] >= 1,
+            "{name}: expected >= 1 invalid sign vector, got {}",
+            sign_invalid_counts[idx]
+        );
+        assert!(
+            verify_invalid_counts[idx] >= 5,
+            "{name}: expected >= 5 invalid verify vectors, got {}",
+            verify_invalid_counts[idx]
+        );
     }
 }
 

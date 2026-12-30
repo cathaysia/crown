@@ -24,3 +24,25 @@ jobs:
           command: check
           arguments: --all-features
           command-arguments: advisories licenses bans sources
+
+  semver-checks:
+    name: cargo-semver-checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+
+      - name: Install cargo-semver-checks
+        uses: taiki-e/install-action@v2.87.1
+        with:
+          tool: cargo-semver-checks
+
+      # Non-blocking while the crate is on 0.x so API breakages are visibly
+      # tracked on PRs before 1.0 stabilization.
+      - name: Run cargo-semver-checks
+        continue-on-error: true
+        run: cargo semver-checks check-release -p crown

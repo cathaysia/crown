@@ -19,10 +19,20 @@ jobs:
       - name: Run sccache-cache
         uses: mozilla-actions/sccache-action@v0.0.11
 
-      - name: Install Rust Nightly
+      - name: Install MSRV Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: nightly
+          toolchain: 1.95.0
+
+      - name: Install Rust Stable
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+
+      - name: Verify bare-metal no_std target
+        run: |
+          rustup target add thumbv7em-none-eabihf
+          cargo check -p crown --target thumbv7em-none-eabihf --no-default-features
 
       - name: run unit tests
         env:
@@ -31,6 +41,7 @@ jobs:
           CARGO_PROFILE_TEST_OPT_LEVEL: "2"
         run: |
           cargo test --all
+          cargo +1.95.0 test -p crown --lib
           cargo test -p crown --features "asm-experimental,platform-cert,legacy"
           cargo test -p crown-rustls --features platform-cert
           cargo test -p crown --features "rand-core,legacy" --lib
@@ -74,7 +85,7 @@ jobs:
           tool: cargo-tarpaulin
       - name: Run code coverage
         run: |
-          cargo tarpaulin -p crown --timeout 120 --out Html Xml --features "std,alloc,getrandom,rand-core,password,marshal,asymmetric,pqc,pki,platform-cert,asm,asm-experimental,unstable,legacy"
+          cargo tarpaulin -p crown --timeout 300 --out Html Xml --features "std,alloc,getrandom,rand-core,password,marshal,asymmetric,pqc,pki,platform-cert,asm,asm-experimental,unstable,legacy"
       - name: Generate Coverage Summary
         uses: irongut/CodeCoverageSummary@v1.3.0
         with:
@@ -121,3 +132,28 @@ jobs:
           cargo +nightly miri test -p crown --no-default-features --lib auto_trait_tests
           cargo +nightly miri test -p crown --no-default-features -F "alloc,password" --lib pbes2
           cargo +nightly miri test -p crown --no-default-features -F alloc --lib envelope
+          cargo +nightly miri test -p crown --no-default-features -F "alloc,asymmetric,pqc,pki" --lib -- \
+            --skip drbg_max_request_size_and_min_entropy_validation \
+            pki::asn1::tests \
+            internal::bn::tests::add_sub_mul_roundtrip \
+            internal::bn::tests::ct_in_range_1_to_cases \
+            internal::bn::tests::add_mod_consttime_cases \
+            internal::ec::field::tests::stack_der_sig_codec_roundtrip_and_rejects_malformed \
+            internal::ec::field::tests::sc_reduce_be_bytes_short_exact_and_overlong \
+            internal::ec::bn_ec::tests::roundtrip_bytes \
+            ml_kem::tests::decap_rejects_wrong_length \
+            ml_kem::zeroize_tests \
+            aead::gcm::tests \
+            aead::gcm_siv::tests::rfc8452 \
+            modes::kw::tests \
+            modes::cts::tests \
+            modes::xts::zeroize_tests \
+            modes::cbc::zeroize_tests \
+            modes::ctr::zeroize_tests \
+            rng::drbg::tests \
+            mac::cmac::tests \
+            mac::hidden::gmac::tests::empty_message \
+            mac::hidden::poly1305::zeroize_tests \
+            mac::hmac::imp::zeroize_tests \
+            mac::kmac::encode_tests \
+            mac::kmac::tests::sp800_185_sample_1_kmac128

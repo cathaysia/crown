@@ -22,6 +22,7 @@ jobs:
           - asn1_x509_fuzz
           - pki_protocols_fuzz
           - rustls_fuzz
+          - cabi_fuzz
     steps:
       - uses: actions/checkout@v7
         with:
