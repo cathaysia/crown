@@ -239,15 +239,26 @@ fn encode_len(len: usize) -> Vec<u8> {
         alloc::vec![len as u8]
     } else if len <= 0xff {
         alloc::vec![0x81, len as u8]
-    } else {
+    } else if len <= 0xffff {
         alloc::vec![0x82, (len >> 8) as u8, len as u8]
+    } else if len <= 0xff_ffff {
+        alloc::vec![0x83, (len >> 16) as u8, (len >> 8) as u8, len as u8]
+    } else {
+        let be = (len as u64).to_be_bytes();
+        let first = be.iter().position(|&b| b != 0).unwrap_or(be.len() - 1);
+        let sig = &be[first..];
+        let mut out = Vec::with_capacity(1 + sig.len());
+        out.push(0x80 | (sig.len() as u8));
+        out.extend_from_slice(sig);
+        out
     }
 }
 
 fn encode_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(content.len() + 4);
+    let len_bytes = encode_len(content.len());
+    let mut out = Vec::with_capacity(1 + len_bytes.len() + content.len());
     out.push(tag);
-    out.extend_from_slice(&encode_len(content.len()));
+    out.extend_from_slice(&len_bytes);
     out.extend_from_slice(content);
     out
 }

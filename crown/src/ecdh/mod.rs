@@ -43,6 +43,11 @@ impl EcdhSharedSecret {
         &self.buf[..self.len as usize]
     }
 
+    /// Borrow the shared secret as a byte slice (alias for [`Self::as_bytes`]).
+    pub fn as_slice(&self) -> &[u8] {
+        self.as_bytes()
+    }
+
     /// Byte length of the shared secret (32 for P-256, 48 for P-384, 66 for P-521).
     pub const fn len(&self) -> usize {
         self.len as usize
@@ -103,11 +108,13 @@ impl EcdhPublicKey {
         self.curve
     }
 
-    /// Decode a strict uncompressed SEC1 point (`0x04 || x || y`) on `curve_id`,
-    /// rejecting infinity, non-canonical coordinates (`>= p`), and off-curve points.
+    /// Decode a strict SEC1 point on `curve_id` in either uncompressed
+    /// (`0x04 || x || y`) or compressed (`0x02`/`0x03 || x`) form, rejecting
+    /// infinity, non-canonical coordinates (`>= p`), quadratic non-residues,
+    /// and off-curve points.
     pub fn from_sec1_bytes(curve_id: CurveId, bytes: &[u8]) -> CryptoResult<Self> {
         let c = field::curve_for(curve_id);
-        let point = field::decode_strict_uncompressed(c, bytes)?;
+        let point = field::decode_strict_sec1(c, bytes)?;
         Ok(Self {
             curve: curve_id,
             point,
@@ -122,6 +129,7 @@ impl EcdhPublicKey {
 
     /// Encode this public key in uncompressed SEC1 form (`0x04 || x || y`).
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn to_sec1_bytes(&self) -> Vec<u8> {
         let width = self.curve.field_bytes();
         let mut out = vec![0u8; 1 + 2 * width];
@@ -285,6 +293,7 @@ impl EcdhPrivateKey {
 
     /// Serialize the private scalar as big-endian bytes padded to `self.curve().field_bytes()`.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let width = self.curve.field_bytes();
         let mut out = Zeroizing::new(vec![0u8; width]);
@@ -699,24 +708,62 @@ mod tests {
             assert!(padded_one[..width - 1].iter().all(|&b| b == 0));
             assert_eq!(padded_one[width - 1], 1);
 
-            // Public key validation: empty, infinity, compressed, wrong len, off-curve, >= p.
+            // Public key validation: empty, infinity, compressed (valid & malformed), wrong len, off-curve, >= p.
             assert_eq!(
                 EcdhPublicKey::from_sec1_bytes(id, &[]).unwrap_err(),
-                CryptoError::InvalidKey("ec: bad point encoding")
+                CryptoError::InvalidKey("ec: empty point encoding")
             );
             assert_eq!(
                 EcdhPublicKey::from_sec1_bytes(id, &[0x00]).unwrap_err(),
                 CryptoError::InvalidKey("ec: bad point encoding")
             );
-            for prefix in [0x02u8, 0x03u8] {
-                let mut compressed = [0u8; 1 + MAX_FIELD_BYTES];
-                compressed[0] = prefix;
-                field::to_be_bytes_padded(&c.gx, &mut compressed[1..1 + width]);
-                assert_eq!(
-                    EcdhPublicKey::from_sec1_bytes(id, &compressed[..1 + width]).unwrap_err(),
-                    CryptoError::InvalidKey("ec: bad point encoding")
-                );
-            }
+            // Compressed SEC1 encoding of G (even/odd parity) must decode to ±G.
+            let g_parity = if bool::from(field::limbs_is_odd(&c.gy)) {
+                0x03u8
+            } else {
+                0x02u8
+            };
+            let neg_g_parity = g_parity ^ 0x01;
+            let mut compressed_g = [0u8; 1 + MAX_FIELD_BYTES];
+            compressed_g[0] = g_parity;
+            field::to_be_bytes_padded(&c.gx, &mut compressed_g[1..1 + width]);
+            let decoded_g = EcdhPublicKey::from_sec1_bytes(id, &compressed_g[..1 + width]).unwrap();
+            assert_eq!(decoded_g.affine_point().x, c.gx);
+            assert_eq!(decoded_g.affine_point().y, c.gy);
+
+            // Truncated compressed point and unknown prefix must fail.
+            assert_eq!(
+                EcdhPublicKey::from_sec1_bytes(id, &compressed_g[..width]).unwrap_err(),
+                CryptoError::InvalidKey("ec: bad point encoding")
+            );
+            compressed_g[0] = 0x05;
+            assert_eq!(
+                EcdhPublicKey::from_sec1_bytes(id, &compressed_g[..1 + width]).unwrap_err(),
+                CryptoError::InvalidKey("ec: bad point encoding")
+            );
+            // Opposite parity yields -G = (gx, p - gy), and ECDH agrees with uncompressed.
+            compressed_g[0] = neg_g_parity;
+            let decoded_neg_g =
+                EcdhPublicKey::from_sec1_bytes(id, &compressed_g[..1 + width]).unwrap();
+            assert_eq!(decoded_neg_g.affine_point().x, c.gx);
+            assert_eq!(
+                decoded_neg_g.affine_point().y,
+                field::mod_neg(&c.gy, &c.field.m, c.field.limbs)
+            );
+            let sk_test = EcdhPrivateKey::from_bytes(id, &[7]).unwrap();
+            let ss_comp = sk_test.diffie_hellman(&decoded_g).unwrap();
+            let ss_neg = sk_test.diffie_hellman(&decoded_neg_g).unwrap();
+            assert_eq!(ss_comp.as_slice(), ss_comp.as_bytes());
+            assert_eq!(ss_comp, ss_neg);
+
+            // Non-canonical compressed coordinate x == p must fail.
+            let mut compressed_non_canon = [0u8; 1 + MAX_FIELD_BYTES];
+            compressed_non_canon[0] = 0x02;
+            field::to_be_bytes_padded(&c.field.m, &mut compressed_non_canon[1..1 + width]);
+            assert_eq!(
+                EcdhPublicKey::from_sec1_bytes(id, &compressed_non_canon[..1 + width]).unwrap_err(),
+                CryptoError::InvalidKey("ec: non-canonical point coordinate")
+            );
             assert_eq!(
                 EcdhPublicKey::from_affine(id, AffinePoint::infinity()).unwrap_err(),
                 CryptoError::InvalidKey("ecdh: point at infinity")

@@ -4,6 +4,7 @@
 //! uses R = 2^32 with `q^-1` satisfying `q^-1 * q ≡ 1 (mod 2^32)`.
 
 use super::params::{N, Q};
+use subtle::{Choice, ConditionallySelectable};
 
 /// Inverse of -q modulo 2^32 (`-q^{-1} mod 2^32`).
 const Q_NEG_INV: u64 = 4_236_238_847;
@@ -59,9 +60,9 @@ pub(crate) fn reduce_montgomery(a: u64) -> u32 {
 #[inline(always)]
 pub(crate) fn reduce_once(x: u64) -> u32 {
     let x = x as u32;
-    // mask = 0xFFFF_FFFF if x < q, else 0.
-    let mask = (((x as u64) < (Q as u64)) as u32).wrapping_neg();
-    (x & mask) | (x.wrapping_sub(Q) & !mask)
+    let (sub, borrow) = x.overflowing_sub(Q);
+    // Select `x` when `x < Q` (borrow == true), else `x - Q`.
+    u32::conditional_select(&sub, &x, Choice::from(borrow as u8))
 }
 
 /// `(a - b) mod q` for `a, b ∈ 0..q`, returned in `0..q` (constant time).

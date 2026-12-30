@@ -25,6 +25,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// CBC ciphertext-stealing variant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum CtsVariant {
     /// NIST variant; plain CBC for full multiples.
     Cs1,
@@ -47,15 +48,16 @@ impl<B: BlockCipher> core::fmt::Debug for Cts<B> {
     }
 }
 
-impl<B: BlockCipher> Zeroize for Cts<B> {
+impl<B: BlockCipher + Zeroize> Zeroize for Cts<B> {
     fn zeroize(&mut self) {
+        self.b.zeroize();
         self.iv.as_mut_slice().zeroize();
     }
 }
 
 impl<B: BlockCipher> Drop for Cts<B> {
     fn drop(&mut self) {
-        self.zeroize();
+        self.iv.as_mut_slice().zeroize();
     }
 }
 
@@ -328,6 +330,7 @@ mod tests {
         assert!(c.iv.iter().any(|&b| b != 0));
 
         c.zeroize();
+        assert!(c.b.is_zeroized());
         assert_eq!(c.iv, vec![0u8; 16]);
     }
 }

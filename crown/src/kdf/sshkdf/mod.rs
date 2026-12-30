@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 /// The purpose of the derived key, encoded as the single character `X` in
 /// the KDF input (`A`–`F` per RFC 4253 / OpenSSL's SSHKDF types).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SshKdfType {
     /// Initial IV client to server.
     A,

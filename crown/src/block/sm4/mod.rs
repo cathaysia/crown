@@ -87,6 +87,12 @@ impl Sm4 {
     }
 }
 
+impl Zeroize for Sm4 {
+    fn zeroize(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl Drop for Sm4 {
     fn drop(&mut self) {
         self.zeroize_secrets();
@@ -157,6 +163,7 @@ impl BlockCipher for Sm4 {
         Ok(())
     }
 }
+#[cfg(test)]
 static SM4_SBOX_TABLE: [[u8; 16]; 16] = [
     [
         0xd6, 0x90, 0xe9, 0xfe, 0xcc, 0xe1, 0x3d, 0xb7, 0x16, 0xb6, 0x14, 0xc2, 0x28, 0xfb, 0x2c,
@@ -229,20 +236,97 @@ macro_rules! ROLc {
     };
 }
 
-#[inline]
-fn s_sm4_sbox(a: u8) -> u8 {
-    let a = a as i32;
-    SM4_SBOX_TABLE[((a >> 4) & 0xf) as usize][(a & 0xf) as usize]
+/// Bitsliced GF(2^2) multiplication in Canright normal basis `{W^2, W}`.
+#[inline(always)]
+fn gf2_mul(a1: u32, a0: u32, b1: u32, b0: u32) -> (u32, u32) {
+    let t = (a1 ^ a0) & (b1 ^ b0);
+    ((a1 & b1) ^ t, (a0 & b0) ^ t)
 }
+
+/// Bitsliced GF(2^4) multiplication in Canright normal basis `{Z^4, Z}`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn gf4_mul(
+    a3: u32,
+    a2: u32,
+    a1: u32,
+    a0: u32,
+    b3: u32,
+    b2: u32,
+    b1: u32,
+    b0: u32,
+) -> (u32, u32, u32, u32) {
+    let (t1, t0) = gf2_mul(a3 ^ a1, a2 ^ a0, b3 ^ b1, b2 ^ b0);
+    // Multiply by N = W^2: (t1, t0) -> (t0, t1 ^ t0)
+    let (s1, s0) = (t0, t1 ^ t0);
+    let (h1, h0) = gf2_mul(a3, a2, b3, b2);
+    let (l1, l0) = gf2_mul(a1, a0, b1, b0);
+    (h1 ^ s1, h0 ^ s0, l1 ^ s1, l0 ^ s0)
+}
+
+/// Bitsliced GF(2^4) inversion in Canright normal basis `{Z^4, Z}` (maps 0 -> 0).
+#[inline(always)]
+fn gf4_inv(a3: u32, a2: u32, a1: u32, a0: u32) -> (u32, u32, u32, u32) {
+    let (x1, x0) = (a3 ^ a1, a2 ^ a0);
+    let (t1, t0) = (x1, x0 ^ x1);
+    let (p1, p0) = gf2_mul(a3, a2, a1, a0);
+    let (n1, n0) = (p1 ^ t1, p0 ^ t0);
+    // Inverse in GF(2^2) is squaring = swap (n0, n1).
+    let (c3, c2) = gf2_mul(a1, a0, n0, n1);
+    let (c1, c0) = gf2_mul(a3, a2, n0, n1);
+    (c3, c2, c1, c0)
+}
+
+/// Constant-time, table-free 4-byte-parallel bitsliced SM4 S-box using a
+/// Canright `GF(((2^2)^2)^2)` tower-field inversion (polynomial `0x1f5`,
+/// affine transform `A(x) ^ 0xd3`). Operates in place on the 4 byte lanes of
+/// `a` with zero lookup tables and zero secret-dependent branches.
 #[inline]
 fn s_sm4_t(a: u32) -> u32 {
-    let a = a.to_be_bytes();
-    let mut b: [u8; 4] = [0; 4];
-    b[0] = s_sm4_sbox(a[0]);
-    b[1] = s_sm4_sbox(a[1]);
-    b[2] = s_sm4_sbox(a[2]);
-    b[3] = s_sm4_sbox(a[3]);
-    u32::from_be_bytes(b)
+    const ONES: u32 = 0x0101_0101;
+    let x0 = a & ONES;
+    let x1 = (a >> 1) & ONES;
+    let x2 = (a >> 2) & ONES;
+    let x3 = (a >> 3) & ONES;
+    let x4 = (a >> 4) & ONES;
+    let x5 = (a >> 5) & ONES;
+    let x6 = (a >> 6) & ONES;
+    let x7 = (a >> 7) & ONES;
+
+    // Combined SM4 input affine map + isomorphism GF(2^8, 0x1f5) -> GF(((2^2)^2)^2) (nu = 2).
+    let a0 = x1 ^ x2 ^ x3 ^ x6;
+    let a1 = x4 ^ x7 ^ ONES;
+    let a2 = x1 ^ x6 ^ x7 ^ ONES;
+    let a3 = x0 ^ x1 ^ x2 ^ x3 ^ x4 ^ x5 ^ x7;
+    let a4 = x0 ^ x3 ^ x4;
+    let a5 = x0 ^ x1 ^ x2 ^ x7;
+    let a6 = x0 ^ x4;
+    let a7 = x0 ^ x1 ^ x4 ^ x6 ^ ONES;
+
+    // Inversion in GF((2^4)^2) with irreducible Y^2 + Y + nu (nu = 0b0010).
+    let (d0, d1, d2, d3) = (a4 ^ a0, a5 ^ a1, a6 ^ a2, a7 ^ a3);
+    // Linear map: sq(d) * nu
+    let t0 = d0 ^ d1;
+    let t1 = d1;
+    let t2 = d0 ^ d2;
+    let t3 = t0 ^ d2 ^ d3;
+
+    let (p3, p2, p1, p0) = gf4_mul(a7, a6, a5, a4, a3, a2, a1, a0);
+    let (in3, in2, in1, in0) = gf4_inv(p3 ^ t3, p2 ^ t2, p1 ^ t1, p0 ^ t0);
+    let (y7, y6, y5, y4) = gf4_mul(a3, a2, a1, a0, in3, in2, in1, in0);
+    let (y3, y2, y1, y0) = gf4_mul(a7, a6, a5, a4, in3, in2, in1, in0);
+
+    // Combined inverse isomorphism + SM4 output affine map (c = 0xd3).
+    let z0 = y0 ^ y1 ^ y4 ^ y5 ^ y6 ^ ONES;
+    let z1 = y0 ^ y3 ^ y7 ^ ONES;
+    let z2 = y2 ^ y5;
+    let z3 = y0 ^ y1 ^ y2 ^ y5 ^ y6;
+    let z4 = y0 ^ y4 ^ y6 ^ y7 ^ ONES;
+    let z5 = y0 ^ y2 ^ y3 ^ y4;
+    let z6 = y2 ^ y5 ^ y6 ^ ONES;
+    let z7 = y1 ^ y3 ^ y5 ^ ONES;
+
+    z0 | (z1 << 1) | (z2 << 2) | (z3 << 3) | (z4 << 4) | (z5 << 5) | (z6 << 6) | (z7 << 7)
 }
 #[inline]
 fn s_sm4_l62(b: u32) -> u32 {
@@ -325,11 +409,28 @@ fn s_sm4_do(inout: &mut [u8], rk: &[u32]) {
     inout[4..8].copy_from_slice(&y[1].to_be_bytes());
     inout[8..12].copy_from_slice(&y[2].to_be_bytes());
     inout[12..16].copy_from_slice(&y[3].to_be_bytes());
+    x.zeroize();
+    y.zeroize();
 }
 
 #[cfg(test)]
 mod zeroize_tests {
     use super::*;
+
+    #[test]
+    fn sm4_ct_sbox_matches_reference_table() {
+        for x in 0u8..=255 {
+            let expected = SM4_SBOX_TABLE[(x >> 4) as usize][(x & 0xf) as usize];
+            let word = u32::from_be_bytes([x, x ^ 0x55, x.wrapping_add(1), !x]);
+            let got = s_sm4_t(word).to_be_bytes();
+            assert_eq!(got[0], expected);
+            let x1 = x ^ 0x55;
+            assert_eq!(
+                got[1],
+                SM4_SBOX_TABLE[(x1 >> 4) as usize][(x1 & 0xf) as usize]
+            );
+        }
+    }
 
     #[test]
     fn sm4_zeroize_clears_round_keys() {

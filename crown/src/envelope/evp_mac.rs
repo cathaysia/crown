@@ -131,6 +131,7 @@ impl EvpMac {
     }
 
     /// Consume the MAC state and return the authentication tag.
+    #[must_use]
     pub fn finalize(self) -> Vec<u8> {
         self.0.finalize_boxed()
     }

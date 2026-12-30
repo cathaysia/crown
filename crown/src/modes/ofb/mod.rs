@@ -80,8 +80,8 @@ impl<B: BlockCipher> OfbCipher<B> {
     }
 }
 
-impl<B: BlockCipher> Zeroize for OfbCipher<B> {
-    fn zeroize(&mut self) {
+impl<B: BlockCipher> OfbCipher<B> {
+    fn zeroize_state(&mut self) {
         self.cipher.zeroize();
         self.out.zeroize();
         self.out_len.zeroize();
@@ -90,9 +90,16 @@ impl<B: BlockCipher> Zeroize for OfbCipher<B> {
     }
 }
 
+impl<B: BlockCipher + Zeroize> Zeroize for OfbCipher<B> {
+    fn zeroize(&mut self) {
+        self.b.zeroize();
+        self.zeroize_state();
+    }
+}
+
 impl<B: BlockCipher> Drop for OfbCipher<B> {
     fn drop(&mut self) {
-        self.zeroize();
+        self.zeroize_state();
     }
 }
 
@@ -128,6 +135,9 @@ impl<B: BlockCipher> OfbCipher<B> {
 
 impl<B: BlockCipher> StreamCipher for OfbCipher<B> {
     fn apply_keystream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
+        if self.block_size == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
         while !inout.is_empty() {
             if self.out_used >= self.out_len.saturating_sub(self.block_size) {
                 self.refill()?;
@@ -163,6 +173,7 @@ mod zeroize_tests {
         assert!(ofb.out_len < STREAM_BUFFER_SIZE);
 
         ofb.zeroize();
+        assert!(ofb.b.is_zeroized());
         assert_eq!(ofb.cipher, [0u8; MAX_BLOCK_SIZE]);
         assert_eq!(ofb.out, [0u8; STREAM_BUFFER_SIZE]);
         assert_eq!(ofb.out_len, 0);

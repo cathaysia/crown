@@ -96,6 +96,7 @@ const MAGIC: &[u8] = b"md5";
 const MARSHALED_SIZE: usize = 3 + 4 * 4 + Md5::BLOCK_SIZE + 8 + 8;
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl Marshalable for Md5 {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE
@@ -117,14 +118,14 @@ impl Marshalable for Md5 {
         let mut x = [0u8; Self::BLOCK_SIZE];
         r.get_u32_slice_be(&mut s);
         r.copy_into(&mut x);
-        let nx = r.get_u64_be() as usize;
+        let nx_u64 = r.get_u64_be();
         let len = r.get_u64_be();
-        if nx >= Self::BLOCK_SIZE {
+        if nx_u64 >= Self::BLOCK_SIZE as u64 || nx_u64 != len % (Self::BLOCK_SIZE as u64) {
             return Err(CryptoError::InvalidHashState);
         }
         self.s = s;
         self.x = x;
-        self.nx = nx;
+        self.nx = nx_u64 as usize;
         self.len = len;
         Ok(())
     }
@@ -208,4 +209,33 @@ pub fn sum_md5(data: &[u8]) -> [u8; Md5::SIZE] {
     let mut d = new_md5();
     d.update(data);
     d.finalize()
+}
+
+#[cfg(all(test, feature = "marshal"))]
+mod marshal_validation_tests {
+    use super::*;
+
+    #[test]
+    fn unmarshal_rejects_mismatched_nx_and_len() {
+        let mut d = Md5::new();
+        d.update(b"abc");
+        let mut buf = [0u8; MARSHALED_SIZE];
+        d.marshal_into(&mut buf).unwrap();
+
+        // Corrupt `nx` so `nx != len % 64` (previously accepted, then panicked in `check_sum`).
+        let nx_off = 3 + 4 * 4 + Md5::BLOCK_SIZE;
+        buf[nx_off..nx_off + 8].copy_from_slice(&5u64.to_be_bytes());
+        let mut restored = Md5::new();
+        assert_eq!(
+            restored.unmarshal_binary(&buf),
+            Err(CryptoError::InvalidHashState)
+        );
+
+        // Also reject `nx >= 64` with upper 32 bits set.
+        buf[nx_off..nx_off + 8].copy_from_slice(&((1u64 << 32) | 3u64).to_be_bytes());
+        assert_eq!(
+            restored.unmarshal_binary(&buf),
+            Err(CryptoError::InvalidHashState)
+        );
+    }
 }

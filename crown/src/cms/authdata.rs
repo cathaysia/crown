@@ -3,6 +3,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::ObjectIdentifier;
@@ -241,11 +242,13 @@ impl AuthenticatedData {
             match recipient {
                 RecipientInfo::KeyTrans(info) => {
                     if info.rid.matches(certificate) {
-                        return self.verify_mac(&info.decrypt(key)?);
+                        let mac_key = Zeroizing::new(info.decrypt(key)?);
+                        return self.verify_mac(&mac_key);
                     }
                 }
                 RecipientInfo::KeyAgree(info) => {
                     if let Some(mac_key) = info.decrypt(key, certificate)? {
+                        let mac_key = Zeroizing::new(mac_key);
                         return self.verify_mac(&mac_key);
                     }
                 }
@@ -259,7 +262,8 @@ impl AuthenticatedData {
     pub fn verify_with_password(&self, password: &[u8]) -> CryptoResult<Vec<u8>> {
         for recipient in &self.recipient_infos {
             if let RecipientInfo::Password(info) = recipient {
-                return self.verify_mac(&info.decrypt(password)?);
+                let mac_key = Zeroizing::new(info.decrypt(password)?);
+                return self.verify_mac(&mac_key);
             }
         }
         Err(CryptoError::PkiError("cms: no password recipient"))
@@ -270,7 +274,8 @@ impl AuthenticatedData {
         for recipient in &self.recipient_infos {
             if let RecipientInfo::Kek(info) = recipient {
                 if info.kekid.key_id == key_id {
-                    return self.verify_mac(&info.decrypt(kek)?);
+                    let mac_key = Zeroizing::new(info.decrypt(kek)?);
+                    return self.verify_mac(&mac_key);
                 }
             }
         }
@@ -299,7 +304,10 @@ impl AuthenticatedData {
 }
 
 /// Builder for `AuthenticatedData`.
-#[derive(Debug, Clone)]
+///
+/// [`Debug`] output redacts passwords, KEKs, and content; all secret material
+/// is zeroized on [`Drop`].
+#[derive(Clone)]
 pub struct AuthenticatedDataBuilder {
     content: Vec<u8>,
     mac_algorithm: AlgorithmIdentifier,
@@ -307,12 +315,54 @@ pub struct AuthenticatedDataBuilder {
     recipients: Vec<RecipientKind>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
 enum RecipientKind {
     Rsa { certificate: Certificate },
     Password { password: Vec<u8>, iterations: u32 },
     Kek { kek: Vec<u8>, key_id: Vec<u8> },
+}
+
+impl Zeroize for RecipientKind {
+    fn zeroize(&mut self) {
+        match self {
+            RecipientKind::Rsa { .. } => {}
+            RecipientKind::Password { password, .. } => password.zeroize(),
+            RecipientKind::Kek { kek, .. } => kek.zeroize(),
+        }
+    }
+}
+
+impl Drop for RecipientKind {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
+impl core::fmt::Debug for AuthenticatedDataBuilder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("AuthenticatedDataBuilder")
+            .field("content_len", &self.content.len())
+            .field("mac_algorithm", &self.mac_algorithm)
+            .field("digest_algorithm", &self.digest_algorithm)
+            .field("recipients", &self.recipients.len())
+            .finish()
+    }
+}
+
+impl Zeroize for AuthenticatedDataBuilder {
+    fn zeroize(&mut self) {
+        self.content.zeroize();
+        for recipient in &mut self.recipients {
+            recipient.zeroize();
+        }
+    }
+}
+
+impl Drop for AuthenticatedDataBuilder {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
 }
 
 impl AuthenticatedDataBuilder {
@@ -366,11 +416,14 @@ impl AuthenticatedDataBuilder {
     }
 
     /// Build the structure.
-    pub fn build(self, rng: &mut impl crate::rng::CryptoRng) -> CryptoResult<AuthenticatedData> {
+    pub fn build(
+        mut self,
+        rng: &mut impl crate::rng::CryptoRng,
+    ) -> CryptoResult<AuthenticatedData> {
         let hash = hash_for_mac(&self.mac_algorithm).ok_or(CryptoError::UnsupportedOperation(
             "cms: unsupported MAC algorithm",
         ))?;
-        let mut mac_key = alloc::vec![0u8; hash.output_len()];
+        let mut mac_key = Zeroizing::new(alloc::vec![0u8; hash.output_len()]);
         rng.try_fill_bytes(&mut mac_key)?;
 
         let mut recipient_infos = Vec::new();
@@ -423,7 +476,8 @@ impl AuthenticatedDataBuilder {
             return Err(CryptoError::PkiError("cms: no recipients"));
         }
 
-        let digest_value = hash.digest(&self.content)?;
+        let content = core::mem::take(&mut self.content);
+        let digest_value = hash.digest(&content)?;
         let mut attributes = alloc::vec![
             content_type(&ObjectIdentifier::from_static(
                 crate::asn1::oid::OID_PKCS7_DATA
@@ -432,7 +486,7 @@ impl AuthenticatedDataBuilder {
         ];
         attributes.sort_by_key(|attribute| attribute.encode());
         let message = {
-            let mut message = self.content.clone();
+            let mut message = content.clone();
             message.extend_from_slice(&der::set(&encode_attributes(&attributes)));
             message
         };
@@ -442,11 +496,11 @@ impl AuthenticatedDataBuilder {
             version: 0,
             originator_info: None,
             recipient_infos,
-            mac_algorithm: self.mac_algorithm,
-            digest_algorithm: self.digest_algorithm,
+            mac_algorithm: self.mac_algorithm.clone(),
+            digest_algorithm: self.digest_algorithm.take(),
             encap_content_info: EncapsulatedContentInfo {
                 content_type: ObjectIdentifier::from_static(crate::asn1::oid::OID_PKCS7_DATA),
-                content: Some(self.content),
+                content: Some(content),
             },
             auth_attrs: attributes,
             mac,

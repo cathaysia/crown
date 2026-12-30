@@ -40,7 +40,7 @@ use super::{oid_of, OID_PKCS9_SIGNING_TIME};
 /// #     }
 /// # }
 /// let certificate = Certificate::from_pem(cert_pem)?;
-/// let key_der = crown::pki::asn1::pem::parse_first(key_pem)?.data;
+/// let key_der = crown::pki::asn1::pem::parse_first(key_pem)?.into_zeroizing_data();
 /// let key = PrivateKeyInfo::parse(&key_der)?.decode()?;
 /// let signer = TimeStampSigner::new(
 ///     certificate,

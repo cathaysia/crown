@@ -107,6 +107,7 @@ fn ml_dsa_name(variant: crown::ml_dsa::MlDsaVariant) -> &'static str {
         MlDsaVariant::MlDsa44 => "ML-DSA-44",
         MlDsaVariant::MlDsa65 => "ML-DSA-65",
         MlDsaVariant::MlDsa87 => "ML-DSA-87",
+        _ => "ML-DSA-unknown",
     }
 }
 
@@ -117,6 +118,7 @@ fn public_key_algorithm(key: &PublicKey) -> String {
             CurveId::P256 => "id-ecPublicKey (prime256v1)",
             CurveId::P384 => "id-ecPublicKey (secp384r1)",
             CurveId::P521 => "id-ecPublicKey (secp521r1)",
+            _ => "id-ecPublicKey (unknown)",
         }
         .to_string(),
         PublicKey::Ed25519(_) => "Ed25519".to_string(),
@@ -147,6 +149,7 @@ fn public_key_bits(key: &PublicKey) -> Option<usize> {
             CurveId::P256 => 256,
             CurveId::P384 => 384,
             CurveId::P521 => 521,
+            _ => return None,
         },
         PublicKey::Sm2(_) | PublicKey::Ed25519(_) | PublicKey::X25519(_) => 256,
         PublicKey::Ed448(_) => 456,
@@ -235,11 +238,9 @@ fn authority_key_identifier(aki: &AuthorityKeyIdentifier) -> Value {
 
 fn extension_json(extension: &crown::x509::Extension) -> Value {
     let parsed = extension.parsed();
-    let mut value = json!({
-        "oid": extension.oid.to_string(),
-        "critical": extension.critical,
-    });
-    let object = value.as_object_mut().expect("object");
+    let mut object = Map::new();
+    object.insert("oid".into(), json!(extension.oid.to_string()));
+    object.insert("critical".into(), json!(extension.critical));
     match parsed {
         Ok(ParsedExtension::BasicConstraints(bc)) => {
             object.insert("name".into(), json!("basicConstraints"));
@@ -348,7 +349,7 @@ fn extension_json(extension: &crown::x509::Extension) -> Value {
         }
         _ => {}
     }
-    value
+    Value::Object(object)
 }
 
 fn certificate_json(certificate: &Certificate) -> Value {
@@ -489,6 +490,7 @@ fn pkcs7_json(pkcs7: &Pkcs7) -> Value {
                             serial_number,
                         } => (Some(issuer.to_string()), Some(serial_hex(serial_number))),
                         SignerIdentifier::SubjectKeyIdentifier(key) => (None, Some(colon_hex(key))),
+                        _ => (None, None),
                     };
                     json!({
                         "digest_algorithm": Hash::from_oid(&signer.digest_algorithm.oid)
@@ -700,15 +702,13 @@ pub fn pkcs8_decrypt(data: &[u8], password: &str) -> Result<String, JsValue> {
     };
     let info: PrivateKeyInfo =
         crown::x509::pbe::decrypt_private_key(&encrypted, password.as_bytes()).map_err(js_error)?;
-    let mut value = json!({
-        "kind": "pkcs8",
-        "algorithm": info.algorithm.oid.to_string(),
-    });
+    let mut object = Map::new();
+    object.insert("kind".into(), json!("pkcs8"));
+    object.insert("algorithm".into(), json!(info.algorithm.oid.to_string()));
     if let Ok(private_key) = info.decode() {
-        let object = value.as_object_mut().expect("object");
         object.insert("key".into(), private_key_json(&private_key));
     }
-    serde_json::to_string(&value).map_err(|error| js_error(error.to_string()))
+    serde_json::to_string(&Value::Object(object)).map_err(|error| js_error(error.to_string()))
 }
 
 #[cfg(test)]
@@ -953,10 +953,9 @@ pub fn ocsp_verify(response: &[u8], issuer: &[u8]) -> Result<String, JsValue> {
         None => crown::pki::ocsp::OcspResponse::parse(response).map_err(js_error)?,
     };
     let verified = response.verify(&issuer).is_ok();
-    let mut value = json!({
-        "ok": verified,
-        "status": format!("{:?}", response.status),
-    });
+    let mut object = Map::new();
+    object.insert("ok".into(), json!(verified));
+    object.insert("status".into(), json!(format!("{:?}", response.status)));
     if let Ok(basic) = response.basic() {
         let responses: Vec<Value> = basic
             .tbs_response_data
@@ -971,14 +970,13 @@ pub fn ocsp_verify(response: &[u8], issuer: &[u8]) -> Result<String, JsValue> {
                 })
             })
             .collect();
-        let object = value.as_object_mut().expect("object");
         object.insert(
             "responder".into(),
             json!(format!("{:?}", basic.tbs_response_data.responder_id)),
         );
         object.insert("responses".into(), json!(responses));
     }
-    serde_json::to_string(&value).map_err(|error| js_error(error.to_string()))
+    serde_json::to_string(&Value::Object(object)).map_err(|error| js_error(error.to_string()))
 }
 
 /// An RNG backed by the wasm `getrandom` implementation.
@@ -1209,15 +1207,16 @@ pub fn ac_verify(data: &[u8], issuer: &[u8]) -> Result<String, JsValue> {
     let certificate = parse_attribute_certificate(data)?;
     let issuer = parse_certificate_bytes(issuer)?;
     let mut value = attribute_certificate_json(&certificate);
-    let object = value.as_object_mut().expect("object");
-    object.insert(
-        "signature_valid".into(),
-        json!(certificate.verify(&issuer, None).is_ok()),
-    );
-    object.insert(
-        "holder_matches_issuer".into(),
-        json!(certificate.holder_matches(&issuer)),
-    );
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "signature_valid".into(),
+            json!(certificate.verify(&issuer, None).is_ok()),
+        );
+        object.insert(
+            "holder_matches_issuer".into(),
+            json!(certificate.holder_matches(&issuer)),
+        );
+    }
     serde_json::to_string(&value).map_err(|error| js_error(error.to_string()))
 }
 
@@ -1243,9 +1242,9 @@ pub fn ts_verify(
         }
         None => response.verify(&tsa),
     };
-    let mut value = json!({ "ok": info.is_ok() });
+    let mut object = Map::new();
+    object.insert("ok".into(), json!(info.is_ok()));
     if let Ok(info) = info {
-        let object = value.as_object_mut().expect("object");
         object.insert("policy".into(), json!(info.policy.to_string()));
         object.insert("serial".into(), json!(serial_hex(&info.serial_number)));
         object.insert("gen_time".into(), json!(info.gen_time.to_unix()));
@@ -1264,10 +1263,9 @@ pub fn ts_verify(
             }
         }
     } else if let Err(error) = info {
-        let object = value.as_object_mut().expect("object");
         object.insert("error".into(), json!(error.to_string()));
     }
-    serde_json::to_string(&value).map_err(|error| js_error(error.to_string()))
+    serde_json::to_string(&Value::Object(object)).map_err(|error| js_error(error.to_string()))
 }
 
 /// Verify a CMS AuthenticatedData object (RSA/ECDH key, or password) and

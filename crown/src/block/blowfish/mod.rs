@@ -38,14 +38,20 @@ impl core::fmt::Debug for Blowfish {
     }
 }
 
-impl Drop for Blowfish {
-    fn drop(&mut self) {
-        use zeroize::Zeroize;
+impl zeroize::Zeroize for Blowfish {
+    fn zeroize(&mut self) {
         self.p.zeroize();
         self.s0.zeroize();
         self.s1.zeroize();
         self.s2.zeroize();
         self.s3.zeroize();
+    }
+}
+
+impl Drop for Blowfish {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.zeroize();
     }
 }
 
@@ -85,7 +91,7 @@ impl Blowfish {
         let k = key.len();
         if k < 1 {
             return Err(CryptoError::InvalidKeySize {
-                expected: "> 1",
+                expected: ">= 1",
                 actual: k,
             });
         }

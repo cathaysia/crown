@@ -7,16 +7,57 @@
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{CryptoError, CryptoResult};
 
 /// A decoded PEM block.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// [`Debug`] output omits the raw payload bytes (which may contain private keys)
+/// and `data` is zeroized on [`Drop`].
+#[derive(Clone, PartialEq, Eq)]
 pub struct PemBlock {
     /// The label between `BEGIN` and `END`.
     pub label: String,
     /// The decoded DER payload.
     pub data: Vec<u8>,
+}
+
+impl PemBlock {
+    /// Consume this block and return its decoded payload bytes.
+    #[must_use]
+    pub fn into_data(mut self) -> Vec<u8> {
+        core::mem::take(&mut self.data)
+    }
+
+    /// Consume this block and return its decoded payload wrapped in
+    /// [`Zeroizing`] so secret material (such as private keys) stays zeroized
+    /// on drop.
+    #[must_use]
+    pub fn into_zeroizing_data(mut self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(core::mem::take(&mut self.data))
+    }
+}
+
+impl core::fmt::Debug for PemBlock {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PemBlock")
+            .field("label", &self.label)
+            .field("data_len", &self.data.len())
+            .finish()
+    }
+}
+
+impl Zeroize for PemBlock {
+    fn zeroize(&mut self) {
+        self.data.zeroize();
+    }
+}
+
+impl Drop for PemBlock {
+    fn drop(&mut self) {
+        self.data.zeroize();
+    }
 }
 
 /// Encode `data` as a PEM block with the given label.

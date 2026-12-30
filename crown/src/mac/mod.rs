@@ -39,6 +39,7 @@ use crate::utils::subtle::constant_time_eq;
 /// cannot be accidentally updated or finalized twice.
 pub trait Mac<const N: usize>: Update + Sized {
     /// Consume the MAC state and return the authentication tag.
+    #[must_use]
     fn finalize(self) -> [u8; N];
 
     /// Consume the MAC state and verify `expected` in constant time.

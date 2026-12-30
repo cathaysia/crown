@@ -41,10 +41,7 @@ pub fn derive_aes_cm(
         ));
     }
     if master_salt.len() != SALT_LEN {
-        return Err(CryptoError::InvalidKeySize {
-            expected: "14",
-            actual: master_salt.len(),
-        });
+        return Err(CryptoError::InvalidParameter("srtp: salt must be 14 bytes"));
     }
 
     let o_len = match label {

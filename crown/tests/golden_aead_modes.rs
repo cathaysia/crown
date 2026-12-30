@@ -66,29 +66,44 @@ fn test_golden_aes_gcm_siv() {
     assert!(checked >= 3, "only {checked} AES-GCM-SIV vectors verified");
 }
 
-// Ascon-AEAD128 — NIST SP 800-232 / Ascon v1.2 KATs (key = nonce = 0)
+// Ascon-AEAD128 — NIST SP 800-232 official KATs (LWC_AEAD_KAT_128_128,
+// Key = Nonce = 000102030405060708090a0b0c0d0e0f)
 
 #[test]
 fn test_golden_ascon_aead128() {
-    let key = [0u8; 16];
-    let nonce = [0u8; 16];
+    let key: [u8; 16] = h("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+    let nonce = h("000102030405060708090a0b0c0d0e0f");
     // (pt, aad, expected_ct, expected_tag)
-    let vectors: [(&str, &str, &str, &str); 3] = [
-        // Empty AAD, empty plaintext.
-        ("", "", "", "42213f50a811d2d1d7e4092aa2a42ba4"),
-        // Empty AAD, 8-byte plaintext.
+    let vectors: [(&str, &str, &str, &str); 5] = [
+        // Count = 1: empty AAD, empty plaintext.
+        ("", "", "", "4427d64b8e1e1451fc445960f0839bb0"),
+        // Count = 265: empty AAD, 8-byte plaintext.
         (
-            "0011223344556677",
+            "0001020304050607",
             "",
-            "b8ced65849e1478f",
-            "1bd7041ee5b9f9d4754313e016afcdf5",
+            "e770d289d2a44aee",
+            "b076c632e98c61f69cd5db919b58d204",
         ),
-        // 8-byte AAD + 8-byte plaintext.
+        // Count = 273: 8-byte AAD + 8-byte plaintext.
         (
-            "0011223344556677",
-            "0011223344556677",
-            "4f3d43d7790affdb",
-            "03d1c94596220b23edb647adfe43f4a3",
+            "0001020304050607",
+            "0001020304050607",
+            "108640bd71345c6e",
+            "37294fac4bddcad22ee5e7178d20132c",
+        ),
+        // Count = 545: 16-byte AAD + 16-byte plaintext (full 128-bit rate block).
+        (
+            "000102030405060708090a0b0c0d0e0f",
+            "000102030405060708090a0b0c0d0e0f",
+            "6a28215e4a6023fae42095318b187f99",
+            "e0c479771a09b5d29afd05825b013d0d",
+        ),
+        // Count = 594: 32-byte AAD + 17-byte plaintext (multi-block rate).
+        (
+            "000102030405060708090a0b0c0d0e0f10",
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "4c086d27a3b51a2333cfc7f22172a9bcad",
+            "a92b2a1cdea6b1b8da77294080ead708",
         ),
     ];
 
@@ -106,10 +121,20 @@ fn test_golden_ascon_aead128() {
         c.open_in_place_separate_tag(&mut buf, &tag, &nonce, &aad_b)
             .unwrap_or_else(|e| panic!("ascon open {idx}: {e:?}"));
         assert_eq!(hex::encode(&buf), *pt, "ascon roundtrip {idx}");
+
+        // Negative tamper check: flipped tag must return AuthenticationFailed.
+        let mut bad_tag = tag;
+        bad_tag[0] ^= 0x01;
+        let mut ct_buf = h(exp_ct);
+        assert_eq!(
+            c.open_in_place_separate_tag(&mut ct_buf, &bad_tag, &nonce, &aad_b),
+            Err(crown::error::CryptoError::AuthenticationFailed),
+            "ascon tampered tag {idx}"
+        );
         checked += 1;
     }
     assert!(
-        checked >= 3,
+        checked >= 5,
         "only {checked} Ascon-AEAD128 vectors verified"
     );
 }
@@ -217,14 +242,20 @@ fn test_golden_cts() {
         checked += 1;
     }
 
-    // Partial final block: 20 bytes = 1 full block + 4 stolen bytes.
-    // In-module test is roundtrip-only (no published vector).
+    // Partial final block: 20 bytes = 1 full block + 4 stolen bytes, pinned
+    // against OpenSSL 3.5.8 AES-128-CBC-CTS (CS3) vector `cs3-20` (key = 0x11..0x20, iv = 0x22..0x31).
     {
-        let pt: Vec<u8> = (0..20u8).collect();
-        let ct = c.encrypt(&pt).unwrap();
-        assert_eq!(ct.len(), 20, "ciphertext length preserved");
-        assert_ne!(ct, pt);
-        assert_eq!(c.decrypt(&ct).unwrap(), pt);
+        let ossl_key: Vec<u8> = (0..16u8).map(|i| 0x11 + i).collect();
+        let ossl_iv: Vec<u8> = (0..16u8).map(|i| 0x22 + i).collect();
+        let ossl_cts = Cts::new(Aes::new(&ossl_key).unwrap(), &ossl_iv).unwrap();
+        let pt = h("3031323334353637383930313233343536373839");
+        let ct = ossl_cts.encrypt(&pt).unwrap();
+        assert_eq!(
+            hex::encode(&ct),
+            "3443896a2977aafd7acd4880bee7e23eb0b22ba0",
+            "CS3-20 ciphertext must match OpenSSL 3.5.8 golden vector"
+        );
+        assert_eq!(ossl_cts.decrypt(&ct).unwrap(), pt);
         checked += 1;
     }
 

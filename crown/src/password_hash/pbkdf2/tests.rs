@@ -121,7 +121,7 @@ static SHA256_TEST_VECTORS: &[TestVector] = &[
 
 fn test_hash<const N: usize, H, F>(hash_name: &str, vectors: &[TestVector], hash_fn: F)
 where
-    H: crate::hash::Hash<N> + crate::mac::hmac::Marshalable,
+    H: crate::hash::Hash<N>,
     F: Fn() -> H,
 {
     for (i, v) in vectors.iter().enumerate() {
@@ -137,6 +137,16 @@ where
             "{} {}: expected {:02x?}, got {:02x?}",
             hash_name, i, v.output, output
         );
+        assert_eq!(
+            verify(
+                v.password.as_bytes(),
+                v.salt.as_bytes(),
+                v.iter,
+                &hash_fn,
+                v.output,
+            ),
+            Ok(())
+        );
     }
 }
 
@@ -148,4 +158,26 @@ fn test_with_hmac_sha1() {
 #[test]
 fn test_with_hmac_sha256() {
     test_hash("SHA256", SHA256_TEST_VECTORS, sha256::new256);
+}
+
+#[test]
+fn test_try_key_and_verify_edge_cases() {
+    assert_eq!(
+        try_key(b"pw", b"salt", 0, 32, sha256::new256),
+        Err(CryptoError::InvalidParameter(
+            "pbkdf2: iteration count must be > 0"
+        ))
+    );
+    assert_eq!(
+        try_key(b"pw", b"salt", 1, 0, sha256::new256),
+        Ok(Vec::new())
+    );
+    assert!(try_key(b"pw", b"salt", 1, usize::MAX, sha256::new256).is_err());
+
+    let dk = try_key(b"pw", b"salt", 10, 32, sha256::new256).unwrap();
+    assert_eq!(verify(b"pw", b"salt", 10, sha256::new256, &dk), Ok(()));
+    assert_eq!(
+        verify(b"wrong", b"salt", 10, sha256::new256, &dk),
+        Err(CryptoError::MismatchedHashAndPassword)
+    );
 }

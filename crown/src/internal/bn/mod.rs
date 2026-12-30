@@ -20,7 +20,7 @@ mod tests;
 
 use crate::error::{CryptoError, CryptoResult};
 use alloc::vec::Vec;
-use subtle::{ConditionallySelectable, ConstantTimeEq};
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq, ConstantTimeLess};
 use zeroize::Zeroize;
 
 /// An unsigned arbitrary-precision integer, little-endian 64-bit limbs
@@ -117,6 +117,117 @@ impl Bn {
         let mut out = alloc::vec![0u8; len];
         self.write_be_bytes(&mut out[len - need..]);
         Ok(out)
+    }
+
+    /// Write the value as exactly `out.len()` big-endian bytes (left-padded
+    /// with zeros) in constant time with respect to leading zero bytes/limbs.
+    ///
+    /// Never calls `leading_zeros()`, never scans for the first non-zero byte,
+    /// and iterates over the fixed public width `out.len().div_ceil(8)`.
+    /// Returns [`CryptoError::BufferTooSmall`] and zeroizes `out` if the value
+    /// does not fit.
+    pub(crate) fn write_be_bytes_ct(&self, out: &mut [u8]) -> CryptoResult<()> {
+        let len = out.len();
+        let num_limbs = len.div_ceil(8);
+        let mut overflow = Choice::from(0u8);
+
+        for &limb in self.limbs.iter().skip(num_limbs) {
+            overflow |= !limb.ct_eq(&0u64);
+        }
+
+        let zero_slice = [0u64; 1];
+        let actual_len = self.limbs.len();
+        let (limbs_slice, last_idx) = if actual_len == 0 {
+            (&zero_slice[..], 0usize)
+        } else {
+            (&self.limbs[..], actual_len - 1)
+        };
+
+        for limb_idx in 0..num_limbs {
+            let clamped = limb_idx.min(last_idx);
+            let in_bounds = (limb_idx as u64).ct_lt(&(actual_len as u64));
+            let limb = u64::conditional_select(&0u64, &limbs_slice[clamped], in_bounds);
+            let base = limb_idx * 8;
+            for byte_in_limb in 0..8 {
+                let b = (limb >> (byte_in_limb * 8)) as u8;
+                let pos = base + byte_in_limb;
+                if pos < len {
+                    out[len - 1 - pos] = b;
+                } else {
+                    overflow |= !b.ct_eq(&0u8);
+                }
+            }
+        }
+
+        if bool::from(overflow) {
+            out.zeroize();
+            return Err(CryptoError::BufferTooSmall);
+        }
+        Ok(())
+    }
+
+    /// Serialize into exactly `len` big-endian bytes (left-padded with zeros)
+    /// in constant time; errors if the value does not fit.
+    pub(crate) fn to_be_bytes_padded_ct(&self, len: usize) -> CryptoResult<Vec<u8>> {
+        let mut out = alloc::vec![0u8; len];
+        self.write_be_bytes_ct(&mut out)?;
+        Ok(out)
+    }
+
+    /// Fixed-width constant-time multiply-accumulate `a * b + c`.
+    ///
+    /// Uses fixed limb bounds derived from `out_limbs` (at least
+    /// `max(a.limbs.len() + b.limbs.len(), c.limbs.len())`), performs no
+    /// early return on zero operands, and avoids variable-length carry loops
+    /// so RSA CRT recombination `m2 + h * q` does not leak secret limb lengths.
+    pub(crate) fn mul_add_consttime(a: &Bn, b: &Bn, c: &Bn, out_limbs: usize) -> Bn {
+        let width = out_limbs
+            .max(a.limbs.len() + b.limbs.len())
+            .max(c.limbs.len());
+        if width == 0 {
+            return Bn::zero();
+        }
+
+        let copy_fixed = |src: &Bn, dst: &mut [u64]| {
+            let zero_slice = [0u64; 1];
+            let actual_len = src.limbs.len();
+            let (slice, last_idx) = if actual_len == 0 {
+                (&zero_slice[..], 0usize)
+            } else {
+                (&src.limbs[..], actual_len - 1)
+            };
+            for (idx, slot) in dst.iter_mut().enumerate() {
+                let clamped = idx.min(last_idx);
+                let in_bounds = (idx as u64).ct_lt(&(actual_len as u64));
+                *slot = u64::conditional_select(&0u64, &slice[clamped], in_bounds);
+            }
+        };
+
+        let mut a_buf = alloc::vec![0u64; width];
+        let mut b_buf = alloc::vec![0u64; width];
+        let mut out = alloc::vec![0u64; width + 1];
+        copy_fixed(a, &mut a_buf);
+        copy_fixed(b, &mut b_buf);
+        copy_fixed(c, &mut out[..width]);
+
+        for i in 0..width {
+            let ai = a_buf[i] as u128;
+            let mut carry = 0u128;
+            for j in 0..(width - i) {
+                let idx = i + j;
+                let t = (out[idx] as u128) + ai * (b_buf[j] as u128) + carry;
+                out[idx] = t as u64;
+                carry = t >> 64;
+            }
+            out[width] = out[width].wrapping_add(carry as u64);
+        }
+
+        a_buf.zeroize();
+        b_buf.zeroize();
+
+        let mut res = Bn { limbs: out };
+        res.normalize();
+        res
     }
 
     /// Serialize into the minimal big-endian byte string (empty for zero).
@@ -583,6 +694,86 @@ impl Bn {
         let mut res = Bn { limbs: out };
         res.normalize();
         Ok(res)
+    }
+
+    /// Constant-time modular multiplication `(self * other) mod modulus` serialized
+    /// directly into `len` big-endian bytes without calling variable-time `normalize()`.
+    ///
+    /// Used by RSA unblinding so leading-zero limbs in the unblinded plaintext
+    /// never trigger a `while limbs.last() == Some(&0)` loop.
+    pub(crate) fn mod_mul_odd_consttime_be_bytes(
+        &self,
+        other: &Bn,
+        modulus: &Bn,
+        len: usize,
+    ) -> CryptoResult<Vec<u8>> {
+        if !modulus.is_odd() || modulus.is_one() {
+            return Err(CryptoError::InvalidParameter(
+                "bn: constant-time modular multiplication requires an odd modulus > 1",
+            ));
+        }
+
+        let mont = Montgomery::new(modulus)?;
+        let s = mont.limbs;
+
+        let mut a_mont = alloc::vec![0u64; s];
+        mont.to_mont_limbs_ct(self, &mut a_mont);
+
+        let mut scratch = alloc::vec![0u64; 2 * s + 1];
+        let mut diff = alloc::vec![0u64; s];
+        let mut out_limbs = alloc::vec![0u64; s];
+
+        if other.limbs.len() <= s {
+            let mut b_limbs = alloc::vec![0u64; s];
+            for j in 0..s {
+                b_limbs[j] = other.limbs.get(j).copied().unwrap_or(0);
+            }
+            mont.mont_mul_limbs_ct(&a_mont, &b_limbs, &mut out_limbs, &mut scratch, &mut diff);
+            b_limbs.zeroize();
+        } else {
+            let mut b_mont = alloc::vec![0u64; s];
+            mont.to_mont_limbs_ct(other, &mut b_mont);
+            let mut ab_mont = alloc::vec![0u64; s];
+            mont.mont_mul_limbs_ct(&a_mont, &b_mont, &mut ab_mont, &mut scratch, &mut diff);
+            let mut one = alloc::vec![0u64; s];
+            one[0] = 1;
+            mont.mont_mul_limbs_ct(&ab_mont, &one, &mut out_limbs, &mut scratch, &mut diff);
+            b_mont.zeroize();
+            ab_mont.zeroize();
+            one.zeroize();
+        }
+
+        a_mont.zeroize();
+        scratch.zeroize();
+        diff.zeroize();
+
+        // Serialize fixed-width `out_limbs` directly without calling `normalize()`.
+        let mut bytes = alloc::vec![0u8; len];
+        let mut overflow = Choice::from(0u8);
+        let num_limbs = len.div_ceil(8).max(s);
+        let last_idx = s.saturating_sub(1);
+        for limb_idx in 0..num_limbs {
+            let clamped = limb_idx.min(last_idx);
+            let in_bounds = (limb_idx as u64).ct_lt(&(s as u64));
+            let limb = u64::conditional_select(&0u64, &out_limbs[clamped], in_bounds);
+            let base = limb_idx * 8;
+            for byte_in_limb in 0..8 {
+                let b = (limb >> (byte_in_limb * 8)) as u8;
+                let pos = base + byte_in_limb;
+                if pos < len {
+                    bytes[len - 1 - pos] = b;
+                } else {
+                    overflow |= !b.ct_eq(&0u8);
+                }
+            }
+        }
+        out_limbs.zeroize();
+
+        if bool::from(overflow) {
+            bytes.zeroize();
+            return Err(CryptoError::BufferTooSmall);
+        }
+        Ok(bytes)
     }
 
     /// Constant-time modular inversion `self^(-1) mod prime` for an odd prime
@@ -1425,13 +1616,19 @@ impl Montgomery {
         let n0 = self.n0;
 
         // scatter5 places limb i of entry idx at tbl[i*32 + idx]; the asm
-        // walks 256 bytes (=32 slots) per limb. Buffer covers num limbs.
-        let mut powerbuf = alloc::vec![0u64; num * 32 + 32];
+        // walks 256 bytes (=32 slots) per limb and requires 64-byte alignment
+        // so every cache-line stripe aligns cleanly. Allocate 8 extra u64
+        // limbs and slice from the first 64-byte boundary without unsafe code.
+        let needed = num * 32 + 32;
+        let mut powerbuf_storage = zeroize::Zeroizing::new(alloc::vec![0u64; needed + 8]);
+        let align_off = align64_offset(powerbuf_storage.as_ptr());
+        debug_assert_eq!((powerbuf_storage[align_off..].as_ptr() as usize) % 64, 0);
+        let powerbuf = &mut powerbuf_storage[align_off..align_off + needed];
 
         // Montgomery 1 is R mod n = to_mont(1); a^1 = a.
         let mut one_m = pad(&self.to_mont(&Bn::one()));
-        asm::scatter5(&one_m, &mut powerbuf, 0);
-        asm::scatter5(&a, &mut powerbuf, 1);
+        asm::scatter5(&one_m, powerbuf, 0);
+        asm::scatter5(&a, powerbuf, 1);
 
         let sq = |x: &alloc::vec::Vec<u64>| -> alloc::vec::Vec<u64> {
             // mul_mont returns at most `num` limbs with capacity `num`, so
@@ -1442,20 +1639,20 @@ impl Montgomery {
         };
 
         let mut tmp = sq(&a);
-        asm::scatter5(&tmp, &mut powerbuf, 2);
+        asm::scatter5(&tmp, powerbuf, 2);
         let mut i = 4;
         while i < 32 {
             let next = sq(&tmp);
             tmp.zeroize();
             tmp = next;
-            asm::scatter5(&tmp, &mut powerbuf, i);
+            asm::scatter5(&tmp, powerbuf, i);
             i *= 2;
         }
         tmp.zeroize();
 
         i = 3;
         while i < 32 {
-            let g = match asm::mul_mont_gather5(&a, &powerbuf, &self.n.limbs, n0, i - 1) {
+            let g = match asm::mul_mont_gather5(&a, powerbuf, &self.n.limbs, n0, i - 1) {
                 Some(mut v) => {
                     v.resize(num, 0);
                     v
@@ -1463,18 +1660,17 @@ impl Montgomery {
                 None => {
                     a.zeroize();
                     one_m.zeroize();
-                    powerbuf.zeroize();
                     return self.pow_consttime_soft(a_mont, e);
                 }
             };
-            asm::scatter5(&g, &mut powerbuf, i);
+            asm::scatter5(&g, powerbuf, i);
             let mut cur = g;
             let mut j = 2 * i;
             while j < 32 {
                 let next = sq(&cur);
                 cur.zeroize();
                 cur = next;
-                asm::scatter5(&cur, &mut powerbuf, j);
+                asm::scatter5(&cur, powerbuf, j);
                 j *= 2;
             }
             cur.zeroize();
@@ -1497,7 +1693,7 @@ impl Montgomery {
             bi -= 1;
         }
         let mut acc = alloc::vec![0u64; num];
-        asm::gather5(&mut acc, &powerbuf, w);
+        asm::gather5(&mut acc, powerbuf, w);
 
         let use_power5 = num.is_multiple_of(8);
         while bi >= 0 {
@@ -1507,13 +1703,12 @@ impl Montgomery {
                 bi -= 1;
             }
             if use_power5 {
-                let mut v = match asm::power5(&acc, &powerbuf, &self.n.limbs, n0, w) {
+                let mut v = match asm::power5(&acc, powerbuf, &self.n.limbs, n0, w) {
                     Some(v) => v,
                     None => {
                         a.zeroize();
                         one_m.zeroize();
                         e_padded.zeroize();
-                        powerbuf.zeroize();
                         acc.zeroize();
                         return self.pow_consttime_soft(a_mont, e);
                     }
@@ -1527,13 +1722,12 @@ impl Montgomery {
                     acc.zeroize();
                     acc = next;
                 }
-                let mut v = match asm::mul_mont_gather5(&acc, &powerbuf, &self.n.limbs, n0, w) {
+                let mut v = match asm::mul_mont_gather5(&acc, powerbuf, &self.n.limbs, n0, w) {
                     Some(v) => v,
                     None => {
                         a.zeroize();
                         one_m.zeroize();
                         e_padded.zeroize();
-                        powerbuf.zeroize();
                         acc.zeroize();
                         return self.pow_consttime_soft(a_mont, e);
                     }
@@ -1547,7 +1741,7 @@ impl Montgomery {
         a.zeroize();
         one_m.zeroize();
         e_padded.zeroize();
-        powerbuf.zeroize();
+        drop(powerbuf_storage);
 
         // Constant-time final reduction below modulus.
         acc.push(0);
@@ -1565,5 +1759,103 @@ impl Montgomery {
     #[cfg(not(crown_x86_64_asm_exp))]
     pub fn pow_consttime(&self, a_mont: &Bn, e: &Bn) -> Bn {
         self.pow_consttime_soft(a_mont, e)
+    }
+}
+
+/// Compute the `u64` element offset into an 8-byte-aligned buffer that aligns
+/// the resulting slice pointer to a 64-byte boundary (always in `0..8`).
+#[cfg(any(crown_x86_64_asm_exp, test))]
+#[inline]
+fn align64_offset(ptr: *const u64) -> usize {
+    let addr = ptr as usize;
+    debug_assert_eq!(addr % 8, 0);
+    ((64 - (addr % 64)) % 64) / 8
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn to_be_bytes_padded_ct_matches_reference_and_checks_bounds() {
+        let cases: &[(&[u8], usize)] = &[
+            (&[], 0),
+            (&[], 1),
+            (&[], 32),
+            (&[0x00], 16),
+            (&[0x01], 1),
+            (&[0x01], 8),
+            (&[0x01], 16),
+            (&[0x00, 0x02, 0xff, 0x00, 0x42], 5),
+            (&[0x00, 0x02, 0xff, 0x00, 0x42], 128),
+            (&[0xff; 7], 7),
+            (&[0xff; 8], 8),
+            (&[0xff; 9], 9),
+            (&[0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x11], 32),
+        ];
+        for &(bytes, len) in cases {
+            let bn = Bn::from_be_bytes(bytes);
+            assert_eq!(
+                bn.to_be_bytes_padded_ct(len).unwrap(),
+                bn.to_be_bytes_padded(len).unwrap()
+            );
+        }
+
+        // Overflow checks: zero length for non-zero, partial top limb overflow, extra limb overflow.
+        for (bytes, len) in [
+            (&[0x01u8][..], 0usize),
+            (&[0x01, 0x00, 0x00, 0x00][..], 3usize),
+            (
+                &[0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00][..],
+                8usize,
+            ),
+            (&[0xff; 17][..], 16usize),
+        ] {
+            let bn = Bn::from_be_bytes(bytes);
+            let mut buf = alloc::vec![0xAAu8; len];
+            assert_eq!(
+                bn.write_be_bytes_ct(&mut buf),
+                Err(CryptoError::BufferTooSmall)
+            );
+            assert!(buf.iter().all(|&b| b == 0), "failed write must zeroize out");
+            assert_eq!(
+                bn.to_be_bytes_padded_ct(len),
+                Err(CryptoError::BufferTooSmall)
+            );
+        }
+    }
+
+    #[test]
+    fn mul_add_consttime_matches_mul_add_across_edge_cases() {
+        let vals = [
+            Bn::zero(),
+            Bn::one(),
+            Bn::from_u64(u64::MAX),
+            Bn::from_be_bytes(&[0xff; 16]),
+            Bn::from_be_bytes(&[0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x11]),
+            Bn::from_be_bytes(&[0xfe; 24]),
+        ];
+        for a in &vals {
+            for b in &vals {
+                for c in &vals {
+                    let expected = a.mul(b).add(c);
+                    for out_limbs in [0usize, 1, 4, 8] {
+                        let got = Bn::mul_add_consttime(a, b, c, out_limbs);
+                        assert_eq!(got, expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn align64_offset_always_aligns_to_64_bytes() {
+        for len in [1usize, 32, 64, 544] {
+            let storage = alloc::vec![0u64; len + 8];
+            let off = align64_offset(storage.as_ptr());
+            assert!(off < 8);
+            assert_eq!((storage[off..].as_ptr() as usize) % 64, 0);
+            assert!(off + len <= storage.len());
+        }
     }
 }

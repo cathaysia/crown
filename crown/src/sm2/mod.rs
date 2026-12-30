@@ -11,6 +11,7 @@
 //! on the stack with zero heap allocations (`no_std` without `alloc`).
 
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub mod crypt;
 pub mod kap;
 
@@ -168,6 +169,7 @@ impl Sm2Signature {
 
     /// Minimal big-endian bytes of `r`.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn r_bytes(&self) -> Vec<u8> {
         let mut buf = [0u8; MAX_LIMBS * 8];
         field::to_minimal_be_slice(&self.r, &mut buf).to_vec()
@@ -175,6 +177,7 @@ impl Sm2Signature {
 
     /// Minimal big-endian bytes of `s`.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn s_bytes(&self) -> Vec<u8> {
         let mut buf = [0u8; MAX_LIMBS * 8];
         field::to_minimal_be_slice(&self.s, &mut buf).to_vec()
@@ -194,6 +197,7 @@ impl Sm2Signature {
 
     /// Encode as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn to_der(&self) -> Vec<u8> {
         let mut tmp = [0u8; MAX_DER_SIG_LEN];
         let len = field::encode_der_sig_stack(&self.r, &self.s, MAX_FIELD_BYTES, &mut tmp);
@@ -259,6 +263,7 @@ impl Sm2PublicKey {
 
     /// Encode as an uncompressed SEC1 point (`0x04 || x || y`, 65 bytes).
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn to_sec1_bytes(&self) -> Vec<u8> {
         let mut out = vec![0u8; 65];
         let written = self
@@ -327,12 +332,14 @@ impl Sm2PublicKey {
 
     /// Encrypt `msg` on SM2-P-256 in the OpenSSL-compatible DER form.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn encrypt(&self, msg: &[u8], rng: &mut impl CryptoRng) -> CryptoResult<Vec<u8>> {
         crypt::encrypt(&field::SM2, &self.point, msg, rng)
     }
 
     /// Encrypt `msg` on SM2-P-256 in the raw `0x04 || x1 || y1 || C3 || C2` form.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn encrypt_raw(&self, msg: &[u8], rng: &mut impl CryptoRng) -> CryptoResult<Vec<u8>> {
         crypt::encrypt_raw(&field::SM2, &self.point, msg, rng)
     }
@@ -519,12 +526,14 @@ impl Sm2PrivateKey {
 
     /// Decrypt an OpenSSL-compatible DER ciphertext on SM2-P-256.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn decrypt(&self, ct: &[u8]) -> CryptoResult<Vec<u8>> {
         crypt::decrypt(&field::SM2, &self.d, ct)
     }
 
     /// Decrypt a raw `0x04 || x1 || y1 || C3 || C2` ciphertext on SM2-P-256.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn decrypt_raw(&self, ct: &[u8]) -> CryptoResult<Vec<u8>> {
         crypt::decrypt_raw(&field::SM2, &self.d, ct)
     }

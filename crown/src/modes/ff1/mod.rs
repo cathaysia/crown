@@ -50,7 +50,12 @@ fn parse_decimal(s: &str) -> CryptoResult<Vec<u32>> {
         .collect()
 }
 
-fn check_params(key: &[u8], radix: u32, digits: &[u32]) -> CryptoResult<()> {
+/// Maximum supported numeral string length so that `u = n / 2` fits in the
+/// single-octet `[u]` field of block `P` (`u <= 255` <=> `n <= 511`) without
+/// silent truncation or excessive allocation.
+const MAX_FF1_LEN: usize = 511;
+
+fn check_params(key: &[u8], tweak: &[u8], radix: u32, digits: &[u32]) -> CryptoResult<()> {
     match key.len() {
         16 | 24 | 32 => {}
         actual => {
@@ -68,6 +73,9 @@ fn check_params(key: &[u8], radix: u32, digits: &[u32]) -> CryptoResult<()> {
     let n = digits.len();
     if n < 2 {
         return Err(CryptoError::InvalidLength);
+    }
+    if n > MAX_FF1_LEN || tweak.len() > u32::MAX as usize {
+        return Err(CryptoError::MessageTooLarge);
     }
     if digits.iter().any(|&d| d >= radix) {
         return Err(CryptoError::InvalidParameter(
@@ -272,12 +280,13 @@ fn ff1_crypt(
     digits: &[u32],
     encrypt: bool,
 ) -> CryptoResult<Vec<u32>> {
-    check_params(key, radix, digits)?;
+    check_params(key, tweak, radix, digits)?;
     let aes = Aes::new(key)?;
     let n = digits.len();
     let u = n / 2;
     let v = n - u;
     let t = tweak.len();
+    let u_byte = u8::try_from(u).map_err(|_| CryptoError::MessageTooLarge)?;
 
     // P = [1,2,1] || radix(3) || [10] || [u] || n(4) || t(4)
     let mut p = Zeroizing::new([0u8; 16]);
@@ -288,7 +297,7 @@ fn ff1_crypt(
     p[4] = ((radix >> 8) & 0xff) as u8;
     p[5] = (radix & 0xff) as u8;
     p[6] = 10;
-    p[7] = u as u8;
+    p[7] = u_byte;
     p[8..12].copy_from_slice(&(n as u32).to_be_bytes());
     p[12..16].copy_from_slice(&(t as u32).to_be_bytes());
 
@@ -441,5 +450,15 @@ mod tests {
         assert!(ff1_encrypt(&[0u8; 15], b"", 10, &[0, 1]).is_err());
         assert!(ff1_encrypt(&key, b"", 1, &[0, 1]).is_err());
         assert!(ff1_encrypt(&key, b"", 10, &[0, 10]).is_err());
+        // Reject u > 255 (n = 512 => u = 256) instead of truncating `u as u8`.
+        let too_long = vec![0u32; 512];
+        assert_eq!(
+            ff1_encrypt(&key, b"", 10, &too_long),
+            Err(CryptoError::MessageTooLarge)
+        );
+        assert_eq!(
+            ff1_decrypt(&key, b"", 10, &too_long),
+            Err(CryptoError::MessageTooLarge)
+        );
     }
 }

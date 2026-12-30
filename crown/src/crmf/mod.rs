@@ -24,7 +24,7 @@
 //!
 //! # fn main() -> Result<(), crown::error::CryptoError> {
 //! # let key_der = crown::pki::asn1::pem::parse_first(
-//! #     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/rsa_pkcs8.pem")))?.data;
+//! #     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/rsa_pkcs8.pem")))?.into_zeroizing_data();
 //! # let key = crown::x509::PrivateKeyInfo::parse(&key_der)?.decode()?;
 //! let spki = SubjectPublicKeyInfo::from_public_key(&key.public_key()?)?;
 //! let msg = CertReqMsg::for_key(&spki, None, Name::from_common_name("Test"))?;
@@ -42,6 +42,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::ObjectIdentifier;
@@ -129,6 +130,7 @@ fn parse_implicit_algorithm(content: &[u8]) -> CryptoResult<AlgorithmIdentifier>
 
 /// `Time ::= CHOICE { utcTime UTCTime, generalTime GeneralizedTime }`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TimeChoice {
     /// UTCTime.
     UtcTime(Asn1Time),
@@ -953,6 +955,7 @@ impl PartialEq for PopoSigningKeyInput {
 
 /// The `authInfo` choice of [`PopoSigningKeyInput`].
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PopoAuthInfo {
     /// `[0] sender` (an explicitly tagged `GeneralName`).
     Sender(GeneralName),
@@ -1228,21 +1231,22 @@ impl PbmParameter {
         }
         let owf = Hash::from_oid(&self.owf.oid)
             .ok_or(CryptoError::UnsupportedOperation("crmf: unsupported OWF"))?;
-        let mut input = Vec::with_capacity(password.len() + self.salt.len());
+        let mut input = Zeroizing::new(Vec::with_capacity(password.len() + self.salt.len()));
         input.extend_from_slice(password);
         input.extend_from_slice(&self.salt);
-        let mut base = owf.digest(&input)?;
+        let mut base = Zeroizing::new(owf.digest(&input)?);
         for _ in 1..self.iteration_count {
-            base = owf.digest(&base)?;
+            let next = Zeroizing::new(owf.digest(&base)?);
+            base = next;
         }
-        Ok(base)
+        Ok(core::mem::take(&mut *base))
     }
 
     /// Compute the password MAC over `message` per RFC 4210 section 5.1.3.1.
     ///
     /// Only HMAC MAC algorithms are supported.
     pub fn mac(&self, password: &[u8], message: &[u8]) -> CryptoResult<Vec<u8>> {
-        let key = self.derive_key(password)?;
+        let key = Zeroizing::new(self.derive_key(password)?);
         let mac_hash = hmac_hash(&self.mac.oid)
             .ok_or(CryptoError::UnsupportedOperation("crmf: unsupported MAC"))?;
         mac_hash.hmac(&key, message)

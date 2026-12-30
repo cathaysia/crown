@@ -125,6 +125,16 @@ impl Drop for KapOutput {
     }
 }
 
+impl PartialEq for KapOutput {
+    fn eq(&self, other: &Self) -> bool {
+        let key_eq = crate::utils::subtle::constant_time_eq(self.key(), other.key());
+        let tag_eq = crate::utils::subtle::constant_time_eq(&self.tag, &other.tag);
+        key_eq & tag_eq
+    }
+}
+
+impl Eq for KapOutput {}
+
 /// x̄ = 2^w + (x mod 2^w) with w = 127 for 256-bit curves: the low 127 bits
 /// of `x` with bit 127 forced to 1.
 #[inline]
@@ -836,6 +846,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resp_confirmed.key(), init.key());
+        assert_eq!(resp, resp_confirmed);
+        assert_ne!(init, resp);
 
         let mut bad_tag = [0u8; 32];
         bad_tag.copy_from_slice(resp.tag());

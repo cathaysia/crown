@@ -186,9 +186,15 @@ crate::ffi_catch(move || {
 crate::ffi_catch(move || {
                 unsafe {
                     let key_opt = if key.is_null() {
+                        if key_len != 0 {
+                            return std::ptr::null_mut();
+                        }
                         None
                     } else {
-                        slice_from_raw_parts(key, key_len)
+                        match slice_from_raw_parts(key, key_len) {
+                            Some(slice) => Some(slice),
+                            None => return std::ptr::null_mut(),
+                        }
                     };
 
                     match EvpHash::$evp_var_fn(key_opt, output_len) {
@@ -235,22 +241,35 @@ impl Hash {
         ],
     );
 
+    /// Absorb `data[..len]` into the running hash or XOF state.
+    ///
+    /// Returns the number of bytes absorbed on success, or `-1` on error
+    /// (including null `hash`, `(NULL, len > 0)`, `len > i32::MAX`, or writing
+    /// to an XOF that has already entered its squeezing phase).
+    ///
+    /// # Safety
+    /// - `hash` must be null or a uniquely borrowed `Hash` handle.
+    /// - `data` must be valid for `len` readable bytes (or null when `len == 0`).
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_write(&mut self, data: *const u8, len: usize) -> i32 {
+    pub unsafe extern "C" fn hash_write(hash: *mut Self, data: *const u8, len: usize) -> i32 {
         crate::ffi_catch(move || {
-            if data.is_null() || len == 0 {
-                return 0;
-            }
+            // SAFETY: caller guarantees `hash` is null or a valid uniquely borrowed handle.
+            let Some(hash) = (unsafe { ref_from_ptr_mut(hash) }) else {
+                return -1;
+            };
             if len > i32::MAX as usize {
                 return -1;
             }
-            let Some(data_slice) = (unsafe { slice_from_raw_parts(data, len) }) else {
+            // SAFETY: caller guarantees `data` is valid for `len` readable bytes when non-null.
+            let Some(data_slice) = (unsafe { optional_slice(data, len) }) else {
                 return -1;
             };
-            match &mut self.0 {
+            match &mut hash.0 {
                 FfiHashInner::Digest { hash, cached } => {
-                    hash.update(data_slice);
-                    *cached = None;
+                    if !data_slice.is_empty() {
+                        hash.update(data_slice);
+                        *cached = None;
+                    }
                     len as i32
                 }
                 FfiHashInner::Xof { state, .. } => {
@@ -264,24 +283,47 @@ impl Hash {
         })
     }
 
+    /// Flush the hash writer (no-op for valid handles). Returns `0` on success
+    /// or `-1` if `hash` is null.
+    ///
+    /// # Safety
+    /// `hash` must be null or a uniquely borrowed `Hash` handle.
     #[unsafe(no_mangle)]
-    pub extern "C" fn hash_flush(&mut self) -> i32 {
-        crate::ffi_catch(move || 0)
+    pub unsafe extern "C" fn hash_flush(hash: *mut Self) -> i32 {
+        crate::ffi_catch(move || {
+            if hash.is_null() {
+                return -1;
+            }
+            0
+        })
     }
 
+    /// Read digest bytes (or squeeze XOF bytes) into `buf[..len]`.
+    ///
+    /// Returns the number of bytes written on success, or `-1` on error
+    /// (including null `hash`, `(NULL, len > 0)`, or `len > i32::MAX`).
+    ///
+    /// # Safety
+    /// - `hash` must be null or a uniquely borrowed `Hash` handle.
+    /// - `buf` must be valid for `len` writable bytes (or null when `len == 0`).
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_read(&mut self, buf: *mut u8, len: usize) -> i32 {
+    pub unsafe extern "C" fn hash_read(hash: *mut Self, buf: *mut u8, len: usize) -> i32 {
         crate::ffi_catch(move || {
-            if buf.is_null() || len == 0 {
-                return 0;
-            }
+            // SAFETY: caller guarantees `hash` is null or a valid uniquely borrowed handle.
+            let Some(hash) = (unsafe { ref_from_ptr_mut(hash) }) else {
+                return -1;
+            };
             if len > i32::MAX as usize {
                 return -1;
             }
-            let Some(buf_slice) = (unsafe { slice_from_raw_parts_mut(buf, len) }) else {
+            // SAFETY: caller guarantees `buf` is valid for `len` writable bytes when non-null.
+            let Some(buf_slice) = (unsafe { optional_slice_mut(buf, len) }) else {
                 return -1;
             };
-            match &mut self.0 {
+            if buf_slice.is_empty() {
+                return 0;
+            }
+            match &mut hash.0 {
                 FfiHashInner::Digest { hash, cached } => {
                     let (output, pos) = cached.get_or_insert_with(|| (hash.sum(), 0));
                     let remaining = output.len().saturating_sub(*pos);
@@ -298,59 +340,107 @@ impl Hash {
         })
     }
 
+    /// Compute the current digest into `output[..output_len]`.
+    ///
+    /// Returns the digest length in bytes on success, or `-1` on error.
+    ///
+    /// # Safety
+    /// - `hash` must be null or a uniquely borrowed `Hash` handle.
+    /// - `output` must be valid for `output_len` writable bytes.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_sum(&mut self, output: *mut u8, output_len: usize) -> i32 {
+    pub unsafe extern "C" fn hash_sum(hash: *mut Self, output: *mut u8, output_len: usize) -> i32 {
         crate::ffi_catch(move || {
+            // SAFETY: caller guarantees `hash` is null or a valid uniquely borrowed handle.
+            let Some(hash) = (unsafe { ref_from_ptr_mut(hash) }) else {
+                return -1;
+            };
             if output.is_null() {
                 return -1;
             }
 
-            let result = match &mut self.0 {
+            let result = match &mut hash.0 {
                 FfiHashInner::Digest { hash, .. } => hash.sum(),
                 FfiHashInner::Xof { kind, state } => state.sum(kind.size()),
             };
-            if output_len < result.len() {
+            if output_len < result.len() || result.len() > i32::MAX as usize {
                 return -1;
             }
 
+            // SAFETY: `output` is non-null and caller guarantees at least `output_len >= result.len()` writable bytes.
             unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), output, result.len()) };
             result.len() as i32
         })
     }
 
+    /// Reset the hash or XOF state to its initial state. Passing null is a no-op.
+    ///
+    /// # Safety
+    /// `hash` must be null or a uniquely borrowed `Hash` handle.
     #[unsafe(no_mangle)]
-    pub extern "C" fn hash_reset(&mut self) {
-        crate::ffi_catch(move || match &mut self.0 {
-            FfiHashInner::Digest { hash, cached } => {
-                hash.reset();
-                *cached = None;
+    pub unsafe extern "C" fn hash_reset(hash: *mut Self) {
+        crate::ffi_catch(move || {
+            // SAFETY: caller guarantees `hash` is null or a valid uniquely borrowed handle.
+            let Some(hash) = (unsafe { ref_from_ptr_mut(hash) }) else {
+                return;
+            };
+            match &mut hash.0 {
+                FfiHashInner::Digest { hash, cached } => {
+                    hash.reset();
+                    *cached = None;
+                }
+                FfiHashInner::Xof { kind, state } => {
+                    **state = kind.new_state();
+                }
             }
-            FfiHashInner::Xof { kind, state } => {
-                **state = kind.new_state();
+        })
+    }
+
+    /// Return the digest output size in bytes, or `0` if `hash` is null.
+    ///
+    /// # Safety
+    /// `hash` must be null or a valid `Hash` handle.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn hash_size(hash: *const Self) -> usize {
+        crate::ffi_catch(move || {
+            // SAFETY: caller guarantees `hash` is null or a valid `Hash` handle.
+            let Some(hash) = (unsafe { ref_from_ptr(hash) }) else {
+                return 0;
+            };
+            match &hash.0 {
+                FfiHashInner::Digest { hash, .. } => hash.size(),
+                FfiHashInner::Xof { kind, .. } => kind.size(),
             }
         })
     }
 
+    /// Return the hash internal block size in bytes, or `0` if `hash` is null.
+    ///
+    /// # Safety
+    /// `hash` must be null or a valid `Hash` handle.
     #[unsafe(no_mangle)]
-    pub extern "C" fn hash_size(&self) -> usize {
-        crate::ffi_catch(move || match &self.0 {
-            FfiHashInner::Digest { hash, .. } => hash.size(),
-            FfiHashInner::Xof { kind, .. } => kind.size(),
+    pub unsafe extern "C" fn hash_block_size(hash: *const Self) -> usize {
+        crate::ffi_catch(move || {
+            // SAFETY: caller guarantees `hash` is null or a valid `Hash` handle.
+            let Some(hash) = (unsafe { ref_from_ptr(hash) }) else {
+                return 0;
+            };
+            match &hash.0 {
+                FfiHashInner::Digest { hash, .. } => hash.block_size(),
+                FfiHashInner::Xof { kind, .. } => kind.block_size(),
+            }
         })
     }
 
-    #[unsafe(no_mangle)]
-    pub extern "C" fn hash_block_size(&self) -> usize {
-        crate::ffi_catch(move || match &self.0 {
-            FfiHashInner::Digest { hash, .. } => hash.block_size(),
-            FfiHashInner::Xof { kind, .. } => kind.block_size(),
-        })
-    }
-
+    /// Free a `Hash` handle. Passing null is a no-op.
+    ///
+    /// # Safety
+    /// `hash` must be null or a pointer returned by `hash_new_*` that has not
+    /// already been freed.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn hash_free(hash: *mut Self) {
         crate::ffi_catch(move || {
             if !hash.is_null() {
+                // SAFETY: caller transfers unique ownership of a live `Hash`.
                 unsafe {
                     let _ = Box::from_raw(hash);
                 }

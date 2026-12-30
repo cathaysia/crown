@@ -23,14 +23,18 @@
 //!
 //! The internal routines also accept a pre-formed message representative
 //! ([`MlDsaPrivateKey::sign_prehashed`] / [`MlDsaPublicKey::verify_prehashed`])
-//! matching OpenSSL's `message-encoding:0` and `mu:1` test modes; FIPS 204
-//! HashML-DSA (§5.4, `M' = 0x01 || …`) is left to callers that construct `M'`
-//! themselves.
+//! matching OpenSSL's `message-encoding:0` and `mu:1` test modes, and FIPS 204
+//! HashML-DSA (§5.4, `M' = 0x01 || len(ctx) || ctx || oid_der || ph`) is
+//! supported directly via [`MlDsaPrivateKey::sign_prehashed_oid`] /
+//! [`MlDsaPublicKey::verify_prehashed_oid`].
 //!
 //! # Randomness
 //!
-//! `rnd: Some(&[u8; 32])` produces a hedged signature; `rnd: None` is the
-//! deterministic mode (`rnd = 0^256`) from FIPS 204 Algorithm 2.
+//! [`MlDsaPrivateKey::sign_hedged`] draws fresh 32-byte randomness from a
+//! [`crate::rng::CryptoRng`] (FIPS 204 §5.2 hedged default). With
+//! [`MlDsaPrivateKey::sign`], `rnd: Some(&[u8; 32])` produces a hedged
+//! signature while `rnd: None` is the deterministic mode (`rnd = 0^256`) from
+//! FIPS 204 Algorithm 2.
 //!
 //! # Constant-time notes
 //!
@@ -173,6 +177,20 @@ impl MlDsaPublicKey {
         self.verify_prehashed(&m_prime, sig)
     }
 
+    /// Verify a FIPS 204 §5.4 HashML-DSA signature over pre-hashed digest `ph`
+    /// with DER-encoded hash algorithm OID `oid_der` (`0x06 || len || value`)
+    /// and context `ctx`: `M' = 0x01 || len(ctx) || ctx || oid_der || ph`.
+    pub fn verify_prehashed_oid(
+        &self,
+        oid_der: &[u8],
+        ph: &[u8],
+        ctx: &[u8],
+        sig: &[u8],
+    ) -> CryptoResult<()> {
+        let m_prime = sign::encode_prehashed_oid(oid_der, ph, ctx)?;
+        self.verify_prehashed(&m_prime, sig)
+    }
+
     /// Verify a signature over a pre-formed message representative `M'`
     /// (FIPS 204 Algorithm 8 `ML-DSA.Verify_internal`).
     pub fn verify_prehashed(&self, m_prime: &[u8], sig: &[u8]) -> CryptoResult<()> {
@@ -260,7 +278,8 @@ impl MlDsaPrivateKey {
         let p = lookup_params(self.variant);
         let priv_exp = sign::expand_priv(&p, &self.bytes)
             .expect("MlDsaPrivateKey bytes are validated on construction");
-        let (t1, _t0) = sign::public_from_private(&p, &priv_exp.rho, &priv_exp.s1, &priv_exp.s2);
+        let (t1, mut t0) = sign::public_from_private(&p, &priv_exp.rho, &priv_exp.s1, &priv_exp.s2);
+        sign::zeroize_polys(&mut t0);
         let pk = encode::pk_encode(&priv_exp.rho, &t1);
         MlDsaPublicKey {
             variant: self.variant,
@@ -281,6 +300,47 @@ impl MlDsaPrivateKey {
     ) -> CryptoResult<Vec<u8>> {
         let m_prime = sign::encode_pure(message, ctx)?;
         self.sign_prehashed(&m_prime, rnd)
+    }
+
+    /// Sign `msg` with context string `ctx` using FIPS 204 §5.2 hedged signing
+    /// (drawing 32 bytes of fresh randomness `rnd` from `rng`).
+    pub fn sign_hedged(
+        &self,
+        msg: &[u8],
+        ctx: &[u8],
+        rng: &mut impl crate::rng::CryptoRng,
+    ) -> CryptoResult<Vec<u8>> {
+        let mut rnd = Zeroizing::new([0u8; 32]);
+        rng.try_fill_bytes(&mut *rnd)?;
+        self.sign(msg, ctx, Some(&*rnd))
+    }
+
+    /// Sign a FIPS 204 §5.4 HashML-DSA pre-hashed digest `ph` with DER-encoded
+    /// hash algorithm OID `oid_der` (`0x06 || len || value`) and context `ctx`:
+    /// `M' = 0x01 || len(ctx) || ctx || oid_der || ph`.
+    pub fn sign_prehashed_oid(
+        &self,
+        oid_der: &[u8],
+        ph: &[u8],
+        ctx: &[u8],
+        rnd: Option<&[u8; 32]>,
+    ) -> CryptoResult<Vec<u8>> {
+        let m_prime = sign::encode_prehashed_oid(oid_der, ph, ctx)?;
+        self.sign_prehashed(&m_prime, rnd)
+    }
+
+    /// Sign a FIPS 204 §5.4 HashML-DSA pre-hashed digest `ph` in hedged mode,
+    /// drawing 32 bytes of fresh randomness from `rng`.
+    pub fn sign_prehashed_oid_hedged(
+        &self,
+        oid_der: &[u8],
+        ph: &[u8],
+        ctx: &[u8],
+        rng: &mut impl crate::rng::CryptoRng,
+    ) -> CryptoResult<Vec<u8>> {
+        let mut rnd = Zeroizing::new([0u8; 32]);
+        rng.try_fill_bytes(&mut *rnd)?;
+        self.sign_prehashed_oid(oid_der, ph, ctx, Some(&*rnd))
     }
 
     /// Sign a pre-formed message representative `M'` (FIPS 204 Algorithm 7
@@ -324,5 +384,53 @@ mod zeroize_tests {
         assert!(!sk.bytes.is_empty());
         sk.zeroize_secrets();
         assert!(sk.bytes.is_empty());
+    }
+
+    #[test]
+    fn hedged_and_prehashed_oid_sign_verify_roundtrip() {
+        struct CounterRng(u64);
+        impl crate::rng::CryptoRng for CounterRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+                for b in out.iter_mut() {
+                    self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    *b = (self.0 >> 33) as u8;
+                }
+                Ok(())
+            }
+        }
+
+        let seed = [0x44u8; 32];
+        let sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &seed).unwrap();
+        let pk = sk.public_key();
+        let mut rng = CounterRng(0xfeed_face_1234_5678);
+
+        let sig1 = sk.sign_hedged(b"hedged msg", b"ctx", &mut rng).unwrap();
+        let sig2 = sk.sign_hedged(b"hedged msg", b"ctx", &mut rng).unwrap();
+        assert_ne!(sig1, sig2, "hedged signatures must randomize");
+        pk.verify(b"hedged msg", b"ctx", &sig1).unwrap();
+        pk.verify(b"hedged msg", b"ctx", &sig2).unwrap();
+
+        // HashML-DSA with SHA-256 DER OID (2.16.840.1.101.3.4.2.1).
+        const SHA256_OID_DER: &[u8] = &[
+            0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
+        ];
+        let ph = crate::hash::sha256::sum256(b"prehashed payload");
+        let sig_ph = sk
+            .sign_prehashed_oid_hedged(SHA256_OID_DER, &ph, b"ph-ctx", &mut rng)
+            .unwrap();
+        pk.verify_prehashed_oid(SHA256_OID_DER, &ph, b"ph-ctx", &sig_ph)
+            .unwrap();
+        assert!(pk
+            .verify_prehashed_oid(SHA256_OID_DER, &ph, b"wrong-ctx", &sig_ph)
+            .is_err());
+        assert!(pk.verify(b"prehashed payload", b"ph-ctx", &sig_ph).is_err());
+
+        // Malformed OID DER encoding is rejected.
+        assert!(sk
+            .sign_prehashed_oid(&[0x05, 0x01, 0x00], &ph, b"", None)
+            .is_err());
+        assert!(sk
+            .sign_prehashed_oid(&[0x06, 0x05, 0x01], &ph, b"", None)
+            .is_err());
     }
 }

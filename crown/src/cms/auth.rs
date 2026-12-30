@@ -6,6 +6,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 use crate::asn1::der::{self, Reader};
 use crate::asn1::pem;
@@ -192,12 +193,13 @@ impl AuthEnvelopedData {
             match recipient {
                 RecipientInfo::KeyTrans(info) => {
                     if info.rid.matches(certificate) {
-                        let cek = info.decrypt(key)?;
+                        let cek = Zeroizing::new(info.decrypt(key)?);
                         return self.decrypt_content(&cek);
                     }
                 }
                 RecipientInfo::KeyAgree(info) => {
                     if let Some(cek) = info.decrypt(key, certificate)? {
+                        let cek = Zeroizing::new(cek);
                         return self.decrypt_content(&cek);
                     }
                 }
@@ -211,7 +213,7 @@ impl AuthEnvelopedData {
     pub fn decrypt_with_password(&self, password: &[u8]) -> CryptoResult<Vec<u8>> {
         for recipient in &self.recipient_infos {
             if let RecipientInfo::Password(info) = recipient {
-                let cek = info.decrypt(password)?;
+                let cek = Zeroizing::new(info.decrypt(password)?);
                 return self.decrypt_content(&cek);
             }
         }
@@ -223,7 +225,7 @@ impl AuthEnvelopedData {
         for recipient in &self.recipient_infos {
             if let RecipientInfo::Kek(info) = recipient {
                 if info.kekid.key_id == key_id {
-                    let cek = info.decrypt(kek)?;
+                    let cek = Zeroizing::new(info.decrypt(kek)?);
                     return self.decrypt_content(&cek);
                 }
             }

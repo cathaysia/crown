@@ -6,6 +6,8 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use subtle::{Choice, ConstantTimeEq, ConstantTimeLess};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier};
@@ -48,12 +50,13 @@ pub fn pbkdf2(
     let hlen = hash.output_len();
     for (block, chunk) in out.chunks_mut(hlen).enumerate() {
         let index = (block as u32 + 1).to_be_bytes();
-        let mut salt_block = salt.to_vec();
+        let mut salt_block = Zeroizing::new(salt.to_vec());
         salt_block.extend_from_slice(&index);
-        let mut u = hash.hmac(password, &salt_block)?;
-        let mut t = u.clone();
+        let mut u = Zeroizing::new(hash.hmac(password, &salt_block)?);
+        let mut t = Zeroizing::new((*u).clone());
         for _ in 1..iterations {
-            u = hash.hmac(password, &u)?;
+            let next_u = Zeroizing::new(hash.hmac(password, &u)?);
+            u = next_u;
             for (a, b) in t.iter_mut().zip(u.iter()) {
                 *a ^= b;
             }
@@ -329,14 +332,14 @@ impl Pbes2 {
         )
     }
 
-    fn derive_key(&self, password: &[u8]) -> CryptoResult<Vec<u8>> {
+    fn derive_key(&self, password: &[u8]) -> CryptoResult<Zeroizing<Vec<u8>>> {
         let key_len = self.key_length.unwrap_or_else(|| self.cipher.key_len());
         if key_len != self.cipher.key_len() {
             return Err(CryptoError::UnsupportedOperation(
                 "pkcs: PBES2 key length differs from the cipher key size",
             ));
         }
-        let mut key = vec![0u8; key_len];
+        let mut key = Zeroizing::new(vec![0u8; key_len]);
         pbkdf2(self.prf, password, &self.salt, self.iterations, &mut key)?;
         Ok(key)
     }
@@ -349,7 +352,7 @@ impl Pbes2 {
             ));
         }
         let key = self.derive_key(password)?;
-        let mut buffer = data.to_vec();
+        let mut buffer = Zeroizing::new(data.to_vec());
         self.cipher.decrypt(&key, &mut buffer)?;
         pkcs7_unpad(&mut buffer, self.cipher.block_size())
     }
@@ -357,9 +360,9 @@ impl Pbes2 {
     /// PKCS#7-pad and encrypt `data`.
     pub fn encrypt(&self, data: &[u8], password: &[u8]) -> CryptoResult<Vec<u8>> {
         let key = self.derive_key(password)?;
-        let mut buffer = pkcs7_pad(data, self.cipher.block_size());
+        let mut buffer = Zeroizing::new(pkcs7_pad(data, self.cipher.block_size()));
         self.cipher.encrypt(&key, &mut buffer)?;
-        Ok(buffer)
+        Ok(core::mem::take(&mut *buffer))
     }
 }
 
@@ -449,8 +452,8 @@ impl LegacyPbe {
         if self.iterations == 0 || self.iterations > MAX_PBE_ITERATIONS {
             return Err(CryptoError::PkiError("pkcs: invalid PBE iterations"));
         }
-        let bmp = pkcs12_password(password);
-        let mut out = data.to_vec();
+        let bmp = Zeroizing::new(pkcs12_password(password));
+        let mut out = Zeroizing::new(data.to_vec());
         match self.kind {
             LegacyPbeKind::Rc4_40 | LegacyPbeKind::Rc4_128 => {
                 let key_len = if self.kind == LegacyPbeKind::Rc4_40 {
@@ -458,80 +461,82 @@ impl LegacyPbe {
                 } else {
                     16
                 };
-                let key = pkcs12kdf::derive(
+                let key = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
                     &self.salt,
                     1,
                     self.iterations as u64,
                     key_len,
-                )?;
+                )?);
                 let mut rc4 = Rc4::new(&key)?;
                 rc4.apply_keystream(&mut out)?;
+                Ok(core::mem::take(&mut *out))
             }
             LegacyPbeKind::DesEde3 | LegacyPbeKind::DesEde2 => {
                 if out.is_empty() || !out.len().is_multiple_of(8) {
                     return Err(CryptoError::PkiError("pkcs: invalid PBE ciphertext length"));
                 }
-                let mut key = pkcs12kdf::derive(
+                let mut key = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
                     &self.salt,
                     1,
                     self.iterations as u64,
                     24,
-                )?;
+                )?);
                 if self.kind == LegacyPbeKind::DesEde2 {
                     // 2-key 3DES: K3 = K1.
-                    let k1: [u8; 8] = key[0..8].try_into().expect("8 bytes");
+                    let mut k1: [u8; 8] = key[0..8].try_into().expect("8 bytes");
                     key[16..24].copy_from_slice(&k1);
+                    k1.zeroize();
                 }
-                let iv = pkcs12kdf::derive(
+                let iv = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
                     &self.salt,
                     2,
                     self.iterations as u64,
                     8,
-                )?;
+                )?);
                 let cipher = TripleDes::new(&key)?;
                 let mut mode = cipher.to_cbc_dec(&iv)?;
                 mode.decrypt(&mut out)?;
-                out = pkcs7_unpad(&mut out, 8)?;
+                pkcs7_unpad(&mut out, 8)
             }
             LegacyPbeKind::Rc2_40 => {
                 if out.is_empty() || !out.len().is_multiple_of(8) {
                     return Err(CryptoError::PkiError("pkcs: invalid PBE ciphertext length"));
                 }
-                let key = pkcs12kdf::derive(
+                let key = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
                     &self.salt,
                     1,
                     self.iterations as u64,
                     5,
-                )?;
-                let iv = pkcs12kdf::derive(
+                )?);
+                let iv = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
                     &self.salt,
                     2,
                     self.iterations as u64,
                     8,
-                )?;
+                )?);
                 let cipher = Rc2::new(&key, Some(40))?;
                 let mut mode = cipher.to_cbc_dec(&iv)?;
                 mode.decrypt(&mut out)?;
-                out = pkcs7_unpad(&mut out, 8)?;
+                pkcs7_unpad(&mut out, 8)
             }
         }
-        Ok(out)
     }
 
     /// PKCS#7-pad and encrypt `data`.
     #[cfg(feature = "legacy")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
     pub fn encrypt(&self, data: &[u8], password: &[u8]) -> CryptoResult<Vec<u8>> {
-        let bmp = pkcs12_password(password);
+        let bmp = Zeroizing::new(pkcs12_password(password));
         match self.kind {
             LegacyPbeKind::Rc4_40 | LegacyPbeKind::Rc4_128 => {
                 let key_len = if self.kind == LegacyPbeKind::Rc4_40 {
@@ -539,68 +544,69 @@ impl LegacyPbe {
                 } else {
                     16
                 };
-                let key = pkcs12kdf::derive(
+                let key = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
                     &self.salt,
                     1,
                     self.iterations as u64,
                     key_len,
-                )?;
-                let mut out = data.to_vec();
+                )?);
+                let mut out = Zeroizing::new(data.to_vec());
                 let mut rc4 = Rc4::new(&key)?;
                 rc4.apply_keystream(&mut out)?;
-                Ok(out)
+                Ok(core::mem::take(&mut *out))
             }
             LegacyPbeKind::DesEde3 | LegacyPbeKind::DesEde2 => {
-                let mut key = pkcs12kdf::derive(
+                let mut key = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
                     &self.salt,
                     1,
                     self.iterations as u64,
                     24,
-                )?;
+                )?);
                 if self.kind == LegacyPbeKind::DesEde2 {
-                    let k1: [u8; 8] = key[0..8].try_into().expect("8 bytes");
+                    let mut k1: [u8; 8] = key[0..8].try_into().expect("8 bytes");
                     key[16..24].copy_from_slice(&k1);
+                    k1.zeroize();
                 }
-                let iv = pkcs12kdf::derive(
+                let iv = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
                     &self.salt,
                     2,
                     self.iterations as u64,
                     8,
-                )?;
-                let mut out = pkcs7_pad(data, 8);
+                )?);
+                let mut out = Zeroizing::new(pkcs7_pad(data, 8));
                 let cipher = TripleDes::new(&key)?;
                 let mut mode = cipher.to_cbc_enc(&iv)?;
                 mode.encrypt(&mut out)?;
-                Ok(out)
+                Ok(core::mem::take(&mut *out))
             }
             LegacyPbeKind::Rc2_40 => {
-                let key = pkcs12kdf::derive(
+                let key = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
                     &self.salt,
                     1,
                     self.iterations as u64,
                     5,
-                )?;
-                let iv = pkcs12kdf::derive(
+                )?);
+                let iv = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
                     &bmp,
                     &self.salt,
                     2,
                     self.iterations as u64,
                     8,
-                )?;
-                let mut out = pkcs7_pad(data, 8);
+                )?);
+                let mut out = Zeroizing::new(pkcs7_pad(data, 8));
                 let cipher = Rc2::new(&key, Some(40))?;
                 let mut mode = cipher.to_cbc_enc(&iv)?;
                 mode.encrypt(&mut out)?;
-                Ok(out)
+                Ok(core::mem::take(&mut *out))
             }
         }
     }
@@ -611,11 +617,11 @@ pub fn decrypt_private_key(
     info: &EncryptedPrivateKeyInfo,
     password: &[u8],
 ) -> CryptoResult<PrivateKeyInfo> {
-    let plaintext = if info.algorithm.oid.matches(oid::OID_PBES2) {
+    let plaintext = Zeroizing::new(if info.algorithm.oid.matches(oid::OID_PBES2) {
         Pbes2::parse(&info.algorithm)?.decrypt(&info.encrypted_data, password)?
     } else {
         LegacyPbe::parse(&info.algorithm)?.decrypt(&info.encrypted_data, password)?
-    };
+    });
     PrivateKeyInfo::parse(&plaintext)
 }
 
@@ -670,24 +676,51 @@ pub fn pkcs12_password(password: &[u8]) -> Vec<u8> {
 }
 
 /// PKCS#7 padding.
+///
+/// Returns `data` unchanged if `block_size` is outside `1..=255`.
 pub fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
+    if block_size == 0 || block_size > 255 {
+        return data.to_vec();
+    }
     let pad = block_size - (data.len() % block_size);
-    let mut out = data.to_vec();
+    let mut out = Vec::with_capacity(data.len() + pad);
+    out.extend_from_slice(data);
     out.extend(core::iter::repeat_n(pad as u8, pad));
     out
 }
 
-/// PKCS#7 unpadding.
+/// Constant-time PKCS#7 unpadding (zeroizing `data` on error).
 pub fn pkcs7_unpad(data: &mut Vec<u8>, block_size: usize) -> CryptoResult<Vec<u8>> {
-    let pad = *data
-        .last()
-        .ok_or(CryptoError::PkiError("pkcs: empty plaintext"))? as usize;
-    if pad == 0 || pad > block_size || pad > data.len() {
+    if data.is_empty() {
+        return Err(CryptoError::PkiError("pkcs: empty plaintext"));
+    }
+    if block_size == 0 || block_size > 255 {
+        data.zeroize();
         return Err(CryptoError::PkiError("pkcs: invalid padding"));
     }
-    if data[data.len() - pad..].iter().any(|&b| b as usize != pad) {
+    let tail_len = data.len().min(block_size);
+    let tail = &data[data.len() - tail_len..];
+    let pad_byte = tail[tail_len - 1];
+    let pad = pad_byte as usize;
+    let pad_u32 = pad_byte as u32;
+    let tail_len_u32 = tail_len as u32;
+
+    let pad_nonzero = !pad_u32.ct_eq(&0);
+    let pad_le_tail = !tail_len_u32.ct_lt(&pad_u32);
+    let mut bad_pad = Choice::from(0u8);
+    for (i, &b) in tail.iter().enumerate() {
+        let in_pad = !((i as u32 + pad_u32).ct_lt(&tail_len_u32));
+        let mismatch = !b.ct_eq(&pad_byte);
+        bad_pad |= in_pad & mismatch;
+    }
+
+    let valid = pad_nonzero & pad_le_tail & !bad_pad;
+    if !bool::from(valid) {
+        data.zeroize();
         return Err(CryptoError::PkiError("pkcs: invalid padding"));
     }
-    data.truncate(data.len() - pad);
+    let new_len = data.len() - pad;
+    data[new_len..].zeroize();
+    data.truncate(new_len);
     Ok(core::mem::take(data))
 }

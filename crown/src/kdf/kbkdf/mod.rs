@@ -28,6 +28,7 @@ use zeroize::Zeroizing;
 
 /// SP 800-108 operation mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Mode {
     /// SP 800-108 §5.1 counter mode.
     Counter,

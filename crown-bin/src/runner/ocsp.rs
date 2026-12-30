@@ -70,6 +70,7 @@ pub fn run_ocsp(args: ArgsOcsp) -> anyhow::Result<()> {
                         );
                     }
                     CertStatus::Unknown => println!("Status: unknown"),
+                    _ => println!("Status: unknown"),
                 }
                 if let Some(cert) = &cert {
                     let certificate = pki::load_certificate(cert)?;

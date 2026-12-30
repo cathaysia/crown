@@ -120,10 +120,10 @@ impl Aes {
         }
     }
 
-    /// creates and returns a new [cipher.Block].
-    /// The key argument should be the AES key,
-    /// either 16, 24, or 32 bytes to select
-    /// AES-128, AES-192, or AES-256.
+    /// Creates and returns a new [`Aes`] block cipher.
+    ///
+    /// The `key` argument must be 16, 24, or 32 bytes to select AES-128,
+    /// AES-192, or AES-256.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
         match key.len() {
             AES128_KEY_SIZE | AES192_KEY_SIZE | AES256_KEY_SIZE => {
@@ -398,38 +398,11 @@ impl Aes {
         }
         *iv = prev_ct;
     }
-}
-
-impl Drop for Aes {
-    fn drop(&mut self) {
-        self.zeroize_secrets();
-    }
-}
-
-impl BlockCipher for Aes {
-    fn block_size(&self) -> usize {
-        Self::BLOCK_SIZE
-    }
-
-    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
-        if inout.len() != Self::BLOCK_SIZE {
-            return Err(CryptoError::InvalidBlockSize(inout.len()));
-        }
-
-        self.encrypt_block_internal(inout);
-        Ok(())
-    }
-
-    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
-        if inout.len() != Self::BLOCK_SIZE {
-            return Err(CryptoError::InvalidBlockSize(inout.len()));
-        }
-
-        self.decrypt_block_internal(inout);
-        Ok(())
-    }
-
-    fn bulk_crypt(&self, inout: &mut [u8], enc: bool) -> bool {
+    /// Fused multi-block ECB fast path over a whole multiple of `BLOCK_SIZE`
+    /// bytes in place, returning `true` when hardware instructions processed
+    /// `inout`. Internal dispatch hook used by `modes::ecb`.
+    #[allow(dead_code)]
+    pub(crate) fn bulk_crypt(&self, inout: &mut [u8], enc: bool) -> bool {
         #[cfg(crown_x86_64_asm)]
         {
             if aesni::supported() && inout.len().is_multiple_of(Self::BLOCK_SIZE) {
@@ -474,6 +447,42 @@ impl BlockCipher for Aes {
         )))]
         let _ = (inout, enc);
         false
+    }
+}
+
+impl Zeroize for Aes {
+    fn zeroize(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
+impl Drop for Aes {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
+impl BlockCipher for Aes {
+    fn block_size(&self) -> usize {
+        Self::BLOCK_SIZE
+    }
+
+    fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+
+        self.encrypt_block_internal(inout);
+        Ok(())
+    }
+
+    fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+        if inout.len() != Self::BLOCK_SIZE {
+            return Err(CryptoError::InvalidBlockSize(inout.len()));
+        }
+
+        self.decrypt_block_internal(inout);
+        Ok(())
     }
 }
 

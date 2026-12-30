@@ -7,20 +7,21 @@
 //! verification, and classical / post-quantum hybrid key exchange on arbitrary
 //! untrusted inputs.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use arbitrary::Arbitrary;
 use crown::x509::{Certificate, CertificateList, Store, VerifyFlags};
 use crown_rustls::{
     cipher_suite, default_provider, kx_group, sign, CrownClientCertVerifier,
-    CrownServerCertVerifier, SUPPORTED_SIG_ALGS,
+    CrownServerCertVerifier, Ticketer, SUPPORTED_SIG_ALGS,
 };
 use libfuzzer_sys::fuzz_target;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{ActiveKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup};
 use rustls::ffdhe_groups::FfdheGroup;
 use rustls::server::danger::ClientCertVerifier;
+use rustls::server::ProducesTickets;
 use rustls::sign::{CertifiedKey, Signer, SigningKey, SingleCertAndKey};
 use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, UnbufferedStatus};
@@ -119,6 +120,22 @@ enum Action {
         exercise_client_complete: bool,
         exercise_hybrid_fallback: bool,
     },
+    Ticketer {
+        payload: Vec<u8>,
+        fuzzed_ticket: Vec<u8>,
+        tamper_byte: u16,
+    },
+}
+
+fn shared_ticketer() -> &'static Arc<dyn ProducesTickets> {
+    static TICKETER: OnceLock<Arc<dyn ProducesTickets>> = OnceLock::new();
+    TICKETER.get_or_init(|| {
+        let t = Ticketer::new().expect("crown-rustls Ticketer::new");
+        // Seed maximum_ciphertext_len so arbitrary fuzzed tickets up to MAX_INPUT_LEN
+        // reach key-name comparison and AEAD decryption rather than failing early on len=0.
+        let _ = t.encrypt(&vec![0u8; MAX_INPUT_LEN]);
+        t
+    })
 }
 
 fn clamp(bytes: &[u8]) -> &[u8] {
@@ -132,6 +149,7 @@ fn map_flags(bits: u8) -> VerifyFlags {
         policy_check: bits & 0x04 != 0,
         explicit_policy: bits & 0x08 != 0,
         inhibit_any_policy: bits & 0x10 != 0,
+        inhibit_map: bits & 0x80 != 0,
         x509_strict: bits & 0x20 != 0,
         partial_chain: bits & 0x40 != 0,
     }
@@ -579,6 +597,31 @@ fuzz_target!(|action: Action| {
                     }
                 }
             }
+        }
+        Action::Ticketer {
+            payload,
+            fuzzed_ticket,
+            tamper_byte,
+        } => {
+            let ticketer = shared_ticketer();
+            let msg = clamp(&payload);
+            if let Some(mut ticket) = ticketer.encrypt(msg) {
+                assert_eq!(
+                    ticketer.decrypt(&ticket).as_deref(),
+                    Some(msg),
+                    "ticketer failed to decrypt its own ticket"
+                );
+                if !ticket.is_empty() {
+                    let idx = tamper_byte as usize % ticket.len();
+                    ticket[idx] ^= 1;
+                    assert_eq!(
+                        ticketer.decrypt(&ticket),
+                        None,
+                        "ticketer accepted tampered ticket"
+                    );
+                }
+            }
+            let _ = ticketer.decrypt(clamp(&fuzzed_ticket));
         }
     }
 });

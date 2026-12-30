@@ -9,11 +9,12 @@ use crate::block::serpent::Serpent;
 use crate::block::sm4::Sm4;
 use crate::block::twofish::Twofish;
 use crate::{
-    aead::Aead,
+    aead::{Aead, AeadUser},
     error::{CryptoError, CryptoResult},
 };
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 trait ErasedAeadInner: Send + Sync {
     fn tag_size(&self) -> usize;
@@ -96,7 +97,7 @@ macro_rules! impl_gcm_aead_cipher {
                     actual: key.len(),
                 });
             }
-            let mut k = [0u8; 16];
+            let mut k = Zeroizing::new([0u8; 16]);
             k.copy_from_slice(key);
             Ok(Self::new_impl(AsconAead128::new(&k)))
         }
@@ -286,6 +287,16 @@ impl EvpAeadCipher {
         let (inout, tag) = inout.split_at_mut(pos);
         self.open_in_place_separate_tag(inout, tag, nonce, additional_data)?;
         Ok(inout)
+    }
+}
+
+impl AeadUser for EvpAeadCipher {
+    fn nonce_size(&self) -> usize {
+        self.0.nonce_size()
+    }
+
+    fn tag_size(&self) -> usize {
+        self.0.tag_size()
     }
 }
 

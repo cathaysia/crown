@@ -82,7 +82,7 @@ impl Drop for ShakeReader {
 }
 
 /// [Sha3] is a SHA-3 hash implementation.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Sha3<const N: usize> {
     /// main state of the hash
     pub(super) a: [u8; 1600 / 8], // 200 bytes
@@ -105,6 +105,21 @@ pub struct Sha3<const N: usize> {
     ///     "Draft FIPS 202: SHA-3 Standard: Permutation-Based Hash and
     ///      Extendable-Output Functions (May 2014)"
     pub(super) dsbyte: u8,
+}
+
+impl<const N: usize> core::fmt::Debug for Sha3<N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sha3").finish_non_exhaustive()
+    }
+}
+
+impl<const N: usize> Drop for Sha3<N> {
+    fn drop(&mut self) {
+        self.a.zeroize();
+        self.n.zeroize();
+        self.rate.zeroize();
+        self.dsbyte.zeroize();
+    }
 }
 
 impl<const N: usize> Sha3<N> {
@@ -164,8 +179,8 @@ impl<const N: usize> HashUser for Sha3<N> {
 
     /// Reset resets the Digest to its initial state.
     fn reset(&mut self) {
-        // Zero the permutation's state.
-        self.a.fill(0);
+        // Zeroize the permutation's sponge state.
+        self.a.zeroize();
         self.n = 0;
     }
 }
@@ -195,6 +210,7 @@ const MAGIC_KECCAK: &[u8] = b"sha\x0b";
 pub(crate) const MARSHALED_SIZE: usize = 4 + 1 + 200 + 1 + 1;
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl<const N: usize> Marshalable for Sha3<N> {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE

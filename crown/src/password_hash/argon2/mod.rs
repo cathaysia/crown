@@ -1,33 +1,33 @@
-//! Module argon2 implements the key derivation function Argon2.
+//! Module argon2 implements the key derivation function Argon2 (RFC 9106).
 //! Argon2 was selected as the winner of the Password Hashing Competition and can
 //! be used to derive cryptographic keys from passwords.
 //!
 //! For a detailed specification of Argon2 see [^1].
 //!
-//! If you aren't sure which function you need, use Argon2id (IDKey) and
+//! If you aren't sure which function you need, use Argon2id ([`id_key`]) and
 //! the parameter recommendations for your scenario.
 //!
 //! # Argon2i
 //!
-//! Argon2i (implemented by Key) is the side-channel resistant version of Argon2.
+//! Argon2i (implemented by [`key`]) is the side-channel resistant version of Argon2.
 //! It uses data-independent memory access, which is preferred for password
 //! hashing and password-based key derivation. Argon2i requires more passes over
 //! memory than Argon2id to protect from trade-off attacks. The recommended
-//! parameters (taken from [^2]) for non-interactive operations are time=3 and to
+//! parameters (taken from [^2]) for non-interactive operations are `time = 3` and to
 //! use the maximum available memory.
 //!
 //! # Argon2id
 //!
-//! Argon2id (implemented by IDKey) is a hybrid version of Argon2 combining
+//! Argon2id (implemented by [`id_key`]) is a hybrid version of Argon2 combining
 //! Argon2i and Argon2d. It uses data-independent memory access for the first
 //! half of the first iteration over the memory and data-dependent memory access
 //! for the rest. Argon2id is side-channel resistant and provides better brute-
 //! force cost savings due to time-memory tradeoffs than Argon2i. The recommended
-//! parameters for non-interactive operations (taken from [^2]) are time=1 and to
+//! parameters for non-interactive operations (taken from [^2]) are `time = 1` and to
 //! use the maximum available memory.
 //!
-//! [^1]: <https://github.com/P-H-C/phc-winner-argon2/blob/master/argon2-specs.pdf>
-//! [^2]: <https://tools.ietf.org/html/draft-irtf-cfrg-argon2-03#section-9.3>
+//! [^1]: <https://www.rfc-editor.org/rfc/rfc9106.html>
+//! [^2]: <https://www.rfc-editor.org/rfc/rfc9106.html#section-4>
 
 mod blake2_hash;
 mod blamka_generic;
@@ -42,16 +42,21 @@ use crate::core::Update;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hash::blake2b::SIZE as BLAKE2B_SIZE;
 use crate::hash::{DynHash, HashUser};
-use alloc::vec;
+use crate::utils::subtle::constant_time_eq;
 use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};
 
 use blake2_hash::blake2b_hash;
 
-// The Argon2 version implemented by this package.
+// The Argon2 version implemented by this module.
 const VERSION: u32 = 0x13;
 
+/// Hard upper bound on Argon2 memory cost (4 GiB in KiB) to prevent untrusted
+/// parameter DoS / multi-terabyte allocation attempts.
+const MAX_MEMORY_KIB: u32 = 4 * 1024 * 1024;
+
 /// Argon2 variant selector (RFC 9106).
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub enum ArgonMode {
@@ -82,10 +87,13 @@ struct Argon2Memory {
 }
 
 impl Argon2Memory {
-    fn new(num_blocks: usize) -> Self {
-        Self {
-            blocks: vec![[0u64; BLOCK_LENGTH]; num_blocks],
-        }
+    fn try_new(num_blocks: usize) -> CryptoResult<Self> {
+        let mut blocks = Vec::new();
+        blocks
+            .try_reserve_exact(num_blocks)
+            .map_err(|_| CryptoError::InvalidParameter("argon2: memory allocation failed"))?;
+        blocks.resize(num_blocks, [0u64; BLOCK_LENGTH]);
+        Ok(Self { blocks })
     }
 
     fn as_slice(&self) -> &[Block] {
@@ -111,26 +119,18 @@ impl Drop for Argon2Memory {
     }
 }
 
-// Key derives a key from the password, salt, and cost parameters using Argon2i
-// returning a byte slice of length keyLen that can be used as cryptographic
-// key. The CPU cost and parallelism degree must be greater than zero.
-//
-// For example, you can get a derived key for e.g. AES-256 (which needs a
-// 32-byte key) by doing:
-//
-//	key := argon2.Key([]byte("some password"), salt, 3, 32*1024, 4, 32)
-//
-// The draft RFC recommends[2] time=3, and memory=32*1024 is a sensible number.
-// If using that amount of memory (32 MB) is not possible in some contexts then
-// the time parameter can be increased to compensate.
-//
-// The time parameter specifies the number of passes over the memory and the
-// memory parameter specifies the size of the memory in KiB. For example
-// memory=32*1024 sets the memory cost to ~32 MB. The number of threads can be
-// adjusted to the number of available CPUs. The cost parameters should be
-// increased as memory latency and CPU parallelism increases. Remember to get a
-// good random salt.
 /// Derives a key of `key_len` bytes using Argon2i ([`ArgonMode::ARGON2I`]).
+///
+/// The CPU cost (`time`), memory cost (`memory`, in KiB), and parallelism
+/// degree (`threads`) must all be greater than zero.
+///
+/// ```rust
+/// use crown::password::argon2;
+///
+/// let salt = b"random-16-byte-s";
+/// let dk = argon2::key(b"some password", salt, 1, 64, 1, 32).unwrap();
+/// assert_eq!(dk.len(), 32);
+/// ```
 pub fn key(
     password: &[u8],
     salt: &[u8],
@@ -152,27 +152,39 @@ pub fn key(
     )
 }
 
-// IDKey derives a key from the password, salt, and cost parameters using
-// Argon2id returning a byte slice of length keyLen that can be used as
-// cryptographic key. The CPU cost and parallelism degree must be greater than
-// zero.
-//
-// For example, you can get a derived key for e.g. AES-256 (which needs a
-// 32-byte key) by doing:
-//
-//	key := argon2.IDKey([]byte("some password"), salt, 1, 64*1024, 4, 32)
-//
-// The draft RFC recommends[2] time=1, and memory=64*1024 is a sensible number.
-// If using that amount of memory (64 MB) is not possible in some contexts then
-// the time parameter can be increased to compensate.
-//
-// The time parameter specifies the number of passes over the memory and the
-// memory parameter specifies the size of the memory in KiB. For example
-// memory=64*1024 sets the memory cost to ~64 MB. The number of threads can be
-// adjusted to the numbers of available CPUs. The cost parameters should be
-// increased as memory latency and CPU parallelism increases. Remember to get a
-// good random salt.
+/// Verifies `password` against an `expected` Argon2i derived key in constant time.
+pub fn verify(
+    password: &[u8],
+    salt: &[u8],
+    time: u32,
+    memory: u32,
+    threads: u8,
+    expected: &[u8],
+) -> CryptoResult<()> {
+    if expected.is_empty() {
+        return Err(CryptoError::InvalidLength);
+    }
+    let key_len = u32::try_from(expected.len()).map_err(|_| CryptoError::InvalidLength)?;
+    let derived = Zeroizing::new(key(password, salt, time, memory, threads, key_len)?);
+    if constant_time_eq(&derived, expected) {
+        Ok(())
+    } else {
+        Err(CryptoError::MismatchedHashAndPassword)
+    }
+}
+
 /// Derives a key of `key_len` bytes using Argon2id ([`ArgonMode::ARGON2ID`]).
+///
+/// The CPU cost (`time`), memory cost (`memory`, in KiB), and parallelism
+/// degree (`threads`) must all be greater than zero.
+///
+/// ```rust
+/// use crown::password::argon2;
+///
+/// let salt = b"random-16-byte-s";
+/// let dk = argon2::id_key(b"some password", salt, 1, 64, 1, 32).unwrap();
+/// assert_eq!(dk.len(), 32);
+/// ```
 pub fn id_key(
     password: &[u8],
     salt: &[u8],
@@ -194,6 +206,27 @@ pub fn id_key(
     )
 }
 
+/// Verifies `password` against an `expected` Argon2id derived key in constant time.
+pub fn id_verify(
+    password: &[u8],
+    salt: &[u8],
+    time: u32,
+    memory: u32,
+    threads: u8,
+    expected: &[u8],
+) -> CryptoResult<()> {
+    if expected.is_empty() {
+        return Err(CryptoError::InvalidLength);
+    }
+    let key_len = u32::try_from(expected.len()).map_err(|_| CryptoError::InvalidLength)?;
+    let derived = Zeroizing::new(id_key(password, salt, time, memory, threads, key_len)?);
+    if constant_time_eq(&derived, expected) {
+        Ok(())
+    } else {
+        Err(CryptoError::MismatchedHashAndPassword)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn derive_key(
     mode: ArgonMode,
@@ -213,6 +246,17 @@ fn derive_key(
         return Err(CryptoError::InvalidParameter(
             "argon2: parallelism degree too low",
         ));
+    }
+    if memory == 0 {
+        return Err(CryptoError::InvalidParameter("argon2: memory must be > 0"));
+    }
+    if memory > MAX_MEMORY_KIB {
+        return Err(CryptoError::InvalidParameter(
+            "argon2: memory exceeds maximum limit",
+        ));
+    }
+    if key_len == 0 {
+        return Err(CryptoError::InvalidLength);
     }
 
     let mut h0 = init_hash(
@@ -271,19 +315,23 @@ fn init_hash(
 
     b2.0.update(&*params);
 
-    tmp.copy_from_slice(&(password.len() as u32).to_le_bytes());
+    let pw_len = u32::try_from(password.len()).map_err(|_| CryptoError::MessageTooLarge)?;
+    tmp.copy_from_slice(&pw_len.to_le_bytes());
     b2.0.update(&*tmp);
     b2.0.update(password);
 
-    tmp.copy_from_slice(&(salt.len() as u32).to_le_bytes());
+    let salt_len = u32::try_from(salt.len()).map_err(|_| CryptoError::MessageTooLarge)?;
+    tmp.copy_from_slice(&salt_len.to_le_bytes());
     b2.0.update(&*tmp);
     b2.0.update(salt);
 
-    tmp.copy_from_slice(&(key.len() as u32).to_le_bytes());
+    let secret_len = u32::try_from(key.len()).map_err(|_| CryptoError::MessageTooLarge)?;
+    tmp.copy_from_slice(&secret_len.to_le_bytes());
     b2.0.update(&*tmp);
     b2.0.update(key);
 
-    tmp.copy_from_slice(&(data.len() as u32).to_le_bytes());
+    let data_len = u32::try_from(data.len()).map_err(|_| CryptoError::MessageTooLarge)?;
+    tmp.copy_from_slice(&data_len.to_le_bytes());
     b2.0.update(&*tmp);
     b2.0.update(data);
 
@@ -298,7 +346,7 @@ fn init_blocks(
     threads: u32,
 ) -> CryptoResult<Argon2Memory> {
     let mut block0 = Zeroizing::new([0u8; 1024]);
-    let mut blocks = Argon2Memory::new(memory as usize);
+    let mut blocks = Argon2Memory::try_new(memory as usize)?;
 
     for lane in 0..threads {
         let j = (lane * (memory / threads)) as usize;
@@ -457,7 +505,12 @@ fn extract_key(blocks: &[Block], memory: u32, threads: u32, key_len: u32) -> Cry
         block_bytes[i * 8..(i + 1) * 8].copy_from_slice(&v.to_le_bytes());
     }
 
-    let mut key = Zeroizing::new(vec![0u8; key_len as usize]);
+    let mut key_vec = Vec::new();
+    key_vec
+        .try_reserve_exact(key_len as usize)
+        .map_err(|_| CryptoError::InvalidParameter("argon2: memory allocation failed"))?;
+    key_vec.resize(key_len as usize, 0u8);
+    let mut key = Zeroizing::new(key_vec);
     blake2b_hash(&mut key, &*block_bytes)?;
 
     Ok(core::mem::take(&mut *key))
@@ -552,5 +605,57 @@ mod zeroize_tests {
             .as_slice()
             .iter()
             .all(|block| block.iter().all(|&w| w == 0)));
+    }
+
+    #[test]
+    fn argon2_validates_memory_and_verifies_constant_time() {
+        assert_eq!(
+            id_key(b"pw", b"saltsaltsalt", 1, 0, 1, 32),
+            Err(CryptoError::InvalidParameter("argon2: memory must be > 0"))
+        );
+        assert_eq!(
+            id_key(b"pw", b"saltsaltsalt", 1, u32::MAX, 1, 32),
+            Err(CryptoError::InvalidParameter(
+                "argon2: memory exceeds maximum limit"
+            ))
+        );
+        assert_eq!(
+            id_key(b"pw", b"saltsaltsalt", 1, 64, 1, 0),
+            Err(CryptoError::InvalidLength)
+        );
+        assert!(matches!(
+            Argon2Memory::try_new(usize::MAX),
+            Err(CryptoError::InvalidParameter(
+                "argon2: memory allocation failed"
+            ))
+        ));
+
+        let dk_i = key(b"correct-pw", b"saltsaltsalt", 1, 64, 1, 32).unwrap();
+        assert_eq!(
+            verify(b"correct-pw", b"saltsaltsalt", 1, 64, 1, &dk_i),
+            Ok(())
+        );
+        assert_eq!(
+            verify(b"wrong-pw", b"saltsaltsalt", 1, 64, 1, &dk_i),
+            Err(CryptoError::MismatchedHashAndPassword)
+        );
+        assert_eq!(
+            verify(b"correct-pw", b"saltsaltsalt", 1, 64, 1, &[]),
+            Err(CryptoError::InvalidLength)
+        );
+
+        let dk_id = id_key(b"correct-pw", b"saltsaltsalt", 1, 64, 1, 32).unwrap();
+        assert_eq!(
+            id_verify(b"correct-pw", b"saltsaltsalt", 1, 64, 1, &dk_id),
+            Ok(())
+        );
+        assert_eq!(
+            id_verify(b"wrong-pw", b"saltsaltsalt", 1, 64, 1, &dk_id),
+            Err(CryptoError::MismatchedHashAndPassword)
+        );
+        assert_eq!(
+            id_verify(b"correct-pw", b"saltsaltsalt", 1, 64, 1, &[]),
+            Err(CryptoError::InvalidLength)
+        );
     }
 }

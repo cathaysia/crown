@@ -7,6 +7,8 @@ use crate::{
     core::{ExtendableOutput, Update},
     hash::{Hash, HashUser},
 };
+#[cfg(feature = "alloc")]
+use zeroize::Zeroize;
 
 #[cfg(feature = "alloc")]
 use alloc::vec;
@@ -30,6 +32,13 @@ pub struct Shake<const N: usize> {
 impl<const N: usize> core::fmt::Debug for Shake<N> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Shake").finish_non_exhaustive()
+    }
+}
+
+impl<const N: usize> Drop for Shake<N> {
+    fn drop(&mut self) {
+        #[cfg(feature = "alloc")]
+        self.init_block.zeroize();
     }
 }
 
@@ -84,12 +93,14 @@ pub(crate) fn new_cshake<const N: usize>(n: &[u8], s: &[u8], rate: usize, dsbyte
         .extend_from_slice(&left_encode((s.len() * 8) as u64));
     c.init_block.extend_from_slice(s);
 
-    let padded = bytepad(&c.init_block, c.d.rate);
+    let mut padded = bytepad(&c.init_block, c.d.rate);
     c.d.update(&padded);
+    padded.zeroize();
     c
 }
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl<const N: usize> Marshalable for Shake<N> {
     fn marshal_size(&self) -> usize {
         #[cfg(feature = "alloc")]
@@ -150,7 +161,7 @@ impl<const N: usize> ExtendableOutput for Shake<N> {
     type Reader = ShakeReader;
 
     fn finalize_xof(self) -> ShakeReader {
-        self.d.into_reader()
+        self.d.clone().into_reader()
     }
 }
 
@@ -167,8 +178,9 @@ impl<const N: usize> HashUser for Shake<N> {
         self.d.reset();
         #[cfg(feature = "alloc")]
         if !self.init_block.is_empty() {
-            let padded = bytepad(&self.init_block, self.d.rate);
+            let mut padded = bytepad(&self.init_block, self.d.rate);
             self.d.update(&padded);
+            padded.zeroize();
         }
     }
 }
@@ -180,8 +192,8 @@ impl<const N: usize> Hash<N> for Shake<N> {
         self.d.sum()
     }
 
-    fn finalize(self) -> [u8; N] {
-        self.d.finalize()
+    fn finalize(mut self) -> [u8; N] {
+        self.d.sum()
     }
 }
 
@@ -226,6 +238,7 @@ macro_rules! impl_shake_wrapper_traits {
         }
 
         #[cfg(feature = "marshal")]
+        #[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
         impl Marshalable for $name {
             fn marshal_size(&self) -> usize {
                 self.0.marshal_size()
@@ -296,6 +309,7 @@ impl_shake_wrapper_traits!(Shake256, 64);
 
 /// NIST SP 800-185 cSHAKE128 customizable extendable-output function.
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 #[repr(transparent)]
 #[derive(Clone)]
 pub struct CShake128(Shake<32>);
@@ -320,6 +334,7 @@ impl_shake_wrapper_traits!(CShake128, 32);
 
 /// NIST SP 800-185 cSHAKE256 customizable extendable-output function.
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 #[repr(transparent)]
 #[derive(Clone)]
 pub struct CShake256(Shake<64>);

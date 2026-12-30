@@ -68,6 +68,57 @@ impl AttributeTypeAndValue {
     pub fn text(&self) -> CryptoResult<String> {
         der::decode_string(self.tag, &self.value)
     }
+
+    /// Compare two attributes using RFC 5280 §7.1 canonical string matching
+    /// (case-insensitive, whitespace-collapsed across `PrintableString`,
+    /// `UTF8String`, `IA5String`, `TeletexString`, `VisibleString`, and
+    /// `BMPString`).
+    #[must_use]
+    pub fn canonical_eq(&self, other: &Self) -> bool {
+        if self.oid != other.oid {
+            return false;
+        }
+        if is_comparable_string_tag(self.tag) && is_comparable_string_tag(other.tag) {
+            if let (Ok(left), Ok(right)) = (self.text(), other.text()) {
+                return canonicalize_dn_string(&left) == canonicalize_dn_string(&right);
+            }
+        }
+        self.tag == other.tag && self.value == other.value
+    }
+}
+
+fn is_comparable_string_tag(tag: Tag) -> bool {
+    matches!(
+        tag,
+        der::UTF8_STRING
+            | der::PRINTABLE_STRING
+            | der::IA5_STRING
+            | der::TELETEX_STRING
+            | der::VISIBLE_STRING
+            | der::BMP_STRING
+    )
+}
+
+/// RFC 5280 §7.1 / RFC 4518 string canonicalization: trim leading and trailing
+/// whitespace, collapse internal runs of whitespace to a single ASCII space,
+/// and case-fold.
+fn canonicalize_dn_string(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_space = false;
+    for ch in input.trim().chars() {
+        if ch.is_whitespace() {
+            if !in_space {
+                out.push(' ');
+                in_space = true;
+            }
+        } else {
+            in_space = false;
+            for lower in ch.to_lowercase() {
+                out.push(lower);
+            }
+        }
+    }
+    out
 }
 
 /// A relative distinguished name: `SET OF AttributeTypeAndValue`.
@@ -75,6 +126,36 @@ impl AttributeTypeAndValue {
 pub struct Rdn {
     /// The attributes in this RDN.
     pub attributes: Vec<AttributeTypeAndValue>,
+}
+
+impl Rdn {
+    /// Compare two RDNs using RFC 5280 §7.1 canonical matching (order-independent
+    /// over the `SET OF AttributeTypeAndValue`).
+    #[must_use]
+    pub fn canonical_eq(&self, other: &Self) -> bool {
+        if self.attributes.len() != other.attributes.len() {
+            return false;
+        }
+        match self.attributes.len() {
+            0 => true,
+            1 => self.attributes[0].canonical_eq(&other.attributes[0]),
+            n => {
+                let mut used = alloc::vec![false; n];
+                for left in &self.attributes {
+                    let Some(pos) = other
+                        .attributes
+                        .iter()
+                        .enumerate()
+                        .position(|(i, right)| !used[i] && left.canonical_eq(right))
+                    else {
+                        return false;
+                    };
+                    used[pos] = true;
+                }
+                true
+            }
+        }
+    }
 }
 
 /// An X.500 `Name`: `SEQUENCE OF RelativeDistinguishedName`.
@@ -85,6 +166,16 @@ pub struct Name {
 }
 
 impl Name {
+    /// Compare two distinguished names using RFC 5280 §7.1 canonical matching.
+    #[must_use]
+    pub fn canonical_eq(&self, other: &Self) -> bool {
+        self.rdns.len() == other.rdns.len()
+            && self
+                .rdns
+                .iter()
+                .zip(other.rdns.iter())
+                .all(|(left, right)| left.canonical_eq(right))
+    }
     /// Build a name from a single common-name attribute.
     pub fn from_common_name(common_name: &str) -> Self {
         Name {

@@ -29,10 +29,12 @@
 use crate::block::aes::Aes;
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
-use crate::utils::subtle::constant_time_eq;
 use alloc::vec;
 use alloc::vec::Vec;
-use zeroize::Zeroize;
+use subtle::{
+    Choice, ConditionallySelectable, ConstantTimeEq, ConstantTimeGreater, ConstantTimeLess,
+};
+use zeroize::{Zeroize, Zeroizing};
 
 #[cfg(test)]
 mod vectors;
@@ -381,6 +383,102 @@ impl Hmac {
         d.zeroize();
         outer.finalize()
     }
+
+    /// Constant-time Lucky13-resistant HMAC over `aad[..TLS_AAD_LEN] || plain[..inp_len]`,
+    /// always compressing the exact same number of blocks regardless of the secret
+    /// `inp_len` in `[min_payload_len, max_payload_len]` (where
+    /// `min_payload_len = max_payload_len.saturating_sub(255)`).
+    fn mac_constant_time(
+        &self,
+        aad: &[u8; TLS_AAD_LEN],
+        plain: &[u8],
+        inp_len: usize,
+        max_payload_len: usize,
+    ) -> [u8; SHA256_MAC_LEN] {
+        let min_payload_len = max_payload_len.saturating_sub(255);
+        let min_data_len = TLS_AAD_LEN + min_payload_len;
+        let max_data_len = TLS_AAD_LEN + max_payload_len;
+
+        // Every candidate `inp_len` in `min_payload_len..=max_payload_len` shares
+        // all complete 64-byte blocks strictly before `min_data_len`.
+        let header_blocks = min_data_len / 64;
+        let max_total_blocks = (max_data_len + 8) / 64 + 1;
+
+        let mut state = self.head;
+        let mut block = [0u8; 64];
+
+        // Compress the public prefix blocks (identical count for all candidates).
+        for blk_idx in 0..header_blocks {
+            let base = blk_idx * 64;
+            for (j, slot) in block.iter_mut().enumerate() {
+                let pos = base + j;
+                *slot = if pos < TLS_AAD_LEN {
+                    aad[pos]
+                } else {
+                    plain[pos - TLS_AAD_LEN]
+                };
+            }
+            self.kind.compress(&mut state, &block);
+        }
+
+        // Secret-dependent message end and final block index inside the
+        // constant-time tail window (`<= 6` blocks).
+        let data_len = TLS_AAD_LEN + inp_len;
+        let final_blk = (data_len + 8) / 64;
+        let total_bits = ((64 + data_len) as u64).wrapping_mul(8);
+        let len_be = total_bits.to_be_bytes();
+
+        let mut inner_state = [0u32; 8];
+        for blk_idx in header_blocks..max_total_blocks {
+            let base = blk_idx * 64;
+            let is_final_blk = (blk_idx as u64).ct_eq(&(final_blk as u64));
+
+            for (j, slot) in block.iter_mut().enumerate() {
+                let pos = base + j;
+                // Public indexing only (depends solely on public `pos`, `TLS_AAD_LEN`, `plain.len()`).
+                let raw_byte = if pos < TLS_AAD_LEN {
+                    aad[pos]
+                } else if pos - TLS_AAD_LEN < plain.len() {
+                    plain[pos - TLS_AAD_LEN]
+                } else {
+                    0u8
+                };
+
+                let is_data = (pos as u64).ct_lt(&(data_len as u64));
+                let is_pad_80 = (pos as u64).ct_eq(&(data_len as u64));
+                let mut b = u8::conditional_select(&0u8, &raw_byte, is_data);
+                b = u8::conditional_select(&b, &0x80u8, is_pad_80);
+                if j >= 56 {
+                    b = u8::conditional_select(&b, &len_be[j - 56], is_final_blk);
+                }
+                *slot = b;
+            }
+
+            self.kind.compress(&mut state, &block);
+            for w in 0..8 {
+                inner_state[w] = u32::conditional_select(&inner_state[w], &state[w], is_final_blk);
+            }
+        }
+        block.zeroize();
+        state.zeroize();
+
+        // Outer hash over the fixed-size inner digest (always 1 block).
+        let mut inner_digest = [0u8; SHA256_MAC_LEN];
+        let words = self.kind.words();
+        for (i, &w) in inner_state.iter().take(words).enumerate() {
+            inner_digest[i * 4..i * 4 + 4].copy_from_slice(&w.to_be_bytes());
+        }
+        inner_state.zeroize();
+
+        let mut outer = Sha::from_state(self.kind, self.tail, 64);
+        outer.update(&inner_digest[..self.kind.out()]);
+        inner_digest.zeroize();
+        let mut out_vec = outer.finalize();
+        let mut out = [0u8; SHA256_MAC_LEN];
+        out[..out_vec.len()].copy_from_slice(&out_vec);
+        out_vec.zeroize();
+        out
+    }
 }
 
 impl Drop for Hmac {
@@ -514,36 +612,91 @@ impl CbcHmacCore {
         };
         iv.copy_from_slice(iv_src);
 
-        let mut plain = enc.to_vec();
+        let mut plain = Zeroizing::new(enc.to_vec());
         self.cbc_decrypt(&mut plain, &iv)?;
 
-        // Constant-time padding validation (Lucky13-style structure).
+        // Constant-time padding validation (Lucky13 mitigation).
+        // Public bounds derived solely from the wire record length:
         let len = plain.len();
-        let pad = plain[len - 1] as usize;
-        let maxpad = len.saturating_sub(mac_len + 1).min(255);
-        let pad_ok = (pad <= maxpad) as u8;
-        let pad = if pad_ok == 1 { pad } else { maxpad };
-        let inp_len = len.saturating_sub(mac_len + pad + 1);
+        let max_payload_len = len - mac_len - 1;
+        let max_pad = max_payload_len.min(255);
+        let to_check = (max_pad + 1).min(len);
+        let start_pad = len - to_check;
 
-        // All `pad + 1` trailing bytes must equal `pad`.
+        // Secret padding length byte (`pad` in 0..=255 means `pad + 1` trailing bytes).
+        let pad_byte = plain[len - 1];
+        let pad_usize = pad_byte as usize;
+        let pad_in_range: Choice = !(pad_usize as u32).ct_gt(&(max_pad as u32));
+
+        // Validate ALL `pad + 1` trailing bytes (`len - 1 - pad .. len`) branchlessly.
         let mut pad_diff = 0u8;
-        for i in len - pad..len {
-            pad_diff |= plain[i] ^ (pad as u8);
+        for i in start_pad..len {
+            let dist = (len - 1 - i) as u32;
+            let in_pad: Choice = !dist.ct_gt(&(pad_byte as u32));
+            let diff = plain[i] ^ pad_byte;
+            pad_diff |= u8::conditional_select(&0u8, &diff, in_pad);
         }
-        // Use a well-defined length when the padding was invalid; the MAC
-        // comparison below still runs over in-bounds indices.
-        let inp_len = if pad_ok == 1 { inp_len } else { 0 };
+        let pad_ok: Choice = pad_in_range & pad_diff.ct_eq(&0u8);
 
-        let payload = &plain[..inp_len];
-        let mac = self.hmac.mac(&self.mac_aad(header, inp_len), payload);
-        let expected = &plain[inp_len..inp_len + mac_len];
-        if pad_diff != 0 || !constant_time_eq(&mac, expected) {
-            plain.zeroize();
+        // Select a valid candidate payload length within `[min_payload_len, max_payload_len]`
+        // without branching on `pad_ok` or `pad_in_range`.
+        let raw_inp_len = max_payload_len.wrapping_sub(pad_usize);
+        let inp_len = u64::conditional_select(
+            &(max_payload_len as u64),
+            &(raw_inp_len as u64),
+            pad_in_range,
+        ) as usize;
+
+        // Compute HMAC in constant time across all candidate block counts.
+        let mut aad = self.mac_aad(header, inp_len);
+        let mut mac = self
+            .hmac
+            .mac_constant_time(&aad, &plain, inp_len, max_payload_len);
+        aad.zeroize();
+
+        // Constant-time MAC extraction from `plain[inp_len..inp_len + mac_len]`
+        // without secret-dependent memory indexing (OpenSSL `ssl3_cbc_copy_mac` technique).
+        let mac_start_min = max_payload_len.saturating_sub(255);
+        let mac_end_max = max_payload_len + mac_len;
+        let mut rotated = [0u8; SHA256_MAC_LEN];
+        let mut rot_idx = 0usize;
+        let mut rot_offset = 0u32;
+        for (offset, &byte) in plain[mac_start_min..mac_end_max].iter().enumerate() {
+            let i = mac_start_min + offset;
+            let at_start = (i as u64).ct_eq(&(inp_len as u64));
+            let in_mac = !(i as u64).ct_lt(&(inp_len as u64))
+                & (i as u64).ct_lt(&((inp_len + mac_len) as u64));
+            rot_offset = u32::conditional_select(&rot_offset, &(rot_idx as u32), at_start);
+            rotated[rot_idx] |= u8::conditional_select(&0u8, &byte, in_mac);
+            rot_idx += 1;
+            if rot_idx == mac_len {
+                rot_idx = 0;
+            }
+        }
+
+        let mut extracted_mac = [0u8; SHA256_MAC_LEN];
+        for (k, slot) in extracted_mac.iter_mut().take(mac_len).enumerate() {
+            let raw = rot_offset + (k as u32);
+            let ge = !raw.ct_lt(&(mac_len as u32));
+            let target = u32::conditional_select(&raw, &raw.wrapping_sub(mac_len as u32), ge);
+            let mut val = 0u8;
+            for (j, &rbyte) in rotated.iter().take(mac_len).enumerate() {
+                let is_j = (j as u32).ct_eq(&target);
+                val = u8::conditional_select(&val, &rbyte, is_j);
+            }
+            *slot = val;
+        }
+        rotated.zeroize();
+
+        let mac_ok: Choice = extracted_mac[..mac_len].ct_eq(&mac[..mac_len]);
+        extracted_mac.zeroize();
+        mac.zeroize();
+
+        let ok: Choice = pad_ok & mac_ok;
+        if !bool::from(ok) {
             return Err(CryptoError::AuthenticationFailed);
         }
-        let result = plain[..inp_len].to_vec();
-        plain.zeroize();
-        Ok(result)
+        Ok(plain[..inp_len].to_vec())
     }
 
     /// Portable CBC-encrypt over an exact multiple of the block size.
@@ -765,6 +918,69 @@ mod tests {
                         assert_eq!(c.open(&header, &body).unwrap(), payload);
                     }
                 }
+            }
+        }
+    }
+
+    /// Tampering with the FIRST padding byte (`plain[len - 1 - pad]`) while
+    /// preserving a valid MAC and valid trailing `pad` bytes must be rejected
+    /// (regression test for the off-by-one padding validation bug).
+    #[test]
+    fn first_padding_byte_tamper_rejected() {
+        let key = [0x10u8; 16];
+        let fixed_iv = [0xc0u8; 16];
+        let mac_key = [0xa0u8; 32];
+        let eiv = [0x55u8; 16];
+
+        for (sha256, kind) in [(false, Kind::Sha1), (true, Kind::Sha256)] {
+            let core = CbcHmacCore::new(kind, &key, fixed_iv, &mac_key).unwrap();
+            let mac_len = kind.out();
+
+            // Test across pad values 1 (2 padding bytes), 15 (16 padding bytes), and 255 (256 padding bytes).
+            for pad_val in [1u8, 15u8, 255u8] {
+                let pad_len = pad_val as usize + 1;
+                // Choose a payload length so payload + mac_len + pad_len is a multiple of 16.
+                let payload_len = (16 - ((mac_len + pad_len) % 16)) % 16 + 16;
+                let payload: Vec<u8> = (0..payload_len as u8).map(|i| i.wrapping_mul(7)).collect();
+
+                let mut header = [0u8; TLS_AAD_LEN];
+                header[8] = 0x17;
+                header[9] = 0x03;
+                header[10] = 0x03;
+                let reclen = payload.len() + 16;
+                header[11] = (reclen >> 8) as u8;
+                header[12] = reclen as u8;
+
+                let mac = core
+                    .hmac
+                    .mac(&core.mac_aad(&header, payload.len()), &payload);
+
+                // Build valid plaintext record body: explicit_iv || payload || mac || padding.
+                let mut valid_body = Vec::with_capacity(16 + payload.len() + mac_len + pad_len);
+                valid_body.extend_from_slice(&eiv);
+                valid_body.extend_from_slice(&payload);
+                valid_body.extend_from_slice(&mac);
+                valid_body.extend(core::iter::repeat_n(pad_val, pad_len));
+
+                // First confirm the untampered manually built record opens cleanly.
+                let mut good_ct = valid_body.clone();
+                core.cbc_encrypt(&mut good_ct, &fixed_iv).unwrap();
+                assert_eq!(
+                    core.open(&header, &good_ct).unwrap(),
+                    payload,
+                    "sha256={sha256} pad_val={pad_val} baseline"
+                );
+
+                // Now tamper ONLY the FIRST padding byte (index len - 1 - pad_val).
+                let first_pad_idx = valid_body.len() - pad_len;
+                let mut bad_body = valid_body;
+                bad_body[first_pad_idx] ^= 0x01;
+                core.cbc_encrypt(&mut bad_body, &fixed_iv).unwrap();
+                assert_eq!(
+                    core.open(&header, &bad_body),
+                    Err(CryptoError::AuthenticationFailed),
+                    "sha256={sha256} pad_val={pad_val} first padding byte tamper must fail"
+                );
             }
         }
     }

@@ -96,7 +96,7 @@ fn test_golden() {
                 Ordering::Equal => {
                     let half = test.input.len() / 2;
                     c.update(&test.input.as_bytes()[..half]);
-                    c.sum();
+                    let _ = c.sum();
                     c.update(&test.input.as_bytes()[half..]);
                 }
                 _ => {

@@ -170,6 +170,7 @@ impl SipHash {
     /// Consume the MAC state and return the authentication tag as a `Vec<u8>`
     /// of exact length [`Self::tag_size`].
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn finalize_vec(self) -> alloc::vec::Vec<u8> {
         let mut out = alloc::vec![0u8; self.hash_size];
         let written = self

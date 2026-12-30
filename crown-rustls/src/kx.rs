@@ -118,7 +118,13 @@ struct EcdheKeyExchange {
 
 impl ActiveKeyExchange for EcdheKeyExchange {
     fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-        let peer = EcdhPublicKey::from_sec1_bytes(self.private.curve(), peer_pub_key)
+        let curve = self.private.curve();
+        // RFC 8446 §4.2.8.2: TLS ECDHE key shares MUST use uncompressed point
+        // representation (`0x04 || X || Y`) and reject compressed encodings.
+        if peer_pub_key.len() != 1 + 2 * curve.field_bytes() || peer_pub_key[0] != 0x04 {
+            return Err(Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare));
+        }
+        let peer = EcdhPublicKey::from_sec1_bytes(curve, peer_pub_key)
             .map_err(|_| Error::PeerMisbehaved(PeerMisbehaved::InvalidKeyShare))?;
         let secret = self
             .private

@@ -112,6 +112,7 @@ where
 
     /// Append padding to `inout` and encrypt it in place.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn encrypt_alloc(&mut self, inout: &mut alloc::vec::Vec<u8>) -> CryptoResult<()> {
         let bs = self.block_size();
         if bs == 0 {
@@ -167,6 +168,7 @@ where
 
     /// Decrypt `inout` in place and truncate the verified padding bytes.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn decrypt_alloc(&mut self, inout: &mut alloc::vec::Vec<u8>) -> CryptoResult<()> {
         let len = self.decrypt(inout)?;
         inout.truncate(len);

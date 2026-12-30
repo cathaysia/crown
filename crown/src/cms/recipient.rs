@@ -3,6 +3,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::Zeroizing;
 
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid;
@@ -74,6 +75,7 @@ impl IssuerAndSerialNumber {
 /// `RecipientIdentifier ::= CHOICE { issuerAndSerialNumber, [0]
 /// subjectKeyIdentifier }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RecipientIdentifier {
     /// `issuerAndSerialNumber`.
     IssuerAndSerialNumber(IssuerAndSerialNumber),
@@ -419,7 +421,7 @@ impl PasswordRecipientInfo {
         let kek_cipher = KekCipher::for_content(cipher);
         let mut salt = vec![0u8; 16];
         rng.try_fill_bytes(&mut salt)?;
-        let mut kek = vec![0u8; kek_cipher.key_len()];
+        let mut kek = Zeroizing::new(vec![0u8; kek_cipher.key_len()]);
         crate::x509::pbe::pbkdf2(Hash::Sha256, password, &salt, iterations, &mut kek)?;
         let mut iv = vec![0u8; kek_cipher.block_size()];
         rng.try_fill_bytes(&mut iv)?;
@@ -514,7 +516,7 @@ impl PasswordRecipientInfo {
                 return Err(CryptoError::PkiError("cms: invalid PWRI KEK size"));
             }
         }
-        let mut kek = vec![0u8; kek_cipher.key_len()];
+        let mut kek = Zeroizing::new(vec![0u8; kek_cipher.key_len()]);
         crate::x509::pbe::pbkdf2(prf, password, &salt, iterations, &mut kek)?;
         kek_cipher.unwrap(&kek, &iv, &self.encrypted_key)
     }
@@ -693,6 +695,7 @@ impl OriginatorPublicKey {
 
 /// `OriginatorIdentifierOrKey` CHOICE.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OriginatorIdentifierOrKey {
     /// `issuerAndSerialNumber`.
     IssuerAndSerialNumber(IssuerAndSerialNumber),
@@ -794,6 +797,7 @@ impl RecipientKeyIdentifier {
 
 /// `KeyAgreeRecipientIdentifier` CHOICE.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyAgreeRecipientIdentifier {
     /// `issuerAndSerialNumber`.
     IssuerAndSerialNumber(IssuerAndSerialNumber),
@@ -954,7 +958,12 @@ impl KeyAgreeRecipientInfo {
         let (scheme_oid, hash) = scheme_for_curve(curve)?;
         let wrap = KeyWrapAlgorithm::from_key_len(cek.len())?;
         let info = shared_info(wrap, None);
-        let kek = x963_derive_hash(hash.factory(), shared.as_bytes(), &info, wrap.key_len())?;
+        let kek = Zeroizing::new(x963_derive_hash(
+            hash.factory(),
+            shared.as_bytes(),
+            &info,
+            wrap.key_len(),
+        )?);
         let encrypted_key = wrap.wrap(&kek, cek)?;
 
         let algorithm = AlgorithmIdentifier::new(
@@ -1024,10 +1033,16 @@ impl KeyAgreeRecipientInfo {
             }
         };
         let peer_ecdh = parse_originator_public_key(originator, curve)?;
-        let ecdh_sk = EcdhPrivateKey::from_bytes(curve, &ec_sk.to_bytes())?;
+        let raw_ec_sk = Zeroizing::new(ec_sk.to_bytes());
+        let ecdh_sk = EcdhPrivateKey::from_bytes(curve, &raw_ec_sk)?;
         let shared = ecdh_sk.diffie_hellman(&peer_ecdh)?;
         let info = shared_info(wrap, self.ukm.as_deref());
-        let kek = x963_derive_hash(hash.factory(), shared.as_bytes(), &info, wrap.key_len())?;
+        let kek = Zeroizing::new(x963_derive_hash(
+            hash.factory(),
+            shared.as_bytes(),
+            &info,
+            wrap.key_len(),
+        )?);
         Ok(Some(wrap.unwrap(&kek, &rek.encrypted_key)?))
     }
 }

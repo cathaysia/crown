@@ -3,6 +3,7 @@
 //! algorithm as defined in RFC 3713.
 
 use crate::{
+    aead::ocb3::Ocb3Marker,
     block::{BlockCipher, BlockCipherMarker},
     error::{CryptoError, CryptoResult},
 };
@@ -51,6 +52,12 @@ impl Camellia {
     }
 }
 
+impl Zeroize for Camellia {
+    fn zeroize(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl Drop for Camellia {
     fn drop(&mut self) {
         self.zeroize_secrets();
@@ -58,6 +65,7 @@ impl Drop for Camellia {
 }
 
 impl BlockCipherMarker for Camellia {}
+impl Ocb3Marker for Camellia {}
 
 impl BlockCipher for Camellia {
     fn block_size(&self) -> usize {

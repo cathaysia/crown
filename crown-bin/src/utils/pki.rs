@@ -41,7 +41,7 @@ fn pem_text(bytes: &[u8]) -> Option<String> {
 pub fn load_der_payload(path: &str) -> anyhow::Result<Vec<u8>> {
     let bytes = read_bytes(path)?;
     match pem_text(&bytes) {
-        Some(text) => Ok(pem::parse_first(&text)?.data),
+        Some(text) => Ok(pem::parse_first(&text)?.into_data()),
         None => Ok(bytes),
     }
 }
@@ -484,6 +484,7 @@ fn ml_dsa_name(variant: crown::ml_dsa::MlDsaVariant) -> &'static str {
         MlDsaVariant::MlDsa44 => "ML-DSA-44",
         MlDsaVariant::MlDsa65 => "ML-DSA-65",
         MlDsaVariant::MlDsa87 => "ML-DSA-87",
+        _ => "ML-DSA-unknown",
     }
 }
 
@@ -492,6 +493,7 @@ fn curve_name(curve: CurveId) -> &'static str {
         CurveId::P256 => "prime256v1",
         CurveId::P384 => "secp384r1",
         CurveId::P521 => "secp521r1",
+        _ => "unknown",
     }
 }
 

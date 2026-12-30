@@ -15,6 +15,7 @@ mod tests;
 
 use crate::block::aes::ghash::GhashTable;
 use crate::{block::BlockCipher, core::Update, error::CryptoResult, mac::Mac};
+use zeroize::Zeroize;
 
 const BLOCK: usize = 16;
 const IV_SIZE: usize = 12;
@@ -52,11 +53,13 @@ impl<B: BlockCipher> Gmac<B> {
 
         let mut h = [0u8; BLOCK];
         cipher.encrypt_block(&mut h)?;
+        let ghash = GhashTable::new(&h);
+        h.zeroize();
 
         Ok(Gmac {
             cipher,
             iv: *iv,
-            ghash: GhashTable::new(&h),
+            ghash,
             buf: [0u8; BLOCK],
             pos: 0,
             bits: 0,
@@ -111,12 +114,22 @@ impl<B: BlockCipher> Update for Gmac<B> {
     }
 }
 
+impl<B: BlockCipher> Drop for Gmac<B> {
+    fn drop(&mut self) {
+        self.iv.zeroize();
+        self.buf.zeroize();
+        self.pos.zeroize();
+        self.bits.zeroize();
+    }
+}
+
 impl<B: BlockCipher> Mac<16> for Gmac<B> {
     fn finalize(mut self) -> [u8; 16] {
         if self.pos > 0 {
             let mut block = self.buf;
             block[self.pos..].fill(0);
             self.absorb_block(&block);
+            block.zeroize();
         }
 
         // Length block: 64-bit bit length of A, then 64-bit bit length of the
@@ -137,6 +150,7 @@ impl<B: BlockCipher> Mac<16> for Gmac<B> {
         for (t, y) in tag.iter_mut().zip(y.iter()) {
             *t ^= y;
         }
+        y.zeroize();
         tag
     }
 }

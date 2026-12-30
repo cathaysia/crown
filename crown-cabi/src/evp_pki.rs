@@ -43,37 +43,6 @@ fn crypto_result(result: crown::error::CryptoResult<()>) -> i32 {
     }
 }
 
-/// Write `data` into a caller buffer, using the query pattern.
-unsafe fn write_buffer(data: &[u8], out: *mut u8, out_len: *mut usize) -> i32 {
-    if out_len.is_null() {
-        return -1;
-    }
-    let needed = data.len();
-    unsafe {
-        if out.is_null() || *out_len < needed {
-            *out_len = needed;
-            return -2;
-        }
-        std::ptr::copy_nonoverlapping(data.as_ptr(), out, needed);
-        *out_len = needed;
-    }
-    0
-}
-
-/// Read a byte slice argument, treating a null pointer with a zero length as
-/// an empty slice.
-unsafe fn optional_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
-    if ptr.is_null() {
-        if len == 0 {
-            Some(&[])
-        } else {
-            None
-        }
-    } else {
-        unsafe { slice_from_raw_parts(ptr, len) }
-    }
-}
-
 fn parse_certificate(data: &[u8]) -> crown::error::CryptoResult<InnerCertificate> {
     if let Ok(text) = core::str::from_utf8(data) {
         if text.contains("-----BEGIN") {
@@ -782,7 +751,9 @@ pub unsafe extern "C" fn pkcs12_bag_kind(pkcs12: *const Pkcs12, index: usize) ->
     })
 }
 
-/// The `friendlyName` of the bag at `index`: 1 present, 0 absent, -1 error.
+/// The `friendlyName` of the bag at `index`: 1 present, 0 absent, -2 buffer too
+/// small (required length written to `*out_len`), -1 error (including null
+/// `out_len`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pkcs12_bag_friendly_name(
     pkcs12: *const Pkcs12,
@@ -791,6 +762,7 @@ pub unsafe extern "C" fn pkcs12_bag_friendly_name(
     out_len: *mut usize,
 ) -> i32 {
     crate::ffi_catch(move || {
+        // SAFETY: caller guarantees `pkcs12` is null or a valid `Pkcs12` handle.
         let Some(pkcs12) = (unsafe { ref_from_ptr(pkcs12) }) else {
             return -1;
         };
@@ -799,10 +771,10 @@ pub unsafe extern "C" fn pkcs12_bag_friendly_name(
         };
         match bag.friendly_name() {
             Some(name) => {
-                if unsafe { write_buffer(name.as_bytes(), out, out_len) } == 0 {
-                    1
-                } else {
-                    -2
+                // SAFETY: caller guarantees `out_len` and `out` obey the `write_buffer` contract.
+                match unsafe { write_buffer(name.as_bytes(), out, out_len) } {
+                    0 => 1,
+                    err => err,
                 }
             }
             None => 0,
@@ -1031,6 +1003,7 @@ pub unsafe extern "C" fn public_key_bits(data: *const u8, len: usize) -> i64 {
                 CurveId::P256 => 256,
                 CurveId::P384 => 384,
                 CurveId::P521 => 521,
+                _ => -1,
             },
             PublicKey::Sm2(_) => 256,
             PublicKey::Dsa(key) => be_bit_len(&key.params().p_bytes()) as i64,
@@ -1207,6 +1180,7 @@ pub unsafe extern "C" fn certificate_store_verify(
                 policy_check: flags & 4 != 0,
                 explicit_policy: flags & 8 != 0,
                 inhibit_any_policy: flags & 16 != 0,
+                inhibit_map: false,
                 x509_strict: flags & 32 != 0,
                 partial_chain: flags & 64 != 0,
             },
@@ -1760,6 +1734,78 @@ mod tests {
     const CMP_IR_SIGNED: &[u8] = include_bytes!("../../crown/tests/data/pki/cmp_ir_signed.der");
 
     #[test]
+    fn pkcs12_bag_friendly_name_preserves_minus_one_for_null_out_len() {
+        let cert = InnerCertificate::from_pem(core::str::from_utf8(CA_PEM).unwrap()).unwrap();
+        let expected = "crown-test-bag";
+        let p12 = Box::into_raw(Box::new(Pkcs12 {
+            bags: vec![
+                SafeBag {
+                    bag: Bag::Cert(cert.clone()),
+                    attributes: vec![crown::x509::attribute::friendly_name(expected)],
+                },
+                SafeBag {
+                    bag: Bag::Cert(cert),
+                    attributes: Vec::new(),
+                },
+            ],
+            mac_verified: Some(true),
+        }));
+
+        unsafe {
+            // Null handle or out-of-bounds index -> -1.
+            let mut len = 0usize;
+            assert_eq!(
+                pkcs12_bag_friendly_name(std::ptr::null(), 0, std::ptr::null_mut(), &mut len),
+                -1
+            );
+            assert_eq!(
+                pkcs12_bag_friendly_name(p12, 99, std::ptr::null_mut(), &mut len),
+                -1
+            );
+
+            // Absent friendlyName -> 0.
+            assert_eq!(
+                pkcs12_bag_friendly_name(p12, 1, std::ptr::null_mut(), &mut len),
+                0
+            );
+
+            // Present friendlyName with NULL `out_len` must return -1 (NOT -2).
+            assert_eq!(
+                pkcs12_bag_friendly_name(p12, 0, std::ptr::null_mut(), std::ptr::null_mut()),
+                -1
+            );
+
+            // Query with NULL `out` returns -2 and writes required length.
+            assert_eq!(
+                pkcs12_bag_friendly_name(p12, 0, std::ptr::null_mut(), &mut len),
+                -2
+            );
+            assert_eq!(len, expected.len());
+
+            // Undersized buffer returns -2, writes required length, leaves buffer untouched.
+            let mut small = vec![0xAAu8; expected.len() - 1];
+            let mut cap = small.len();
+            assert_eq!(
+                pkcs12_bag_friendly_name(p12, 0, small.as_mut_ptr(), &mut cap),
+                -2
+            );
+            assert_eq!(cap, expected.len());
+            assert!(small.iter().all(|&b| b == 0xAA));
+
+            // Sufficient buffer returns 1 and writes exact bytes.
+            let mut buf = vec![0u8; expected.len()];
+            assert_eq!(
+                pkcs12_bag_friendly_name(p12, 0, buf.as_mut_ptr(), &mut cap),
+                1
+            );
+            assert_eq!(cap, expected.len());
+            assert_eq!(buf.as_slice(), expected.as_bytes());
+
+            pkcs12_free(p12);
+        }
+    }
+
+    #[test]
     fn verify_signature_and_cmp_return_codes_preserved() {
         unsafe {
             let ca = certificate_parse(CA_PEM.as_ptr(), CA_PEM.len());
@@ -1792,7 +1838,7 @@ mod tests {
 
             let mut tampered_csr_der = pem::parse_first(core::str::from_utf8(CSR).unwrap())
                 .unwrap()
-                .data;
+                .into_data();
             let last = tampered_csr_der.len() - 1;
             tampered_csr_der[last] ^= 0x01;
             let tampered_csr = csr_parse(tampered_csr_der.as_ptr(), tampered_csr_der.len());

@@ -48,12 +48,16 @@ enum Action {
         variant: u8,
         seed: Vec<u8>,
         msg: Vec<u8>,
+        ctx: Vec<u8>,
+        prehash: bool,
     },
     SlhDsaVerifyFuzzed {
         variant: u8,
         pk: Vec<u8>,
         msg: Vec<u8>,
+        ctx: Vec<u8>,
         sig: Vec<u8>,
+        prehash: bool,
     },
 }
 
@@ -74,11 +78,8 @@ fn ml_dsa_variant(id: u8) -> MlDsaVariant {
 }
 
 fn slh_variant(id: u8) -> SlhDsaVariant {
-    if id & 1 == 0 {
-        SlhDsaVariant::Sha2_128s
-    } else {
-        SlhDsaVariant::Shake_128f
-    }
+    let all = SlhDsaVariant::all();
+    all[id as usize % all.len()]
 }
 
 fuzz_target!(|action: Action| {
@@ -162,22 +163,38 @@ fuzz_target!(|action: Action| {
                 let _ = sk.public_key();
             }
         }
-        Action::SlhDsa { variant, seed, msg } => {
+        Action::SlhDsa {
+            variant,
+            seed,
+            msg,
+            ctx,
+            prehash,
+        } => {
             let variant = slh_variant(variant);
-            let seed = common::fixed::<48>(&seed);
-            let sk = SlhDsaPrivateKey::from_seed(variant, &seed).unwrap();
+            let n = variant.public_key_len() / 2;
+            let full_seed = common::fixed::<96>(&seed);
+            let sk = SlhDsaPrivateKey::from_seed(variant, &full_seed[..3 * n]).unwrap();
             let pk = sk.public_key();
-            let sig = sk.sign(&msg, &[], false).unwrap();
+            if ctx.len() > crown::slh_dsa::MAX_CONTEXT_STRING_LEN {
+                assert!(
+                    sk.sign(&msg, &ctx, prehash).is_err(),
+                    "slh-dsa accepted oversized context string"
+                );
+                return;
+            }
+            let sig = sk.sign(&msg, &ctx, prehash).unwrap();
             assert!(
-                pk.verify(&msg, &[], &sig, false).is_ok(),
-                "slh-dsa verify rejected its own signature"
+                pk.verify(&msg, &ctx, &sig, prehash).is_ok(),
+                "slh-dsa verify rejected its own signature ({:?})",
+                variant
             );
             let mut bad = sig.clone();
             let at = msg.first().copied().unwrap_or(0) as usize % bad.len();
             bad[at] ^= 1;
             assert!(
-                pk.verify(&msg, &[], &bad, false).is_err(),
-                "slh-dsa verify accepted a mutated signature"
+                pk.verify(&msg, &ctx, &bad, prehash).is_err(),
+                "slh-dsa verify accepted a mutated signature ({:?})",
+                variant
             );
             assert_eq!(
                 sk.public_key().to_bytes(),
@@ -189,11 +206,13 @@ fuzz_target!(|action: Action| {
             variant,
             pk,
             msg,
+            ctx,
             sig,
+            prehash,
         } => {
             let variant = slh_variant(variant);
             if let Ok(pk) = SlhDsaPublicKey::from_bytes(variant, &pk) {
-                let _ = pk.verify(&msg, &[], &sig, false);
+                let _ = pk.verify(&msg, &ctx, &sig, prehash);
             }
         }
     }

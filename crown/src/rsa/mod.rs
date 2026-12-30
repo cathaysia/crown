@@ -39,8 +39,11 @@ fn digest(hash: HashFactory, parts: &[&[u8]]) -> CryptoResult<Vec<u8>> {
     Ok(h.sum())
 }
 
+/// Maximum supported RSA modulus size in bits (prevents resource-exhaustion DoS).
+const MAX_RSA_MODULUS_BITS: usize = 16_384;
+
 /// RSA public key: modulus and public exponent.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RsaPublicKey {
     n: Bn,
     e: Bn,
@@ -65,6 +68,40 @@ impl core::fmt::Debug for RsaPrivateKey {
             .finish_non_exhaustive()
     }
 }
+
+impl PartialEq for RsaPrivateKey {
+    fn eq(&self, other: &Self) -> bool {
+        if self.public != other.public {
+            return false;
+        }
+        fn ct_bn_eq(a: &Bn, b: &Bn) -> Choice {
+            let n = a.limbs.len().max(b.limbs.len());
+            let mut eq = Choice::from(1u8);
+            for i in 0..n {
+                let av = a.limbs.get(i).copied().unwrap_or(0);
+                let bv = b.limbs.get(i).copied().unwrap_or(0);
+                eq &= av.ct_eq(&bv);
+            }
+            eq
+        }
+        fn ct_opt_bn_eq(a: &Option<Bn>, b: &Option<Bn>) -> Choice {
+            match (a, b) {
+                (Some(x), Some(y)) => ct_bn_eq(x, y),
+                (None, None) => Choice::from(1u8),
+                _ => Choice::from(0u8),
+            }
+        }
+        let eq = ct_bn_eq(&self.d, &other.d)
+            & ct_opt_bn_eq(&self.p, &other.p)
+            & ct_opt_bn_eq(&self.q, &other.q)
+            & ct_opt_bn_eq(&self.dp, &other.dp)
+            & ct_opt_bn_eq(&self.dq, &other.dq)
+            & ct_opt_bn_eq(&self.qinv, &other.qinv);
+        bool::from(eq)
+    }
+}
+
+impl Eq for RsaPrivateKey {}
 
 impl Drop for RsaPrivateKey {
     fn drop(&mut self) {
@@ -94,6 +131,22 @@ impl RsaPublicKey {
         let e = Bn::from_be_bytes(e);
         if n.is_zero() || e.is_zero() {
             return Err(CryptoError::InvalidKey("rsa: zero modulus or exponent"));
+        }
+        if !n.is_odd() || n.is_one() {
+            return Err(CryptoError::InvalidKey("rsa: modulus must be odd and >= 3"));
+        }
+        if n.bit_len() > MAX_RSA_MODULUS_BITS {
+            return Err(CryptoError::InvalidKey("rsa: modulus exceeds 16384 bits"));
+        }
+        if !e.is_odd() {
+            return Err(CryptoError::InvalidKey("rsa: public exponent must be odd"));
+        }
+        if e.bit_len() > MAX_RSA_MODULUS_BITS {
+            return Err(CryptoError::InvalidKey("rsa: public exponent too large"));
+        }
+        // Reject e < 3 for all non-degenerate moduli (n >= 4).
+        if e.lt(&Bn::from_u64(3)) && !n.lt(&Bn::from_u64(4)) {
+            return Err(CryptoError::InvalidKey("rsa: public exponent must be >= 3"));
         }
         Ok(RsaPublicKey { n, e })
     }
@@ -178,7 +231,16 @@ impl RsaPublicKey {
         let m_hash = h.sum();
         let em = self.recover(sig)?;
         let em_bits = self.n.bit_len() - 1;
-        emsa_pss_verify(hash, &m_hash, &em, em_bits, salt_len)
+        let em_len = em_bits.div_ceil(8);
+        let em_slice = if em.len() == em_len + 1 {
+            if em[0] != 0 {
+                return Err(CryptoError::AuthenticationFailed);
+            }
+            &em[1..]
+        } else {
+            &em
+        };
+        emsa_pss_verify(hash, &m_hash, em_slice, em_bits, salt_len)
     }
 
     /// Apply the public exponent to `sig` and left-pad to the modulus
@@ -236,9 +298,9 @@ impl RsaPrivateKey {
     /// Generate a `bits`-bit key pair with public exponent `e`
     /// (OpenSSL-style prime generation; see `prime`).
     pub fn generate(bits: usize, e: u64, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
-        if bits < 512 || !bits.is_multiple_of(2) {
+        if !(512..=MAX_RSA_MODULUS_BITS).contains(&bits) || !bits.is_multiple_of(2) {
             return Err(CryptoError::InvalidParameter(
-                "rsa: key size must be an even number >= 512",
+                "rsa: key size must be an even number in 512..=16384",
             ));
         }
         if e < 3 || e.is_multiple_of(2) {
@@ -350,8 +412,9 @@ impl RsaPrivateKey {
         ))
     }
 
-    /// CRT modular exponentiation using constant-time Montgomery arithmetic
-    /// and constant-time modular subtraction (`m1 - m2 mod p`).
+    /// CRT modular exponentiation using constant-time Montgomery arithmetic,
+    /// constant-time modular subtraction (`m1 - m2 mod p`), and fixed-width
+    /// constant-time recombination (`m2 + h * q`).
     fn crt_mod_pow(
         c_work: &Bn,
         p: &Bn,
@@ -368,12 +431,12 @@ impl RsaPrivateKey {
         let m2_mod_p = Zeroizing::new(m2.mod_mul_odd_consttime(&Bn::one(), p)?);
         let diff = Zeroizing::new(m1.sub_mod_consttime(&m2_mod_p, p));
         let h = Zeroizing::new(qinv.mod_mul_odd_consttime(&diff, p)?);
-        let hq = Zeroizing::new(h.mul(q));
-        Ok(Zeroizing::new(m2.add(&hq)))
+        let out_limbs = p.limbs.len() + q.limbs.len();
+        Ok(Zeroizing::new(Bn::mul_add_consttime(&h, q, &m2, out_limbs)))
     }
 
-    /// Raw RSA private primitive with multiplicative blinding and Bellcore CRT
-    /// fault verification.
+    /// Raw RSA private primitive with multiplicative blinding and pre-unblinding
+    /// Bellcore CRT fault verification.
     fn decrypt_raw_with_blinding(
         &self,
         c: &[u8],
@@ -401,7 +464,7 @@ impl RsaPrivateKey {
             None => (Zeroizing::new(c_bn.clone()), None),
         };
 
-        let (used_crt, m_blind) = match (&self.p, &self.q, &self.dp, &self.dq, &self.qinv) {
+        let (used_crt, mut m_blind) = match (&self.p, &self.q, &self.dp, &self.dq, &self.qinv) {
             (Some(p), Some(q), Some(dp), Some(dq), Some(qinv)) => {
                 (true, Self::crt_mod_pow(&c_work, p, q, dp, dq, qinv)?)
             }
@@ -411,36 +474,32 @@ impl RsaPrivateKey {
             ),
         };
 
-        let mut m = match &r_inv {
-            Some(inv) => Zeroizing::new(m_blind.mod_mul_odd_consttime(inv, &self.public.n)?),
-            None => m_blind,
-        };
-
-        // Bellcore CRT fault check: verify m^e == c (mod n) whenever the CRT
-        // path ran. On mismatch, fall back to blinded direct exponentiation
-        // with `d` and re-verify before returning an error.
+        // Bellcore CRT fault check BEFORE unblinding: verify
+        // `m_blind^e == c_work (mod n)`. Checking the blinded intermediate
+        // prevents variable-time public `mod_pow` from observing the unblinded
+        // plaintext (mitigating Marvin / Bleichenbacher timing side channels).
+        // On mismatch, fall back to blinded direct exponentiation with `d` and
+        // re-verify before unblinding.
         if used_crt {
-            let check = m.mod_pow(&self.public.e, &self.public.n)?;
-            let check_bytes = check.to_be_bytes_padded(k)?;
-            if !constant_time_eq(&check_bytes, c) {
+            let c_work_bytes = Zeroizing::new(c_work.to_be_bytes_padded_ct(k)?);
+            let check = Zeroizing::new(m_blind.mod_pow(&self.public.e, &self.public.n)?);
+            let check_bytes = Zeroizing::new(check.to_be_bytes_padded_ct(k)?);
+            if !constant_time_eq(&check_bytes, &c_work_bytes) {
                 let fb_blind =
                     Zeroizing::new(c_work.mod_pow_odd_consttime(&self.d, &self.public.n)?);
-                let fb = match &r_inv {
-                    Some(inv) => {
-                        Zeroizing::new(fb_blind.mod_mul_odd_consttime(inv, &self.public.n)?)
-                    }
-                    None => fb_blind,
-                };
-                let fb_check = fb.mod_pow(&self.public.e, &self.public.n)?;
-                let fb_check_bytes = fb_check.to_be_bytes_padded(k)?;
-                if !constant_time_eq(&fb_check_bytes, c) {
+                let fb_check = Zeroizing::new(fb_blind.mod_pow(&self.public.e, &self.public.n)?);
+                let fb_check_bytes = Zeroizing::new(fb_check.to_be_bytes_padded_ct(k)?);
+                if !constant_time_eq(&fb_check_bytes, &c_work_bytes) {
                     return Err(CryptoError::DecryptionFailed);
                 }
-                m = fb;
+                m_blind = fb_blind;
             }
         }
 
-        m.to_be_bytes_padded(k)
+        match &r_inv {
+            Some(inv) => m_blind.mod_mul_odd_consttime_be_bytes(inv, &self.public.n, k),
+            None => m_blind.to_be_bytes_padded_ct(k),
+        }
     }
 
     /// Raw RSA private primitive. Uses CRT with blinding and Bellcore fault
@@ -468,6 +527,67 @@ impl RsaPrivateKey {
     ) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(self.decrypt_raw_with_blinding(ct, Some(rng))?);
         eme_pkcs1_decode(&em)
+    }
+
+    /// Constant-time implicit-rejection PKCS#1 v1.5 session-key decryption
+    /// (modeled after Go's `crypto/rsa.DecryptPKCS1v15SessionKey`).
+    ///
+    /// The caller must pre-populate `key` with a uniformly random fallback
+    /// session key of the exact expected length. If `ciphertext` decrypts to a
+    /// validly padded PKCS#1 v1.5 block whose payload length equals `key.len()`,
+    /// the decrypted key is copied into `key` in constant time; otherwise `key`
+    /// is left unchanged and `Ok(())` is returned without leaking padding
+    /// validity via error return, branching, or allocation.
+    ///
+    /// Returns an error only for public input validation failures (invalid key
+    /// buffer length for the modulus size, wrong ciphertext length, or
+    /// ciphertext out of range).
+    pub fn decrypt_pkcs1v15_session_key(
+        &self,
+        ciphertext: &[u8],
+        key: &mut [u8],
+    ) -> CryptoResult<()> {
+        self.decrypt_pkcs1v15_session_key_inner(ciphertext, key, None)
+    }
+
+    /// Constant-time implicit-rejection PKCS#1 v1.5 session-key decryption
+    /// with fresh randomized blinding from `rng`.
+    pub fn decrypt_pkcs1v15_session_key_blinded(
+        &self,
+        ciphertext: &[u8],
+        key: &mut [u8],
+        rng: &mut impl CryptoRng,
+    ) -> CryptoResult<()> {
+        self.decrypt_pkcs1v15_session_key_inner(ciphertext, key, Some(rng))
+    }
+
+    fn decrypt_pkcs1v15_session_key_inner(
+        &self,
+        ciphertext: &[u8],
+        key: &mut [u8],
+        rng: Option<&mut dyn CryptoRng>,
+    ) -> CryptoResult<()> {
+        let k = self.public.size();
+        let max_len = k.checked_sub(11).ok_or(CryptoError::InvalidParameter(
+            "rsa: key too small for PKCS#1 v1.5",
+        ))?;
+        if key.len() > max_len {
+            return Err(CryptoError::InvalidParameter(
+                "rsa: session key too long for modulus",
+            ));
+        }
+
+        let em = Zeroizing::new(self.decrypt_raw_with_blinding(ciphertext, rng)?);
+        let sep_pos = k - key.len() - 1;
+        let mut valid = em[0].ct_eq(&0x00) & em[1].ct_eq(&0x02) & em[sep_pos].ct_eq(&0x00);
+        for &b in &em[2..sep_pos] {
+            valid &= !b.ct_eq(&0x00);
+        }
+        let plaintext = &em[sep_pos + 1..];
+        for (dst, &src) in key.iter_mut().zip(plaintext.iter()) {
+            *dst = u8::conditional_select(dst, &src, valid);
+        }
+        Ok(())
     }
 
     /// OAEP decryption with the given hash and empty label.
@@ -515,7 +635,13 @@ impl RsaPrivateKey {
         rng: &mut impl CryptoRng,
     ) -> CryptoResult<Vec<u8>> {
         let em_bits = self.public.n.bit_len() - 1;
-        let em = Zeroizing::new(emsa_pss_encode(hash, msg, em_bits, salt_len, rng)?);
+        let mut em = Zeroizing::new(emsa_pss_encode(hash, msg, em_bits, salt_len, rng)?);
+        let k = self.public.size();
+        if em.len() < k {
+            let mut padded = Zeroizing::new(alloc::vec![0u8; k]);
+            padded[k - em.len()..].copy_from_slice(&em);
+            em = padded;
+        }
         self.decrypt_raw_with_blinding(&em, Some(rng))
     }
 }
@@ -541,7 +667,10 @@ fn mgf1(hash: HashFactory, seed: &[u8], mask_len: usize) -> CryptoResult<Vec<u8>
 /// EME-PKCS1-v1_5 encoding: `00 02 || PS || 00 || msg` with at least 8
 /// nonzero padding bytes drawn from the RNG.
 fn eme_pkcs1_encode(rng: &mut impl CryptoRng, msg: &[u8], k: usize) -> CryptoResult<Vec<u8>> {
-    if msg.len() > k - 11 {
+    let max_msg = k.checked_sub(11).ok_or(CryptoError::InvalidParameter(
+        "rsa: key too small for PKCS#1 v1.5",
+    ))?;
+    if msg.len() > max_msg {
         return Err(CryptoError::InvalidParameter("rsa: message too long"));
     }
     let mut em = alloc::vec![0u8; k];
@@ -690,7 +819,10 @@ fn emsa_pkcs1_encode(hash: HashFactory, msg: &[u8], em_len: usize) -> CryptoResu
 
     let prefix = digestinfo_prefix(alg)?;
     let t_len = prefix.map_or(0, |p| p.len()) + digest.len();
-    if em_len < t_len + 11 {
+    let min_len = t_len
+        .checked_add(11)
+        .ok_or(CryptoError::InvalidParameter("rsa: message too long"))?;
+    if em_len < min_len {
         return Err(CryptoError::InvalidParameter("rsa: message too long"));
     }
 
@@ -721,7 +853,13 @@ fn emsa_pss_encode(
     let m_hash = h.sum();
     let h_len = m_hash.len();
     let em_len = em_bits.div_ceil(8);
-    if em_len < h_len + salt_len + 2 {
+    let min_len = h_len
+        .checked_add(salt_len)
+        .and_then(|v| v.checked_add(2))
+        .ok_or(CryptoError::InvalidParameter(
+            "rsa: encoding error (salt too long)",
+        ))?;
+    if em_len < min_len {
         return Err(CryptoError::InvalidParameter(
             "rsa: encoding error (salt too long)",
         ));
@@ -898,4 +1036,138 @@ fn eme_oaep_decode(hash: HashFactory, em: &[u8], label: &[u8]) -> CryptoResult<V
         return Err(CryptoError::DecryptionFailed);
     }
     Ok(db[(sep_idx as usize) + 1..].to_vec())
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+    use crate::envelope::EvpHash;
+
+    struct SplitMixRng(u64);
+    impl CryptoRng for SplitMixRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+            for chunk in out.chunks_mut(8) {
+                self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = self.0;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                let b = (z ^ (z >> 31)).to_le_bytes();
+                chunk.copy_from_slice(&b[..chunk.len()]);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn public_key_rejects_even_small_and_oversized_components() {
+        // Even modulus, n = 1, even exponent, e < 3 for n >= 4, oversized modulus.
+        assert!(RsaPublicKey::from_components(&[0x00], &[0x03]).is_err());
+        assert!(RsaPublicKey::from_components(&[0x01], &[0x03]).is_err());
+        assert!(RsaPublicKey::from_components(&[0x02], &[0x03]).is_err());
+        assert!(RsaPublicKey::from_components(&[0x10], &[0x03]).is_err());
+        assert!(RsaPublicKey::from_components(&[0x0f], &[0x00]).is_err());
+        assert!(RsaPublicKey::from_components(&[0x0f], &[0x02]).is_err());
+        assert!(RsaPublicKey::from_components(&[0x0f], &[0x01]).is_err());
+
+        let mut huge_n = alloc::vec![0xffu8; (MAX_RSA_MODULUS_BITS / 8) + 1];
+        *huge_n.last_mut().unwrap() |= 1;
+        assert!(RsaPublicKey::from_components(&huge_n, &[0x01, 0x00, 0x01]).is_err());
+
+        // Small key (k < 11) must return an error instead of underflowing k - 11.
+        let tiny_pub = RsaPublicKey::from_components(&[0xff, 0xff, 0xff], &[0x03]).unwrap();
+        let mut rng = SplitMixRng(1);
+        assert!(tiny_pub.encrypt_pkcs1v15(&mut rng, b"").is_err());
+        assert!(tiny_pub.encrypt_pkcs1v15(&mut rng, b"a").is_err());
+    }
+
+    #[test]
+    fn pss_encode_checked_add_prevents_overflow() {
+        let mut rng = SplitMixRng(2);
+        let key = RsaPrivateKey::generate(512, 65537, &mut rng).unwrap();
+        assert_eq!(
+            key.sign_pss(EvpHash::new_sha256, b"msg", usize::MAX, &mut rng),
+            Err(CryptoError::InvalidParameter(
+                "rsa: encoding error (salt too long)"
+            ))
+        );
+    }
+
+    #[test]
+    fn composite_odd_exponent_keygen_enforces_gcd_one() {
+        let mut rng = SplitMixRng(0x5a5a_1234_5678_9abc);
+        for e in [9u64, 15u64] {
+            let key = RsaPrivateKey::generate(512, e, &mut rng).unwrap();
+            let p1 = key.p.as_ref().unwrap().sub(&Bn::one()).unwrap();
+            let q1 = key.q.as_ref().unwrap().sub(&Bn::one()).unwrap();
+            let e_bn = Bn::from_u64(e);
+            assert!(p1.gcd(&e_bn).is_one(), "gcd(p-1, {e}) must be 1");
+            assert!(q1.gcd(&e_bn).is_one(), "gcd(q-1, {e}) must be 1");
+            let ct = key.public().encrypt_pkcs1v15(&mut rng, b"hello").unwrap();
+            assert_eq!(key.decrypt_pkcs1v15(&ct).unwrap(), b"hello");
+        }
+    }
+
+    #[test]
+    fn decrypt_pkcs1v15_session_key_valid_invalid_and_wrong_length() {
+        let mut rng = SplitMixRng(0x1122_3344_5566_7788);
+        let key = RsaPrivateKey::generate(512, 65537, &mut rng).unwrap();
+        let session_key = [0x42u8; 32];
+        let fallback = [0x99u8; 32];
+
+        let ct = key
+            .public()
+            .encrypt_pkcs1v15(&mut rng, &session_key)
+            .unwrap();
+
+        // Valid ciphertext overwrites key buffer.
+        let mut out = fallback;
+        key.decrypt_pkcs1v15_session_key(&ct, &mut out).unwrap();
+        assert_eq!(out, session_key);
+
+        let mut out_blinded = fallback;
+        key.decrypt_pkcs1v15_session_key_blinded(&ct, &mut out_blinded, &mut rng)
+            .unwrap();
+        assert_eq!(out_blinded, session_key);
+
+        // Corrupted ciphertext returns Ok(()) and preserves fallback key untouched.
+        let mut bad_ct = ct.clone();
+        bad_ct[10] ^= 0x01;
+        let mut out_bad = fallback;
+        key.decrypt_pkcs1v15_session_key(&bad_ct, &mut out_bad)
+            .unwrap();
+        assert_eq!(out_bad, fallback);
+
+        // Valid ciphertext with mismatched expected length also preserves fallback.
+        let mut wrong_len_buf = [0x77u8; 24];
+        key.decrypt_pkcs1v15_session_key(&ct, &mut wrong_len_buf)
+            .unwrap();
+        assert_eq!(wrong_len_buf, [0x77u8; 24]);
+
+        // Public length violations still return explicit errors.
+        let mut too_big = alloc::vec![0u8; key.public().size() - 10];
+        assert!(key.decrypt_pkcs1v15_session_key(&ct, &mut too_big).is_err());
+
+        // Constant-time PartialEq on RsaPrivateKey.
+        assert_eq!(key, key.clone());
+        let mut modified = key.clone();
+        modified.d.limbs[0] ^= 1;
+        assert_ne!(key, modified);
+    }
+
+    #[test]
+    fn der_empty_integer_and_large_lengths() {
+        assert_eq!(der::encode_integer(&[]), alloc::vec![0x02, 0x01, 0x00]);
+        assert_eq!(der::encode_integer(&[0, 0]), alloc::vec![0x02, 0x01, 0x00]);
+
+        // 3-byte length (70_000 bytes > 65_535).
+        let big = alloc::vec![0x55u8; 70_000];
+        let encoded = der::encode_integer(&big);
+        assert_eq!(encoded[0], 0x02);
+        assert_eq!(encoded[1], 0x83);
+        assert_eq!(&encoded[2..5], &[0x01, 0x11, 0x70]);
+        let mut parser = der::Parser::new(&encoded);
+        let parsed = parser.read_integer().unwrap();
+        assert_eq!(parsed, big);
+        assert!(parser.is_empty());
+    }
 }

@@ -95,8 +95,10 @@ impl Sha1 {
         digest
     }
 
-    /// computes the same result of [Self::sum] but in constant time.
+    /// Computes the same result as [`Self::sum`] in constant time, appending the digest to `input`.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+    #[must_use]
     pub fn constant_time_sum(&self, input: &[u8]) -> alloc::vec::Vec<u8> {
         let mut d0 = self.clone();
         let hash = d0.const_sum();
@@ -240,6 +242,7 @@ const MAGIC: &[u8] = b"sha\x01";
 const MARSHALED_SIZE: usize = 4 + 5 * 4 + CHUNK + 8 + 8;
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl Marshalable for Sha1 {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE
@@ -261,14 +264,14 @@ impl Marshalable for Sha1 {
         let mut x = [0u8; CHUNK];
         r.get_u32_slice_be(&mut h);
         r.copy_into(&mut x);
-        let nx = r.get_u64_be() as usize;
+        let nx_u64 = r.get_u64_be();
         let len = r.get_u64_be();
-        if nx >= CHUNK {
+        if nx_u64 >= CHUNK as u64 || nx_u64 != len % (CHUNK as u64) {
             return Err(CryptoError::InvalidHashState);
         }
         self.h = h;
         self.x = x;
-        self.nx = nx;
+        self.nx = nx_u64 as usize;
         self.len = len;
         Ok(())
     }
@@ -285,4 +288,33 @@ pub fn sum(data: &[u8]) -> [u8; Sha1::SIZE] {
     let mut d = new();
     d.update(data);
     d.finalize()
+}
+
+#[cfg(all(test, feature = "marshal"))]
+mod marshal_validation_tests {
+    use super::*;
+
+    #[test]
+    fn unmarshal_rejects_mismatched_nx_and_len() {
+        let mut d = Sha1::new();
+        d.update(b"abc");
+        let mut buf = [0u8; MARSHALED_SIZE];
+        d.marshal_into(&mut buf).unwrap();
+
+        // Corrupt `nx` so `nx != len % 64` (previously accepted, then panicked in `check_sum`).
+        let nx_off = 4 + 5 * 4 + CHUNK;
+        buf[nx_off..nx_off + 8].copy_from_slice(&5u64.to_be_bytes());
+        let mut restored = Sha1::new();
+        assert_eq!(
+            restored.unmarshal_binary(&buf),
+            Err(CryptoError::InvalidHashState)
+        );
+
+        // Also reject `nx >= 64` even with upper 32 bits set (32-bit truncation guard).
+        buf[nx_off..nx_off + 8].copy_from_slice(&((1u64 << 32) | 3u64).to_be_bytes());
+        assert_eq!(
+            restored.unmarshal_binary(&buf),
+            Err(CryptoError::InvalidHashState)
+        );
+    }
 }

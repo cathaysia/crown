@@ -21,15 +21,26 @@ fn encode_len(len: usize) -> Vec<u8> {
         alloc::vec![len as u8]
     } else if len <= 0xff {
         alloc::vec![0x81, len as u8]
-    } else {
+    } else if len <= 0xffff {
         alloc::vec![0x82, (len >> 8) as u8, len as u8]
+    } else if len <= 0xff_ffff {
+        alloc::vec![0x83, (len >> 16) as u8, (len >> 8) as u8, len as u8]
+    } else {
+        let be = (len as u64).to_be_bytes();
+        let first = be.iter().position(|&b| b != 0).unwrap_or(be.len() - 1);
+        let sig = &be[first..];
+        let mut out = Vec::with_capacity(1 + sig.len());
+        out.push(0x80 | (sig.len() as u8));
+        out.extend_from_slice(sig);
+        out
     }
 }
 
 fn encode_tlv(tag: u8, content: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(content.len() + 4);
+    let len_bytes = encode_len(content.len());
+    let mut out = Vec::with_capacity(1 + len_bytes.len() + content.len());
     out.push(tag);
-    out.extend_from_slice(&encode_len(content.len()));
+    out.extend_from_slice(&len_bytes);
     out.extend_from_slice(content);
     out
 }
@@ -42,14 +53,14 @@ pub fn encode_integer(magnitude: &[u8]) -> Vec<u8> {
     while content.len() > 1 && content[0] == 0 {
         content = &content[1..];
     }
+    if content.is_empty() || content == [0] {
+        return encode_tlv(0x02, &[0x00]);
+    }
     let mut v = Vec::with_capacity(content.len() + 1);
     if content[0] & 0x80 != 0 {
         v.push(0x00);
     }
     v.extend_from_slice(content);
-    if content == [0] {
-        v = alloc::vec![0x00];
-    }
     encode_tlv(0x02, &v)
 }
 
@@ -81,7 +92,7 @@ impl<'a> Parser<'a> {
             (1, b1)
         } else {
             let n = b1 & 0x7f;
-            if n == 0 || n > 2 || self.data.len() < 1 + 1 + n {
+            if n == 0 || n > 4 || self.data.len() < 1 + 1 + n {
                 return Err(CryptoError::Asn1Error("der: bad length"));
             }
             let mut v = 0usize;
@@ -91,11 +102,14 @@ impl<'a> Parser<'a> {
             (1 + n, v)
         };
         let start = 1 + len_len;
-        if self.data.len() < start + len {
+        let end = start
+            .checked_add(len)
+            .ok_or(CryptoError::Asn1Error("der: truncated"))?;
+        if self.data.len() < end {
             return Err(CryptoError::Asn1Error("der: truncated"));
         }
-        let content = &self.data[start..start + len];
-        self.data = &self.data[start + len..];
+        let content = &self.data[start..end];
+        self.data = &self.data[end..];
         Ok((tag, content))
     }
 

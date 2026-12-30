@@ -75,7 +75,7 @@ fn cert(pem_text: &str) -> Certificate {
 }
 
 fn der_of(pem_text: &str) -> Vec<u8> {
-    pem::parse_first(pem_text).unwrap().data
+    pem::parse_first(pem_text).unwrap().into_data()
 }
 
 fn private_key(pem_text: &str) -> PrivateKey {

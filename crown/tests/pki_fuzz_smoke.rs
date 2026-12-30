@@ -1145,7 +1145,7 @@ fn mutated_pki_fixtures_never_panic() {
         if let Ok(text) = core::str::from_utf8(&raw) {
             if let Ok(blocks) = pem::parse(text) {
                 for block in blocks {
-                    payloads.push(block.data);
+                    payloads.push(block.into_data());
                 }
             }
         }

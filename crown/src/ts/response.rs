@@ -57,6 +57,7 @@ impl PkiStatusInfo {
     }
 
     /// Whether the status is `granted` or `grantedWithMods`.
+    #[must_use]
     pub fn is_granted(&self) -> bool {
         self.status == PKI_STATUS_GRANTED || self.status == PKI_STATUS_GRANTED_WITH_MODS
     }
@@ -165,6 +166,7 @@ impl TimeStampResp {
     }
 
     /// Whether the response reports success.
+    #[must_use]
     pub fn is_granted(&self) -> bool {
         self.status.is_granted()
     }

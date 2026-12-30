@@ -5,7 +5,8 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use zeroize::Zeroize;
+use subtle::{Choice, ConditionallySelectable, ConstantTimeLess};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::core::{ExtendableOutput, Update, XofReader};
 use crate::error::{CryptoError, CryptoResult};
@@ -32,7 +33,7 @@ fn shake256_xof(parts: &[&[u8]], out: &mut [u8]) {
     h.finalize_xof().squeeze(out);
 }
 
-fn zeroize_polys(polys: &mut [Poly]) {
+pub(crate) fn zeroize_polys(polys: &mut [Poly]) {
     for poly in polys {
         poly.coeff.zeroize();
     }
@@ -122,8 +123,9 @@ pub(crate) fn public_from_private(
     }
     let mut t_full = t;
     for i in 0..p.k {
-        let tmp = t_full[i].clone();
+        let mut tmp = t_full[i].clone();
         poly_add(&tmp, &s2[i], &mut t_full[i]);
+        tmp.coeff.zeroize();
     }
     let mut t1 = Vec::with_capacity(p.k);
     let mut t0 = Vec::with_capacity(p.k);
@@ -132,6 +134,7 @@ pub(crate) fn public_from_private(
         t1.push(r1);
         t0.push(r0);
     }
+    zeroize_polys(&mut t_full);
     (t1, t0)
 }
 
@@ -153,10 +156,12 @@ fn mat_vec_mul(a: &[Poly], v: &[Poly], k: usize, l: usize) -> Vec<Poly> {
     for i in 0..k {
         for j in 0..l {
             ntt_mult(&a[i * l + j].coeff, &v[j].coeff, &mut product.coeff);
-            let tmp = out[i].clone();
+            let mut tmp = out[i].clone();
             poly_add(&tmp, &product, &mut out[i]);
+            tmp.coeff.zeroize();
         }
     }
+    product.coeff.zeroize();
     out
 }
 
@@ -200,12 +205,17 @@ fn vec_low_bits(v: &[Poly], gamma2: u32) -> Vec<Poly> {
         .collect()
 }
 
+fn ct_u32_max(a: u32, b: u32) -> u32 {
+    let (_, b_gt_a) = a.overflowing_sub(b);
+    u32::conditional_select(&a, &b, Choice::from(b_gt_a as u8))
+}
+
 fn vec_max_mod(v: &[Poly]) -> u32 {
-    v.iter().map(poly_max_mod).fold(0, u32::max)
+    v.iter().map(poly_max_mod).fold(0, ct_u32_max)
 }
 
 fn vec_max_signed(v: &[Poly]) -> u32 {
-    v.iter().map(poly_max_signed).fold(0, u32::max)
+    v.iter().map(poly_max_signed).fold(0, ct_u32_max)
 }
 
 fn vec_count_ones(v: &[Poly]) -> usize {
@@ -234,12 +244,12 @@ pub(crate) fn sign_internal(
         if m_prime.len() != MU_BYTES {
             return Err(CryptoError::InvalidParameter("ml-dsa mu must be 64 bytes"));
         }
-        let mut mu = [0u8; MU_BYTES];
+        let mut mu = Zeroizing::new([0u8; MU_BYTES]);
         mu.copy_from_slice(m_prime);
         mu
     } else {
-        let mut mu = [0u8; MU_BYTES];
-        shake256_xof(&[&priv_exp.tr, m_prime], &mut mu);
+        let mut mu = Zeroizing::new([0u8; MU_BYTES]);
+        shake256_xof(&[&priv_exp.tr, m_prime], &mut *mu);
         mu
     };
 
@@ -261,7 +271,7 @@ pub(crate) fn sign_internal(
 
     // ρ' = SHAKE256(K || rnd || μ, 64)
     let mut rho_prime = [0u8; RHO_PRIME_BYTES];
-    shake256_xof(&[&priv_exp.k_seed, rnd, &mu], &mut rho_prime);
+    shake256_xof(&[&priv_exp.k_seed, rnd, &*mu], &mut rho_prime);
 
     let a_ntt = expand_a(&priv_exp.rho, k, l);
     let mut s1_ntt = priv_exp.s1.clone();
@@ -301,16 +311,18 @@ pub(crate) fn sign_internal(
         for poly in &mut w {
             ntt_inverse(&mut poly.coeff);
         }
-        let w1 = vec_high_bits(&w, gamma2);
-        let w1_encoded = w1_encode(&w1, gamma2);
+        let mut w1 = vec_high_bits(&w, gamma2);
+        let mut w1_encoded = w1_encode(&w1, gamma2);
+        zeroize_polys(&mut w1);
         debug_assert_eq!(w1_encoded.len(), w1_len);
 
         // c_tilde = SHAKE256(μ || w1Encode(w1), λ/4)
         let c_tilde_len = p.c_tilde_len();
         let mut c_tilde = vec![0u8; c_tilde_len];
-        shake256_xof(&[&mu, &w1_encoded], &mut c_tilde);
+        shake256_xof(&[&*mu, &w1_encoded], &mut c_tilde);
+        w1_encoded.zeroize();
 
-        let c_ntt = sample_in_ball_ntt(&c_tilde, p.tau);
+        let mut c_ntt = sample_in_ball_ntt(&c_tilde, p.tau);
 
         // cs1 = NTT^-1(NTT(s1) ∘ c) ; cs2 = NTT^-1(NTT(s2) ∘ c)
         let mut cs1 = vec![Poly::zero(); l];
@@ -343,10 +355,14 @@ pub(crate) fn sign_internal(
         let z_max = vec_max_mod(&z);
         let r0_max = vec_max_signed(&r0);
         zeroize_polys(&mut r0);
-        if z_max >= gamma1 - p.beta || r0_max >= gamma2 - p.beta {
+        let z_bad = !z_max.ct_lt(&(gamma1 - p.beta));
+        let r0_bad = !r0_max.ct_lt(&(gamma2 - p.beta));
+        if bool::from(z_bad | r0_bad) {
             zeroize_polys(&mut cs2);
             zeroize_polys(&mut w);
             zeroize_polys(&mut z);
+            c_ntt.coeff.zeroize();
+            c_tilde.zeroize();
             kappa += l as u32;
             continue;
         }
@@ -357,6 +373,7 @@ pub(crate) fn sign_internal(
             ntt_mult(&secrets.t0_ntt[i].coeff, &c_ntt.coeff, &mut ct0[i].coeff);
             ntt_inverse(&mut ct0[i].coeff);
         }
+        c_ntt.coeff.zeroize();
         // hint = MakeHint(-ct0, w - cs2) as implemented via (ct0, cs2, w)
         let mut hint = vec![Poly::zero(); k];
         for i in 0..k {
@@ -371,13 +388,21 @@ pub(crate) fn sign_internal(
         let ct0_max = vec_max_mod(&ct0);
         zeroize_polys(&mut ct0);
         let h_ones = vec_count_ones(&hint);
-        if ct0_max >= gamma2 || h_ones > p.omega as usize {
+        let ct0_bad = !ct0_max.ct_lt(&gamma2);
+        let h_bad = p.omega.ct_lt(&(h_ones as u32));
+        if bool::from(ct0_bad | h_bad) {
             zeroize_polys(&mut z);
+            zeroize_polys(&mut hint);
+            c_tilde.zeroize();
             kappa += l as u32;
             continue;
         }
 
-        return Ok(sig_encode(&c_tilde, &z, &hint, gamma1, p.omega));
+        let sig = sig_encode(&c_tilde, &z, &hint, gamma1, p.omega);
+        zeroize_polys(&mut z);
+        zeroize_polys(&mut hint);
+        c_tilde.zeroize();
+        return Ok(sig);
     }
 }
 
@@ -466,6 +491,28 @@ pub(crate) fn encode_pure(message: &[u8], ctx: &[u8]) -> CryptoResult<Vec<u8>> {
     out.push(ctx.len() as u8);
     out.extend_from_slice(ctx);
     out.extend_from_slice(message);
+    Ok(out)
+}
+
+/// FIPS 204 §5.4 HashML-DSA message encoding:
+/// `M' = 0x01 || len(ctx) || ctx || oid_der || ph`.
+pub(crate) fn encode_prehashed_oid(oid_der: &[u8], ph: &[u8], ctx: &[u8]) -> CryptoResult<Vec<u8>> {
+    if ctx.len() > super::params::MAX_CONTEXT_STRING_LEN {
+        return Err(CryptoError::InvalidParameter(
+            "ml-dsa context string too long",
+        ));
+    }
+    if oid_der.len() < 3 || oid_der[0] != 0x06 || (oid_der[1] as usize) + 2 != oid_der.len() {
+        return Err(CryptoError::InvalidParameter(
+            "ml-dsa invalid hash OID DER encoding",
+        ));
+    }
+    let mut out = Vec::with_capacity(2 + ctx.len() + oid_der.len() + ph.len());
+    out.push(0x01u8);
+    out.push(ctx.len() as u8);
+    out.extend_from_slice(ctx);
+    out.extend_from_slice(oid_der);
+    out.extend_from_slice(ph);
     Ok(out)
 }
 

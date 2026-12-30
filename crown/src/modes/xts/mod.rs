@@ -36,6 +36,7 @@ const MAX_DATA_UNIT_SIZE: usize = (1 << 20) * BLOCK_SIZE;
 /// byte with the 0x87 reduction; the SM4 `Gb` variant (GB/T 17964-2021)
 /// shifts towards the least significant byte with the 0xe1 reduction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Standard {
     /// IEEE P1619 little-endian polynomial doubling (`0x87` reduction).
     Ieee,
@@ -46,22 +47,62 @@ pub enum Standard {
 /// A cipher that can be used as an XTS key: constructible from one half of
 /// the combined XTS key. OpenSSL only registers AES-128/256-XTS and
 /// SM4-XTS, so AES-192 halves are rejected here as well.
-pub trait XtsCipher: BlockCipher + Sized {
+pub trait XtsCipher: BlockCipher + Sized + 'static {
     /// Constructs one half of an XTS key pair (either the data key or the tweak key).
     fn from_xts_half(key: &[u8]) -> CryptoResult<Self>;
+}
 
-    /// Bulk hook for the whole data unit under the IEEE tweak convention:
-    /// returns true when an assembly routine processed `inout`. `key1` is the
-    /// data key, `key2` the tweak key; `inout.len()` is at least one block.
-    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
-    fn bulk_data_unit(
-        _key1: &Self,
-        _key2: &Self,
-        _iv: &[u8; BLOCK_SIZE],
-        _inout: &mut [u8],
-        _enc: bool,
-    ) -> bool {
-        false
+#[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
+fn try_bulk_data_unit<C: XtsCipher>(
+    key1: &C,
+    key2: &C,
+    iv: &[u8; BLOCK_SIZE],
+    inout: &mut [u8],
+    enc: bool,
+) -> bool {
+    let (Some(a1), Some(a2)) = (
+        (key1 as &dyn core::any::Any).downcast_ref::<Aes>(),
+        (key2 as &dyn core::any::Any).downcast_ref::<Aes>(),
+    ) else {
+        return false;
+    };
+
+    #[cfg(crown_x86_64_asm)]
+    {
+        if !crate::block::aes::aesni::supported() {
+            false
+        } else {
+            let k1 = a1.bulk_schedule(enc);
+            let k2 = a2.bulk_schedule(true);
+            #[cfg(crown_x86_64_asm_exp)]
+            if crate::block::aes::xts_avx512::xts_crypt(inout, k1, k2, iv, enc) {
+                return true;
+            }
+            crate::block::aes::aesni::xts_crypt(inout, k1, k2, iv, enc);
+            true
+        }
+    }
+
+    #[cfg(crown_aarch64_asm)]
+    {
+        if !crate::block::aes::aesv8::supported() {
+            false
+        } else {
+            let k1 = a1.bulk_schedule(enc);
+            let k2 = a2.bulk_schedule(true);
+            crate::block::aes::aesv8::xts_crypt(inout, k1, k2, iv, enc);
+            true
+        }
+    }
+
+    #[cfg(crown_riscv64_asm)]
+    {
+        // aes-riscv64-zvbb-zvkg-zvkned.pl covers the whole data unit,
+        // ciphertext stealing included; without Zvbb+Zvkg+Zvkned the
+        // portable XTS stays in charge (with the tier's block bodies).
+        let k1 = a1.bulk_schedule(enc);
+        let k2 = a2.bulk_schedule(true);
+        crate::block::aes::riscv64::xts_crypt(inout, k1, k2, iv, enc)
     }
 }
 
@@ -73,53 +114,6 @@ impl XtsCipher for Aes {
                 expected: "16 | 32",
                 actual: len,
             }),
-        }
-    }
-
-    #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
-    fn bulk_data_unit(
-        key1: &Self,
-        key2: &Self,
-        iv: &[u8; BLOCK_SIZE],
-        inout: &mut [u8],
-        enc: bool,
-    ) -> bool {
-        #[cfg(crown_x86_64_asm)]
-        {
-            if !crate::block::aes::aesni::supported() {
-                false
-            } else {
-                let k1 = key1.bulk_schedule(enc);
-                let k2 = key2.bulk_schedule(true);
-                #[cfg(crown_x86_64_asm_exp)]
-                if crate::block::aes::xts_avx512::xts_crypt(inout, k1, k2, iv, enc) {
-                    return true;
-                }
-                crate::block::aes::aesni::xts_crypt(inout, k1, k2, iv, enc);
-                true
-            }
-        }
-
-        #[cfg(crown_aarch64_asm)]
-        {
-            if !crate::block::aes::aesv8::supported() {
-                false
-            } else {
-                let k1 = key1.bulk_schedule(enc);
-                let k2 = key2.bulk_schedule(true);
-                crate::block::aes::aesv8::xts_crypt(inout, k1, k2, iv, enc);
-                true
-            }
-        }
-
-        #[cfg(crown_riscv64_asm)]
-        {
-            // aes-riscv64-zvbb-zvkg-zvkned.pl covers the whole data unit,
-            // ciphertext stealing included; without Zvbb+Zvkg+Zvkned the
-            // portable XTS stays in charge (with the tier's block bodies).
-            let k1 = key1.bulk_schedule(enc);
-            let k2 = key2.bulk_schedule(true);
-            crate::block::aes::riscv64::xts_crypt(inout, k1, k2, iv, enc)
         }
     }
 }
@@ -167,10 +161,10 @@ impl<C: BlockCipher> core::fmt::Debug for Xts<C> {
     }
 }
 
-impl Zeroize for Xts<Aes> {
+impl<C: BlockCipher + Zeroize> Zeroize for Xts<C> {
     fn zeroize(&mut self) {
-        self.k1.zeroize_secrets();
-        self.k2.zeroize_secrets();
+        self.k1.zeroize();
+        self.k2.zeroize();
     }
 }
 
@@ -240,9 +234,7 @@ fn dbl(tweak: &mut [u8; BLOCK_SIZE], standard: Standard) {
                 *b = (*b << 1) | carry;
                 carry = bit;
             }
-            if carry != 0 {
-                tweak[0] ^= 0x87;
-            }
+            tweak[0] ^= 0u8.wrapping_sub(carry) & 0x87;
         }
         Standard::Gb => {
             // Transliteration of the little-endian branch in xts128gb.c: the
@@ -253,11 +245,11 @@ fn dbl(tweak: &mut [u8; BLOCK_SIZE], standard: Standard) {
             let u1 = u64::from_le_bytes(tweak[8..].try_into().unwrap());
             let hi = u0.swap_bytes();
             let lo = u1.swap_bytes();
-            let res = (lo & 1) as u8;
+            let res = lo & 1;
 
             let a = (lo >> 1) | (hi << 63);
             let b = hi >> 1;
-            let u1_mid = if res != 0 { b ^ (0xe1u64 << 56) } else { b };
+            let u1_mid = b ^ (0u64.wrapping_sub(res) & (0xe1u64 << 56));
             tweak[..8].copy_from_slice(&u1_mid.swap_bytes().to_le_bytes());
             tweak[8..].copy_from_slice(&a.swap_bytes().to_le_bytes());
         }
@@ -289,7 +281,7 @@ fn xts_crypt<C: XtsCipher>(
         if standard == Standard::Ieee {
             let mut iv = Zeroizing::new([0u8; BLOCK_SIZE]);
             iv.copy_from_slice(tweak);
-            if C::bulk_data_unit(k1, k2, &iv, inout, enc) {
+            if try_bulk_data_unit(k1, k2, &iv, inout, enc) {
                 return Ok(());
             }
         }
@@ -395,5 +387,12 @@ mod zeroize_tests {
         xts.zeroize();
         assert!(xts.k1.is_zeroized());
         assert!(xts.k2.is_zeroized());
+
+        let mut sm4_xts = Xts::<Sm4>::new(&key).unwrap();
+        assert_ne!(sm4_xts.k1.ek, [0u32; 32]);
+        assert_ne!(sm4_xts.k2.ek, [0u32; 32]);
+        sm4_xts.zeroize();
+        assert_eq!(sm4_xts.k1.ek, [0u32; 32]);
+        assert_eq!(sm4_xts.k2.ek, [0u32; 32]);
     }
 }

@@ -32,17 +32,29 @@ use super::extensions::GeneralName;
 impl Certificate {
     /// Whether this certificate is valid for `host`
     /// (OpenSSL's `X509_check_host`).
+    #[must_use]
     pub fn check_host(&self, host: &str) -> bool {
-        let host = normalize_dns(host);
-        if host.is_empty() {
+        self.check_host_inner(host, false)
+    }
+
+    /// Strict RFC 6125 hostname check: only a bare leftmost `*` wildcard
+    /// covering at least two trailing labels (`*.example.com`) is accepted;
+    /// all partial wildcards are rejected.
+    #[must_use]
+    pub fn check_host_strict(&self, host: &str) -> bool {
+        self.check_host_inner(host, true)
+    }
+
+    fn check_host_inner(&self, host: &str, strict_wildcard: bool) -> bool {
+        let Some(host) = normalize_dns_reference(host) else {
             return false;
-        }
+        };
         let mut san_names = 0;
         if let Some(names) = self.tbs().subject_alt_names() {
             for name in &names {
                 if let GeneralName::DnsName(pattern) = name {
                     san_names += 1;
-                    if dns_matches(pattern, &host) {
+                    if dns_matches(pattern, &host, strict_wildcard) {
                         return true;
                     }
                 }
@@ -54,7 +66,7 @@ impl Certificate {
         // Fall back to the subject common names when no dNSName exists.
         self.common_names()
             .iter()
-            .any(|name| dns_matches(name, &host))
+            .any(|name| dns_matches(name, &host, strict_wildcard))
     }
 
     /// Whether this certificate is valid for `email`
@@ -62,9 +74,10 @@ impl Certificate {
     ///
     /// The local part of the address is compared case-sensitively, the
     /// domain case-insensitively (matching OpenSSL).
+    #[must_use]
     pub fn check_email(&self, email: &str) -> bool {
-        let email = email.trim_end_matches('.');
-        if email.is_empty() {
+        let email = email.strip_suffix('.').unwrap_or(email);
+        if email.is_empty() || email.ends_with('.') {
             return false;
         }
         let mut san_emails = 0;
@@ -88,6 +101,7 @@ impl Certificate {
 
     /// Whether this certificate is valid for the raw IP address `ip` (4 or 16
     /// bytes; OpenSSL's `X509_check_ip`).
+    #[must_use]
     pub fn check_ip(&self, ip: &[u8]) -> bool {
         let Some(names) = self.tbs().subject_alt_names() else {
             return false;
@@ -100,6 +114,7 @@ impl Certificate {
 
     /// [`Self::check_ip`] for a textual IPv4 or IPv6 address
     /// (OpenSSL's `X509_check_ip_asc`).
+    #[must_use]
     pub fn check_ip_asc(&self, ip: &str) -> bool {
         match parse_ip(ip) {
             Some(bytes) => self.check_ip(&bytes),
@@ -128,9 +143,53 @@ impl Certificate {
     }
 }
 
-/// Lowercase and strip the trailing dot of a DNS name.
-fn normalize_dns(name: &str) -> String {
-    name.trim_end_matches('.').to_ascii_lowercase()
+/// Strip at most one trailing dot, validate label structure, and lowercase a
+/// reference hostname. Multiple trailing dots (`example.com..`), leading dots,
+/// empty labels, and whitespace/control characters are rejected.
+fn normalize_dns_reference(name: &str) -> Option<String> {
+    let trimmed = name.strip_suffix('.').unwrap_or(name);
+    if trimmed.is_empty() || trimmed.starts_with('.') || trimmed.ends_with('.') {
+        return None;
+    }
+    if trimmed.len() > 253 {
+        return None;
+    }
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return None;
+        }
+    }
+    Some(trimmed.to_ascii_lowercase())
+}
+
+/// Normalize a presented DNS pattern (rejecting multiple trailing dots,
+/// leading dots, and empty labels).
+fn normalize_dns_pattern(name: &str) -> Option<String> {
+    let trimmed = name.strip_suffix('.').unwrap_or(name);
+    if trimmed.is_empty() || trimmed.starts_with('.') || trimmed.ends_with('.') {
+        return None;
+    }
+    if trimmed.len() > 253 {
+        return None;
+    }
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'*')
+        {
+            return None;
+        }
+    }
+    Some(trimmed.to_ascii_lowercase())
 }
 
 /// Email address equality: the local part is case-sensitive, the domain is
@@ -145,34 +204,57 @@ fn email_matches(pattern: &str, email: &str) -> bool {
 }
 
 /// RFC 6125 / OpenSSL-style matching of a dNSName `pattern` against the
-/// reference `host` (both already normalized).
-fn dns_matches(pattern: &str, host: &str) -> bool {
-    let pattern = normalize_dns(pattern);
-    if pattern.is_empty() {
+/// normalized reference `host`.
+///
+/// Rejects bare `*`, single-label public-suffix wildcards (`*.com`), multiple
+/// trailing dots, `xn--` punycode wildcards, wildcards outside the leftmost
+/// label, and partial wildcards with a trailing suffix (`f*o.example.com`).
+/// When `strict_wildcard` is true, all partial wildcards are rejected so only
+/// a bare leftmost `*` label (`*.example.com`) is permitted.
+fn dns_matches(pattern: &str, host: &str, strict_wildcard: bool) -> bool {
+    let Some(pattern) = normalize_dns_pattern(pattern) else {
         return false;
-    }
+    };
     let Some((pattern_label, pattern_rest)) = pattern.split_once('.') else {
-        // A single-label pattern covers names of the same label only.
-        return wildcard_matches(&pattern, host);
+        // Single-label patterns (including bare `*`) never permit wildcards.
+        return !pattern.contains('*') && pattern == host;
     };
     if !pattern_label.contains('*') {
         if pattern.contains('*') {
-            // Wildcards outside the leftmost label never match
-            // (OpenSSL rejects them outright).
+            // Wildcards outside the leftmost label never match.
             return false;
         }
         return pattern == host;
+    }
+    // Wildcards in the remainder or single-label public-suffix wildcards (`*.com`)
+    // are rejected: at least two labels must follow the wildcard label.
+    if pattern_rest.contains('*') || !pattern_rest.contains('.') {
+        return false;
+    }
+    // Reject punycode (`xn--`) wildcard labels (RFC 6125 §6.4.3).
+    if pattern_label.starts_with("xn--") || pattern_label.contains("xn--") {
+        return false;
     }
     // The pattern has subdomains; the reference must too, with an exact
     // remainder and a wildcard leftmost label.
     let Some((host_label, host_rest)) = host.split_once('.') else {
         return false;
     };
-    pattern_rest == host_rest && wildcard_matches(pattern_label, host_label)
+    if pattern_rest != host_rest {
+        return false;
+    }
+    if strict_wildcard {
+        return pattern_label == "*" && !host_label.is_empty();
+    }
+    if pattern_label != "*" && host_label.starts_with("xn--") {
+        return false;
+    }
+    wildcard_matches(pattern_label, host_label)
 }
 
-/// Glob matching with `*` matching any (possibly empty) run of characters
-/// within a single label.
+/// Glob matching within a single leftmost label: allows bare `*` or a prefix
+/// wildcard (`www*`, matching OpenSSL's `matching_partial` fixture), while
+/// rejecting mid-label (`f*o`), suffix (`*o`), and multi-star wildcards.
 fn wildcard_matches(pattern: &str, label: &str) -> bool {
     if label.is_empty() {
         return false;
@@ -185,9 +267,11 @@ fn wildcard_matches(pattern: &str, label: &str) -> bool {
         return false;
     }
     let (prefix, suffix) = (&pattern[..star], &pattern[star + 1..]);
-    label.len() >= prefix.len() + suffix.len()
-        && label.starts_with(prefix)
-        && label.ends_with(suffix)
+    // Reject partial wildcards with non-empty suffix (`f*o`, `*o`).
+    if !suffix.is_empty() {
+        return false;
+    }
+    label.len() >= prefix.len() && label.starts_with(prefix)
 }
 
 /// IP equality with IPv4-mapped IPv6 handling (OpenSSL's `equal_address`).

@@ -184,7 +184,7 @@ fn unified_constructors_and_default() {
     assert_eq!(
         Blake2s128::new_keyed(&[0u8; 33]).err(),
         Some(CryptoError::InvalidKeySize {
-            expected: "< 32",
+            expected: "<= 32",
             actual: 33,
         })
     );
@@ -201,7 +201,7 @@ fn unified_constructors_and_default() {
     assert_eq!(
         Blake2s192::new_keyed(&[0u8; 33]).err(),
         Some(CryptoError::InvalidKeySize {
-            expected: "< 32",
+            expected: "<= 32",
             actual: 33,
         })
     );
@@ -218,7 +218,7 @@ fn unified_constructors_and_default() {
     assert_eq!(
         Blake2s256::new_keyed(&[0u8; 33]).err(),
         Some(CryptoError::InvalidKeySize {
-            expected: "< 32",
+            expected: "<= 32",
             actual: 33,
         })
     );

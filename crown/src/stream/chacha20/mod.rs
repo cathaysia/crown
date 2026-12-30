@@ -172,19 +172,23 @@ impl Chacha20 {
         self.p15.zeroize();
     }
 
-    /// [Self::new] creates a new ChaCha20 stream cipher.
+    /// Creates a new ChaCha20 or XChaCha20 stream cipher.
     ///
-    /// - if the key is 32 bytes long, then create a chacha20 cipher.
-    /// - if the key is 24 bytes long, then create a xchacha20 cipher.
+    /// - `key` must be 32 bytes long.
+    /// - If `nonce` is 12 bytes long, creates a standard IETF ChaCha20 cipher (RFC 8439).
+    /// - If `nonce` is 24 bytes long, creates an XChaCha20 cipher (`draft-irtf-cfrg-xchacha-01`).
     ///
-    /// # NOTE
+    /// # Security Note
     ///
-    /// like all stream ciphers, is not authenticated and allows attackers to
-    /// silently tamper with the plaintext.
+    /// Like all unauthenticated stream ciphers, ChaCha20 does not provide
+    /// integrity protection and allows attackers to silently tamper with the
+    /// ciphertext. Prefer [`crate::aead::ChaCha20Poly1305`] or
+    /// [`crate::aead::XChaCha20Poly1305`].
     ///
-    /// # Error
+    /// # Errors
     ///
-    /// Return error if the key is not 12 or 24 bytes. Or the nonce is not 12 or 24 bytes.
+    /// Returns [`CryptoError::InvalidKeySize`] if `key.len() != 32`, or
+    /// [`CryptoError::InvalidIvSize`] if `nonce.len()` is neither 12 nor 24.
     pub fn new(key: &[u8], nonce: &[u8]) -> CryptoResult<Self> {
         let mut c = Chacha20 {
             key: [0; 8],

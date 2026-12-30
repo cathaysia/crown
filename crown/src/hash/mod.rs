@@ -78,9 +78,11 @@ pub trait Hash<const N: usize>: Update + HashUser {
     /// Compute the digest of the data absorbed so far without destroying the
     /// running state (subsequent [`Update::update`] calls continue from the
     /// same absorbed prefix).
+    #[must_use]
     fn sum(&mut self) -> [u8; N];
 
     /// Consume the hasher and return the final digest.
+    #[must_use]
     fn finalize(mut self) -> [u8; N]
     where
         Self: Sized,
@@ -89,6 +91,7 @@ pub trait Hash<const N: usize>: Update + HashUser {
     }
 
     /// Compute the digest and reset the hasher for reuse without reallocation.
+    #[must_use]
     fn finalize_reset(&mut self) -> [u8; N] {
         let out = self.sum();
         self.reset();
@@ -107,6 +110,7 @@ pub trait DynHash: Update + HashUser {
 
     /// Compute the digest and return it in a freshly allocated `Vec<u8>`.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     fn finalize_vec(&mut self) -> alloc::vec::Vec<u8> {
         let mut ret = alloc::vec![0u8; self.size()];
         let len = self

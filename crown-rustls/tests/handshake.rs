@@ -195,6 +195,7 @@ fn gen_ecdsa(curve: CurveId, rng: &mut TestRng) -> GeneratedKey {
         CurveId::P256 => (oid::OID_SECP256R1, SignatureAlgorithm::Ecdsa(Hash::Sha256)),
         CurveId::P384 => (oid::OID_SECP384R1, SignatureAlgorithm::Ecdsa(Hash::Sha384)),
         CurveId::P521 => (oid::OID_SECP521R1, SignatureAlgorithm::Ecdsa(Hash::Sha512)),
+        other => unreachable!("unsupported test curve: {other:?}"),
     };
     let pub_bytes = sk.public_key().to_sec1_bytes();
     let scalar_bytes = sk.to_bytes();
@@ -969,6 +970,338 @@ fn server_verifier_negative_and_identity_matrix() {
             .unwrap_err(),
         Error::InvalidCertificate(CertificateError::BadSignature)
     );
+
+    // Oversized RSA modulus (> 16384 bits) is rejected right at `RsaPublicKey::from_components`,
+    // and a 16384-bit modulus (2048 bytes, accepted by `crown::rsa` but above TLS MAX_RSA_BITS = 8192)
+    // on an untrusted intermediate or leaf MUST be rejected BEFORE `verify_certificate`
+    // runs any modular exponentiation.
+    {
+        let mut beyond_cap = vec![0x81u8; 2_049];
+        beyond_cap[0] = 0x80;
+        beyond_cap[2_048] |= 0x01;
+        assert!(
+            crown::rsa::RsaPublicKey::from_components(&beyond_cap, &[0x01, 0x00, 0x01]).is_err()
+        );
+
+        let mut huge_modulus = vec![0x81u8; 2_048];
+        huge_modulus[0] = 0x80;
+        huge_modulus[2_047] |= 0x01;
+        let huge_rsa_pub =
+            crown::rsa::RsaPublicKey::from_components(&huge_modulus, &[0x01, 0x00, 0x01]).unwrap();
+        let huge_spki =
+            SubjectPublicKeyInfo::from_public_key(&crown::x509::PublicKey::Rsa(huge_rsa_pub))
+                .unwrap();
+
+        let huge_inter = CertificateBuilder::new(
+            Name::from_common_name("Huge RSA Inter"),
+            huge_spki.clone(),
+            chain.ca_key.sig_alg,
+        )
+        .serial(vec![0x61])
+        .validity(time_before(), time_after())
+        .issuer(chain.ca.subject().clone())
+        .extension(ext_basic_constraints(true, None))
+        .extension(ext_key_usage(KeyUsage {
+            key_cert_sign: true,
+            crl_sign: true,
+            ..Default::default()
+        }))
+        .sign(&chain.ca_key.private, &mut rng)
+        .unwrap();
+
+        // 1. Leaf with 16,384-bit RSA SPKI: rejected immediately by pre-verify policy even
+        //    with an empty root store (proving key policy fires BEFORE chain building/verify).
+        let huge_leaf = CertificateBuilder::new(
+            Name::from_common_name("huge-rsa.example.com"),
+            huge_spki,
+            chain.inter_key.sig_alg,
+        )
+        .serial(vec![0x62])
+        .validity(time_before(), time_after())
+        .issuer(chain.intermediate.subject().clone())
+        .extension(ext_basic_constraints(false, None))
+        .extension(ext_san(&[GeneralName::DnsName(
+            "huge-rsa.example.com".into(),
+        )]))
+        .extension(ext_eku(&[oid::OID_KP_SERVER_AUTH]))
+        .sign(&chain.inter_key.private, &mut rng)
+        .unwrap();
+
+        // 2. Leaf whose issuer is `huge_inter` with an RSA-SHA256 signature: if
+        //    `verify_certificate` ran before key policy, verifying its signature against
+        //    `huge_inter`'s 16,384-bit modulus would attempt an expensive modexp.
+        let leaf_under_huge_inter = CertificateBuilder::new(
+            Name::from_common_name("under-huge.example.com"),
+            gen_ed25519(&mut rng).spki(),
+            SignatureAlgorithm::RsaPkcs1v15(Hash::Sha256),
+        )
+        .serial(vec![0x63])
+        .validity(time_before(), time_after())
+        .issuer(huge_inter.subject().clone())
+        .extension(ext_basic_constraints(false, None))
+        .extension(ext_san(&[GeneralName::DnsName(
+            "under-huge.example.com".into(),
+        )]))
+        .extension(ext_eku(&[oid::OID_KP_SERVER_AUTH, oid::OID_KP_CLIENT_AUTH]))
+        .sign(&weak_leaf_key.private, &mut rng)
+        .unwrap();
+
+        let empty_verifier = CrownServerCertVerifier::new(Store::new());
+        assert_eq!(
+            empty_verifier
+                .verify_server_cert(
+                    &CertificateDer::from(huge_leaf.encode()),
+                    &[],
+                    &ServerName::try_from("huge-rsa.example.com").unwrap(),
+                    &[],
+                    now,
+                )
+                .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        );
+        // Testing against EMPTY root stores distinguishes pre-verify policy
+        // (`BadSignature`) from chain building (`UnknownIssuer`) and proves
+        // oversized untrusted intermediates are rejected BEFORE verify_certificate.
+        let empty_client_verifier = CrownClientCertVerifier::new(Store::new());
+        assert_eq!(
+            empty_verifier
+                .verify_server_cert(
+                    &CertificateDer::from(leaf_under_huge_inter.encode()),
+                    &[CertificateDer::from(huge_inter.encode())],
+                    &ServerName::try_from("under-huge.example.com").unwrap(),
+                    &[],
+                    now,
+                )
+                .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        );
+        assert_eq!(
+            empty_client_verifier
+                .verify_client_cert(
+                    &CertificateDer::from(leaf_under_huge_inter.encode()),
+                    &[CertificateDer::from(huge_inter.encode())],
+                    now,
+                )
+                .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        );
+        assert_eq!(
+            verifier
+                .verify_server_cert(
+                    &CertificateDer::from(leaf_under_huge_inter.encode()),
+                    &[CertificateDer::from(huge_inter.encode())],
+                    &ServerName::try_from("under-huge.example.com").unwrap(),
+                    &[],
+                    now,
+                )
+                .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        );
+        let client_verifier = CrownClientCertVerifier::new(chain.store());
+        assert_eq!(
+            client_verifier
+                .verify_client_cert(
+                    &CertificateDer::from(leaf_under_huge_inter.encode()),
+                    &[CertificateDer::from(huge_inter.encode())],
+                    now,
+                )
+                .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        );
+    }
+
+    // Weak signature algorithms (SHA-1) in non-anchor certificates MUST be rejected,
+    // while a self-signed SHA-1 trust anchor with SHA-256 intermediate + leaf is accepted.
+    {
+        let sha1_ca_key = gen_ecdsa(CurveId::P256, &mut rng);
+        let sha1_inter_key = gen_ecdsa(CurveId::P256, &mut rng);
+        let sha1_leaf_key = gen_ecdsa(CurveId::P256, &mut rng);
+
+        // Self-signed trust anchor using SHA-1.
+        let sha1_root = CertificateBuilder::new(
+            Name::from_common_name("Legacy SHA-1 Root CA"),
+            sha1_ca_key.spki(),
+            SignatureAlgorithm::Ecdsa(Hash::Sha1),
+        )
+        .serial(vec![0x71])
+        .validity(time_before(), time_after())
+        .issuer(Name::from_common_name("Legacy SHA-1 Root CA"))
+        .extension(ext_basic_constraints(true, None))
+        .extension(ext_key_usage(KeyUsage {
+            key_cert_sign: true,
+            crl_sign: true,
+            ..Default::default()
+        }))
+        .sign(&sha1_ca_key.private, &mut rng)
+        .unwrap();
+
+        let sha256_inter = CertificateBuilder::new(
+            Name::from_common_name("SHA-256 Inter"),
+            sha1_inter_key.spki(),
+            SignatureAlgorithm::Ecdsa(Hash::Sha256),
+        )
+        .serial(vec![0x72])
+        .validity(time_before(), time_after())
+        .issuer(sha1_root.subject().clone())
+        .extension(ext_basic_constraints(true, None))
+        .extension(ext_key_usage(KeyUsage {
+            key_cert_sign: true,
+            crl_sign: true,
+            ..Default::default()
+        }))
+        .sign(&sha1_ca_key.private, &mut rng)
+        .unwrap();
+
+        let sha1_inter = CertificateBuilder::new(
+            Name::from_common_name("SHA-1 Inter"),
+            sha1_inter_key.spki(),
+            SignatureAlgorithm::Ecdsa(Hash::Sha1),
+        )
+        .serial(vec![0x73])
+        .validity(time_before(), time_after())
+        .issuer(sha1_root.subject().clone())
+        .extension(ext_basic_constraints(true, None))
+        .extension(ext_key_usage(KeyUsage {
+            key_cert_sign: true,
+            crl_sign: true,
+            ..Default::default()
+        }))
+        .sign(&sha1_ca_key.private, &mut rng)
+        .unwrap();
+
+        let sha256_leaf = CertificateBuilder::new(
+            Name::from_common_name("sha-policy.example.com"),
+            sha1_leaf_key.spki(),
+            SignatureAlgorithm::Ecdsa(Hash::Sha256),
+        )
+        .serial(vec![0x74])
+        .validity(time_before(), time_after())
+        .issuer(sha256_inter.subject().clone())
+        .extension(ext_basic_constraints(false, None))
+        .extension(ext_key_usage(KeyUsage {
+            digital_signature: true,
+            ..Default::default()
+        }))
+        .extension(ext_san(&[GeneralName::DnsName(
+            "sha-policy.example.com".into(),
+        )]))
+        .extension(ext_eku(&[oid::OID_KP_SERVER_AUTH, oid::OID_KP_CLIENT_AUTH]))
+        .sign(&sha1_inter_key.private, &mut rng)
+        .unwrap();
+
+        let sha1_leaf = CertificateBuilder::new(
+            Name::from_common_name("sha-policy.example.com"),
+            sha1_leaf_key.spki(),
+            SignatureAlgorithm::Ecdsa(Hash::Sha1),
+        )
+        .serial(vec![0x75])
+        .validity(time_before(), time_after())
+        .issuer(sha256_inter.subject().clone())
+        .extension(ext_basic_constraints(false, None))
+        .extension(ext_key_usage(KeyUsage {
+            digital_signature: true,
+            ..Default::default()
+        }))
+        .extension(ext_san(&[GeneralName::DnsName(
+            "sha-policy.example.com".into(),
+        )]))
+        .extension(ext_eku(&[oid::OID_KP_SERVER_AUTH, oid::OID_KP_CLIENT_AUTH]))
+        .sign(&sha1_inter_key.private, &mut rng)
+        .unwrap();
+
+        let sha256_leaf_under_sha1_inter = CertificateBuilder::new(
+            Name::from_common_name("sha-policy.example.com"),
+            sha1_leaf_key.spki(),
+            SignatureAlgorithm::Ecdsa(Hash::Sha256),
+        )
+        .serial(vec![0x76])
+        .validity(time_before(), time_after())
+        .issuer(sha1_inter.subject().clone())
+        .extension(ext_basic_constraints(false, None))
+        .extension(ext_key_usage(KeyUsage {
+            digital_signature: true,
+            ..Default::default()
+        }))
+        .extension(ext_san(&[GeneralName::DnsName(
+            "sha-policy.example.com".into(),
+        )]))
+        .extension(ext_eku(&[oid::OID_KP_SERVER_AUTH, oid::OID_KP_CLIENT_AUTH]))
+        .sign(&sha1_inter_key.private, &mut rng)
+        .unwrap();
+
+        let mut sha1_store = Store::new();
+        sha1_store.add_trusted_certificate(sha1_root);
+        let srv_verifier = CrownServerCertVerifier::new(sha1_store.clone());
+        let cli_verifier = CrownClientCertVerifier::new(sha1_store);
+        let name = ServerName::try_from("sha-policy.example.com").unwrap();
+
+        // Self-signed SHA-1 root + SHA-256 inter + SHA-256 leaf -> ACCEPTED
+        // by both server and client verifiers.
+        srv_verifier
+            .verify_server_cert(
+                &CertificateDer::from(sha256_leaf.encode()),
+                &[CertificateDer::from(sha256_inter.encode())],
+                &name,
+                &[],
+                now,
+            )
+            .expect("SHA-1 self-signed root anchor with SHA-256 chain should succeed");
+        cli_verifier
+            .verify_client_cert(
+                &CertificateDer::from(sha256_leaf.encode()),
+                &[CertificateDer::from(sha256_inter.encode())],
+                now,
+            )
+            .expect("SHA-1 self-signed root anchor with SHA-256 client chain should succeed");
+
+        // SHA-1 leaf -> REJECTED by both server and client verifiers.
+        assert_eq!(
+            srv_verifier
+                .verify_server_cert(
+                    &CertificateDer::from(sha1_leaf.encode()),
+                    &[CertificateDer::from(sha256_inter.encode())],
+                    &name,
+                    &[],
+                    now,
+                )
+                .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        );
+        assert_eq!(
+            cli_verifier
+                .verify_client_cert(
+                    &CertificateDer::from(sha1_leaf.encode()),
+                    &[CertificateDer::from(sha256_inter.encode())],
+                    now,
+                )
+                .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        );
+
+        // SHA-1 intermediate -> REJECTED by both server and client verifiers.
+        assert_eq!(
+            srv_verifier
+                .verify_server_cert(
+                    &CertificateDer::from(sha256_leaf_under_sha1_inter.encode()),
+                    &[CertificateDer::from(sha1_inter.encode())],
+                    &name,
+                    &[],
+                    now,
+                )
+                .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        );
+        assert_eq!(
+            cli_verifier
+                .verify_client_cert(
+                    &CertificateDer::from(sha256_leaf_under_sha1_inter.encode()),
+                    &[CertificateDer::from(sha1_inter.encode())],
+                    now,
+                )
+                .unwrap_err(),
+            Error::InvalidCertificate(CertificateError::BadSignature)
+        );
+    }
 
     // Exact validity boundaries around [2025-01-01T00:00:00Z, 2035-01-01T00:00:00Z]
     const NOT_BEFORE_SECS: u64 = 1_735_689_600;

@@ -13,7 +13,7 @@ const RSA_KEY_PEM: &str = include_str!(concat!(
 fn rsa_key() -> PrivateKey {
     let der = crate::asn1::pem::parse_first(RSA_KEY_PEM)
         .expect("pem")
-        .data;
+        .into_zeroizing_data();
     crate::x509::keys::PrivateKeyInfo::parse(&der)
         .expect("pkcs8")
         .decode()

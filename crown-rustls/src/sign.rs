@@ -47,7 +47,7 @@ pub fn any_ecdsa_type(der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, Er
                 .decode()
                 .map_err(|_| Error::General("failed to decode PKCS#8 private key".into()))?;
             match key {
-                PrivateKey::Ec(ec) => Ok(Arc::new(EcdsaSigningKey::new(ec))),
+                PrivateKey::Ec(ec) => Ok(Arc::new(EcdsaSigningKey::new(ec)?)),
                 _ => Err(Error::General(
                     "PKCS#8 private key is not an ECDSA key".into(),
                 )),
@@ -83,7 +83,7 @@ fn load_pkcs8(der: &PrivatePkcs8KeyDer<'_>) -> Result<Arc<dyn SigningKey>, Error
 
     match key {
         PrivateKey::Rsa(rsa) => Ok(Arc::new(RsaSigningKey::from_rsa(rsa)?)),
-        PrivateKey::Ec(ec) => Ok(Arc::new(EcdsaSigningKey::new(ec))),
+        PrivateKey::Ec(ec) => Ok(Arc::new(EcdsaSigningKey::new(ec)?)),
         PrivateKey::Ed25519(ed) => Ok(Arc::new(Ed25519SigningKey::new(ed))),
         PrivateKey::MlDsa(sk) => Ok(Arc::new(MlDsaSigningKey::new(sk))),
         _ => Err(Error::General(
@@ -289,19 +289,20 @@ struct EcdsaSigningKey {
 }
 
 impl EcdsaSigningKey {
-    fn new(key: EcdsaPrivateKey) -> Self {
+    fn new(key: EcdsaPrivateKey) -> Result<Self, Error> {
         let scheme = match key.curve() {
             CurveId::P256 => SignatureScheme::ECDSA_NISTP256_SHA256,
             CurveId::P384 => SignatureScheme::ECDSA_NISTP384_SHA384,
             CurveId::P521 => SignatureScheme::ECDSA_NISTP521_SHA512,
+            _ => return Err(Error::General("unsupported ECDSA curve".into())),
         };
         let public_key_bytes = key.public_key().to_sec1_bytes();
 
-        Self {
+        Ok(Self {
             key: Arc::new(key),
             scheme,
             public_key_bytes,
-        }
+        })
     }
 
     /// Parse RFC 5915 `ECPrivateKey` (SEC1).
@@ -383,7 +384,7 @@ impl EcdsaSigningKey {
 
         let private = EcdsaPrivateKey::from_bytes(curve, raw_scalar)
             .map_err(|_| Error::General("ECDSA private scalar out of range".into()))?;
-        let key = Self::new(private);
+        let key = Self::new(private)?;
         if let Some(pub_bytes) = embedded_pub {
             let parsed = EcdsaPublicKey::from_sec1_bytes(curve, pub_bytes)
                 .map_err(|_| Error::General("invalid SEC1 embedded public key".into()))?;
@@ -427,6 +428,7 @@ impl SigningKey for EcdsaSigningKey {
             CurveId::P256 => alg_id::ECDSA_P256,
             CurveId::P384 => alg_id::ECDSA_P384,
             CurveId::P521 => alg_id::ECDSA_P521,
+            _ => return None,
         };
         Some(public_key_to_spki(&id, &self.public_key_bytes))
     }
@@ -456,6 +458,7 @@ impl Signer for EcdsaSigner {
             CurveId::P256 => DigestId::Sha256,
             CurveId::P384 => DigestId::Sha384,
             CurveId::P521 => DigestId::Sha512,
+            _ => return Err(Error::General("unsupported ECDSA curve".into())),
         };
         let sig = self
             .key
@@ -562,26 +565,28 @@ impl MlDsaSigningKey {
         }
     }
 
-    fn scheme(variant: MlDsaVariant) -> SignatureScheme {
-        match variant {
+    fn scheme(variant: MlDsaVariant) -> Option<SignatureScheme> {
+        Some(match variant {
             MlDsaVariant::MlDsa44 => SignatureScheme::ML_DSA_44,
             MlDsaVariant::MlDsa65 => SignatureScheme::ML_DSA_65,
             MlDsaVariant::MlDsa87 => SignatureScheme::ML_DSA_87,
-        }
+            _ => return None,
+        })
     }
 
-    fn alg_id(variant: MlDsaVariant) -> AlgorithmIdentifier {
-        match variant {
+    fn alg_id(variant: MlDsaVariant) -> Option<AlgorithmIdentifier> {
+        Some(match variant {
             MlDsaVariant::MlDsa44 => alg_id::ML_DSA_44,
             MlDsaVariant::MlDsa65 => alg_id::ML_DSA_65,
             MlDsaVariant::MlDsa87 => alg_id::ML_DSA_87,
-        }
+            _ => return None,
+        })
     }
 }
 
 impl SigningKey for MlDsaSigningKey {
     fn choose_scheme(&self, offered: &[SignatureScheme]) -> Option<Box<dyn Signer>> {
-        let scheme = Self::scheme(self.key.variant());
+        let scheme = Self::scheme(self.key.variant())?;
         if offered.contains(&scheme) {
             Some(Box::new(MlDsaSigner {
                 key: self.key.clone(),
@@ -593,10 +598,8 @@ impl SigningKey for MlDsaSigningKey {
     }
 
     fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'_>> {
-        Some(public_key_to_spki(
-            &Self::alg_id(self.key.variant()),
-            &self.public_key_bytes,
-        ))
+        let alg_id = Self::alg_id(self.key.variant())?;
+        Some(public_key_to_spki(&alg_id, &self.public_key_bytes))
     }
 
     fn algorithm(&self) -> SignatureAlgorithm {

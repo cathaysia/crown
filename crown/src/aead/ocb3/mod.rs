@@ -90,9 +90,15 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Drop
 impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
     Ocb3Cipher<TAG_SIZE, NONCE_SIZE, T>
 {
-    /// Creates a new OCB3 AEAD cipher wrapping `cipher`.
+    /// Creates a new OCB3 AEAD cipher wrapping a 128-bit `cipher`.
+    ///
+    /// Returns [`CryptoError::UnsupportedBlockSize`] if `cipher.block_size() != 16`
+    /// (RFC 7253 defines OCB3 exclusively for 128-bit block ciphers).
     pub fn new(cipher: T) -> CryptoResult<Self> {
         let block_size = cipher.block_size();
+        if block_size != 16 {
+            return Err(CryptoError::UnsupportedBlockSize(block_size));
+        }
         if TAG_SIZE == 0 || TAG_SIZE > block_size {
             return Err(CryptoError::InvalidTagSize {
                 expected: "1..=block_size",
@@ -137,13 +143,11 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher>
     fn double(block: &mut [u8]) {
         let mut carry = 0u8;
         for i in (0..block.len()).rev() {
-            let new_carry = (block[i] & 0x80) >> 7;
+            let new_carry = block[i] >> 7;
             block[i] = (block[i] << 1) | carry;
             carry = new_carry;
         }
-        if carry != 0 {
-            block[block.len() - 1] ^= 0x87;
-        }
+        block[block.len() - 1] ^= 0u8.wrapping_sub(carry) & 0x87;
     }
 
     fn ntz(n: usize) -> usize {
@@ -627,6 +631,75 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
         #[cfg(not(crown_x86_64_asm))]
         self.inner
             .open_in_place_separate_tag(inout, tag, nonce, additional_data)
+    }
+}
+
+#[cfg(test)]
+mod block_size_tests {
+    use super::*;
+    use crate::block::camellia::Camellia;
+
+    struct Dummy64BlockCipher;
+
+    impl BlockCipher for Dummy64BlockCipher {
+        fn block_size(&self) -> usize {
+            8
+        }
+        fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+            if inout.len() != 8 {
+                return Err(CryptoError::InvalidBlockSize(inout.len()));
+            }
+            Ok(())
+        }
+        fn decrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
+            if inout.len() != 8 {
+                return Err(CryptoError::InvalidBlockSize(inout.len()));
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ocb3_rejects_non_128_bit_block_cipher_without_panicking() {
+        assert_eq!(
+            Ocb3Cipher::<8, 7, _>::new(Dummy64BlockCipher).err(),
+            Some(CryptoError::UnsupportedBlockSize(8))
+        );
+        #[cfg(feature = "legacy")]
+        {
+            use crate::block::blowfish::Blowfish;
+            use crate::block::des::Des;
+            assert_eq!(
+                Blowfish::new(&[0x11u8; 16])
+                    .unwrap()
+                    .to_ocb3::<8, 7>()
+                    .err(),
+                Some(CryptoError::UnsupportedBlockSize(8))
+            );
+            assert_eq!(
+                Des::new(&[0x11u8; 8]).unwrap().to_ocb3::<8, 7>().err(),
+                Some(CryptoError::UnsupportedBlockSize(8))
+            );
+        }
+    }
+
+    #[test]
+    fn camellia_supports_ocb3() {
+        let key = [0x42u8; 16];
+        let nonce = [0x24u8; 12];
+        let aead = Camellia::new(&key, None)
+            .unwrap()
+            .to_ocb3::<16, 12>()
+            .unwrap();
+        let pt = *b"camellia ocb3 roundtrip payload!";
+        let mut buf = pt;
+        let tag = aead
+            .seal_in_place_separate_tag(&mut buf, &nonce, b"aad")
+            .unwrap();
+        assert_ne!(buf, pt);
+        aead.open_in_place_separate_tag(&mut buf, &tag, &nonce, b"aad")
+            .unwrap();
+        assert_eq!(buf, pt);
     }
 }
 

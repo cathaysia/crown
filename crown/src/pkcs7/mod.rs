@@ -133,6 +133,7 @@ impl EncapsulatedContentInfo {
 
 /// How a signer is identified.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum SignerIdentifier {
     /// `issuerAndSerialNumber`.
     IssuerAndSerialNumber {
