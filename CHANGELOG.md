@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.35.0](https://github.com/cathaysia/crown/compare/v0.34.0...v0.35.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **api:** organize `crown` into a three-tier public namespace hierarchy (`crown::*` recommended modules, `crown::hazmat::*` low-level/unauthenticated/protocol primitives, and opt-in `crown::legacy::*` broken/obsolete algorithms); rename `password_hash` to `password`, merge `drbg` into `rng::drbg`, group auxiliary PKI protocols under `crown::pki::*` (keeping `crown::x509` at top level), move `HashFactory`/`HmacFactory` to `crown::envelope`, and isolate hazmat/legacy `Evp*` constructors behind `Evp*HazmatExt` and `Evp*LegacyExt` traits ([526ed28](https://github.com/cathaysia/crown/commit/526ed28b7cd7426bcfa38fc113bf107f8c757b52))
+
+
+### Features
+
+* **x509:** add Go-modeled platform-cert OS trust store and verifier support ([a59c9f2](https://github.com/cathaysia/crown/commit/a59c9f27b5bd7b9239149e932457c1a232637f3d))
+
+
+### Bug Fixes
+
+* **ci:** fix toml formatting, unstable feature gate, miri toolchain, and windows pem tests ([634ae71](https://github.com/cathaysia/crown/commit/634ae714314a8432c3f649e91f9663a1d3204a07))
+* **tests:** remove unused import and dead helpers in asm-experimental tests ([0e748c5](https://github.com/cathaysia/crown/commit/0e748c54c0e202d992a0b94123dadd15ae6e0508))
+* **workspace:** self-contain crown crate package, encapsulate VerifyResult, enforce CI MSRV, and add #[must_use] ([c2b74ee](https://github.com/cathaysia/crown/commit/c2b74ee93de6ce372e9b78a0308a7f42edfffee4))
+* **x86_64:** resolve clippy and rustdoc warnings on linux x86_64 ([66d9bb0](https://github.com/cathaysia/crown/commit/66d9bb0075297ac999b215b65f40a4e113f4a557))
+
 ## [0.34.0](https://github.com/cathaysia/crown/compare/v0.33.0...v0.34.0) (2026-12-26)
 
 
