@@ -13,8 +13,12 @@ exclude = [
   "benches",
   "tests/*.rs",
   "tests/cryptography",
+  "tests/data",
   "tests/utils",
   "tests/wycheproof",
+  "src/ml_dsa/testdata",
+  "src/ml_kem/testdata",
+  "src/slh_dsa/testdata",
 ]
 
 [package.metadata.docs.rs]

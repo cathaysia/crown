@@ -60,7 +60,7 @@ Disable default features to pull in only pure-Rust symmetric primitives, AEADs (
 
 ```toml
 [dependencies]
-crown = { version = "0.34", default-features = false }
+crown = { version = "0.35", default-features = false }
 ```
 
 ```rust

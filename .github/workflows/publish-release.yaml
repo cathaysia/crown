@@ -41,7 +41,7 @@ jobs:
           RUSTC_WRAPPER: "sccache"
         working-directory: crown-bin/
         run: |
-          cross build --release --target ${{ matrix.target }} --no-default-features
+          cross build --release --target ${{ matrix.target }}
       - name: build c bindings
         if: ${{ !contains(matrix.target, 'musl') }}
         env:
@@ -49,7 +49,7 @@ jobs:
           RUSTC_WRAPPER: "sccache"
         working-directory: crown-cabi/
         run: |
-          cross build --release --target ${{ matrix.target }} --no-default-features
+          cross build --release --target ${{ matrix.target }}
       - name: create sysroot structure
         run: |
           mkdir -p release-bin
