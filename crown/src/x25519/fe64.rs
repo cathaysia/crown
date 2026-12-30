@@ -7,6 +7,8 @@
 //! [`crate::ed25519::asm`] implement the arithmetic; otherwise these
 //! portable routines match the same invariants.
 
+use subtle::{Choice, ConditionallySelectable};
+
 pub type Fe64 = [u64; 4];
 
 pub const ZERO: Fe64 = [0, 0, 0, 0];
@@ -27,10 +29,9 @@ pub fn from_bytes(s: &[u8; 32]) -> Fe64 {
 /// Fully reduce and serialize as 32 little-endian bytes.
 pub fn to_bytes(h: &Fe64) -> [u8; 32] {
     #[cfg(crown_x86_64_asm_exp)]
-    {
-        crate::ed25519::asm::fe64_tobytes(h)
+    if crate::ed25519::asm::fe64_eligible() {
+        return crate::ed25519::asm::fe64_tobytes(h);
     }
-    #[cfg(not(crown_x86_64_asm_exp))]
     to_bytes_generic(h)
 }
 
@@ -55,9 +56,12 @@ fn to_bytes_generic(h: &Fe64) -> [u8; 32] {
         *limb = s as u64;
         c = s >> 64;
     }
-    if t[3] >> 63 == 1 {
-        t[3] &= 0x7fff_ffff_ffff_ffff;
-        n = t;
+    debug_assert_eq!(c, 0);
+
+    let ge_p = Choice::from((t[3] >> 63) as u8);
+    t[3] &= 0x7fff_ffff_ffff_ffff;
+    for i in 0..4 {
+        n[i] = u64::conditional_select(&n[i], &t[i], ge_p);
     }
 
     let mut out = [0u8; 32];
@@ -69,10 +73,9 @@ fn to_bytes_generic(h: &Fe64) -> [u8; 32] {
 
 pub fn add(f: &Fe64, g: &Fe64) -> Fe64 {
     #[cfg(crown_x86_64_asm_exp)]
-    {
-        crate::ed25519::asm::fe64_add(f, g)
+    if crate::ed25519::asm::fe64_eligible() {
+        return crate::ed25519::asm::fe64_add(f, g);
     }
-    #[cfg(not(crown_x86_64_asm_exp))]
     add_generic(f, g)
 }
 
@@ -91,39 +94,32 @@ fn add_generic(f: &Fe64, g: &Fe64) -> Fe64 {
 
 pub fn sub(f: &Fe64, g: &Fe64) -> Fe64 {
     #[cfg(crown_x86_64_asm_exp)]
-    {
-        crate::ed25519::asm::fe64_sub(f, g)
+    if crate::ed25519::asm::fe64_eligible() {
+        return crate::ed25519::asm::fe64_sub(f, g);
     }
-    #[cfg(not(crown_x86_64_asm_exp))]
     sub_generic(f, g)
 }
 
 fn sub_generic(f: &Fe64, g: &Fe64) -> Fe64 {
     let mut h = ZERO;
-    let mut borrow = 0i128;
+    let mut borrow = 0u64;
     for i in 0..4 {
-        let s = f[i] as i128 - g[i] as i128 - borrow;
-        if s < 0 {
-            h[i] = (s + (1i128 << 64)) as u64;
-            borrow = 1;
-        } else {
-            h[i] = s as u64;
-            borrow = 0;
-        }
+        let (d1, b1) = f[i].overflowing_sub(g[i]);
+        let (d2, b2) = d1.overflowing_sub(borrow);
+        h[i] = d2;
+        borrow = (b1 as u64) | (b2 as u64);
     }
-    // borrowed 2^256 ≡ 38, so subtract 38 to stay congruent.
-    if borrow == 1 {
-        fold38_sub(&mut h, 38);
-    }
+    // Borrowed 2^256 ≡ 38 (mod 2^256 - 38): two unconditional branchless
+    // subtract-folds absorb any double-borrow.
+    fold38_sub(&mut h, borrow);
     h
 }
 
 pub fn mul(f: &Fe64, g: &Fe64) -> Fe64 {
     #[cfg(crown_x86_64_asm_exp)]
-    {
-        crate::ed25519::asm::fe64_mul(f, g)
+    if crate::ed25519::asm::fe64_eligible() {
+        return crate::ed25519::asm::fe64_mul(f, g);
     }
-    #[cfg(not(crown_x86_64_asm_exp))]
     mul_generic(f, g)
 }
 
@@ -144,20 +140,18 @@ fn mul_generic(f: &Fe64, g: &Fe64) -> Fe64 {
 
 pub fn sq(f: &Fe64) -> Fe64 {
     #[cfg(crown_x86_64_asm_exp)]
-    {
-        crate::ed25519::asm::fe64_sqr(f)
+    if crate::ed25519::asm::fe64_eligible() {
+        return crate::ed25519::asm::fe64_sqr(f);
     }
-    #[cfg(not(crown_x86_64_asm_exp))]
     mul_generic(f, f)
 }
 
 /// `h = f * 121666` (the Curve25519 a24+1 used by the Montgomery ladder).
 pub fn mul121666(f: &Fe64) -> Fe64 {
     #[cfg(crown_x86_64_asm_exp)]
-    {
-        crate::ed25519::asm::fe64_mul121666(f)
+    if crate::ed25519::asm::fe64_eligible() {
+        return crate::ed25519::asm::fe64_mul121666(f);
     }
-    #[cfg(not(crown_x86_64_asm_exp))]
     mul121666_generic(f)
 }
 
@@ -173,13 +167,11 @@ fn mul121666_generic(f: &Fe64) -> Fe64 {
     h
 }
 
-/// Constant-time swap of two field elements when `b` is 0 or 1.
+/// Constant-time swap of two field elements when `bit` is 0 or 1.
 pub fn cswap(a: &mut Fe64, b: &mut Fe64, bit: u64) {
-    let mask = 0u64.wrapping_sub(bit);
+    let choice = Choice::from((bit & 1) as u8);
     for i in 0..4 {
-        let t = mask & (a[i] ^ b[i]);
-        a[i] ^= t;
-        b[i] ^= t;
+        u64::conditional_swap(&mut a[i], &mut b[i], choice);
     }
 }
 
@@ -244,11 +236,9 @@ pub fn invert(z: &Fe64) -> Fe64 {
 }
 
 fn fold38(h: &mut Fe64, mut extra: u64) {
-    // h += 38 * extra, twice, to land mod 2^256-38.
-    for _ in 0..3 {
-        if extra == 0 {
-            break;
-        }
+    // Two unconditional folds absorb any u64 carry: fold 1 leaves carry <= 1
+    // (clearing h[2..4] whenever carry == 1), so fold 2 always ends with 0.
+    for _ in 0..2 {
         let mut c = 38u128 * extra as u128;
         for limb in h.iter_mut() {
             let s = *limb as u128 + c;
@@ -257,26 +247,22 @@ fn fold38(h: &mut Fe64, mut extra: u64) {
         }
         extra = c as u64;
     }
+    debug_assert_eq!(extra, 0);
 }
 
-fn fold38_sub(h: &mut Fe64, mut extra: u64) {
-    for _ in 0..3 {
-        if extra == 0 {
-            break;
-        }
-        let mut borrow = extra as u128;
+fn fold38_sub(h: &mut Fe64, mut borrow: u64) {
+    // Two unconditional branchless subtract-folds absorb both single and
+    // double borrows modulo 2^256 - 38.
+    for _ in 0..2 {
+        let mut sub = 38u64 & 0u64.wrapping_sub(borrow);
         for limb in h.iter_mut() {
-            let s = *limb as i128 - borrow as i128;
-            if s < 0 {
-                *limb = (s + (1i128 << 64)) as u64;
-                borrow = 1;
-            } else {
-                *limb = s as u64;
-                borrow = 0;
-            }
+            let (d, b) = limb.overflowing_sub(sub);
+            *limb = d;
+            sub = b as u64;
         }
-        extra = borrow as u64;
+        borrow = sub;
     }
+    debug_assert_eq!(borrow, 0);
 }
 
 fn reduce_wide(t: &[u64; 8]) -> Fe64 {
@@ -301,6 +287,9 @@ mod tests {
     #[test]
     fn generic_matches_asm() {
         use crate::ed25519::asm;
+        if !asm::fe64_eligible() {
+            return;
+        }
         let mut x = 0x9e37_79b9_7f4a_7c15u64;
         let mut next = || {
             x ^= x << 13;
@@ -345,5 +334,84 @@ mod tests {
         let zi = invert(&z);
         let prod = mul(&z, &zi);
         assert_eq!(to_bytes(&prod), to_bytes(&ONE), "z * z^-1 == 1");
+    }
+
+    #[test]
+    fn edge_carries_borrows_and_reductions() {
+        // p = 2^255 - 19, 2p = 2^256 - 38, max = 2^256 - 1.
+        let p_fe: Fe64 = [
+            0xffff_ffff_ffff_ffed,
+            u64::MAX,
+            u64::MAX,
+            0x7fff_ffff_ffff_ffff,
+        ];
+        let p_minus_1: Fe64 = [
+            0xffff_ffff_ffff_ffec,
+            u64::MAX,
+            u64::MAX,
+            0x7fff_ffff_ffff_ffff,
+        ];
+        let two_p: Fe64 = [0xffff_ffff_ffff_ffda, u64::MAX, u64::MAX, u64::MAX];
+        let max_fe: Fe64 = [u64::MAX; 4];
+
+        // Canonical reductions at exact boundaries: p -> 0, 2p -> 0, 2^256-1 -> 37.
+        assert_eq!(to_bytes_generic(&p_fe), [0u8; 32]);
+        assert_eq!(to_bytes_generic(&two_p), [0u8; 32]);
+        let mut expect_37 = [0u8; 32];
+        expect_37[0] = 37;
+        assert_eq!(to_bytes_generic(&max_fe), expect_37);
+        assert_eq!(to_bytes_generic(&add_generic(&p_minus_1, &ONE)), [0u8; 32]);
+
+        // Double-borrow subtraction: 0 - (2^256 - 1) ≡ -37 ≡ p - 37 (mod p).
+        let diff_max = sub_generic(&ZERO, &max_fe);
+        let mut expect_p_minus_37 = to_bytes_generic(&p_minus_1);
+        expect_p_minus_37[0] = 0xc8; // 0xed - 37 = 0xc8 (237 - 37 = 200)
+        assert_eq!(to_bytes_generic(&diff_max), expect_p_minus_37);
+
+        // 0 - (2^256 - 38) ≡ 0, 0 - (2^256 - 37) ≡ p - 1.
+        assert_eq!(to_bytes_generic(&sub_generic(&ZERO, &two_p)), [0u8; 32]);
+        let two_p_plus_1: Fe64 = [0xffff_ffff_ffff_ffdb, u64::MAX, u64::MAX, u64::MAX];
+        assert_eq!(
+            to_bytes_generic(&sub_generic(&ZERO, &two_p_plus_1)),
+            to_bytes_generic(&p_minus_1)
+        );
+
+        // Double-carry addition and multiplication at max limb saturation.
+        let sum_max = add_generic(&max_fe, &max_fe);
+        let mut expect_74 = [0u8; 32];
+        expect_74[0] = 74;
+        assert_eq!(to_bytes_generic(&sum_max), expect_74);
+
+        // (2^256 - 1)^2 ≡ 37^2 = 1369 (mod p).
+        let sq_max = mul_generic(&max_fe, &max_fe);
+        let mut expect_1369 = [0u8; 32];
+        expect_1369[0] = (1369u16 & 0xff) as u8;
+        expect_1369[1] = (1369u16 >> 8) as u8;
+        assert_eq!(to_bytes_generic(&sq_max), expect_1369);
+
+        // mul121666 on max_fe: 37 * 121666 = 4501642.
+        let m121 = mul121666_generic(&max_fe);
+        let mut expect_m121 = [0u8; 32];
+        expect_m121[..4].copy_from_slice(&4_501_642u32.to_le_bytes());
+        assert_eq!(to_bytes_generic(&m121), expect_m121);
+
+        // fold38 with max extra = u64::MAX on max_fe:
+        // (2^256 - 1) + 38 * (2^64 - 1) ≡ 37 + 38 * (2^64 - 1) (mod p).
+        let mut folded = max_fe;
+        fold38(&mut folded, u64::MAX);
+        let expected_v = 37u128 + 38u128 * (u64::MAX as u128);
+        let mut expect_folded = [0u8; 32];
+        expect_folded[..16].copy_from_slice(&expected_v.to_le_bytes());
+        assert_eq!(to_bytes_generic(&folded), expect_folded);
+
+        // cswap behavior for bit = 0 and bit = 1.
+        let mut a = p_minus_1;
+        let mut b = ONE;
+        cswap(&mut a, &mut b, 0);
+        assert_eq!(a, p_minus_1);
+        assert_eq!(b, ONE);
+        cswap(&mut a, &mut b, 1);
+        assert_eq!(a, ONE);
+        assert_eq!(b, p_minus_1);
     }
 }

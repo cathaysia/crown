@@ -32,14 +32,9 @@ pub trait Marshalable {
     }
 }
 
-/// Helper trait to conditionally require [Marshalable] based on the `marshal` feature.
-#[cfg(feature = "marshal")]
-pub trait MaybeMarshalable: Marshalable {}
-#[cfg(feature = "marshal")]
-impl<T: Marshalable> MaybeMarshalable for T {}
-
-/// Helper trait to conditionally require [Marshalable] based on the `marshal` feature.
-#[cfg(not(feature = "marshal"))]
+/// Backwards-compatibility marker trait implemented unconditionally for all types.
+///
+/// Enabling the `marshal` feature is strictly additive and does not tighten
+/// trait bounds on [`HMAC`], [`crate::kdf::Hkdf`], or PBKDF2 helpers.
 pub trait MaybeMarshalable {}
-#[cfg(not(feature = "marshal"))]
 impl<T> MaybeMarshalable for T {}

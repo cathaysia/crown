@@ -554,6 +554,7 @@ impl OcspRequest {
 
 /// `ResponderID ::= CHOICE { byName [1] Name, byKey [2] KeyHash }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ResponderId {
     /// The responder's subject name.
     ByName(Name),
@@ -616,6 +617,7 @@ impl ResponderId {
 /// `CertStatus ::= CHOICE { good [0] IMPLICIT NULL, revoked [1] IMPLICIT
 /// RevokedInfo, unknown [2] IMPLICIT UnknownInfo }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CertStatus {
     /// The certificate is not revoked.
     Good,

@@ -64,8 +64,8 @@ impl<B: BlockCipher> CfbCipher<B> {
     }
 }
 
-impl<B: BlockCipher> Zeroize for CfbCipher<B> {
-    fn zeroize(&mut self) {
+impl<B: BlockCipher> CfbCipher<B> {
+    fn zeroize_state(&mut self) {
         self.next.zeroize();
         self.out.zeroize();
         self.out_used.zeroize();
@@ -74,9 +74,16 @@ impl<B: BlockCipher> Zeroize for CfbCipher<B> {
     }
 }
 
+impl<B: BlockCipher + Zeroize> Zeroize for CfbCipher<B> {
+    fn zeroize(&mut self) {
+        self.b.zeroize();
+        self.zeroize_state();
+    }
+}
+
 impl<B: BlockCipher> Drop for CfbCipher<B> {
     fn drop(&mut self) {
-        self.zeroize();
+        self.zeroize_state();
     }
 }
 
@@ -146,6 +153,9 @@ where
 impl<B: BlockCipher> StreamCipher for CfbCipher<B> {
     fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let bs = self.block_size;
+        if bs == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
         let mut inout = inout;
 
         while !inout.is_empty() {
@@ -243,8 +253,8 @@ impl<B: BlockCipher> CfbBitsCipher<B> {
     }
 }
 
-impl<B: BlockCipher> Zeroize for CfbBitsCipher<B> {
-    fn zeroize(&mut self) {
+impl<B: BlockCipher> CfbBitsCipher<B> {
+    fn zeroize_state(&mut self) {
         self.reg.zeroize();
         self.bits.zeroize();
         self.decrypt.zeroize();
@@ -252,15 +262,25 @@ impl<B: BlockCipher> Zeroize for CfbBitsCipher<B> {
     }
 }
 
+impl<B: BlockCipher + Zeroize> Zeroize for CfbBitsCipher<B> {
+    fn zeroize(&mut self) {
+        self.b.zeroize();
+        self.zeroize_state();
+    }
+}
+
 impl<B: BlockCipher> Drop for CfbBitsCipher<B> {
     fn drop(&mut self) {
-        self.zeroize();
+        self.zeroize_state();
     }
 }
 
 impl<B: BlockCipher> StreamCipher for CfbBitsCipher<B> {
     fn apply_keystream(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let bs = self.block_size;
+        if bs == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
         let mut ks = Zeroizing::new([0u8; MAX_BLOCK_SIZE]);
         for byte in inout.iter_mut() {
             if self.bits == 8 {
@@ -312,6 +332,7 @@ mod zeroize_tests {
         assert!(cfb.decrypt);
 
         cfb.zeroize();
+        assert!(cfb.b.is_zeroized());
         assert_eq!(cfb.next, [0u8; MAX_BLOCK_SIZE]);
         assert_eq!(cfb.out, [0u8; MAX_BLOCK_SIZE]);
         assert_eq!(cfb.out_used, 0);
@@ -326,6 +347,7 @@ mod zeroize_tests {
         assert!(cfb8.decrypt);
 
         cfb8.zeroize();
+        assert!(cfb8.b.is_zeroized());
         assert_eq!(cfb8.reg, [0u8; MAX_BLOCK_SIZE]);
         assert_eq!(cfb8.bits, 0);
         assert!(!cfb8.decrypt);

@@ -41,13 +41,8 @@ pub unsafe extern "C" fn ed25519_sign(
             let Ok(sk) = Ed25519PrivateKey::from_slice(secret) else {
                 return -1;
             };
-            let msg = if msg.is_null() && msg_len == 0 {
-                &[][..]
-            } else {
-                match slice_from_raw_parts(msg, msg_len) {
-                    Some(s) => s,
-                    None => return -1,
-                }
+            let Some(msg) = optional_slice(msg, msg_len) else {
+                return -1;
             };
             let out = sk.sign(msg);
             std::ptr::copy_nonoverlapping(out.as_bytes().as_ptr(), sig, 64);
@@ -72,13 +67,8 @@ pub unsafe extern "C" fn ed25519_verify(
         let Ok(pk) = Ed25519PublicKey::from_slice(public) else {
             return -1;
         };
-        let msg = if msg.is_null() && msg_len == 0 {
-            &[][..]
-        } else {
-            match slice_from_raw_parts(msg, msg_len) {
-                Some(s) => s,
-                None => return -1,
-            }
+        let Some(msg) = optional_slice(msg, msg_len) else {
+            return -1;
         };
         let Some(sig) = slice_from_raw_parts(sig, sig_len) else {
             return -1;

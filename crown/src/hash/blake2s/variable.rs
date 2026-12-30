@@ -2,6 +2,7 @@
 use crate::hash::marshal_wire;
 #[cfg(feature = "marshal")]
 use crate::mac::hmac::Marshalable;
+use zeroize::Zeroize;
 
 use super::*;
 
@@ -29,6 +30,15 @@ impl core::fmt::Debug for Blake2sVariable {
 }
 
 impl Blake2sVariable {
+    fn zeroize_secrets(&mut self) {
+        self.h.zeroize();
+        self.c.zeroize();
+        self.block.zeroize();
+        self.offset.zeroize();
+        self.key.zeroize();
+        self.key_len.zeroize();
+    }
+
     /// Creates a new variable-output BLAKE2s hasher with optional `key` (up to 32 bytes) and `hash_size` (1..=32).
     pub fn new(key: Option<&[u8]>, hash_size: usize) -> CryptoResult<Self> {
         let key_slice = key.unwrap_or(&[]);
@@ -37,7 +47,7 @@ impl Blake2sVariable {
         }
         if key_slice.len() > SIZE {
             return Err(CryptoError::InvalidKeySize {
-                expected: "< 32",
+                expected: "<= 32",
                 actual: key_slice.len(),
             });
         }
@@ -66,6 +76,8 @@ impl Blake2sVariable {
         if self.key_len > 0 {
             self.block = self.key;
             self.offset = BLOCK_SIZE;
+        } else {
+            self.block.zeroize();
         }
     }
 
@@ -129,10 +141,20 @@ impl Blake2sVariable {
             let bytes = v.to_le_bytes();
             hash[4 * i..4 * i + 4].copy_from_slice(&bytes);
         }
+        block.zeroize();
+        h.zeroize();
+        c.zeroize();
+    }
+}
+
+impl Drop for Blake2sVariable {
+    fn drop(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl Marshalable for Blake2sVariable {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE
@@ -159,23 +181,30 @@ impl Marshalable for Blake2sVariable {
         let mut key = [0u8; BLOCK_SIZE];
         r.get_u32_slice_be(&mut h);
         r.get_u32_slice_be(&mut c);
-        let size = r.get_u64_be() as usize;
+        let size_u64 = r.get_u64_be();
         r.copy_into(&mut block);
-        let offset = r.get_u64_be() as usize;
+        let offset_u64 = r.get_u64_be();
         r.copy_into(&mut key);
-        let key_len = r.get_u64_be() as usize;
+        let key_len_u64 = r.get_u64_be();
 
-        if offset > BLOCK_SIZE || !(1..=SIZE).contains(&size) || key_len > SIZE {
+        if offset_u64 > BLOCK_SIZE as u64
+            || !(1..=SIZE as u64).contains(&size_u64)
+            || key_len_u64 > SIZE as u64
+        {
+            h.zeroize();
+            c.zeroize();
+            block.zeroize();
+            key.zeroize();
             return Err(CryptoError::InvalidHashState);
         }
 
         self.h = h;
         self.c = c;
-        self.size = size;
+        self.size = size_u64 as usize;
         self.block = block;
-        self.offset = offset;
+        self.offset = offset_u64 as usize;
         self.key = key;
-        self.key_len = key_len;
+        self.key_len = key_len_u64 as usize;
         Ok(())
     }
 }
@@ -205,8 +234,39 @@ impl DynHash for Blake2sVariable {
         if out.len() < self.size {
             return Err(CryptoError::BufferTooSmall);
         }
-        let v = self.sum_impl();
+        let mut v = self.sum_impl();
         out[..self.size].copy_from_slice(&v[..self.size]);
+        v.zeroize();
         Ok(self.size)
+    }
+}
+
+#[cfg(test)]
+mod hygiene_tests {
+    use super::*;
+
+    #[test]
+    fn blake2s_variable_zeroizes_and_validates_key_size() {
+        assert_eq!(
+            Blake2sVariable::new(Some(&[0u8; 33]), 16).err(),
+            Some(CryptoError::InvalidKeySize {
+                expected: "<= 32",
+                actual: 33,
+            })
+        );
+        let mut h = Blake2sVariable::new(Some(&[0xa5u8; 32]), 16).unwrap();
+        h.update(b"secret blake2s payload");
+        assert!(h.key.iter().any(|&b| b != 0));
+        assert!(h.h.iter().any(|&w| w != 0));
+        assert!(h.block.iter().any(|&b| b != 0));
+        assert!(h.c.iter().any(|&w| w != 0));
+
+        h.zeroize_secrets();
+        assert_eq!(h.key, [0u8; BLOCK_SIZE]);
+        assert_eq!(h.h, [0u32; 8]);
+        assert_eq!(h.block, [0u8; BLOCK_SIZE]);
+        assert_eq!(h.c, [0u32; 2]);
+        assert_eq!(h.offset, 0);
+        assert_eq!(h.key_len, 0);
     }
 }

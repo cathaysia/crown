@@ -508,11 +508,36 @@ struct AeadCipher *aead_cipher_new_ascon_aead128(const uint8_t *key, uintptr_t k
 
 struct AeadCipher *aead_cipher_new_aes_siv(const uint8_t *key, uintptr_t key_len);
 
-uintptr_t aead_cipher_nonce_size(const struct AeadCipher *self);
+/**
+ * Return the required nonce length in bytes, or `0` if `cipher` is null.
+ *
+ * # Safety
+ * `cipher` must be null or a valid pointer returned by `aead_cipher_new_*`.
+ */
+uintptr_t aead_cipher_nonce_size(const struct AeadCipher *cipher);
 
-uintptr_t aead_cipher_tag_size(const struct AeadCipher *self);
+/**
+ * Return the authentication tag length in bytes, or `0` if `cipher` is null.
+ *
+ * # Safety
+ * `cipher` must be null or a valid pointer returned by `aead_cipher_new_*`.
+ */
+uintptr_t aead_cipher_tag_size(const struct AeadCipher *cipher);
 
-int32_t aead_cipher_seal_in_place_separate_tag(const struct AeadCipher *self,
+/**
+ * Encrypt `inout` in place and write the detached authentication tag to `tag`.
+ *
+ * Returns the tag length on success, or `-1` on invalid arguments (leaving
+ * `inout` unmodified if `tag` is null or smaller than `aead_cipher_tag_size`).
+ *
+ * # Safety
+ * - `cipher` must be null or a valid `AeadCipher` handle.
+ * - `inout` must be valid for `inout_len` writable bytes (or null when `inout_len == 0`).
+ * - `nonce` must be valid for `nonce_len` readable bytes.
+ * - `aad` must be valid for `aad_len` readable bytes (or null when `aad_len == 0`).
+ * - `tag` must be valid for `tag_len` writable bytes and must not overlap `inout`.
+ */
+int32_t aead_cipher_seal_in_place_separate_tag(const struct AeadCipher *cipher,
                                                uint8_t *inout,
                                                uintptr_t inout_len,
                                                const uint8_t *nonce,
@@ -522,7 +547,19 @@ int32_t aead_cipher_seal_in_place_separate_tag(const struct AeadCipher *self,
                                                uint8_t *tag,
                                                uintptr_t tag_len);
 
-int32_t aead_cipher_open_in_place_separate_tag(const struct AeadCipher *self,
+/**
+ * Authenticate and decrypt `inout` in place using the detached `tag`.
+ *
+ * Returns `0` on success, or `-1` on authentication or argument failure.
+ *
+ * # Safety
+ * - `cipher` must be null or a valid `AeadCipher` handle.
+ * - `inout` must be valid for `inout_len` writable bytes (or null when `inout_len == 0`).
+ * - `tag` must be valid for `tag_len` readable bytes.
+ * - `nonce` must be valid for `nonce_len` readable bytes.
+ * - `aad` must be valid for `aad_len` readable bytes (or null when `aad_len == 0`).
+ */
+int32_t aead_cipher_open_in_place_separate_tag(const struct AeadCipher *cipher,
                                                uint8_t *inout,
                                                uintptr_t inout_len,
                                                const uint8_t *tag,
@@ -532,6 +569,13 @@ int32_t aead_cipher_open_in_place_separate_tag(const struct AeadCipher *self,
                                                const uint8_t *aad,
                                                uintptr_t aad_len);
 
+/**
+ * Free an `AeadCipher` handle. Passing null is a no-op.
+ *
+ * # Safety
+ * `cipher` must be null or a pointer returned by `aead_cipher_new_*` that
+ * has not already been freed.
+ */
 void aead_cipher_free(struct AeadCipher *cipher);
 
 struct BlockCipher *block_cipher_new_aes_cbc(const uint8_t *key,
@@ -658,17 +702,46 @@ struct BlockCipher *block_cipher_new_multi2_cbc(const uint8_t *key,
                                                 uintptr_t iv_len,
                                                 const uintptr_t *rounds);
 
-int32_t block_cipher_encrypt(struct BlockCipher *self,
+/**
+ * Encrypt `inout[..pos]` in place (with PKCS#7 padding) and write the
+ * resulting ciphertext length to `*output_len`.
+ *
+ * Returns `0` on success, or `-1` on error.
+ *
+ * # Safety
+ * - `cipher` must be null or a uniquely borrowed `BlockCipher` handle.
+ * - `inout` must be valid for `inout_len` writable bytes.
+ * - `output_len` must be valid for writing a `usize`.
+ */
+int32_t block_cipher_encrypt(struct BlockCipher *cipher,
                              uint8_t *inout,
                              uintptr_t inout_len,
                              uintptr_t pos,
                              uintptr_t *output_len);
 
-int32_t block_cipher_decrypt(struct BlockCipher *self,
+/**
+ * Decrypt `inout` in place (stripping PKCS#7 padding) and write the
+ * plaintext length to `*output_len`.
+ *
+ * Returns `0` on success, or `-1` on error.
+ *
+ * # Safety
+ * - `cipher` must be null or a uniquely borrowed `BlockCipher` handle.
+ * - `inout` must be valid for `inout_len` writable bytes.
+ * - `output_len` must be valid for writing a `usize`.
+ */
+int32_t block_cipher_decrypt(struct BlockCipher *cipher,
                              uint8_t *inout,
                              uintptr_t inout_len,
                              uintptr_t *output_len);
 
+/**
+ * Free a `BlockCipher` handle. Passing null is a no-op.
+ *
+ * # Safety
+ * `cipher` must be null or a pointer returned by `block_cipher_new_*`
+ * that has not already been freed.
+ */
 void block_cipher_free(struct BlockCipher *cipher);
 
 struct Hash *hash_new_md2(void);
@@ -727,14 +800,6 @@ struct Hash *hash_new_sha3_512(void);
 
 struct Hash *hash_new_sha3_512_hmac(const uint8_t *key, uintptr_t key_len);
 
-struct Hash *hash_new_shake128(void);
-
-struct Hash *hash_new_shake128_hmac(const uint8_t *key, uintptr_t key_len);
-
-struct Hash *hash_new_shake256(void);
-
-struct Hash *hash_new_shake256_hmac(const uint8_t *key, uintptr_t key_len);
-
 struct Hash *hash_new_sm3(void);
 
 struct Hash *hash_new_sm3_hmac(const uint8_t *key, uintptr_t key_len);
@@ -755,29 +820,111 @@ struct Hash *hash_new_whirlpool(void);
 
 struct Hash *hash_new_whirlpool_hmac(const uint8_t *key, uintptr_t key_len);
 
+struct Hash *hash_new_shake128(void);
+
+struct Hash *hash_new_shake128_hmac(const uint8_t *key, uintptr_t key_len);
+
+struct Hash *hash_new_shake256(void);
+
+struct Hash *hash_new_shake256_hmac(const uint8_t *key, uintptr_t key_len);
+
 struct Hash *hash_new_blake2s(const uint8_t *key, uintptr_t key_len, uintptr_t output_len);
 
 struct Hash *hash_new_blake2b(const uint8_t *key, uintptr_t key_len, uintptr_t output_len);
 
-int32_t hash_write(struct Hash *self, const uint8_t *data, uintptr_t len);
+/**
+ * Absorb `data[..len]` into the running hash or XOF state.
+ *
+ * Returns the number of bytes absorbed on success, or `-1` on error
+ * (including null `hash`, `(NULL, len > 0)`, `len > i32::MAX`, or writing
+ * to an XOF that has already entered its squeezing phase).
+ *
+ * # Safety
+ * - `hash` must be null or a uniquely borrowed `Hash` handle.
+ * - `data` must be valid for `len` readable bytes (or null when `len == 0`).
+ */
+int32_t hash_write(struct Hash *hash, const uint8_t *data, uintptr_t len);
 
-int32_t hash_flush(struct Hash *self);
+/**
+ * Flush the hash writer (no-op for valid handles). Returns `0` on success
+ * or `-1` if `hash` is null.
+ *
+ * # Safety
+ * `hash` must be null or a uniquely borrowed `Hash` handle.
+ */
+int32_t hash_flush(struct Hash *hash);
 
-int32_t hash_read(struct Hash *self, uint8_t *buf, uintptr_t len);
+/**
+ * Read digest bytes (or squeeze XOF bytes) into `buf[..len]`.
+ *
+ * Returns the number of bytes written on success, or `-1` on error
+ * (including null `hash`, `(NULL, len > 0)`, or `len > i32::MAX`).
+ *
+ * # Safety
+ * - `hash` must be null or a uniquely borrowed `Hash` handle.
+ * - `buf` must be valid for `len` writable bytes (or null when `len == 0`).
+ */
+int32_t hash_read(struct Hash *hash, uint8_t *buf, uintptr_t len);
 
-int32_t hash_sum(struct Hash *self, uint8_t *output, uintptr_t output_len);
+/**
+ * Compute the current digest into `output[..output_len]`.
+ *
+ * Returns the digest length in bytes on success, or `-1` on error.
+ *
+ * # Safety
+ * - `hash` must be null or a uniquely borrowed `Hash` handle.
+ * - `output` must be valid for `output_len` writable bytes.
+ */
+int32_t hash_sum(struct Hash *hash, uint8_t *output, uintptr_t output_len);
 
-void hash_reset(struct Hash *self);
+/**
+ * Reset the hash or XOF state to its initial state. Passing null is a no-op.
+ *
+ * # Safety
+ * `hash` must be null or a uniquely borrowed `Hash` handle.
+ */
+void hash_reset(struct Hash *hash);
 
-uintptr_t hash_size(const struct Hash *self);
+/**
+ * Return the digest output size in bytes, or `0` if `hash` is null.
+ *
+ * # Safety
+ * `hash` must be null or a valid `Hash` handle.
+ */
+uintptr_t hash_size(const struct Hash *hash);
 
-uintptr_t hash_block_size(const struct Hash *self);
+/**
+ * Return the hash internal block size in bytes, or `0` if `hash` is null.
+ *
+ * # Safety
+ * `hash` must be null or a valid `Hash` handle.
+ */
+uintptr_t hash_block_size(const struct Hash *hash);
 
+/**
+ * Free a `Hash` handle. Passing null is a no-op.
+ *
+ * # Safety
+ * `hash` must be null or a pointer returned by `hash_new_*` that has not
+ * already been freed.
+ */
 void hash_free(struct Hash *hash);
 
 /**
- * Keygen from 64-byte seed. `variant` is 512/768/1024.
- * `public` and `private` buffers must be large enough (see ml_kem lengths).
+ * ML-KEM key generation from a 64-byte seed (`variant`: 512, 768, or 1024).
+ *
+ * `public_len` and `private_len` are input-output capacity parameters:
+ * - Returns `-1` if `public_len` or `private_len` is null, or on invalid input.
+ * - Returns `-2` if `public` or `private` is null or either capacity is too
+ *   small, writing both required lengths to `*public_len` and `*private_len`
+ *   without writing to either output buffer.
+ * - Returns `0` on success, writing the keys and exact byte lengths.
+ *
+ * # Safety
+ * - `seed` must be valid for `seed_len` readable bytes.
+ * - `public_len` and `private_len` must be valid for reading and writing `usize`.
+ * - When non-null, `public` and `private` must be valid for writing at least
+ *   `*public_len` and `*private_len` bytes respectively.
  */
 int32_t ml_kem_keygen(uint32_t variant,
                       const uint8_t *seed,
@@ -787,6 +934,23 @@ int32_t ml_kem_keygen(uint32_t variant,
                       uint8_t *private_,
                       uintptr_t *private_len);
 
+/**
+ * Deterministic ML-KEM encapsulation from a 32-byte `message` (`variant`: 512, 768, or 1024).
+ *
+ * `ciphertext_len` is an input-output capacity parameter:
+ * - Returns `-1` if `ciphertext_len` is null or any input is invalid.
+ * - Returns `-2` if `ciphertext` or `shared` is null or `*ciphertext_len` is
+ *   too small, writing the required ciphertext length to `*ciphertext_len`
+ *   without writing to `ciphertext` or `shared`.
+ * - Returns `0` on success, writing the ciphertext, exact ciphertext length,
+ *   and 32-byte shared secret to `shared`.
+ *
+ * # Safety
+ * - `public` and `message` must be valid for `public_len` and `message_len` readable bytes.
+ * - `ciphertext_len` must be valid for reading and writing `usize`.
+ * - When non-null, `ciphertext` must be valid for writing at least `*ciphertext_len` bytes.
+ * - When non-null, `shared` must be valid for writing 32 bytes.
+ */
 int32_t ml_kem_encapsulate(uint32_t variant,
                            const uint8_t *public_,
                            uintptr_t public_len,
@@ -796,6 +960,16 @@ int32_t ml_kem_encapsulate(uint32_t variant,
                            uintptr_t *ciphertext_len,
                            uint8_t *shared);
 
+/**
+ * ML-KEM decapsulation (`variant`: 512, 768, or 1024).
+ *
+ * Writes the 32-byte shared secret to `shared` and returns `0` on success, or
+ * `-1` on invalid variant, null pointers, or malformed key/ciphertext length.
+ *
+ * # Safety
+ * - `private` and `ciphertext` must be valid for `private_len` and `ciphertext_len` readable bytes.
+ * - `shared` must be valid for writing 32 bytes.
+ */
 int32_t ml_kem_decapsulate(uint32_t variant,
                            const uint8_t *private_,
                            uintptr_t private_len,
@@ -803,31 +977,89 @@ int32_t ml_kem_decapsulate(uint32_t variant,
                            uintptr_t ciphertext_len,
                            uint8_t *shared);
 
+/**
+ * Create a SipHash-2-4 MAC handle (`key_len == 16`, `output_len` 8 or 16).
+ *
+ * # Safety
+ * `key` must be valid for `key_len` readable bytes.
+ */
 struct Mac *mac_new_siphash(const uint8_t *key, uintptr_t key_len, uintptr_t output_len);
 
+/**
+ * Create a KMAC128 MAC handle with optional customization string `custom`.
+ *
+ * # Safety
+ * - `key` must be valid for `key_len` readable bytes.
+ * - `custom` must be valid for `custom_len` readable bytes (or null when `custom_len == 0`).
+ */
 struct Mac *mac_new_kmac128(const uint8_t *key,
                             uintptr_t key_len,
                             const uint8_t *custom,
                             uintptr_t custom_len,
                             uintptr_t output_len);
 
+/**
+ * Create a KMAC256 MAC handle with optional customization string `custom`.
+ *
+ * # Safety
+ * - `key` must be valid for `key_len` readable bytes.
+ * - `custom` must be valid for `custom_len` readable bytes (or null when `custom_len == 0`).
+ */
 struct Mac *mac_new_kmac256(const uint8_t *key,
                             uintptr_t key_len,
                             const uint8_t *custom,
                             uintptr_t custom_len,
                             uintptr_t output_len);
 
+/**
+ * Create an AES-CMAC handle (16-byte tag).
+ *
+ * # Safety
+ * `key` must be valid for `key_len` readable bytes.
+ */
 struct Mac *mac_new_cmac_aes(const uint8_t *key, uintptr_t key_len);
 
+/**
+ * Create an AES-GMAC handle (12-byte IV, 16-byte tag).
+ *
+ * # Safety
+ * `key` and `iv` must be valid for `key_len` and `iv_len` readable bytes.
+ */
 struct Mac *mac_new_gmac_aes(const uint8_t *key,
                              uintptr_t key_len,
                              const uint8_t *iv,
                              uintptr_t iv_len);
 
-void mac_write(struct Mac *self, const uint8_t *data, uintptr_t len);
+/**
+ * Absorb `data[..len]` into the MAC state. Null `mac` or invalid `(NULL, len > 0)`
+ * inputs are ignored without modifying state.
+ *
+ * # Safety
+ * - `mac` must be null or a uniquely borrowed `Mac` handle.
+ * - `data` must be valid for `len` readable bytes (or null when `len == 0`).
+ */
+void mac_write(struct Mac *mac, const uint8_t *data, uintptr_t len);
 
-int32_t mac_sum(struct Mac *self, uint8_t *out, uintptr_t out_len);
+/**
+ * Finalize the MAC and write the tag into `out[..out_len]`.
+ *
+ * Returns the tag length on success, or `-1` on error. If `out` is null or
+ * `out_len` is smaller than the MAC's output size, returns `-1` without
+ * consuming the MAC state so the caller may retry with a larger buffer.
+ *
+ * # Safety
+ * - `mac` must be null or a uniquely borrowed `Mac` handle.
+ * - `out` must be valid for `out_len` writable bytes.
+ */
+int32_t mac_sum(struct Mac *mac, uint8_t *out, uintptr_t out_len);
 
+/**
+ * Free a `Mac` handle. Passing null is a no-op.
+ *
+ * # Safety
+ * `this` must be null or a pointer returned by `mac_new_*` that has not
+ * already been freed.
+ */
 void mac_free(struct Mac *this_);
 
 uint8_t *aes_key_wrap(const uint8_t *key,
@@ -1109,7 +1341,9 @@ int64_t pkcs12_bag_count(const struct Pkcs12 *pkcs12);
 int32_t pkcs12_bag_kind(const struct Pkcs12 *pkcs12, uintptr_t index);
 
 /**
- * The `friendlyName` of the bag at `index`: 1 present, 0 absent, -1 error.
+ * The `friendlyName` of the bag at `index`: 1 present, 0 absent, -2 buffer too
+ * small (required length written to `*out_len`), -1 error (including null
+ * `out_len`).
  */
 int32_t pkcs12_bag_friendly_name(const struct Pkcs12 *pkcs12,
                                  uintptr_t index,
@@ -1398,8 +1632,19 @@ int32_t cmp_message_verify_password(const struct CmpMessage *message,
 int32_t cmp_message_verify_signature(const struct CmpMessage *message);
 
 /**
- * ML-DSA keygen from 32-byte seed. variant = 44/65/87.
- * On success writes pk/sk; call with null buffers first to get lengths.
+ * ML-DSA key generation from a 32-byte seed (`variant`: 44, 65, or 87).
+ *
+ * `public_len` and `private_len` are input-output capacity parameters:
+ * - Returns `-1` if `public_len` or `private_len` is null, or on invalid input.
+ * - Returns `-2` if `public` or `private` is null or either capacity is too
+ *   small, writing both required lengths without writing to either buffer.
+ * - Returns `0` on success.
+ *
+ * # Safety
+ * - `seed` must be valid for `seed_len` readable bytes.
+ * - `public_len` and `private_len` must be valid for reading and writing `usize`.
+ * - When non-null, `public` and `private` must be valid for writing at least
+ *   `*public_len` and `*private_len` bytes respectively.
  */
 int32_t ml_dsa_keygen(uint32_t variant,
                       const uint8_t *seed,
@@ -1409,6 +1654,23 @@ int32_t ml_dsa_keygen(uint32_t variant,
                       uint8_t *private_,
                       uintptr_t *private_len);
 
+/**
+ * Sign `msg` with context `ctx` using ML-DSA (`variant`: 44, 65, or 87).
+ *
+ * `sig_len` is an input-output capacity parameter:
+ * - Returns `-1` if `sig_len` is null or any input is invalid (including
+ *   `(NULL, len > 0)` for `msg` or `ctx`).
+ * - Returns `-2` if `sig` is null or `*sig_len` is too small, writing the
+ *   required signature length to `*sig_len` without writing to `sig`.
+ * - Returns `0` on success.
+ *
+ * # Safety
+ * - `private` must be valid for `private_len` readable bytes.
+ * - `msg` and `ctx` must be valid for `msg_len` and `ctx_len` readable bytes
+ *   (or null when their respective length is `0`).
+ * - `sig_len` must be valid for reading and writing `usize`.
+ * - When non-null, `sig` must be valid for writing at least `*sig_len` bytes.
+ */
 int32_t ml_dsa_sign(uint32_t variant,
                     const uint8_t *private_,
                     uintptr_t private_len,
@@ -1419,6 +1681,17 @@ int32_t ml_dsa_sign(uint32_t variant,
                     uint8_t *sig,
                     uintptr_t *sig_len);
 
+/**
+ * Verify an ML-DSA signature (`variant`: 44, 65, or 87).
+ *
+ * Returns `1` if valid, `0` if authentication fails, or `-1` on invalid
+ * arguments (including `(NULL, len > 0)` for `msg` or `ctx`).
+ *
+ * # Safety
+ * - `public` and `sig` must be valid for `public_len` and `sig_len` readable bytes.
+ * - `msg` and `ctx` must be valid for `msg_len` and `ctx_len` readable bytes
+ *   (or null when their respective length is `0`).
+ */
 int32_t ml_dsa_verify(uint32_t variant,
                       const uint8_t *public_,
                       uintptr_t public_len,
@@ -1430,7 +1703,19 @@ int32_t ml_dsa_verify(uint32_t variant,
                       uintptr_t sig_len);
 
 /**
- * SLH-DSA keygen. `name` is e.g. "SLH-DSA-SHA2-128s". seed is 3n bytes.
+ * SLH-DSA key generation (`name` e.g. `"SLH-DSA-SHA2-128s"`, `seed` is `3n` bytes).
+ *
+ * `public_len` and `private_len` are input-output capacity parameters:
+ * - Returns `-1` if `public_len` or `private_len` is null, or on invalid input.
+ * - Returns `-2` if `public` or `private` is null or either capacity is too
+ *   small, writing both required lengths without writing to either buffer.
+ * - Returns `0` on success.
+ *
+ * # Safety
+ * - `name` and `seed` must be valid for `name_len` and `seed_len` readable bytes.
+ * - `public_len` and `private_len` must be valid for reading and writing `usize`.
+ * - When non-null, `public` and `private` must be valid for writing at least
+ *   `*public_len` and `*private_len` bytes respectively.
  */
 int32_t slh_dsa_keygen(const uint8_t *name,
                        uintptr_t name_len,
@@ -1441,6 +1726,23 @@ int32_t slh_dsa_keygen(const uint8_t *name,
                        uint8_t *private_,
                        uintptr_t *private_len);
 
+/**
+ * Sign `msg` with context `ctx` using SLH-DSA (`name` e.g. `"SLH-DSA-SHA2-128s"`).
+ *
+ * `sig_len` is an input-output capacity parameter:
+ * - Returns `-1` if `sig_len` is null or any input is invalid (including
+ *   `(NULL, len > 0)` for `msg` or `ctx`).
+ * - Returns `-2` if `sig` is null or `*sig_len` is too small, writing the
+ *   required signature length to `*sig_len` without writing to `sig`.
+ * - Returns `0` on success.
+ *
+ * # Safety
+ * - `name` and `private` must be valid for `name_len` and `private_len` readable bytes.
+ * - `msg` and `ctx` must be valid for `msg_len` and `ctx_len` readable bytes
+ *   (or null when their respective length is `0`).
+ * - `sig_len` must be valid for reading and writing `usize`.
+ * - When non-null, `sig` must be valid for writing at least `*sig_len` bytes.
+ */
 int32_t slh_dsa_sign(const uint8_t *name,
                      uintptr_t name_len,
                      const uint8_t *private_,
@@ -1452,6 +1754,17 @@ int32_t slh_dsa_sign(const uint8_t *name,
                      uint8_t *sig,
                      uintptr_t *sig_len);
 
+/**
+ * Verify an SLH-DSA signature (`name` e.g. `"SLH-DSA-SHA2-128s"`).
+ *
+ * Returns `1` if valid, `0` if authentication fails, or `-1` on invalid
+ * arguments (including `(NULL, len > 0)` for `msg` or `ctx`).
+ *
+ * # Safety
+ * - `name`, `public`, and `sig` must be valid for their respective lengths.
+ * - `msg` and `ctx` must be valid for `msg_len` and `ctx_len` readable bytes
+ *   (or null when their respective length is `0`).
+ */
 int32_t slh_dsa_verify(const uint8_t *name,
                        uintptr_t name_len,
                        const uint8_t *public_,
@@ -1865,10 +2178,37 @@ struct StreamCipher *stream_cipher_new_sober128(const uint8_t *key,
                                                 const uint8_t *iv,
                                                 uintptr_t iv_len);
 
-int32_t stream_cipher_encrypt(struct StreamCipher *self, uint8_t *inout, uintptr_t len);
+/**
+ * Encrypt `inout[..len]` in place.
+ *
+ * Returns `0` on success, or `-1` on error (including null `cipher` or
+ * `(NULL, len > 0)`).
+ *
+ * # Safety
+ * - `cipher` must be null or a uniquely borrowed `StreamCipher` handle.
+ * - `inout` must be valid for `len` writable bytes (or null when `len == 0`).
+ */
+int32_t stream_cipher_encrypt(struct StreamCipher *cipher, uint8_t *inout, uintptr_t len);
 
-int32_t stream_cipher_decrypt(struct StreamCipher *self, uint8_t *inout, uintptr_t len);
+/**
+ * Decrypt `inout[..len]` in place.
+ *
+ * Returns `0` on success, or `-1` on error (including null `cipher` or
+ * `(NULL, len > 0)`).
+ *
+ * # Safety
+ * - `cipher` must be null or a uniquely borrowed `StreamCipher` handle.
+ * - `inout` must be valid for `len` writable bytes (or null when `len == 0`).
+ */
+int32_t stream_cipher_decrypt(struct StreamCipher *cipher, uint8_t *inout, uintptr_t len);
 
+/**
+ * Free a `StreamCipher` handle. Passing null is a no-op.
+ *
+ * # Safety
+ * `cipher` must be null or a pointer returned by `stream_cipher_new_*`
+ * that has not already been freed.
+ */
 void stream_cipher_free(struct StreamCipher *cipher);
 
 struct Xts *xts_new_aes(const uint8_t *key, uintptr_t key_len);
@@ -1877,18 +2217,45 @@ struct Xts *xts_new_sm4_gb(const uint8_t *key, uintptr_t key_len);
 
 struct Xts *xts_new_sm4(const uint8_t *key, uintptr_t key_len);
 
-int32_t xts_encrypt(const struct Xts *self,
+/**
+ * Encrypt `data[..data_len]` in place using XTS mode with `tweak[..tweak_len]`.
+ *
+ * Returns `0` on success, or `-1` on error.
+ *
+ * # Safety
+ * - `xts` must be null or a valid `Xts` handle.
+ * - `tweak` must be valid for `tweak_len` readable bytes.
+ * - `data` must be valid for `data_len` writable bytes.
+ */
+int32_t xts_encrypt(const struct Xts *xts,
                     const uint8_t *tweak,
                     uintptr_t tweak_len,
                     uint8_t *data,
                     uintptr_t data_len);
 
-int32_t xts_decrypt(const struct Xts *self,
+/**
+ * Decrypt `data[..data_len]` in place using XTS mode with `tweak[..tweak_len]`.
+ *
+ * Returns `0` on success, or `-1` on error.
+ *
+ * # Safety
+ * - `xts` must be null or a valid `Xts` handle.
+ * - `tweak` must be valid for `tweak_len` readable bytes.
+ * - `data` must be valid for `data_len` writable bytes.
+ */
+int32_t xts_decrypt(const struct Xts *xts,
                     const uint8_t *tweak,
                     uintptr_t tweak_len,
                     uint8_t *data,
                     uintptr_t data_len);
 
+/**
+ * Free an `Xts` handle. Passing null is a no-op.
+ *
+ * # Safety
+ * `this` must be null or a pointer returned by `xts_new_*` that has not
+ * already been freed.
+ */
 void xts_free(struct Xts *this_);
 
 /**

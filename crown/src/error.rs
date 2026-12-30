@@ -124,7 +124,7 @@ impl core::fmt::Display for CryptoError {
             CryptoError::InvalidIvSize(size) => write!(f, "invalid iv size: {}", size),
             CryptoError::CounterOverflow => write!(f, "counter overflow"),
             CryptoError::InvalidLength => write!(f, "invalid input size"),
-            CryptoError::AuthenticationFailed => write!(f, "invalid tag"),
+            CryptoError::AuthenticationFailed => write!(f, "authentication failed"),
             CryptoError::DecryptionFailed => write!(f, "decryption failed"),
             CryptoError::InvalidKey(msg) => write!(f, "invalid key: {}", msg),
             CryptoError::InvalidSignature(msg) => write!(f, "invalid signature: {}", msg),
@@ -142,7 +142,7 @@ impl core::fmt::Display for CryptoError {
             CryptoError::PasswordTooLong => write!(f, "password too long"),
             CryptoError::UnpadError => write!(f, "unpad error"),
             CryptoError::PadError => write!(f, "pad error"),
-            CryptoError::RngError => write!(f, "os rng failure"),
+            CryptoError::RngError => write!(f, "random number generator failure"),
         }
     }
 }
@@ -221,7 +221,11 @@ mod tests {
         let err: CryptoError = utf8_err.into();
         let copied = err;
         assert_eq!(copied, CryptoError::Utf8Error(utf8_err));
-        assert!(err.source().is_some());
+        assert_eq!(
+            err.source()
+                .and_then(|source| source.downcast_ref::<core::str::Utf8Error>()),
+            Some(&utf8_err)
+        );
         assert!(CryptoError::AuthenticationFailed.source().is_none());
         assert!(CryptoError::PkiError("x509: bad cert").source().is_none());
 
@@ -250,6 +254,8 @@ mod tests {
         assert_display(err, "invalid UTF-8 sequence");
         assert_display(CryptoError::InvalidBlockSize(7), "invalid block size: 7");
         assert_display(CryptoError::InvalidIvSize(15), "invalid iv size: 15");
+        assert_display(CryptoError::AuthenticationFailed, "authentication failed");
+        assert_display(CryptoError::RngError, "random number generator failure");
     }
 
     #[cfg(feature = "alloc")]
@@ -265,7 +271,14 @@ mod tests {
             CryptoError::MessageTooLarge.to_string(),
             "message too large"
         );
-        assert_eq!(CryptoError::RngError.to_string(), "os rng failure");
+        assert_eq!(
+            CryptoError::AuthenticationFailed.to_string(),
+            "authentication failed"
+        );
+        assert_eq!(
+            CryptoError::RngError.to_string(),
+            "random number generator failure"
+        );
         assert_eq!(
             CryptoError::DecryptionFailed.to_string(),
             "decryption failed"

@@ -27,11 +27,9 @@ fn certificate(name: &str) -> Certificate {
 fn private_key(name: &str, _password: Option<&str>) -> PrivateKey {
     let bytes = read(name);
     let der = match core::str::from_utf8(&bytes) {
-        Ok(text) if text.contains("-----BEGIN") => {
-            crown::pki::asn1::pem::parse_first(text)
-                .unwrap_or_else(|err| panic!("{name}: {err}"))
-                .data
-        }
+        Ok(text) if text.contains("-----BEGIN") => crown::pki::asn1::pem::parse_first(text)
+            .unwrap_or_else(|err| panic!("{name}: {err}"))
+            .into_data(),
         _ => bytes,
     };
     crown::x509::PrivateKeyInfo::parse(&der)

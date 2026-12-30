@@ -22,133 +22,159 @@ pub const TAG_SIZE: usize = 16;
 /// AES-128-GCM-SIV nonce length.
 pub const NONCE_SIZE: usize = 12;
 
-/// Reduction polynomial for POLYVAL: x^128 + x^127 + x^126 + x^121 + 1.
-const RED: u128 = (1u128 << 127) | (1u128 << 126) | (1u128 << 121) | 1;
-/// x^-128 in the POLYVAL field, as a little-endian u128.
-/// Bytes `01 00 00 00 00 00 00 00 00 00 00 00 00 00 04 92`.
-const X_INV: u128 = u128::from_le_bytes([
-    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x92,
-]);
+/// Maximum AAD length in bytes permitted by RFC 8452 (§6): 2^36 bytes.
+const MAX_AAD_LEN: u64 = 1u64 << 36;
+/// Maximum plaintext / ciphertext length in bytes permitted by RFC 8452 (§6): 2^36 bytes (2^32 blocks).
+const MAX_PLAINTEXT_LEN: u64 = 1u64 << 36;
 
-/// `a *= x` in the POLYVAL field (shift toward bit 127, fold overflow).
-#[inline]
-fn mul_x(mut a: u128) -> u128 {
-    let top = a >> 127;
-    a <<= 1;
-    if top == 1 {
-        a ^= RED;
-    }
-    a
-}
-
-/// `a *= x^k` in the POLYVAL field.
-fn mul_x_pow(mut a: u128, k: u32) -> u128 {
-    for _ in 0..k {
-        a = mul_x(a);
-    }
-    a
-}
-
-/// Precomputed 4-bit multiples of `h` for fast POLYVAL multiplication.
+/// Constant-time 64×64 -> low 64-bit carryless (GF(2)[x]) multiplication.
 ///
-/// The table holds `k * h` (scalar k as a 0/1 polynomial), fully reduced.
-/// A multiply then consumes 4 bits of the *varying* operand per step
-/// (same arrangement as the GHASH product table), replacing the
-/// bit-at-a-time loop.
+/// Uses BearSSL's 4-bit-spaced bit-interleaving trick: bits are spaced 4
+/// positions apart so integer multiplications cannot carry across residue
+/// classes within the low 64 bits. Zero lookup tables, zero secret branches.
+#[inline]
+fn bmul64(x: u64, y: u64) -> u64 {
+    const M0: u64 = 0x1111_1111_1111_1111;
+    const M1: u64 = 0x2222_2222_2222_2222;
+    const M2: u64 = 0x4444_4444_4444_4444;
+    const M3: u64 = 0x8888_8888_8888_8888;
+
+    let x0 = x & M0;
+    let x1 = x & M1;
+    let x2 = x & M2;
+    let x3 = x & M3;
+
+    let y0 = y & M0;
+    let y1 = y & M1;
+    let y2 = y & M2;
+    let y3 = y & M3;
+
+    let z0 =
+        (x0.wrapping_mul(y0) ^ x1.wrapping_mul(y3) ^ x2.wrapping_mul(y2) ^ x3.wrapping_mul(y1))
+            & M0;
+    let z1 =
+        (x0.wrapping_mul(y1) ^ x1.wrapping_mul(y0) ^ x2.wrapping_mul(y3) ^ x3.wrapping_mul(y2))
+            & M1;
+    let z2 =
+        (x0.wrapping_mul(y2) ^ x1.wrapping_mul(y1) ^ x2.wrapping_mul(y0) ^ x3.wrapping_mul(y3))
+            & M2;
+    let z3 =
+        (x0.wrapping_mul(y3) ^ x1.wrapping_mul(y2) ^ x2.wrapping_mul(y1) ^ x3.wrapping_mul(y0))
+            & M3;
+
+    z0 | z1 | z2 | z3
+}
+
+/// Constant-time POLYVAL multiplier over GF(2^128) modulo
+/// `f(x) = x^128 + x^127 + x^126 + x^121 + 1` (RFC 8452 §3).
+///
+/// Precomputes Karatsuba and bit-reversed halves of the 128-bit hash key `H`
+/// and computes `dot(A, H) = A * H * x^-128 mod f(x)` directly via Montgomery
+/// reduction with zero lookup tables and zero secret-dependent branches.
 struct Polyval {
-    tbl: [u128; 16],
-    /// `over16[t]`: reduction terms for the nibble `t` shifted out of a
-    /// 4-bit left step (composed from `x^(128 + j) mod f`).
-    over16: [u128; 16],
+    h0: u64,
+    h1: u64,
+    h2: u64,
+    h0r: u64,
+    h1r: u64,
+    h2r: u64,
 }
 
 impl Polyval {
     fn new(h: u128) -> Self {
-        let mut tbl = [0u128; 16];
-        tbl[1] = h;
-        for k in (2..16).step_by(2) {
-            // k = 2m doubles the scalar: poly(k) = poly(m) * x.
-            tbl[k] = mul_x(tbl[k / 2]);
-            tbl[k + 1] = tbl[k] ^ h;
+        let h0 = h as u64;
+        let h1 = (h >> 64) as u64;
+        let h2 = h0 ^ h1;
+        let h0r = h0.reverse_bits();
+        let h1r = h1.reverse_bits();
+        let h2r = h0r ^ h1r;
+        Self {
+            h0,
+            h1,
+            h2,
+            h0r,
+            h1r,
+            h2r,
         }
-        let over = [RED, mul_x(RED), mul_x_pow(RED, 2), mul_x_pow(RED, 3)];
-        let mut over16 = [0u128; 16];
-        for t in 0..16 {
-            let mut acc = 0u128;
-            for j in 0..4 {
-                if (t >> j) & 1 != 0 {
-                    acc ^= over[j];
-                }
-            }
-            over16[t] = acc;
-        }
-        Self { tbl, over16 }
     }
 
-    /// `(a * b) mod f` where the table was built from `b`.
+    /// Constant-time `dot(a, H) = a * H * x^-128 mod (x^128 + x^127 + x^126 + x^121 + 1)`.
     #[inline]
-    fn mul(&self, a: u128) -> u128 {
-        let mut z: u128 = 0;
-        for i in (0..32).rev() {
-            // z = z * x^4, folding the 4 shifted-out bits: bit (124 + j)
-            // becomes a term at x^(128 + j). The `a` nibble indexes the
-            // product table in the same step.
-            let idx = ((a >> (i * 4)) & 0xf) as usize;
-            let t = (z >> 124) as usize;
-            z = (z << 4) ^ self.over16[t] ^ self.tbl[idx];
-        }
-        z
+    fn dot(&self, a: u128) -> u128 {
+        let a0 = a as u64;
+        let a1 = (a >> 64) as u64;
+        let a2 = a0 ^ a1;
+
+        let a0r = a0.reverse_bits();
+        let a1r = a1.reverse_bits();
+        let a2r = a0r ^ a1r;
+
+        // Low 64 bits of A0*H0, A1*H1, (A0^A1)*(H0^H1).
+        let zw0 = bmul64(a0, self.h0);
+        let zw1 = bmul64(a1, self.h1);
+        let zw2 = bmul64(a2, self.h2);
+
+        // Bit-reversed high 63 bits of A0*H0, A1*H1, (A0^A1)*(H0^H1).
+        let zr0 = bmul64(a0r, self.h0r);
+        let zr1 = bmul64(a1r, self.h1r);
+        let zr2 = bmul64(a2r, self.h2r);
+
+        // Full 255-bit carryless product: z0 + x^64·z1 + x^128·z2 + x^192·z3.
+        let z0 = zw0;
+        let mut z1 = (zr0.reverse_bits() >> 1) ^ zw2 ^ zw0 ^ zw1;
+        let mut z2 = zw1 ^ ((zr2 ^ zr0 ^ zr1).reverse_bits() >> 1);
+        let mut z3 = zr1.reverse_bits() >> 1;
+
+        // Montgomery reduction by x^128 modulo f(x) = x^128 + x^127 + x^126 + x^121 + 1:
+        // Since 1 ≡ x^128 + x^127 + x^126 + x^121 (mod f), adding z0 * f(x) cancels z0
+        // and folds into (z1, z2); adding x^64 * z1 * f(x) cancels z1 and folds into (z2, z3).
+        z1 ^= (z0 << 63) ^ (z0 << 62) ^ (z0 << 57);
+        z2 ^= z0 ^ (z0 >> 1) ^ (z0 >> 2) ^ (z0 >> 7);
+
+        z2 ^= (z1 << 63) ^ (z1 << 62) ^ (z1 << 57);
+        z3 ^= z1 ^ (z1 >> 1) ^ (z1 >> 2) ^ (z1 >> 7);
+
+        // Dividing x^128 * (z2 + x^64 * z3) by x^128 yields dot(a, H).
+        ((z3 as u128) << 64) | (z2 as u128)
     }
 }
 
 impl Drop for Polyval {
     fn drop(&mut self) {
-        self.tbl.zeroize();
+        self.h0.zeroize();
+        self.h1.zeroize();
+        self.h2.zeroize();
+        self.h0r.zeroize();
+        self.h1r.zeroize();
+        self.h2r.zeroize();
     }
-}
-
-#[inline]
-fn gf_mul(a: u128, b: u128) -> u128 {
-    let mut res: u128 = 0;
-    let mut a = a;
-    for i in 0..128 {
-        if (b >> i) & 1 == 1 {
-            res ^= a;
-        }
-        // a = a * x, reduce if x^128 appears
-        let top = a >> 127;
-        a <<= 1;
-        if top == 1 {
-            a ^= RED;
-        }
-    }
-    res
 }
 
 /// Absorb a slice into a running POLYVAL state, zero-padding any trailing
 /// partial 16-byte block in place on the stack.
-///
-/// `hp` must be pre-scaled with `X_INV` (see `polyval_key`), which folds the
-/// per-block `* x^-128` into the key so each block costs one multiply.
-fn polyval_update_padded(hp: &Polyval, s: &mut u128, data: &[u8]) {
+fn polyval_update_padded(pv: &Polyval, s: &mut u128, data: &[u8]) {
     let (chunks, rem) = data.as_chunks::<16>();
     for chunk in chunks {
         let x = u128::from_le_bytes(*chunk);
-        // S = dot(S + X, H) = (S ⊕ X) * H * x^-128
-        *s = hp.mul(*s ^ x);
+        // S = dot(S ⊕ X, H) = (S ⊕ X) * H * x^-128
+        *s = pv.dot(*s ^ x);
     }
     if !rem.is_empty() {
         let mut block = [0u8; 16];
         block[..rem.len()].copy_from_slice(rem);
         let x = u128::from_le_bytes(block);
         block.zeroize();
-        *s = hp.mul(*s ^ x);
+        *s = pv.dot(*s ^ x);
     }
 }
 
-/// Fold `x^-128` into the POLYVAL key once per message.
-fn polyval_key(h: u128) -> Polyval {
-    Polyval::new(gf_mul(h, X_INV))
+/// Enforce RFC 8452 §6 input length bounds (AAD <= 2^36 bytes, plaintext <= 2^36 bytes).
+#[inline]
+fn check_rfc8452_lengths(aad_len: u64, pt_len: u64) -> CryptoResult<()> {
+    if aad_len > MAX_AAD_LEN || pt_len > MAX_PLAINTEXT_LEN {
+        return Err(CryptoError::MessageTooLarge);
+    }
+    Ok(())
 }
 
 /// AES-GCM-SIV (RFC 8452) with AES-128/192/256 key-generating keys.
@@ -226,34 +252,41 @@ impl AesGcmSiv {
         len_block[8..].copy_from_slice(&((pt.len() as u64) * 8).to_le_bytes());
 
         // Stream padded aad || padded pt || length_block with zero allocation.
-        let hp = polyval_key(h);
+        let pv = Polyval::new(h);
         let mut s: u128 = 0;
-        polyval_update_padded(&hp, &mut s, aad);
-        polyval_update_padded(&hp, &mut s, pt);
-        polyval_update_padded(&hp, &mut s, &len_block);
+        polyval_update_padded(&pv, &mut s, aad);
+        polyval_update_padded(&pv, &mut s, pt);
+        polyval_update_padded(&pv, &mut s, &len_block);
         let mut sb = s.to_le_bytes();
+        s.zeroize();
         for i in 0..12 {
             sb[i] ^= nonce[i];
         }
         sb[15] &= 0x7f;
         let mut tag = sb;
+        sb.zeroize();
         mek.encrypt_block(&mut tag)?;
         Ok(tag)
     }
 
-    /// AES-CTR with a little-endian 32-bit counter in the first 4 bytes.
+    /// AES-CTR with a little-endian 32-bit counter in the first 4 bytes (RFC 8452 §4).
     fn ctr_xor(mek: &Aes, icb: &[u8; 16], data: &mut [u8]) -> CryptoResult<()> {
-        let mut block = *icb;
-        for chunk in data.chunks_mut(16) {
-            let mut ks = block;
+        if (data.len() as u64) > MAX_PLAINTEXT_LEN {
+            return Err(CryptoError::MessageTooLarge);
+        }
+        let mut block = Zeroizing::new(*icb);
+        for (blocks_done, chunk) in data.chunks_mut(16).enumerate() {
+            if (blocks_done as u64) >= (1u64 << 32) {
+                return Err(CryptoError::CounterOverflow);
+            }
+            let mut ks = *block;
             mek.encrypt_block(&mut ks)?;
             for (i, b) in chunk.iter_mut().enumerate() {
                 *b ^= ks[i];
             }
             ks.zeroize();
-            // increment the first 32 bits as little-endian
-            let mut ctr = u32::from_le_bytes([block[0], block[1], block[2], block[3]]);
-            ctr = ctr.wrapping_add(1);
+            // RFC 8452 §4: increment the first 32 bits as a little-endian integer mod 2^32.
+            let ctr = u32::from_le_bytes([block[0], block[1], block[2], block[3]]).wrapping_add(1);
             block[..4].copy_from_slice(&ctr.to_le_bytes());
         }
         Ok(())
@@ -288,10 +321,11 @@ impl Aead<16> for AesGcmSiv {
                 actual: nonce.len(),
             });
         }
+        check_rfc8452_lengths(additional_data.len() as u64, inout.len() as u64)?;
         let (mut h, mek) = self.derive_keys(nonce)?;
         let tag = self.compute_tag(h, &mek, nonce, additional_data, inout)?;
         h.zeroize();
-        let mut icb = tag;
+        let mut icb = Zeroizing::new(tag);
         icb[15] |= 0x80;
         Self::ctr_xor(&mek, &icb, inout)?;
         Ok(tag)
@@ -316,16 +350,16 @@ impl Aead<16> for AesGcmSiv {
                 actual: tag.len(),
             });
         }
+        check_rfc8452_lengths(additional_data.len() as u64, inout.len() as u64)?;
         let (mut h, mek) = self.derive_keys(nonce)?;
-        let mut t = [0u8; 16];
-        t.copy_from_slice(tag);
-        let mut icb = t;
+        let mut icb = Zeroizing::new([0u8; 16]);
+        icb.copy_from_slice(tag);
         icb[15] |= 0x80;
         Self::ctr_xor(&mek, &icb, inout)?;
 
-        let expected = self.compute_tag(h, &mek, nonce, additional_data, inout)?;
+        let expected = Zeroizing::new(self.compute_tag(h, &mek, nonce, additional_data, inout)?);
         h.zeroize();
-        if !constant_time_eq(&expected, tag) {
+        if !constant_time_eq(&*expected, tag) {
             inout.zeroize();
             return Err(CryptoError::AuthenticationFailed);
         }
@@ -337,8 +371,34 @@ impl Aead<16> for AesGcmSiv {
 mod tests {
     use super::*;
 
-    /// The table-driven multiply must agree with the reference
-    /// bit-at-a-time multiply on arbitrary operands.
+    /// Bit-at-a-time reference GF(2^128) multiply modulo x^128 + x^127 + x^126 + x^121 + 1.
+    fn gf_mul_ref(mut a: u128, b: u128) -> u128 {
+        const RED: u128 = (1u128 << 127) | (1u128 << 126) | (1u128 << 121) | 1;
+        let mut res: u128 = 0;
+        for i in 0..128 {
+            if (b >> i) & 1 == 1 {
+                res ^= a;
+            }
+            let top = a >> 127;
+            a <<= 1;
+            if top == 1 {
+                a ^= RED;
+            }
+        }
+        res
+    }
+
+    /// Reference RFC 8452 dot(a, b) = a * b * x^-128 mod f(x).
+    fn polyval_dot_ref(a: u128, b: u128) -> u128 {
+        const X_INV: u128 = u128::from_le_bytes([
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x04, 0x92,
+        ]);
+        gf_mul_ref(gf_mul_ref(a, b), X_INV)
+    }
+
+    /// The constant-time Karatsuba POLYVAL multiply must agree with the
+    /// reference bit-at-a-time multiply on arbitrary and degenerate operands.
     #[test]
     fn polyval_mul_matches_reference() {
         let mut seed = 0x243f_6a88_85a3_08d3u128;
@@ -351,8 +411,8 @@ mod tests {
         for _ in 0..200 {
             let a = next();
             let b = next();
-            let hp = Polyval::new(b);
-            assert_eq!(hp.mul(a), gf_mul(a, b), "a={a:#x} b={b:#x}");
+            let pv = Polyval::new(b);
+            assert_eq!(pv.dot(a), polyval_dot_ref(a, b), "a={a:#x} b={b:#x}");
         }
         // Degenerate operands.
         for &(a, b) in &[
@@ -360,9 +420,93 @@ mod tests {
             (u128::MAX, u128::MAX),
             (1, u128::MAX),
             (u128::MAX, 1),
+            (1u128 << 127, 1u128 << 127),
+            (1u128 << 64, 1u128 << 64),
         ] {
-            let hp = Polyval::new(b);
-            assert_eq!(hp.mul(a), gf_mul(a, b));
+            let pv = Polyval::new(b);
+            assert_eq!(pv.dot(a), polyval_dot_ref(a, b));
+        }
+    }
+
+    #[test]
+    fn rfc8452_length_limits_enforced() {
+        assert_eq!(check_rfc8452_lengths(0, 0), Ok(()));
+        assert_eq!(
+            check_rfc8452_lengths(MAX_AAD_LEN, MAX_PLAINTEXT_LEN),
+            Ok(())
+        );
+        assert_eq!(
+            check_rfc8452_lengths(MAX_AAD_LEN + 1, 0),
+            Err(CryptoError::MessageTooLarge)
+        );
+        assert_eq!(
+            check_rfc8452_lengths(0, MAX_PLAINTEXT_LEN + 1),
+            Err(CryptoError::MessageTooLarge)
+        );
+        assert_eq!(
+            check_rfc8452_lengths(u64::MAX, u64::MAX),
+            Err(CryptoError::MessageTooLarge)
+        );
+    }
+
+    #[test]
+    fn cross_check_against_rustcrypto_aes_gcm_siv() {
+        use aes_gcm_siv::aead::{AeadInPlace, KeyInit};
+
+        let nonce = [
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+        ];
+        let aad_buf: [u8; 49] = core::array::from_fn(|i| (i as u8).wrapping_mul(17));
+        let pt_buf: [u8; 65] = core::array::from_fn(|i| (i as u8).wrapping_mul(31).wrapping_add(3));
+
+        // AES-128-GCM-SIV
+        let key128 = [0x5au8; 16];
+        let ours128 = AesGcmSiv::new(&key128).unwrap();
+        let ref128 = aes_gcm_siv::Aes128GcmSiv::new_from_slice(&key128).unwrap();
+
+        // AES-256-GCM-SIV
+        let key256 = [0xa5u8; 32];
+        let ours256 = AesGcmSiv::new(&key256).unwrap();
+        let ref256 = aes_gcm_siv::Aes256GcmSiv::new_from_slice(&key256).unwrap();
+
+        for aad_len in [0usize, 1, 15, 16, 17, 32, 49] {
+            for pt_len in [0usize, 1, 15, 16, 17, 31, 32, 65] {
+                let aad = &aad_buf[..aad_len];
+
+                let mut our_buf = pt_buf;
+                let our_tag = ours128
+                    .seal_in_place_separate_tag(&mut our_buf[..pt_len], &nonce, aad)
+                    .unwrap();
+                let mut ref_buf = pt_buf[..pt_len].to_vec();
+                let ref_tag = ref128
+                    .encrypt_in_place_detached((&nonce).into(), aad, &mut ref_buf)
+                    .unwrap();
+                assert_eq!(
+                    &our_buf[..pt_len],
+                    ref_buf.as_slice(),
+                    "128 ct {aad_len}/{pt_len}"
+                );
+                assert_eq!(&our_tag[..], &ref_tag[..], "128 tag {aad_len}/{pt_len}");
+
+                let mut our_buf256 = pt_buf;
+                let our_tag256 = ours256
+                    .seal_in_place_separate_tag(&mut our_buf256[..pt_len], &nonce, aad)
+                    .unwrap();
+                let mut ref_buf256 = pt_buf[..pt_len].to_vec();
+                let ref_tag256 = ref256
+                    .encrypt_in_place_detached((&nonce).into(), aad, &mut ref_buf256)
+                    .unwrap();
+                assert_eq!(
+                    &our_buf256[..pt_len],
+                    ref_buf256.as_slice(),
+                    "256 ct {aad_len}/{pt_len}"
+                );
+                assert_eq!(
+                    &our_tag256[..],
+                    &ref_tag256[..],
+                    "256 tag {aad_len}/{pt_len}"
+                );
+            }
         }
     }
 

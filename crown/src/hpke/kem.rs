@@ -369,8 +369,14 @@ fn validate_public_key(kem: KemId, pk_bytes: &[u8]) -> CryptoResult<()> {
 /// checking exact length, canonical coordinates (`x < p`, `y < p`), non-infinity,
 /// and curve membership (RFC 9180 Section 7.1.4).
 fn parse_nist_public_key(curve_id: CurveId, bytes: &[u8]) -> CryptoResult<EcdhPublicKey> {
+    if bytes.len() != 1 + 2 * curve_id.field_bytes() || bytes[0] != 0x04 {
+        return Err(CryptoError::InvalidKey(
+            "hpke: invalid uncompressed EC public key encoding",
+        ));
+    }
     EcdhPublicKey::from_sec1_bytes(curve_id, bytes).map_err(|err| match err {
         CryptoError::InvalidKey("ec: bad point encoding")
+        | CryptoError::InvalidKey("ec: empty point encoding")
         | CryptoError::InvalidParameter("ec: bad point encoding") => {
             CryptoError::InvalidKey("hpke: invalid uncompressed EC public key encoding")
         }

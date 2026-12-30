@@ -14,6 +14,7 @@
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier};
@@ -80,7 +81,12 @@ impl MacData {
 }
 
 /// A decoded safe bag.
-#[derive(Debug, Clone)]
+///
+/// [`Debug`] output redacts raw bytes in [`Bag::Secret`], [`Drop`] and
+/// [`Zeroize`] clear secret material in [`Bag::Secret`] (and [`Bag::Key`] via
+/// [`PrivateKeyInfo`]), and [`PartialEq`] compares [`Bag::Secret`] values in
+/// constant time.
+#[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
 #[non_exhaustive]
 pub enum Bag {
@@ -110,9 +116,96 @@ pub enum Bag {
     },
 }
 
+impl core::fmt::Debug for Bag {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Bag::Key(info) => f.debug_tuple("Key").field(info).finish(),
+            Bag::ShroudedKey(info) => f.debug_tuple("ShroudedKey").field(info).finish(),
+            Bag::Cert(cert) => f.debug_tuple("Cert").field(cert).finish(),
+            Bag::Crl(crl) => f.debug_tuple("Crl").field(crl).finish(),
+            Bag::Secret { oid, value } => f
+                .debug_struct("Secret")
+                .field("oid", oid)
+                .field("value_len", &value.len())
+                .finish_non_exhaustive(),
+            Bag::SafeContents(bags) => f.debug_tuple("SafeContents").field(bags).finish(),
+            Bag::Other { oid, value } => f
+                .debug_struct("Other")
+                .field("oid", oid)
+                .field("value", value)
+                .finish(),
+        }
+    }
+}
+
+impl PartialEq for Bag {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Bag::Key(a), Bag::Key(b)) => {
+                a.algorithm == b.algorithm
+                    && crate::utils::subtle::constant_time_eq(&a.private_key, &b.private_key)
+                    && a.attributes == b.attributes
+                    && a.public_key == b.public_key
+            }
+            (Bag::ShroudedKey(a), Bag::ShroudedKey(b)) => {
+                a.algorithm == b.algorithm && a.encrypted_data == b.encrypted_data
+            }
+            (Bag::Cert(a), Bag::Cert(b)) => a.encode() == b.encode(),
+            (Bag::Crl(a), Bag::Crl(b)) => a.encode() == b.encode(),
+            (
+                Bag::Secret {
+                    oid: a_oid,
+                    value: a_val,
+                },
+                Bag::Secret {
+                    oid: b_oid,
+                    value: b_val,
+                },
+            ) => a_oid == b_oid && crate::utils::subtle::constant_time_eq(a_val, b_val),
+            (Bag::SafeContents(a), Bag::SafeContents(b)) => a == b,
+            (
+                Bag::Other {
+                    oid: a_oid,
+                    value: a_val,
+                },
+                Bag::Other {
+                    oid: b_oid,
+                    value: b_val,
+                },
+            ) => a_oid == b_oid && a_val == b_val,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Bag {}
+
+impl Zeroize for Bag {
+    fn zeroize(&mut self) {
+        match self {
+            Bag::Key(info) => info.private_key.zeroize(),
+            Bag::Secret { value, .. } => value.zeroize(),
+            Bag::SafeContents(bags) => {
+                for safe_bag in bags.iter_mut() {
+                    safe_bag.bag.zeroize();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Drop for Bag {
+    fn drop(&mut self) {
+        if let Bag::Secret { value, .. } = self {
+            value.zeroize();
+        }
+    }
+}
+
 /// `SafeBag ::= SEQUENCE { bagId OID, bagValue [0] EXPLICIT ANY, bagAttributes
 /// SET OF Attribute OPTIONAL }`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SafeBag {
     /// The bag value.
     pub bag: Bag,
@@ -395,7 +488,7 @@ impl Pfx {
                 let contents = inner.read_octet_string()?;
                 bags.extend(parse_safe_contents(contents)?);
             } else if info.content_type.matches(oid::OID_PKCS7_ENCRYPTED_DATA) {
-                let plaintext = decrypt_encrypted_data(&info.content, password)?;
+                let plaintext = Zeroizing::new(decrypt_encrypted_data(&info.content, password)?);
                 bags.extend(parse_safe_contents(&plaintext)?);
             } else {
                 return Err(CryptoError::UnsupportedOperation(
@@ -419,7 +512,7 @@ impl Pfx {
         rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         // SafeContents -> ContentInfo -> AuthenticatedSafe -> authSafe.
-        let safe_contents = encode_safe_contents(&bags);
+        let safe_contents = Zeroizing::new(encode_safe_contents(&bags));
         let inner = crate::pkcs7::ContentInfo {
             content_type: ObjectIdentifier::from_static(oid::OID_PKCS7_DATA),
             content: der::octet_string(&safe_contents),
@@ -459,8 +552,9 @@ impl Pfx {
         iterations: u32,
         rng: &mut impl CryptoRng,
     ) -> CryptoResult<SafeBag> {
+        let key_der = Zeroizing::new(key.encode());
         let encrypted = pbe::encrypt_private_key(
-            &key.encode(),
+            &key_der,
             password,
             Pbes2Cipher::Aes256Cbc { iv: Vec::new() },
             iterations,
@@ -504,12 +598,19 @@ fn mac_key(
     salt: &[u8],
     iterations: u32,
     len: usize,
-) -> CryptoResult<Vec<u8>> {
+) -> CryptoResult<Zeroizing<Vec<u8>>> {
     if iterations == 0 || iterations > pbe::MAX_PBE_ITERATIONS {
         return Err(CryptoError::PkiError("pkcs12: invalid MAC iterations"));
     }
-    let bmp = pbe::pkcs12_password(password);
-    crate::kdf::pkcs12kdf::derive(hash.factory(), &bmp, salt, 3, iterations as u64, len)
+    let bmp = Zeroizing::new(pbe::pkcs12_password(password));
+    Ok(Zeroizing::new(crate::kdf::pkcs12kdf::derive(
+        hash.factory(),
+        &bmp,
+        salt,
+        3,
+        iterations as u64,
+        len,
+    )?))
 }
 
 /// Decrypt an `id-encryptedData` content info body.

@@ -122,8 +122,8 @@ impl<B: BlockCipher> CtrCipher<B> {
     }
 }
 
-impl<B: BlockCipher> Zeroize for CtrCipher<B> {
-    fn zeroize(&mut self) {
+impl<B: BlockCipher> CtrCipher<B> {
+    fn zeroize_state(&mut self) {
         self.ctr.zeroize();
         self.out.zeroize();
         self.out_len.zeroize();
@@ -132,9 +132,16 @@ impl<B: BlockCipher> Zeroize for CtrCipher<B> {
     }
 }
 
+impl<B: BlockCipher + Zeroize> Zeroize for CtrCipher<B> {
+    fn zeroize(&mut self) {
+        self.b.zeroize();
+        self.zeroize_state();
+    }
+}
+
 impl<B: BlockCipher> Drop for CtrCipher<B> {
     fn drop(&mut self) {
-        self.zeroize();
+        self.zeroize_state();
     }
 }
 
@@ -174,6 +181,9 @@ impl<B: BlockCipher> CtrCipher<B> {
 
 impl<B: BlockCipher> StreamCipher for CtrCipher<B> {
     fn apply_keystream(&mut self, mut inout: &mut [u8]) -> CryptoResult<()> {
+        if self.block_size == 0 {
+            return Err(CryptoError::InvalidBlockSize(0));
+        }
         while !inout.is_empty() {
             if self.out_used >= self.out_len.saturating_sub(self.block_size) {
                 self.refill()?;
@@ -216,6 +226,8 @@ mod zeroize_tests {
         assert_eq!(ctr.out_used, 1);
 
         ctr.zeroize();
+        assert_eq!(ctr.b.ek, [0u32; 32]);
+        assert_eq!(ctr.b.dk, [0u32; 32]);
         assert_eq!(ctr.ctr, [0u8; MAX_BLOCK_SIZE]);
         assert_eq!(ctr.out, [0u8; STREAM_BUFFER_SIZE]);
         assert_eq!(ctr.out_len, 0);

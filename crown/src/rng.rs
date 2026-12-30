@@ -28,12 +28,14 @@ impl<R: CryptoRng + ?Sized> CryptoRng for &mut R {
 
 /// Fill `out` with cryptographically secure bytes from the operating system CSPRNG.
 #[cfg(feature = "getrandom")]
+#[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
 pub fn fill_os_random(out: &mut [u8]) -> CryptoResult<()> {
     getrandom::fill(out).map_err(|_| CryptoError::RngError)
 }
 
 /// Stateless operating system CSPRNG backed by `getrandom`.
 #[cfg(feature = "getrandom")]
+#[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsRng;
 
@@ -53,6 +55,7 @@ impl CryptoRng for OsRng {
 }
 
 #[cfg(all(feature = "getrandom", feature = "rand-core"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "getrandom", feature = "rand-core"))))]
 impl rand_core::TryRngCore for OsRng {
     type Error = CryptoError;
 
@@ -74,11 +77,13 @@ impl rand_core::TryRngCore for OsRng {
 }
 
 #[cfg(all(feature = "getrandom", feature = "rand-core"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "getrandom", feature = "rand-core"))))]
 impl rand_core::TryCryptoRng for OsRng {}
 
 /// Adapter that bridges any [`rand_core::TryCryptoRng`] (including infallible
 /// [`rand_core::CryptoRng`] generators) into [`CryptoRng`].
 #[cfg(feature = "rand-core")]
+#[cfg_attr(docsrs, doc(cfg(feature = "rand-core")))]
 pub struct RandCoreAdapter<R>(pub R);
 
 #[cfg(feature = "rand-core")]

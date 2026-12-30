@@ -36,12 +36,14 @@ use crate::hash::sha3;
 use crate::utils::subtle::constant_time_eq;
 use alloc::vec;
 use alloc::vec::Vec;
+use subtle::{ConditionallySelectable, ConstantTimeEq};
 use zeroize::{Zeroize, Zeroizing};
 
 use ntt::{add_assign, intt, mul_pointwise, ntt, sub_assign, zero, Poly, N, Q};
 
 /// ML-KEM parameter set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum MlKemVariant {
     /// ML-KEM-512 (k = 2, η₁ = 3, η₂ = 2, dᵤ = 10, dᵥ = 4).
     MlKem512,
@@ -163,6 +165,11 @@ impl Drop for MlKemPrivateKey {
 }
 
 impl MlKemPublicKey {
+    /// Borrow the serialized encapsulation key (`384·k + 32` bytes).
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// Serialized encapsulation key (`384·k + 32` bytes).
     pub fn to_bytes(&self) -> &[u8] {
         &self.bytes
@@ -280,6 +287,11 @@ impl MlKemPrivateKey {
         })
     }
 
+    /// Borrow the serialized decapsulation key (`768·k + 96` bytes).
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// Serialized decapsulation key (`768·k + 96` bytes).
     pub fn to_bytes(&self) -> &[u8] {
         &self.bytes
@@ -360,7 +372,7 @@ impl MlKemPrivateKey {
         r_prime.copy_from_slice(&g[32..]);
         g.zeroize();
 
-        let ct_prime = k_pke_encrypt(ek, &m_prime, &r_prime, &p);
+        let mut ct_prime = k_pke_encrypt(ek, &m_prime, &r_prime, &p);
         m_prime.zeroize();
         r_prime.zeroize();
 
@@ -372,12 +384,13 @@ impl MlKemPrivateKey {
         shake256(&j_in, &mut k_fail);
         j_in.zeroize();
 
-        // Constant-time select: equal ciphertexts yield k_prime, else k_fail.
-        let eq = constant_time_eq(ct, &ct_prime);
-        let mask = 0u8.wrapping_sub(eq as u8); // 0xff on match, 0x00 otherwise
+        // Constant-time select via subtle::Choice: equal ciphertexts yield
+        // k_prime, else k_fail, preserving LLVM optimization barriers.
+        let eq = ct.ct_eq(&ct_prime);
+        ct_prime.zeroize();
         let mut out = [0u8; 32];
         for i in 0..32 {
-            out[i] = (k_prime[i] & mask) | (k_fail[i] & !mask);
+            out[i] = u8::conditional_select(&k_fail[i], &k_prime[i], eq);
         }
         k_prime.zeroize();
         k_fail.zeroize();
@@ -465,10 +478,17 @@ fn decode_poly_12(data: &[u8]) -> CryptoResult<Poly> {
 }
 
 /// Compress_d(x) = round(2^d / q · x) mod 2^d.
+///
+/// Uses constant-time Barrett multiplication (`ceil(2^36 / 3329) = 20_642_679`)
+/// instead of hardware integer division to eliminate KyberSlash timing leaks.
 fn compress(x: u16, d: u8) -> u16 {
-    // round(2^d · x / q) computed exactly in u64 for the small ranges used.
-    let num = ((1u64 << d) * x as u64) + (Q as u64 / 2);
-    (num / Q as u64) as u16 & ((1u16 << d) - 1)
+    debug_assert!(x < Q);
+    debug_assert!((1..=12).contains(&d));
+    const BARRETT_MUL: u64 = 20_642_679; // ceil(2^36 / 3329)
+    const BARRETT_SHIFT: u32 = 36;
+    let num = ((x as u64) << d) + (Q as u64 / 2);
+    let q = (num * BARRETT_MUL) >> BARRETT_SHIFT;
+    (q as u16) & ((1u16 << d) - 1)
 }
 
 /// Decompress_d(x) = round(q / 2^d · x).
@@ -756,5 +776,26 @@ mod zeroize_tests {
         assert!(!sk.bytes.is_empty());
         sk.zeroize_secrets();
         assert!(sk.bytes.is_empty());
+    }
+
+    #[test]
+    fn barrett_compress_exhaustive_exact_for_all_x_and_d() {
+        for d in [1u8, 4, 5, 10, 11] {
+            let mask = (1u16 << d) - 1;
+            for x in 0..Q {
+                let exact = ((((1u64 << d) * x as u64) + (Q as u64 / 2)) / Q as u64) as u16 & mask;
+                let got = compress(x, d);
+                assert_eq!(got, exact, "compress mismatch for x={x}, d={d}");
+            }
+        }
+    }
+
+    #[test]
+    fn as_bytes_matches_to_bytes() {
+        let seed = [0x11u8; 64];
+        let sk = MlKemPrivateKey::from_seed(MlKemVariant::MlKem768, &seed).unwrap();
+        let pk = sk.public_key();
+        assert_eq!(sk.as_bytes(), sk.to_bytes());
+        assert_eq!(pk.as_bytes(), pk.to_bytes());
     }
 }

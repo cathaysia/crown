@@ -19,15 +19,18 @@ pub mod ecb;
 pub mod ofb;
 
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub mod kw;
 
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub mod cts;
 
 pub mod xts;
 
 /// FF1 format-preserving encryption (NIST SP 800-38G).
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub mod ff1;
 
 #[cfg(test)]

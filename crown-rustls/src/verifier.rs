@@ -7,9 +7,11 @@ use core::fmt::{self, Debug, Formatter};
 use crown::ecdsa::{CurveId, DigestId};
 use crown::error::CryptoError;
 use crown::ml_dsa::MlDsaVariant;
+use crown::pki::asn1::oid;
 use crown::pki::ocsp::{
     BasicOcspResponse, CertStatus, OcspResponse, OcspResponseStatus, OID_ID_PKIX_OCSP_BASIC,
 };
+use crown::x509::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
 use crown::x509::extensions::GeneralName;
 use crown::x509::keys::PublicKey;
 use crown::x509::verify::{
@@ -141,6 +143,11 @@ impl ServerCertVerifier for CrownServerCertVerifier {
         let leaf = parse_cert(end_entity)?;
         let untrusted = parse_intermediates(intermediates)?;
         let now_secs = unix_time_to_i64(now)?;
+
+        // Enforce key policy (including RSA modulus upper/lower bounds) BEFORE
+        // running chain verification so oversized RSA moduli cannot trigger
+        // expensive modular exponentiation.
+        check_pre_verify_policy(&leaf, &untrusted)?;
 
         let options = VerifyOptions {
             time: Some(now_secs),
@@ -293,6 +300,11 @@ impl ClientCertVerifier for CrownClientCertVerifier {
         let untrusted = parse_intermediates(intermediates)?;
         let now_secs = unix_time_to_i64(now)?;
 
+        // Enforce key policy (including RSA modulus upper/lower bounds) BEFORE
+        // running chain verification so oversized RSA moduli cannot trigger
+        // expensive modular exponentiation.
+        check_pre_verify_policy(&leaf, &untrusted)?;
+
         let options = VerifyOptions {
             time: Some(now_secs),
             purpose: Purpose::SslClient,
@@ -347,12 +359,71 @@ fn unix_time_to_i64(now: UnixTime) -> Result<i64, Error> {
     i64::try_from(now.as_secs()).map_err(|_| Error::InvalidCertificate(CertificateError::Expired))
 }
 
-fn check_chain_key_policy(chain: &[Certificate]) -> Result<(), Error> {
-    for cert in chain {
-        if let PublicKey::Rsa(rsa) = cert.public_key() {
-            if !validate_rsa_public_key(rsa) {
-                return Err(Error::InvalidCertificate(CertificateError::BadSignature));
+fn is_weak_hash(hash: Hash) -> bool {
+    let hash_oid = hash.oid();
+    hash_oid == oid::OID_SHA1
+        || hash_oid == oid::OID_MD2
+        || hash_oid == oid::OID_MD4
+        || hash_oid == oid::OID_MD5
+        || hash_oid == oid::OID_RIPEMD160
+}
+
+fn is_weak_signature_algorithm(alg: &AlgorithmIdentifier) -> bool {
+    const WEAK_OIDS: &[&[u64]] = &[
+        oid::OID_MD2_WITH_RSA,
+        oid::OID_MD4_WITH_RSA,
+        oid::OID_MD5_WITH_RSA,
+        oid::OID_SHA1_WITH_RSA,
+        oid::OID_RIPEMD160_WITH_RSA,
+        oid::OID_ECDSA_WITH_SHA1,
+        oid::OID_DSA_WITH_SHA1,
+    ];
+    if WEAK_OIDS.iter().any(|weak| alg.oid.matches(weak)) {
+        return true;
+    }
+    if let Ok(sig_alg) = SignatureAlgorithm::from_identifier(alg) {
+        if let Some(hash) = sig_alg.hash() {
+            if is_weak_hash(hash) {
+                return true;
             }
+        }
+    }
+    false
+}
+
+fn check_cert_rsa_key_policy(cert: &Certificate) -> Result<(), Error> {
+    if let PublicKey::Rsa(rsa) = cert.public_key() {
+        if !validate_rsa_public_key(rsa) {
+            return Err(Error::InvalidCertificate(CertificateError::BadSignature));
+        }
+    }
+    Ok(())
+}
+
+/// Pre-verification key-policy check on peer-supplied certificates so oversized
+/// or weak RSA keys are rejected before any chain-verification modexp runs.
+fn check_pre_verify_policy(leaf: &Certificate, untrusted: &[Certificate]) -> Result<(), Error> {
+    check_cert_rsa_key_policy(leaf)?;
+    for cert in untrusted {
+        check_cert_rsa_key_policy(cert)?;
+    }
+    Ok(())
+}
+
+fn check_chain_key_policy(chain: &[Certificate]) -> Result<(), Error> {
+    let anchor_index = chain.len().saturating_sub(1);
+    for (index, cert) in chain.iter().enumerate() {
+        check_cert_rsa_key_policy(cert)?;
+        // Check signature algorithms on all non-anchor certificates in the
+        // chain (and on single-certificate inputs such as delegated OCSP
+        // responders when not self-signed). Self-signed trust anchors are
+        // trusted by identity, not by their self-signature.
+        let is_self_signed_anchor = index == anchor_index && cert.is_self_signed();
+        if !is_self_signed_anchor
+            && (is_weak_signature_algorithm(cert.signature_algorithm())
+                || is_weak_signature_algorithm(&cert.tbs().signature))
+        {
+            return Err(Error::InvalidCertificate(CertificateError::BadSignature));
         }
     }
     Ok(())
@@ -458,7 +529,7 @@ fn verify_stapled_ocsp(
             CertStatus::Revoked { .. } => {
                 return Err(Error::InvalidCertificate(CertificateError::Revoked));
             }
-            CertStatus::Unknown => {
+            CertStatus::Unknown | _ => {
                 return Err(Error::InvalidCertificate(
                     CertificateError::UnknownRevocationStatus,
                 ));
@@ -550,7 +621,8 @@ fn map_verify_error(err: VerifyError) -> Error {
         | VerifyError::ExcludedViolation
         | VerifyError::UnsupportedConstraintDistance
         | VerifyError::UnsupportedConstraintType
-        | VerifyError::UnsupportedNameSyntax => {
+        | VerifyError::UnsupportedNameSyntax
+        | VerifyError::HostnameMismatch => {
             Error::InvalidCertificate(CertificateError::NotValidForName)
         }
         VerifyError::InvalidPolicyExtension | VerifyError::NoExplicitPolicy => {

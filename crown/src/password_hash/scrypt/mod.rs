@@ -5,7 +5,7 @@ use crate::error::CryptoError;
 use crate::error::CryptoResult;
 use crate::hash::sha256;
 use crate::password_hash::pbkdf2;
-use alloc::vec;
+use crate::utils::subtle::constant_time_eq;
 use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -234,7 +234,15 @@ pub fn key(
             "scrypt: N must be > 1 and a power of 2",
         ));
     }
-    if (r as u64) * (p as u64) >= 1 << 30
+    if r == 0 || p == 0 {
+        return Err(CryptoError::InvalidParameter("scrypt: r and p must be > 0"));
+    }
+    let rp = (r as u64)
+        .checked_mul(p as u64)
+        .ok_or(CryptoError::InvalidParameter(
+            "scrypt: parameters are too large",
+        ))?;
+    if rp >= 1 << 30
         || r > (MAX_INT as usize) / 128 / p
         || r > (MAX_INT as usize) / 256
         || n > (MAX_INT as usize) / 128 / r
@@ -244,10 +252,36 @@ pub fn key(
         ));
     }
 
+    let xy_len = 64usize.checked_mul(r).ok_or(CryptoError::InvalidParameter(
+        "scrypt: parameters are too large",
+    ))?;
+    let v_len = 32usize
+        .checked_mul(n)
+        .and_then(|x| x.checked_mul(r))
+        .ok_or(CryptoError::InvalidParameter(
+            "scrypt: parameters are too large",
+        ))?;
+    let b_len =
+        p.checked_mul(128)
+            .and_then(|x| x.checked_mul(r))
+            .ok_or(CryptoError::InvalidParameter(
+                "scrypt: parameters are too large",
+            ))?;
+
+    let mut xy = Vec::new();
+    xy.try_reserve_exact(xy_len)
+        .map_err(|_| CryptoError::InvalidParameter("scrypt: memory allocation failed"))?;
+    xy.resize(xy_len, 0u32);
+
+    let mut v = Vec::new();
+    v.try_reserve_exact(v_len)
+        .map_err(|_| CryptoError::InvalidParameter("scrypt: memory allocation failed"))?;
+    v.resize(v_len, 0u32);
+
     let mut scratch = ScryptScratch {
-        xy: vec![0u32; 64 * r],
-        v: vec![0u32; 32 * n * r],
-        b: pbkdf2::key(password, salt, 1, p * 128 * r, sha256::new256),
+        xy,
+        v,
+        b: pbkdf2::try_key(password, salt, 1, b_len, sha256::new256)?,
     };
 
     for i in 0..p {
@@ -260,18 +294,37 @@ pub fn key(
         );
     }
 
-    Ok(pbkdf2::key(
-        password,
-        &scratch.b,
-        1,
-        key_len,
-        sha256::new256,
-    ))
+    pbkdf2::try_key(password, &scratch.b, 1, key_len, sha256::new256)
+}
+
+/// Verifies `password` against an `expected` scrypt derived key in constant time.
+///
+/// Returns `Ok(())` when the derived key matches `expected`,
+/// [`CryptoError::MismatchedHashAndPassword`] on mismatch, or an error if the
+/// scrypt parameters are invalid.
+pub fn verify(
+    password: &[u8],
+    salt: &[u8],
+    n: usize,
+    r: usize,
+    p: usize,
+    expected: &[u8],
+) -> CryptoResult<()> {
+    if expected.is_empty() {
+        return Err(CryptoError::InvalidLength);
+    }
+    let derived = Zeroizing::new(key(password, salt, n, r, p, expected.len())?);
+    if constant_time_eq(&derived, expected) {
+        Ok(())
+    } else {
+        Err(CryptoError::MismatchedHashAndPassword)
+    }
 }
 
 #[cfg(test)]
 mod zeroize_tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn scrypt_scratch_zeroize_clears_xy_v_and_b() {
@@ -294,5 +347,33 @@ mod zeroize_tests {
         assert!(scratch.xy.iter().all(|&w| w == 0));
         assert!(scratch.v.iter().all(|&w| w == 0));
         assert!(scratch.b.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn scrypt_rejects_zero_r_or_p_and_verifies_constant_time() {
+        assert_eq!(
+            key(b"pw", b"salt", 16, 0, 1, 32),
+            Err(CryptoError::InvalidParameter("scrypt: r and p must be > 0"))
+        );
+        assert_eq!(
+            key(b"pw", b"salt", 16, 1, 0, 32),
+            Err(CryptoError::InvalidParameter("scrypt: r and p must be > 0"))
+        );
+        assert_eq!(
+            key(b"pw", b"salt", 16, 0, 0, 32),
+            Err(CryptoError::InvalidParameter("scrypt: r and p must be > 0"))
+        );
+        assert!(key(b"pw", b"salt", 16, usize::MAX, 2, 32).is_err());
+
+        let dk = key(b"correct-horse", b"salt", 16, 1, 1, 32).unwrap();
+        assert_eq!(verify(b"correct-horse", b"salt", 16, 1, 1, &dk), Ok(()));
+        assert_eq!(
+            verify(b"wrong-horse", b"salt", 16, 1, 1, &dk),
+            Err(CryptoError::MismatchedHashAndPassword)
+        );
+        assert_eq!(
+            verify(b"correct-horse", b"salt", 16, 1, 1, &[]),
+            Err(CryptoError::InvalidLength)
+        );
     }
 }

@@ -249,6 +249,7 @@ impl CertificateList {
     }
 
     /// Find a revoked entry by serial number magnitude.
+    #[must_use]
     pub fn is_revoked(&self, serial_number: &[u8]) -> Option<&RevokedCertificate> {
         self.tbs
             .revoked_certificates

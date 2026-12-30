@@ -2,6 +2,7 @@
 
 /// The ML-DSA parameter set / security category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum MlDsaVariant {
     /// ML-DSA-44 (security category 2).
     MlDsa44,

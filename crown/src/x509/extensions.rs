@@ -403,6 +403,7 @@ impl ExtendedKeyUsage {
         while !seq.is_empty() {
             purposes.push(seq.read_oid()?);
         }
+        reader.expect_end()?;
         Ok(ExtendedKeyUsage { purposes })
     }
 
@@ -539,6 +540,7 @@ pub fn parse_general_names(der: &[u8]) -> CryptoResult<Vec<GeneralName>> {
     while !seq.is_empty() {
         names.push(GeneralName::parse(&mut seq)?);
     }
+    reader.expect_end()?;
     Ok(names)
 }
 
@@ -583,6 +585,7 @@ impl AuthorityKeyIdentifier {
                 _ => return Err(CryptoError::PkiError("x509: invalid authority key id")),
             }
         }
+        reader.expect_end()?;
         Ok(out)
     }
 
@@ -692,6 +695,7 @@ impl CrlDistributionPoints {
             }
             points.push(parsed);
         }
+        reader.expect_end()?;
         Ok(CrlDistributionPoints { points })
     }
 
@@ -765,6 +769,7 @@ impl AuthorityInfoAccess {
         while !seq.is_empty() {
             descriptions.push(AccessDescription::parse(&mut seq)?);
         }
+        reader.expect_end()?;
         Ok(AuthorityInfoAccess { descriptions })
     }
 
@@ -1032,6 +1037,7 @@ impl CertificatePolicies {
                 qualifiers,
             });
         }
+        reader.expect_end()?;
         Ok(CertificatePolicies { policies })
     }
 
@@ -1198,6 +1204,7 @@ impl SubjectInfoAccess {
         while !seq.is_empty() {
             descriptions.push(AccessDescription::parse(&mut seq)?);
         }
+        reader.expect_end()?;
         Ok(SubjectInfoAccess { descriptions })
     }
 
@@ -1256,6 +1263,7 @@ impl SubjectDirectoryAttributes {
         while !seq.is_empty() {
             attributes.push(super::attribute::parse_attributes(&mut seq)?);
         }
+        reader.expect_end()?;
         Ok(SubjectDirectoryAttributes { attributes })
     }
 
@@ -1360,7 +1368,28 @@ impl GeneralSubtree {
         }
     }
 
-    fn same_type(&self, name: &GeneralName) -> bool {
+    /// Whether `name` intersects this excluded subtree (including wildcard DNS
+    /// SANs covering an excluded DNS subtree, or vice versa).
+    pub(crate) fn matches_excluded(&self, name: &GeneralName) -> bool {
+        match (&self.base, name) {
+            (GeneralName::DnsName(constraint), GeneralName::DnsName(name)) => {
+                dns_matches_excluded(constraint, name)
+            }
+            _ => self.matches(name),
+        }
+    }
+
+    /// Whether the constraint's base name uses a supported constraint type.
+    pub(crate) fn is_supported_type(&self) -> bool {
+        !matches!(
+            self.base,
+            GeneralName::X400Address(_)
+                | GeneralName::EdiPartyName(_)
+                | GeneralName::Unknown { .. }
+        )
+    }
+
+    pub(crate) fn same_type(&self, name: &GeneralName) -> bool {
         general_name_tag(&self.base) == general_name_tag(name)
     }
 }
@@ -1381,41 +1410,147 @@ fn general_name_tag(name: &GeneralName) -> u32 {
     }
 }
 
+fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack.len() >= needle.len()
+        && haystack.as_bytes()[..needle.len()].eq_ignore_ascii_case(needle.as_bytes())
+}
+
+fn ends_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    haystack.len() >= needle.len()
+        && haystack.as_bytes()[haystack.len() - needle.len()..]
+            .eq_ignore_ascii_case(needle.as_bytes())
+}
+
 fn dns_matches(constraint: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
     }
-    let constraint = constraint.to_ascii_lowercase();
-    let name = name.to_ascii_lowercase();
+    if constraint.is_empty() {
+        return true;
+    }
     match constraint.strip_prefix('.') {
         // A leading dot constrains subdomains only.
-        Some(suffix) => name.len() > suffix.len() + 1 && name.ends_with(&constraint),
+        Some(suffix) => {
+            !suffix.is_empty()
+                && name.len() > constraint.len()
+                && ends_with_ignore_ascii_case(name, constraint)
+        }
         None => {
-            name == constraint
+            name.eq_ignore_ascii_case(constraint)
                 || (name.len() > constraint.len()
-                    && name.ends_with(&constraint)
+                    && ends_with_ignore_ascii_case(name, constraint)
                     && name.as_bytes()[name.len() - constraint.len() - 1] == b'.')
         }
     }
 }
 
+/// Match an excluded DNS subtree against a certificate DNS name, preventing
+/// wildcard bypasses where `*.example.com` covers excluded `foo.example.com`
+/// (or vice versa).
+fn dns_matches_excluded(constraint: &str, name: &str) -> bool {
+    if dns_matches(constraint, name) {
+        return true;
+    }
+    wildcard_dns_covers(name, constraint) || wildcard_dns_covers(constraint, name)
+}
+
+/// Whether wildcard DNS pattern `wild` covers `target` (allocation-free ASCII
+/// case-insensitive).
+fn wildcard_dns_covers(wild: &str, target: &str) -> bool {
+    if wild.is_empty() || target.is_empty() {
+        return false;
+    }
+    if wild == "*" {
+        return true;
+    }
+    let Some((wild_label, wild_rest)) = wild.split_once('.') else {
+        return false;
+    };
+    if !wild_label.contains('*') || wild_rest.is_empty() {
+        return false;
+    }
+    let Some((target_label, target_rest)) = target.split_once('.') else {
+        return false;
+    };
+    if target_label.is_empty() || !target_rest.eq_ignore_ascii_case(wild_rest) {
+        return false;
+    }
+    wildcard_label_matches_ci(wild_label, target_label)
+}
+
+fn wildcard_label_matches_ci(pattern: &str, label: &str) -> bool {
+    if label.is_empty() {
+        return false;
+    }
+    if pattern == "*" {
+        return true;
+    }
+    let Some(star) = pattern.find('*') else {
+        return pattern.eq_ignore_ascii_case(label);
+    };
+    let (prefix, suffix) = (&pattern[..star], &pattern[star + 1..]);
+    if suffix.contains('*') {
+        // Conservative fail-closed match for multi-star excluded patterns.
+        return starts_with_ignore_ascii_case(label, prefix);
+    }
+    label.len() >= prefix.len() + suffix.len()
+        && starts_with_ignore_ascii_case(label, prefix)
+        && ends_with_ignore_ascii_case(label, suffix)
+}
+
 fn email_matches(constraint: &str, name: &str) -> bool {
-    let constraint = constraint.to_ascii_lowercase();
-    let name = name.to_ascii_lowercase();
+    if name.is_empty() {
+        return false;
+    }
+    if constraint.is_empty() {
+        return true;
+    }
     if constraint.contains('@') {
-        return name == constraint;
+        return name.eq_ignore_ascii_case(constraint);
     }
     let Some((_, host)) = name.rsplit_once('@') else {
         return false;
     };
+    if host.is_empty() {
+        return false;
+    }
     match constraint.strip_prefix('.') {
-        Some(suffix) => host.len() > suffix.len() + 1 && host.ends_with(&constraint),
-        None => host == constraint,
+        Some(suffix) => {
+            !suffix.is_empty()
+                && host.len() > constraint.len()
+                && ends_with_ignore_ascii_case(host, constraint)
+        }
+        None => host.eq_ignore_ascii_case(constraint),
     }
 }
 
+/// Whether `mask` is a contiguous CIDR bitmask (leading 1-bits followed by
+/// trailing 0-bits).
+fn is_valid_cidr_mask(mask: &[u8]) -> bool {
+    let mut seen_zero = false;
+    for &byte in mask {
+        if seen_zero {
+            if byte != 0 {
+                return false;
+            }
+        } else if byte != 0xff {
+            let inv = !byte;
+            if inv & inv.wrapping_add(1) != 0 {
+                return false;
+            }
+            seen_zero = true;
+        }
+    }
+    true
+}
+
+fn is_valid_ip_constraint(constraint: &[u8]) -> bool {
+    (constraint.len() == 8 || constraint.len() == 32)
+        && is_valid_cidr_mask(&constraint[constraint.len() / 2..])
+}
+
 fn ip_matches(constraint: &[u8], name: &[u8]) -> bool {
-    if constraint.len() != name.len() * 2 || name.is_empty() {
+    if !is_valid_ip_constraint(constraint) || constraint.len() != name.len() * 2 {
         return false;
     }
     let (address, mask) = constraint.split_at(name.len());
@@ -1451,7 +1586,7 @@ fn directory_matches(constraint: &Name, name: &Name) -> bool {
         .rdns
         .iter()
         .zip(name.rdns.iter())
-        .all(|(constraint, name)| constraint == name)
+        .all(|(constraint, name)| constraint.canonical_eq(name))
 }
 
 /// `NameConstraints ::= SEQUENCE { permittedSubtrees [0] OPTIONAL, excludedSubtrees [1] OPTIONAL }`.
@@ -1474,22 +1609,59 @@ impl NameConstraints {
             let mut subtrees = Vec::new();
             match (tag.class, tag.number) {
                 (der::Class::ContextSpecific, 0) => {
+                    if constraints.permitted.is_some() {
+                        return Err(CryptoError::PkiError(
+                            "x509: duplicate permittedSubtrees in name constraints",
+                        ));
+                    }
                     let mut inner = seq.read_implicit_constructed(0)?;
                     while !inner.is_empty() {
-                        subtrees.push(GeneralSubtree::parse(&mut inner)?);
+                        let subtree = GeneralSubtree::parse(&mut inner)?;
+                        if let GeneralName::IpAddress(bytes) = &subtree.base {
+                            if !is_valid_ip_constraint(bytes) {
+                                return Err(CryptoError::PkiError(
+                                    "x509: invalid IP name constraint",
+                                ));
+                            }
+                        }
+                        subtrees.push(subtree);
+                    }
+                    if subtrees.is_empty() {
+                        return Err(CryptoError::PkiError(
+                            "x509: empty permittedSubtrees in name constraints",
+                        ));
                     }
                     constraints.permitted = Some(subtrees);
                 }
                 (der::Class::ContextSpecific, 1) => {
+                    if constraints.excluded.is_some() {
+                        return Err(CryptoError::PkiError(
+                            "x509: duplicate excludedSubtrees in name constraints",
+                        ));
+                    }
                     let mut inner = seq.read_implicit_constructed(1)?;
                     while !inner.is_empty() {
-                        subtrees.push(GeneralSubtree::parse(&mut inner)?);
+                        let subtree = GeneralSubtree::parse(&mut inner)?;
+                        if let GeneralName::IpAddress(bytes) = &subtree.base {
+                            if !is_valid_ip_constraint(bytes) {
+                                return Err(CryptoError::PkiError(
+                                    "x509: invalid IP name constraint",
+                                ));
+                            }
+                        }
+                        subtrees.push(subtree);
+                    }
+                    if subtrees.is_empty() {
+                        return Err(CryptoError::PkiError(
+                            "x509: empty excludedSubtrees in name constraints",
+                        ));
                     }
                     constraints.excluded = Some(subtrees);
                 }
                 _ => return Err(CryptoError::PkiError("x509: invalid name constraints")),
             }
         }
+        reader.expect_end()?;
         Ok(constraints)
     }
 
@@ -1516,15 +1688,18 @@ impl NameConstraints {
     /// Whether `name` is permitted by these constraints.
     ///
     /// A name of a type with permitted subtrees must match at least one of
-    /// them; excluded subtrees reject on any match. Names of a type that is
-    /// not constrained are permitted.
+    /// them; excluded subtrees reject on any match. Unsupported constrained
+    /// types fail closed (`false`). Names of a type that is not constrained
+    /// are permitted.
     pub fn permits(&self, name: &GeneralName) -> bool {
         if let Some(excluded) = &self.excluded {
-            if excluded
-                .iter()
-                .any(|subtree| subtree.same_type(name) && subtree.matches(name))
-            {
-                return false;
+            for subtree in excluded {
+                if !subtree.same_type(name) {
+                    continue;
+                }
+                if !subtree.is_supported_type() || subtree.matches_excluded(name) {
+                    return false;
+                }
             }
         }
         if let Some(permitted) = &self.permitted {
@@ -1533,6 +1708,9 @@ impl NameConstraints {
             for subtree in permitted {
                 if !subtree.same_type(name) {
                     continue;
+                }
+                if !subtree.is_supported_type() {
+                    return false;
                 }
                 any_of_type = true;
                 if subtree.matches(name) {
@@ -1597,6 +1775,7 @@ impl PolicyConstraints {
                 _ => return Err(CryptoError::PkiError("x509: invalid policy constraint")),
             }
         }
+        reader.expect_end()?;
         Ok(constraints)
     }
 
@@ -1663,11 +1842,15 @@ impl PolicyMappings {
         let mut mappings = Vec::new();
         while !seq.is_empty() {
             let mut mapping = seq.read_sequence()?;
+            let issuer_domain_policy = mapping.read_oid()?;
+            let subject_domain_policy = mapping.read_oid()?;
+            mapping.expect_end()?;
             mappings.push(PolicyMapping {
-                issuer_domain_policy: mapping.read_oid()?,
-                subject_domain_policy: mapping.read_oid()?,
+                issuer_domain_policy,
+                subject_domain_policy,
             });
         }
+        reader.expect_end()?;
         Ok(PolicyMappings { mappings })
     }
 
@@ -1964,6 +2147,7 @@ impl IssuingDistributionPoint {
                 }
             }
         }
+        reader.expect_end()?;
         Ok(point)
     }
 
@@ -2127,6 +2311,7 @@ impl TlsFeature {
                     .map_err(|_| CryptoError::PkiError("x509: invalid TLS feature value"))?,
             );
         }
+        reader.expect_end()?;
         Ok(TlsFeature { features })
     }
 

@@ -132,6 +132,7 @@ fn digest_stack(id: DigestId, msg: &[u8]) -> ([u8; 64], usize) {
 
 /// Compute the digest of `msg` under `id`.
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub fn digest(id: DigestId, msg: &[u8]) -> Vec<u8> {
     let (buf, len) = digest_stack(id, msg);
     buf[..len].to_vec()
@@ -194,6 +195,7 @@ impl EcdsaSignature {
 
     /// Minimal big-endian byte representation of `r`.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn r_bytes(&self) -> Vec<u8> {
         let mut buf = [0u8; MAX_LIMBS * 8];
         field::to_minimal_be_slice(&self.r, &mut buf).to_vec()
@@ -201,6 +203,7 @@ impl EcdsaSignature {
 
     /// Minimal big-endian byte representation of `s`.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn s_bytes(&self) -> Vec<u8> {
         let mut buf = [0u8; MAX_LIMBS * 8];
         field::to_minimal_be_slice(&self.s, &mut buf).to_vec()
@@ -220,6 +223,7 @@ impl EcdsaSignature {
 
     /// Encode as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn to_der(&self) -> Vec<u8> {
         let mut tmp = [0u8; MAX_DER_SIG_LEN];
         let len = field::encode_der_sig_stack(&self.r, &self.s, MAX_FIELD_BYTES, &mut tmp);
@@ -255,6 +259,7 @@ impl EcdsaSignature {
     /// `curve_id.field_bytes()`. Returns an error if `r` or `s` exceeds the
     /// curve's field width.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn to_fixed_bytes(&self, curve_id: CurveId) -> CryptoResult<Vec<u8>> {
         let width = curve_id.field_bytes();
         let mut out = vec![0u8; 2 * width];
@@ -317,6 +322,7 @@ impl EcdsaPublicKey {
 
     /// Encode this public key in uncompressed SEC1 form (`0x04 || x || y`).
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn to_sec1_bytes(&self) -> Vec<u8> {
         let width = self.curve.field_bytes();
         let mut out = vec![0u8; 1 + 2 * width];
@@ -521,6 +527,7 @@ impl EcdsaPrivateKey {
 
     /// Serialize the private scalar as big-endian bytes padded to `self.curve().field_bytes()`.
     #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let width = self.curve.field_bytes();
         let mut out = Zeroizing::new(vec![0u8; width]);

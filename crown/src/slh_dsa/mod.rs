@@ -121,6 +121,11 @@ impl SlhDsaPublicKey {
         })
     }
 
+    /// Borrow the `2n`-byte encoding `PK.seed || PK.root`.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// The `2n`-byte encoding `PK.seed || PK.root`.
     pub fn to_bytes(&self) -> &[u8] {
         &self.bytes
@@ -244,6 +249,11 @@ impl SlhDsaPrivateKey {
         })
     }
 
+    /// Borrow the `4n`-byte encoding `SK.seed || SK.prf || PK.seed || PK.root`.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// The `4n`-byte encoding `SK.seed || SK.prf || PK.seed || PK.root`.
     pub fn to_bytes(&self) -> &[u8] {
         &self.bytes
@@ -294,7 +304,26 @@ impl SlhDsaPrivateKey {
     pub fn sign(&self, message: &[u8], ctx: &[u8], prehash: bool) -> CryptoResult<Vec<u8>> {
         let p = self.variant.params();
         let m_prime = encode_message(p, message, ctx, prehash)?;
-        Ok(sign_internal(p, self, &m_prime))
+        Ok(sign_internal(p, self, &m_prime, self.pk_seed()))
+    }
+
+    /// Sign a message in FIPS 205 §10.2 hedged mode, drawing `n` bytes of fresh
+    /// randomness (`addrnd`) from `rng` so each signature uses fresh PRF
+    /// randomization.
+    ///
+    /// Uses pure SLH-DSA message encoding (`prehash = false`). Signatures are
+    /// verified with [`SlhDsaPublicKey::verify`] with `prehash = false`.
+    pub fn sign_hedged(
+        &self,
+        msg: &[u8],
+        ctx: &[u8],
+        rng: &mut impl crate::rng::CryptoRng,
+    ) -> CryptoResult<Vec<u8>> {
+        let p = self.variant.params();
+        let m_prime = encode_message(p, msg, ctx, false)?;
+        let mut opt_rand = Zeroizing::new([0u8; MAX_N]);
+        rng.try_fill_bytes(&mut opt_rand[..p.n])?;
+        Ok(sign_internal(p, self, &m_prime, &opt_rand[..p.n]))
     }
 }
 
@@ -399,19 +428,19 @@ fn tree_and_leaf_ids(p: &Params, digest_tail: &[u8]) -> (u64, u32) {
     (tree_id, leaf_id as u32)
 }
 
-/// FIPS 205 Algorithm 19 `slh_sign_internal` (deterministic variant: the
-/// optional randomness `addrnd` is `PK.seed`).
-fn sign_internal(p: &Params, sk: &SlhDsaPrivateKey, m_prime: &[u8]) -> Vec<u8> {
+/// FIPS 205 Algorithm 19 `slh_sign_internal(M', SK, addrnd)`.
+fn sign_internal(p: &Params, sk: &SlhDsaPrivateKey, m_prime: &[u8], opt_rand: &[u8]) -> Vec<u8> {
     let n = p.n;
+    debug_assert_eq!(opt_rand.len(), n);
     let md_len = p.md_len();
     let pk_seed = sk.pk_seed();
     let sk_seed = sk.sk_seed();
 
     let mut sig = vec![0u8; p.sig_len];
 
-    // R = PRF_msg(SK.prf, PK.seed, M')
+    // R = PRF_msg(SK.prf, opt_rand, M')
     let mut r = [0u8; MAX_N];
-    hash::prf_msg(p, sk.sk_prf(), pk_seed, m_prime, &mut r[..n]);
+    hash::prf_msg(p, sk.sk_prf(), opt_rand, m_prime, &mut r[..n]);
     sig[..n].copy_from_slice(&r[..n]);
 
     // M_digest = H_msg(R, PK.seed, PK.root, M')
@@ -537,5 +566,36 @@ mod zeroize_tests {
         sk.zeroize_secrets();
         assert!(sk.bytes.is_empty());
         assert_ne!(sk, sk_clone);
+    }
+
+    #[test]
+    fn hedged_signing_and_as_bytes() {
+        struct CounterRng(u64);
+        impl crate::rng::CryptoRng for CounterRng {
+            fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+                for b in out.iter_mut() {
+                    self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    *b = (self.0 >> 33) as u8;
+                }
+                Ok(())
+            }
+        }
+
+        let seed = [0x3bu8; 48];
+        let sk = SlhDsaPrivateKey::from_seed(SlhDsaVariant::Shake_128f, &seed).unwrap();
+        let pk = sk.public_key();
+        assert_eq!(sk.as_bytes(), sk.to_bytes());
+        assert_eq!(pk.as_bytes(), pk.to_bytes());
+
+        let mut rng = CounterRng(0x1234_5678_9abc_def0);
+        let det = sk.sign(b"slh-dsa msg", b"ctx", false).unwrap();
+        let hedged1 = sk.sign_hedged(b"slh-dsa msg", b"ctx", &mut rng).unwrap();
+        let hedged2 = sk.sign_hedged(b"slh-dsa msg", b"ctx", &mut rng).unwrap();
+
+        assert_ne!(hedged1, det);
+        assert_ne!(hedged1, hedged2);
+        pk.verify(b"slh-dsa msg", b"ctx", &hedged1, false).unwrap();
+        pk.verify(b"slh-dsa msg", b"ctx", &hedged2, false).unwrap();
+        assert!(pk.verify(b"wrong", b"ctx", &hedged1, false).is_err());
     }
 }

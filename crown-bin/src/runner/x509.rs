@@ -76,6 +76,7 @@ pub fn run_x509(args: ArgsX509) -> anyhow::Result<()> {
                     policy_check,
                     explicit_policy,
                     inhibit_any_policy: false,
+                    inhibit_map: false,
                     x509_strict,
                     partial_chain,
                 },

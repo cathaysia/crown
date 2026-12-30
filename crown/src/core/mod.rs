@@ -9,9 +9,13 @@
 //! - [`SharedSecret`] — zero-cost, stack-allocated key-agreement / KEM shared
 //!   secret wrapper with redacted [`Debug`](core::fmt::Debug), constant-time
 //!   equality, and automatic zeroization on [`Drop`].
+//! - [`Zeroizing`] — re-export of `zeroize::Zeroizing`, returned by key-export
+//!   APIs so callers can name the wrapper without depending on `zeroize`
+//!   directly.
 
 use crate::utils::subtle::constant_time_eq;
 use zeroize::Zeroize;
+pub use zeroize::Zeroizing;
 
 /// Fixed-length shared secret produced by key agreement or key encapsulation.
 ///
@@ -32,11 +36,13 @@ impl<const N: usize> SharedSecret<N> {
     }
 
     /// Borrow the shared secret bytes.
+    #[must_use]
     pub const fn as_bytes(&self) -> &[u8; N] {
         &self.0
     }
 
     /// Borrow the shared secret as a byte slice.
+    #[must_use]
     pub const fn as_slice(&self) -> &[u8] {
         &self.0
     }
@@ -83,6 +89,7 @@ pub trait Update {
     fn update(&mut self, data: &[u8]);
 
     /// Absorb `data` and return `self` for fluent chaining.
+    #[must_use]
     fn chain(mut self, data: &[u8]) -> Self
     where
         Self: Sized,
@@ -100,6 +107,12 @@ pub trait Update {
         Self: Sized,
     {
         IoWriter(self)
+    }
+}
+
+impl<T: Update + ?Sized> Update for &mut T {
+    fn update(&mut self, data: &[u8]) {
+        (**self).update(data);
     }
 }
 
@@ -134,6 +147,7 @@ pub trait XofReader {
     fn squeeze(&mut self, out: &mut [u8]);
 
     /// Squeeze a fixed-size `[u8; N]` array.
+    #[must_use]
     fn squeeze_array<const N: usize>(&mut self) -> [u8; N]
     where
         Self: Sized,
@@ -141,6 +155,12 @@ pub trait XofReader {
         let mut out = [0u8; N];
         self.squeeze(&mut out);
         out
+    }
+}
+
+impl<T: XofReader + ?Sized> XofReader for &mut T {
+    fn squeeze(&mut self, out: &mut [u8]) {
+        (**self).squeeze(out);
     }
 }
 
@@ -154,6 +174,7 @@ pub trait ExtendableOutput: Update + Sized {
     type Reader: XofReader;
 
     /// Finalize absorption and transition to the squeezing reader.
+    #[must_use]
     fn finalize_xof(self) -> Self::Reader;
 }
 
@@ -189,15 +210,54 @@ mod tests {
         assert_eq!(copied as usize, payload.len());
         assert_eq!(hasher.finalize(), sum256(&payload));
 
-        // Empty input and unsized `dyn Update` target.
-        let mut empty_hasher = new256();
-        let dyn_ref: &mut dyn Update = &mut empty_hasher;
+        // Empty write and unsized `dyn Update` target.
+        let mut dyn_hasher = new256();
+        let dyn_ref: &mut dyn Update = &mut dyn_hasher;
         let mut dyn_writer = IoWriter(dyn_ref);
+        assert_eq!(dyn_writer.write(b"").unwrap(), 0);
         assert_eq!(
-            std::io::copy(&mut Cursor::new(b""), &mut dyn_writer).unwrap(),
-            0
+            std::io::copy(&mut Cursor::new(b"dyn update payload"), &mut dyn_writer).unwrap(),
+            18
         );
         dyn_writer.flush().unwrap();
-        assert_eq!(empty_hasher.finalize(), sum256(b""));
+        assert_eq!(dyn_hasher.finalize(), sum256(b"dyn update payload"));
+    }
+
+    #[test]
+    fn blanket_mut_ref_impls_for_update_and_xof_reader_and_zeroizing_reexport() {
+        fn absorb_generic<U: Update>(mut sink: U, part: &[u8]) {
+            sink.update(part);
+        }
+
+        fn squeeze_generic<R: XofReader>(mut reader: R) -> [u8; 16] {
+            reader.squeeze_array::<16>()
+        }
+
+        let mut hasher = new256();
+        absorb_generic(&mut hasher, b"hello ");
+        let dyn_sink: &mut dyn Update = &mut hasher;
+        absorb_generic(dyn_sink, b"world");
+        assert_eq!(hasher.finalize(), sum256(b"hello world"));
+
+        let mut xof = crate::hash::sha3::new_shake256();
+        absorb_generic(&mut xof, b"hello ");
+        let dyn_xof: &mut dyn Update = &mut xof;
+        absorb_generic(dyn_xof, b"world");
+        let mut reader = xof.finalize_xof();
+
+        let part1 = squeeze_generic(&mut reader);
+        let dyn_reader: &mut dyn XofReader = &mut reader;
+        let part2 = squeeze_generic(dyn_reader);
+
+        let mut expected = [0u8; 32];
+        crate::hash::sha3::new_shake256()
+            .chain(b"hello world")
+            .finalize_xof()
+            .squeeze(&mut expected);
+        assert_eq!(&part1[..], &expected[..16]);
+        assert_eq!(&part2[..], &expected[16..]);
+
+        let secret = Zeroizing::new([0x5Au8; 4]);
+        assert_eq!(&*secret, &[0x5Au8; 4]);
     }
 }

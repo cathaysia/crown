@@ -65,8 +65,14 @@ macro_rules! define_sha3_wrapper {
     ) => {
         $(#[$meta])*
         #[repr(transparent)]
-        #[derive(Debug, Clone)]
+        #[derive(Clone)]
         pub struct $name(Sha3<$len>);
+
+        impl core::fmt::Debug for $name {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
 
         impl $name {
             /// Create a new hasher initialized to an empty sponge state.
@@ -112,6 +118,7 @@ macro_rules! define_sha3_wrapper {
         }
 
         #[cfg(feature = "marshal")]
+        #[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
         impl Marshalable for $name {
             fn marshal_size(&self) -> usize {
                 self.0.marshal_size()
@@ -290,6 +297,7 @@ pub fn new_shake256() -> Shake<64> {
 /// The default output length is 32 bytes; arbitrary lengths are available
 /// through [`ExtendableOutput`](crate::core::ExtendableOutput) / [`XofReader`](crate::core::XofReader).
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub fn new_keccak_kmac128() -> Shake<32> {
     Shake {
         d: new_sponge(RATE_K256, DSBYTE_CSHAKE),
@@ -307,6 +315,7 @@ pub fn new_keccak_kmac128() -> Shake<32> {
 /// The default output length is 64 bytes; arbitrary lengths are available
 /// through [`ExtendableOutput`](crate::core::ExtendableOutput) / [`XofReader`](crate::core::XofReader).
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub fn new_keccak_kmac256() -> Shake<64> {
     Shake {
         d: new_sponge(RATE_K512, DSBYTE_CSHAKE),
@@ -320,6 +329,7 @@ pub fn new_keccak_kmac256() -> Shake<64> {
 /// cSHAKE is desired. S is a customization byte string used for domain
 /// separation. When N and S are both empty, this is equivalent to NewShake128.
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub fn new_cshake128(n: &[u8], s: &[u8]) -> Shake<32> {
     if n.is_empty() && s.is_empty() {
         return new_shake128();
@@ -333,6 +343,7 @@ pub fn new_cshake128(n: &[u8], s: &[u8]) -> Shake<32> {
 /// cSHAKE is desired. S is a customization byte string used for domain
 /// separation. When N and S are both empty, this is equivalent to NewShake256.
 #[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub fn new_cshake256(n: &[u8], s: &[u8]) -> Shake<64> {
     if n.is_empty() && s.is_empty() {
         return new_shake256();
@@ -354,4 +365,28 @@ pub fn sum_shake256(data: &[u8]) -> [u8; 64] {
     let mut h = Shake256::new();
     h.update(data);
     h.finalize()
+}
+
+#[cfg(test)]
+mod hygiene_tests {
+    use super::*;
+
+    #[test]
+    fn sha3_and_wrappers_redact_debug_and_zeroize_on_reset() {
+        let mut h = new256();
+        h.update(b"top-secret sponge input");
+        assert!(h.a.iter().any(|&b| b != 0));
+        #[cfg(feature = "alloc")]
+        {
+            let dbg = alloc::format!("{h:?}");
+            assert_eq!(dbg, "Sha3 { .. }");
+            let w = Sha3_256::new();
+            assert_eq!(alloc::format!("{w:?}"), "Sha3_256 { .. }");
+            let k = Keccak256::new();
+            assert_eq!(alloc::format!("{k:?}"), "Keccak256 { .. }");
+        }
+        h.reset();
+        assert_eq!(h.a, [0u8; 200]);
+        assert_eq!(h.n, 0);
+    }
 }

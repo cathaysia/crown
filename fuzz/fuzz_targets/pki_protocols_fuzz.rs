@@ -217,7 +217,7 @@ fuzz_target!(|action: Action| {
                 let Ok(block) = pem::parse_first(text) else {
                     return;
                 };
-                block.data
+                block.into_data()
             } else {
                 data
             };

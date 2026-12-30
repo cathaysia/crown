@@ -560,15 +560,20 @@ mod tests {
         assert!(validate_rsa_public_key(
             &RsaPublicKey::from_components(&odd_2048, &[0x01, 0x00, 0x01]).unwrap()
         ));
-        assert!(!validate_rsa_public_key(
-            &RsaPublicKey::from_components(&even_2048, &[0x01, 0x00, 0x01]).unwrap()
-        ));
-        assert!(!validate_rsa_public_key(
-            &RsaPublicKey::from_components(&odd_2048, &[0x01]).unwrap()
-        ));
-        assert!(!validate_rsa_public_key(
-            &RsaPublicKey::from_components(&odd_2048, &[0x02]).unwrap()
-        ));
+        // Even modulus and e < 3 are rejected at RsaPublicKey construction AND
+        // rejected when parsed from raw RSAPublicKey DER by verify_signature.
+        for (bad_n, bad_e) in [
+            (&even_2048[..], &[0x01, 0x00, 0x01][..]),
+            (&odd_2048[..], &[0x01][..]),
+            (&odd_2048[..], &[0x02][..]),
+        ] {
+            assert!(RsaPublicKey::from_components(bad_n, bad_e).is_err());
+            let bad_der = rsa_der::rsa_public_key_der(bad_n, bad_e);
+            assert!(matches!(
+                RSA_PKCS1_2048_8192_SHA256.verify_signature(&bad_der, msg, &sig_pkcs1),
+                Err(InvalidSignature)
+            ));
+        }
 
         let mut oversize = alloc::vec![0u8; 1025]; // 8193 bits
         oversize[0] = 0x01;

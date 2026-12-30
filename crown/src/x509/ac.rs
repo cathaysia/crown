@@ -303,6 +303,7 @@ impl V2Form {
 
 /// `AttCertIssuer ::= CHOICE { v1Form GeneralNames, v2Form [0] V2Form }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AttCertIssuer {
     /// The RFC 3281 v1 form.
     V1(Vec<GeneralName>),
@@ -358,6 +359,7 @@ pub struct AttCertValidityPeriod {
 
 impl AttCertValidityPeriod {
     /// Whether `now` (Unix seconds) falls inside the period.
+    #[must_use]
     pub fn contains(&self, now: i64) -> bool {
         self.not_before.to_unix() <= now && now <= self.not_after.to_unix()
     }
@@ -600,6 +602,7 @@ impl AttributeCertificate {
     }
 
     /// Whether the attribute certificate is valid at `now`.
+    #[must_use]
     pub fn is_valid_at(&self, now: i64) -> bool {
         self.info.validity.contains(now)
     }
@@ -628,6 +631,7 @@ impl AttributeCertificate {
     }
 
     /// Whether the AC holder is `certificate`.
+    #[must_use]
     pub fn holder_matches(&self, certificate: &Certificate) -> bool {
         self.info.holder.matches(certificate)
     }

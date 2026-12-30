@@ -100,25 +100,40 @@ impl BlockCipher {
         ],
     );
 
+    /// Encrypt `inout[..pos]` in place (with PKCS#7 padding) and write the
+    /// resulting ciphertext length to `*output_len`.
+    ///
+    /// Returns `0` on success, or `-1` on error.
+    ///
+    /// # Safety
+    /// - `cipher` must be null or a uniquely borrowed `BlockCipher` handle.
+    /// - `inout` must be valid for `inout_len` writable bytes.
+    /// - `output_len` must be valid for writing a `usize`.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn block_cipher_encrypt(
-        &mut self,
+        cipher: *mut Self,
         inout: *mut u8,
         inout_len: usize,
         pos: usize,
         output_len: *mut usize,
     ) -> i32 {
         crate::ffi_catch(move || {
+            // SAFETY: caller guarantees `cipher` is null or a valid uniquely borrowed handle.
+            let Some(cipher) = (unsafe { ref_from_ptr_mut(cipher) }) else {
+                return -1;
+            };
             if output_len.is_null() {
                 return -1;
             }
 
+            // SAFETY: caller guarantees `inout` is valid for `inout_len` writable bytes.
             let Some(inout_slice) = (unsafe { slice_from_raw_parts_mut(inout, inout_len) }) else {
                 return -1;
             };
 
-            match self.0.encrypt(inout_slice, pos) {
+            match cipher.0.encrypt(inout_slice, pos) {
                 Ok(len) => {
+                    // SAFETY: `output_len` is non-null and valid for writing `usize`.
                     unsafe { *output_len = len };
                     0
                 }
@@ -127,24 +142,39 @@ impl BlockCipher {
         })
     }
 
+    /// Decrypt `inout` in place (stripping PKCS#7 padding) and write the
+    /// plaintext length to `*output_len`.
+    ///
+    /// Returns `0` on success, or `-1` on error.
+    ///
+    /// # Safety
+    /// - `cipher` must be null or a uniquely borrowed `BlockCipher` handle.
+    /// - `inout` must be valid for `inout_len` writable bytes.
+    /// - `output_len` must be valid for writing a `usize`.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn block_cipher_decrypt(
-        &mut self,
+        cipher: *mut Self,
         inout: *mut u8,
         inout_len: usize,
         output_len: *mut usize,
     ) -> i32 {
         crate::ffi_catch(move || {
+            // SAFETY: caller guarantees `cipher` is null or a valid uniquely borrowed handle.
+            let Some(cipher) = (unsafe { ref_from_ptr_mut(cipher) }) else {
+                return -1;
+            };
             if output_len.is_null() {
                 return -1;
             }
 
+            // SAFETY: caller guarantees `inout` is valid for `inout_len` writable bytes.
             let Some(inout_slice) = (unsafe { slice_from_raw_parts_mut(inout, inout_len) }) else {
                 return -1;
             };
 
-            match self.0.decrypt(inout_slice) {
+            match cipher.0.decrypt(inout_slice) {
                 Ok(len) => {
+                    // SAFETY: `output_len` is non-null and valid for writing `usize`.
                     unsafe { *output_len = len };
                     0
                 }
@@ -153,10 +183,16 @@ impl BlockCipher {
         })
     }
 
+    /// Free a `BlockCipher` handle. Passing null is a no-op.
+    ///
+    /// # Safety
+    /// `cipher` must be null or a pointer returned by `block_cipher_new_*`
+    /// that has not already been freed.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn block_cipher_free(cipher: *mut Self) {
         crate::ffi_catch(move || {
             if !cipher.is_null() {
+                // SAFETY: caller transfers unique ownership of a live `BlockCipher`.
                 unsafe {
                     let _ = Box::from_raw(cipher);
                 }

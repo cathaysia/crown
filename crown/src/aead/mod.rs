@@ -45,11 +45,10 @@ use crate::error::{CryptoError, CryptoResult};
 
 /// Nonce and authentication tag length metadata for an AEAD cipher instance.
 pub trait AeadUser {
-    /// nonce_size returns the size of the nonce that must be passed to Seal
-    /// and Open.
+    /// Returns the required nonce length in bytes for sealing and opening operations.
     fn nonce_size(&self) -> usize;
 
-    /// tag_size returns the size of the tag.
+    /// Returns the authentication tag length in bytes.
     fn tag_size(&self) -> usize;
 }
 

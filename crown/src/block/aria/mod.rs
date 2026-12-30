@@ -162,46 +162,122 @@ fn rot_left_128(x: &[u8; 16], n: usize) -> [u8; 16] {
     rot_right_128(x, 128 - n)
 }
 
-/// Substitution layer SL1: applies [SB1, SB2, SB3, SB4] repeated 4 times
-#[inline]
-fn sl1(x: &mut [u8; 16]) {
-    x[0] = SB1[x[0] as usize];
-    x[1] = SB2[x[1] as usize];
-    x[2] = SB3[x[2] as usize];
-    x[3] = SB4[x[3] as usize];
-    x[4] = SB1[x[4] as usize];
-    x[5] = SB2[x[5] as usize];
-    x[6] = SB3[x[6] as usize];
-    x[7] = SB4[x[7] as usize];
-    x[8] = SB1[x[8] as usize];
-    x[9] = SB2[x[9] as usize];
-    x[10] = SB3[x[10] as usize];
-    x[11] = SB4[x[11] as usize];
-    x[12] = SB1[x[12] as usize];
-    x[13] = SB2[x[13] as usize];
-    x[14] = SB3[x[14] as usize];
-    x[15] = SB4[x[15] as usize];
+const fn pack_sbox_u64(table: &[u8; 256]) -> [u64; 32] {
+    let mut packed = [0u64; 32];
+    let mut i = 0;
+    while i < 32 {
+        let base = i * 8;
+        packed[i] = u64::from_le_bytes([
+            table[base],
+            table[base + 1],
+            table[base + 2],
+            table[base + 3],
+            table[base + 4],
+            table[base + 5],
+            table[base + 6],
+            table[base + 7],
+        ]);
+        i += 1;
+    }
+    packed
 }
 
-/// Substitution layer SL2: applies [SB3, SB4, SB1, SB2] repeated 4 times
+static SB1_PACKED: [u64; 32] = pack_sbox_u64(&SB1);
+static SB2_PACKED: [u64; 32] = pack_sbox_u64(&SB2);
+static SB3_PACKED: [u64; 32] = pack_sbox_u64(&SB3);
+static SB4_PACKED: [u64; 32] = pack_sbox_u64(&SB4);
+
+#[inline(always)]
+fn ct_eq_mask_u64(a: u32, b: u32) -> u64 {
+    let diff = a ^ b;
+    let is_zero = 1u64.wrapping_sub(((diff | diff.wrapping_neg()) >> 31) as u64);
+    core::hint::black_box(0u64.wrapping_sub(is_zero))
+}
+
+#[inline(always)]
+fn ct_extract_byte(word: u64, lo: u32) -> u8 {
+    let mut out = 0u8;
+    for b in 0u32..8 {
+        let mask = ct_eq_mask_u64(b, lo) as u8;
+        out |= ((word >> (b * 8)) as u8) & mask;
+    }
+    out
+}
+
+/// Constant-time 4-byte parallel lookup over a 256-entry S-box scanning all
+/// 32 `u64` words linearly with zero secret-dependent indexing or branches.
+#[inline]
+fn ct_sbox4(packed: &[u64; 32], x0: u8, x1: u8, x2: u8, x3: u8) -> [u8; 4] {
+    let (h0, h1, h2, h3) = (
+        (x0 >> 3) as u32,
+        (x1 >> 3) as u32,
+        (x2 >> 3) as u32,
+        (x3 >> 3) as u32,
+    );
+    let (mut w0, mut w1, mut w2, mut w3) = (0u64, 0u64, 0u64, 0u64);
+    for (i, &entry) in packed.iter().enumerate() {
+        let idx = i as u32;
+        w0 |= entry & ct_eq_mask_u64(idx, h0);
+        w1 |= entry & ct_eq_mask_u64(idx, h1);
+        w2 |= entry & ct_eq_mask_u64(idx, h2);
+        w3 |= entry & ct_eq_mask_u64(idx, h3);
+    }
+    [
+        ct_extract_byte(w0, (x0 & 7) as u32),
+        ct_extract_byte(w1, (x1 & 7) as u32),
+        ct_extract_byte(w2, (x2 & 7) as u32),
+        ct_extract_byte(w3, (x3 & 7) as u32),
+    ]
+}
+
+/// Substitution layer SL1: applies [SB1, SB2, SB3, SB4] repeated 4 times in constant time.
+#[inline]
+fn sl1(x: &mut [u8; 16]) {
+    let c0 = ct_sbox4(&SB1_PACKED, x[0], x[4], x[8], x[12]);
+    let c1 = ct_sbox4(&SB2_PACKED, x[1], x[5], x[9], x[13]);
+    let c2 = ct_sbox4(&SB3_PACKED, x[2], x[6], x[10], x[14]);
+    let c3 = ct_sbox4(&SB4_PACKED, x[3], x[7], x[11], x[15]);
+    x[0] = c0[0];
+    x[1] = c1[0];
+    x[2] = c2[0];
+    x[3] = c3[0];
+    x[4] = c0[1];
+    x[5] = c1[1];
+    x[6] = c2[1];
+    x[7] = c3[1];
+    x[8] = c0[2];
+    x[9] = c1[2];
+    x[10] = c2[2];
+    x[11] = c3[2];
+    x[12] = c0[3];
+    x[13] = c1[3];
+    x[14] = c2[3];
+    x[15] = c3[3];
+}
+
+/// Substitution layer SL2: applies [SB3, SB4, SB1, SB2] repeated 4 times in constant time.
 #[inline]
 fn sl2(x: &mut [u8; 16]) {
-    x[0] = SB3[x[0] as usize];
-    x[1] = SB4[x[1] as usize];
-    x[2] = SB1[x[2] as usize];
-    x[3] = SB2[x[3] as usize];
-    x[4] = SB3[x[4] as usize];
-    x[5] = SB4[x[5] as usize];
-    x[6] = SB1[x[6] as usize];
-    x[7] = SB2[x[7] as usize];
-    x[8] = SB3[x[8] as usize];
-    x[9] = SB4[x[9] as usize];
-    x[10] = SB1[x[10] as usize];
-    x[11] = SB2[x[11] as usize];
-    x[12] = SB3[x[12] as usize];
-    x[13] = SB4[x[13] as usize];
-    x[14] = SB1[x[14] as usize];
-    x[15] = SB2[x[15] as usize];
+    let c0 = ct_sbox4(&SB3_PACKED, x[0], x[4], x[8], x[12]);
+    let c1 = ct_sbox4(&SB4_PACKED, x[1], x[5], x[9], x[13]);
+    let c2 = ct_sbox4(&SB1_PACKED, x[2], x[6], x[10], x[14]);
+    let c3 = ct_sbox4(&SB2_PACKED, x[3], x[7], x[11], x[15]);
+    x[0] = c0[0];
+    x[1] = c1[0];
+    x[2] = c2[0];
+    x[3] = c3[0];
+    x[4] = c0[1];
+    x[5] = c1[1];
+    x[6] = c2[1];
+    x[7] = c3[1];
+    x[8] = c0[2];
+    x[9] = c1[2];
+    x[10] = c2[2];
+    x[11] = c3[2];
+    x[12] = c0[3];
+    x[13] = c1[3];
+    x[14] = c2[3];
+    x[15] = c3[3];
 }
 
 /// Diffusion layer A (involution).
@@ -409,6 +485,14 @@ impl Aria {
         xor_block(&mut t, &rk[rounds]);
 
         inout[..16].copy_from_slice(&t);
+        p.zeroize();
+        t.zeroize();
+    }
+}
+
+impl Zeroize for Aria {
+    fn zeroize(&mut self) {
+        self.zeroize_secrets();
     }
 }
 
@@ -443,6 +527,28 @@ impl BlockCipher for Aria {
 #[cfg(test)]
 mod zeroize_tests {
     use super::*;
+
+    #[test]
+    fn aria_ct_sboxes_match_reference_tables() {
+        for x in 0u8..=255 {
+            let mut b1 = [x; 16];
+            sl1(&mut b1);
+            for lane in 0..4 {
+                assert_eq!(b1[lane * 4], SB1[x as usize]);
+                assert_eq!(b1[lane * 4 + 1], SB2[x as usize]);
+                assert_eq!(b1[lane * 4 + 2], SB3[x as usize]);
+                assert_eq!(b1[lane * 4 + 3], SB4[x as usize]);
+            }
+            let mut b2 = [x; 16];
+            sl2(&mut b2);
+            for lane in 0..4 {
+                assert_eq!(b2[lane * 4], SB3[x as usize]);
+                assert_eq!(b2[lane * 4 + 1], SB4[x as usize]);
+                assert_eq!(b2[lane * 4 + 2], SB1[x as usize]);
+                assert_eq!(b2[lane * 4 + 3], SB2[x as usize]);
+            }
+        }
+    }
 
     #[test]
     fn aria_zeroize_clears_round_keys() {

@@ -153,6 +153,7 @@ fn map_flags(bits: u8) -> VerifyFlags {
         policy_check: bits & 0x04 != 0,
         explicit_policy: bits & 0x08 != 0,
         inhibit_any_policy: bits & 0x10 != 0,
+        inhibit_map: bits & 0x80 != 0,
         x509_strict: bits & 0x20 != 0,
         partial_chain: bits & 0x40 != 0,
     }

@@ -10,6 +10,8 @@
 /// A field element: eight 56-bit limbs, little-endian.
 pub type Fe = [u64; 8];
 
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+
 const MASK: u64 = (1 << 56) - 1;
 const MASK128: u128 = (1 << 56) - 1;
 
@@ -45,15 +47,15 @@ const P_PLUS_1_DIV_4: [u8; 56] = [
 /// `c` past lane 8 scales by `2^504 = 2^56 * 2^448 = 2^280 + 2^56`,
 /// i.e. lanes 5 and 1.
 fn normalize9(v: &mut [u128; 9]) -> Fe {
+    // Always execute four fixed carry-fold passes without secret-dependent
+    // early exits: even the widest product accumulator (< 2^117 per lane)
+    // settles to c == 0 && v[8] == 0 by pass 4.
     for _ in 0..4 {
         let mut c = 0u128;
         for lane in v.iter_mut() {
             let s = *lane + c;
             *lane = s & MASK128;
             c = s >> 56;
-        }
-        if c == 0 && v[8] == 0 {
-            break;
         }
         let x8 = v[8];
         v[8] = 0;
@@ -79,24 +81,19 @@ fn normalize9(v: &mut [u128; 9]) -> Fe {
     h
 }
 
-/// Conditionally subtract `p` once.
+/// Conditionally subtract `p` once in constant time.
 fn reduce_once(h: &mut Fe) {
-    let mut t = [0i128; 8];
-    let mut borrow = 0i128;
+    let mut t = [0u64; 8];
+    let mut borrow = 0u64;
     for i in 0..8 {
-        let d = h[i] as i128 - P[i] as i128 - borrow;
-        if d < 0 {
-            t[i] = d + (1i128 << 56);
-            borrow = 1;
-        } else {
-            t[i] = d;
-            borrow = 0;
-        }
+        let (d1, b1) = h[i].overflowing_sub(P[i]);
+        let (d2, b2) = d1.overflowing_sub(borrow);
+        t[i] = d2 & MASK;
+        borrow = (b1 as u64) | (b2 as u64);
     }
-    if borrow == 0 {
-        for i in 0..8 {
-            h[i] = t[i] as u64;
-        }
+    let ge_p = borrow.ct_eq(&0u64);
+    for i in 0..8 {
+        h[i] = u64::conditional_select(&h[i], &t[i], ge_p);
     }
 }
 
@@ -248,16 +245,14 @@ pub fn is_nonzero(f: &Fe) -> u8 {
     for b in t {
         acc |= b;
     }
-    (acc != 0) as u8
+    (!acc.ct_eq(&0u8)).unwrap_u8()
 }
 
 /// Constant-time swap of two field elements when `bit` is 0 or 1.
 pub fn cswap(a: &mut Fe, b: &mut Fe, bit: u64) {
-    let mask = 0u64.wrapping_sub(bit);
+    let choice = Choice::from((bit & 1) as u8);
     for i in 0..8 {
-        let t = mask & (a[i] ^ b[i]);
-        a[i] ^= t;
-        b[i] ^= t;
+        u64::conditional_swap(&mut a[i], &mut b[i], choice);
     }
 }
 
@@ -361,5 +356,50 @@ mod tests {
             fe_eq(&r2, &sqx) || fe_eq(&r2, &neg(&sqx)),
             "candidate root squares to ±z"
         );
+    }
+
+    #[test]
+    fn edge_carries_borrows_and_cswap() {
+        let p_minus_1 = sub(&ZERO, &ONE);
+        assert_eq!(add(&p_minus_1, &ONE), ZERO);
+        assert_eq!(sub(&ZERO, &p_minus_1), ONE);
+        assert_eq!(sub(&p_minus_1, &p_minus_1), ZERO);
+
+        // (p - 1)^2 ≡ 1 (mod p), exercising maximum 56-bit limbs in mul/sq/normalize9.
+        assert_eq!(sq(&p_minus_1), ONE);
+        assert_eq!(mul(&p_minus_1, &p_minus_1), ONE);
+        assert_eq!(add(&p_minus_1, &p_minus_1), sub(&p_minus_1, &ONE));
+
+        // Direct reduce_once boundary checks: p - 1 unchanged, p -> 0, p + 1 -> 1.
+        let mut at_p_minus_1 = p_minus_1;
+        reduce_once(&mut at_p_minus_1);
+        assert_eq!(at_p_minus_1, p_minus_1);
+
+        let mut at_p = P;
+        reduce_once(&mut at_p);
+        assert_eq!(at_p, ZERO);
+
+        let mut at_2_448_minus_1 = [MASK; 8];
+        reduce_once(&mut at_2_448_minus_1);
+        // 2^448 - 1 - p = 2^224
+        let mut two_224 = ZERO;
+        two_224[4] = 1;
+        assert_eq!(at_2_448_minus_1, two_224);
+
+        // Borrow propagation across zero limbs when h[0..4] == 0 and h[4] == MASK.
+        let mut borrow_test = [0, 0, 0, 0, MASK, MASK, MASK, MASK];
+        reduce_once(&mut borrow_test);
+        // 2^448 - 2^224 - p = 1.
+        assert_eq!(borrow_test, ONE);
+
+        // cswap for bit = 0 and bit = 1.
+        let mut a = p_minus_1;
+        let mut b = ONE;
+        cswap(&mut a, &mut b, 0);
+        assert_eq!(a, p_minus_1);
+        assert_eq!(b, ONE);
+        cswap(&mut a, &mut b, 1);
+        assert_eq!(a, ONE);
+        assert_eq!(b, p_minus_1);
     }
 }

@@ -5,6 +5,8 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use subtle::{Choice, ConstantTimeEq, ConstantTimeLess};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::gcm::Gcm;
 use crate::aead::Aead;
@@ -285,23 +287,24 @@ impl ContentCipher {
             ContentCipher::Aes128Cbc { iv }
             | ContentCipher::Aes192Cbc { iv }
             | ContentCipher::Aes256Cbc { iv } => {
-                let mut buffer = pkcs7_pad(plaintext, 16);
+                let mut buffer = Zeroizing::new(pkcs7_pad(plaintext, 16));
                 cbc_encrypt(key, iv, &mut buffer, false)?;
-                Ok(buffer)
+                Ok(core::mem::take(&mut *buffer))
             }
             ContentCipher::DesEde3Cbc { iv } => {
-                let mut buffer = pkcs7_pad(plaintext, 8);
+                let mut buffer = Zeroizing::new(pkcs7_pad(plaintext, 8));
                 cbc_encrypt(key, iv, &mut buffer, true)?;
-                Ok(buffer)
+                Ok(core::mem::take(&mut *buffer))
             }
             ContentCipher::Aes128Gcm { nonce, .. }
             | ContentCipher::Aes192Gcm { nonce, .. }
             | ContentCipher::Aes256Gcm { nonce, .. } => {
                 let aead = Aes::new(key)?.to_gcm()?;
-                let mut buffer = plaintext.to_vec();
+                let mut buffer = Zeroizing::new(plaintext.to_vec());
                 let tag = aead.seal_in_place_separate_tag(&mut buffer, nonce, &[])?;
-                buffer.extend_from_slice(&tag);
-                Ok(buffer)
+                let mut out = core::mem::take(&mut *buffer);
+                out.extend_from_slice(&tag);
+                Ok(out)
             }
         }
     }
@@ -319,17 +322,17 @@ impl ContentCipher {
                 if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(16) {
                     return Err(CryptoError::PkiError("cms: invalid CBC ciphertext length"));
                 }
-                let mut buffer = ciphertext.to_vec();
+                let mut buffer = Zeroizing::new(ciphertext.to_vec());
                 cbc_decrypt(key, iv, &mut buffer, false)?;
-                pkcs7_unpad(buffer, 16)
+                pkcs7_unpad(&mut buffer, 16)
             }
             ContentCipher::DesEde3Cbc { iv } => {
                 if ciphertext.is_empty() || !ciphertext.len().is_multiple_of(8) {
                     return Err(CryptoError::PkiError("cms: invalid CBC ciphertext length"));
                 }
-                let mut buffer = ciphertext.to_vec();
+                let mut buffer = Zeroizing::new(ciphertext.to_vec());
                 cbc_decrypt(key, iv, &mut buffer, true)?;
-                pkcs7_unpad(buffer, 8)
+                pkcs7_unpad(&mut buffer, 8)
             }
             ContentCipher::Aes128Gcm { nonce, tag_len }
             | ContentCipher::Aes192Gcm { nonce, tag_len }
@@ -410,9 +413,9 @@ fn gcm_open(
         aad: &[u8],
     ) -> CryptoResult<Vec<u8>> {
         let aead = Aes::new(key)?.to_gcm_with_params::<12, N>()?;
-        let mut buffer = ciphertext.to_vec();
+        let mut buffer = Zeroizing::new(ciphertext.to_vec());
         aead.open_in_place_separate_tag(&mut buffer, tag, nonce, aad)?;
-        Ok(buffer)
+        Ok(core::mem::take(&mut *buffer))
     }
     match tag.len() {
         12 => open::<12>(key, nonce, ciphertext, tag, aad),
@@ -464,25 +467,50 @@ fn cbc_decrypt(key: &[u8], iv: &[u8], data: &mut [u8], des: bool) -> CryptoResul
 
 /// PKCS#7 padding with the CMS error prefix.
 pub(crate) fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
+    if block_size == 0 || block_size > 255 {
+        return data.to_vec();
+    }
     let pad = block_size - (data.len() % block_size);
-    let mut out = data.to_vec();
+    let mut out = Vec::with_capacity(data.len() + pad);
+    out.extend_from_slice(data);
     out.extend(core::iter::repeat_n(pad as u8, pad));
     out
 }
 
-/// PKCS#7 unpadding with the CMS error prefix.
-pub(crate) fn pkcs7_unpad(mut data: Vec<u8>, block_size: usize) -> CryptoResult<Vec<u8>> {
-    let pad = *data
-        .last()
-        .ok_or(CryptoError::PkiError("cms: empty ciphertext"))? as usize;
-    if pad == 0 || pad > block_size || pad > data.len() {
+/// Constant-time PKCS#7 unpadding with the CMS error prefix (zeroizing `data` on error).
+pub(crate) fn pkcs7_unpad(data: &mut Vec<u8>, block_size: usize) -> CryptoResult<Vec<u8>> {
+    if data.is_empty() {
+        return Err(CryptoError::PkiError("cms: empty ciphertext"));
+    }
+    if block_size == 0 || block_size > 255 {
+        data.zeroize();
         return Err(CryptoError::PkiError("cms: invalid padding"));
     }
-    if data[data.len() - pad..].iter().any(|&b| b as usize != pad) {
+    let tail_len = data.len().min(block_size);
+    let tail = &data[data.len() - tail_len..];
+    let pad_byte = tail[tail_len - 1];
+    let pad = pad_byte as usize;
+    let pad_u32 = pad_byte as u32;
+    let tail_len_u32 = tail_len as u32;
+
+    let pad_nonzero = !pad_u32.ct_eq(&0);
+    let pad_le_tail = !tail_len_u32.ct_lt(&pad_u32);
+    let mut bad_pad = Choice::from(0u8);
+    for (i, &b) in tail.iter().enumerate() {
+        let in_pad = !((i as u32 + pad_u32).ct_lt(&tail_len_u32));
+        let mismatch = !b.ct_eq(&pad_byte);
+        bad_pad |= in_pad & mismatch;
+    }
+
+    let valid = pad_nonzero & pad_le_tail & !bad_pad;
+    if !bool::from(valid) {
+        data.zeroize();
         return Err(CryptoError::PkiError("cms: invalid padding"));
     }
-    data.truncate(data.len() - pad);
-    Ok(data)
+    let new_len = data.len() - pad;
+    data[new_len..].zeroize();
+    data.truncate(new_len);
+    Ok(core::mem::take(data))
 }
 
 /// An AES key-wrap algorithm (`id-aes128-wrap`, `id-aes192-wrap`,
@@ -677,7 +705,7 @@ impl KekCipher {
         if len < 2 * block_size {
             len = 2 * block_size;
         }
-        let mut buffer = vec![0u8; len];
+        let mut buffer = Zeroizing::new(vec![0u8; len]);
         buffer[0] = cek.len() as u8;
         for i in 0..3 {
             buffer[1 + i] = cek[i] ^ 0xff;
@@ -686,9 +714,9 @@ impl KekCipher {
         rng.try_fill_bytes(&mut buffer[4 + cek.len()..])?;
 
         self.crypt(kek, iv, &mut buffer, true)?;
-        let last = buffer[len - block_size..].to_vec();
+        let last = Zeroizing::new(buffer[len - block_size..].to_vec());
         self.crypt(kek, &last, &mut buffer, true)?;
-        Ok(buffer)
+        Ok(core::mem::take(&mut *buffer))
     }
 
     /// Reverse of [`Self::wrap`], checking the RFC 3217 header.
@@ -700,13 +728,13 @@ impl KekCipher {
         // C1 (the first pass ciphertext) needs the IV that the second pass
         // used: the last block of C1. CBC decryption recovers that from the
         // final two ciphertext blocks.
-        let mut last = wrapped[wrapped.len() - block_size..].to_vec();
+        let mut last = Zeroizing::new(wrapped[wrapped.len() - block_size..].to_vec());
         let previous = &wrapped[wrapped.len() - 2 * block_size..wrapped.len() - block_size];
         self.decrypt_block(kek, &mut last)?;
         for (byte, &prev) in last.iter_mut().zip(previous.iter()) {
             *byte ^= prev;
         }
-        let mut buffer = wrapped.to_vec();
+        let mut buffer = Zeroizing::new(wrapped.to_vec());
         self.crypt(kek, &last, &mut buffer, false)?;
         self.crypt(kek, iv, &mut buffer, false)?;
 

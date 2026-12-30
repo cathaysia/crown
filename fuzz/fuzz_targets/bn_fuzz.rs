@@ -47,18 +47,18 @@ enum Action {
     },
     Bytes {
         a: Vec<u8>,
-        pad: u8,
+        pad: u16,
     },
 }
 
-/// Operand bounded to 48 bytes to keep exponentiation costs small.
+/// Operand bounded to 512 bytes (up to 4096-bit) so Montgomery/RSAZ paths are reachable.
 fn op(v: &[u8]) -> Bn {
-    let n = v.len().min(48);
+    let n = v.len().min(512);
     Bn::from_be_bytes(&v[..n])
 }
 
 fn odd_modulus(v: &[u8]) -> Option<Bn> {
-    let n = v.len().min(48);
+    let n = v.len().min(512);
     let mut bytes = v[..n].to_vec();
     if bytes.is_empty() {
         return None;
@@ -179,7 +179,7 @@ fuzz_target!(|action: Action| {
             let a = op(&a);
             let rt = Bn::from_be_bytes(&a.to_be_bytes());
             assert_eq!(rt, a, "be-bytes round trip mismatch");
-            let pad = pad as usize % 80;
+            let pad = pad as usize % 544;
             if pad >= a.byte_len() {
                 let padded = a.to_be_bytes_padded(pad).unwrap();
                 assert_eq!(padded.len(), pad);

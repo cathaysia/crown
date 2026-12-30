@@ -46,6 +46,7 @@ pub enum PublicKey {
     Sm2(Sm2PublicKey),
     /// DSA public key with its domain parameters.
     #[cfg(feature = "legacy")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
     Dsa(DsaPublicKey),
     /// ML-DSA public key.
     MlDsa(MlDsaPublicKey),
@@ -333,6 +334,7 @@ pub enum PrivateKey {
     Sm2(Sm2PrivateKey),
     /// DSA private key.
     #[cfg(feature = "legacy")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
     Dsa(DsaPrivateKey),
     /// ML-DSA private key.
     MlDsa(MlDsaPrivateKey),
@@ -684,37 +686,45 @@ pub(crate) fn parse_ec_private_key(
     if version != 1 {
         return Err(CryptoError::PkiError("x509: invalid EC key version"));
     }
-    let scalar = Bn::from_be_bytes(seq.read_octet_string()?);
-    let mut curve_oid = None;
-    while !seq.is_empty() {
-        let tag = seq.peek_tag()?;
-        match tag.number {
-            0 if tag.class == der::Class::ContextSpecific => {
-                let mut inner = seq.read_explicit(0)?;
-                curve_oid = Some(inner.read_oid()?);
+    let mut scalar = Bn::from_be_bytes(seq.read_octet_string()?);
+    let curve_result = (|| -> CryptoResult<ObjectIdentifier> {
+        let mut curve_oid = None;
+        while !seq.is_empty() {
+            let tag = seq.peek_tag()?;
+            match tag.number {
+                0 if tag.class == der::Class::ContextSpecific => {
+                    let mut inner = seq.read_explicit(0)?;
+                    curve_oid = Some(inner.read_oid()?);
+                }
+                1 if tag.class == der::Class::ContextSpecific => {
+                    // RFC 5915 uses EXPLICIT tags: [1] wraps a BIT STRING.
+                    let mut inner = seq.read_explicit(1)?;
+                    inner.read_bit_string()?;
+                }
+                _ => return Err(CryptoError::PkiError("x509: invalid EC private key")),
             }
-            1 if tag.class == der::Class::ContextSpecific => {
-                // RFC 5915 uses EXPLICIT tags: [1] wraps a BIT STRING.
-                let mut inner = seq.read_explicit(1)?;
-                inner.read_bit_string()?;
+        }
+        match curve_oid {
+            Some(value) => Ok(value),
+            None => {
+                let params = algorithm
+                    .parameters
+                    .as_deref()
+                    .ok_or(CryptoError::PkiError(
+                        "x509: EC curve missing from private key",
+                    ))?;
+                let mut reader = Reader::new(params);
+                reader.read_oid()
             }
-            _ => return Err(CryptoError::PkiError("x509: invalid EC private key")),
+        }
+    })();
+    match curve_result {
+        Ok(curve_oid) => Ok((curve_oid, scalar)),
+        Err(err) => {
+            scalar.zeroize();
+            Err(err)
         }
     }
-    let curve_oid = match curve_oid {
-        Some(value) => value,
-        None => {
-            let params = algorithm
-                .parameters
-                .as_deref()
-                .ok_or(CryptoError::PkiError(
-                    "x509: EC curve missing from private key",
-                ))?;
-            let mut reader = Reader::new(params);
-            reader.read_oid()?
-        }
-    };
-    Ok((curve_oid, scalar))
 }
 
 /// Unwrap an RFC 8410 `CurvePrivateKey` octet string, tolerating both the

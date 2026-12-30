@@ -168,24 +168,31 @@ pub unsafe extern "C" fn crown_ec_key_new(
         let Some(id) = curve_of(curve) else {
             return std::ptr::null_mut();
         };
-        let private = match unsafe { slice_from_raw_parts(private_scalar, scalar_len) } {
-            Some(bytes) if !bytes.is_empty() => {
-                match EcdsaPrivateKey::from_bytes(id, strip_leading_zeros(bytes)) {
-                    Ok(sk) => Some(sk),
-                    Err(_) => return std::ptr::null_mut(),
-                }
-            }
-            _ => None,
+        // SAFETY: caller guarantees `private_scalar` and `public_point` are valid for their lengths when non-null.
+        let Some(scalar_bytes) = (unsafe { optional_slice(private_scalar, scalar_len) }) else {
+            return std::ptr::null_mut();
         };
-        let public = match unsafe { slice_from_raw_parts(public_point, point_len) } {
-            Some(bytes) if !bytes.is_empty() => match EcdsaPublicKey::from_sec1_bytes(id, bytes) {
+        let Some(point_bytes) = (unsafe { optional_slice(public_point, point_len) }) else {
+            return std::ptr::null_mut();
+        };
+        let private = if !scalar_bytes.is_empty() {
+            match EcdsaPrivateKey::from_bytes(id, strip_leading_zeros(scalar_bytes)) {
+                Ok(sk) => Some(sk),
+                Err(_) => return std::ptr::null_mut(),
+            }
+        } else {
+            None
+        };
+        let public = if !point_bytes.is_empty() {
+            match EcdsaPublicKey::from_sec1_bytes(id, point_bytes) {
                 Ok(pk) => pk,
                 Err(_) => return std::ptr::null_mut(),
-            },
-            _ => match &private {
+            }
+        } else {
+            match &private {
                 Some(sk) => sk.public_key(),
                 None => return std::ptr::null_mut(),
-            },
+            }
         };
         Box::into_raw(Box::new(EcKeyHandle {
             id,
@@ -207,6 +214,7 @@ pub unsafe extern "C" fn crown_ec_key_curve(key: *const EcKeyHandle) -> u32 {
             CurveId::P256 => 0,
             CurveId::P384 => 1,
             CurveId::P521 => 2,
+            _ => u32::MAX,
         }
     })
 }
@@ -425,35 +433,41 @@ pub unsafe extern "C" fn crown_rsa_new_private(
     qinv_len: usize,
 ) -> *mut RsaKeyHandle {
     crate::ffi_catch(move || {
-        let part = |ptr: *const u8, len: usize| -> Option<&[u8]> {
-            match unsafe { slice_from_raw_parts(ptr, len) } {
-                Some(bytes) if !bytes.is_empty() => Some(bytes),
-                _ => None,
+        // Reject `(NULL, len > 0)` and lengths > `isize::MAX` instead of silently ignoring components.
+        let opt_part = |ptr: *const u8, len: usize| -> Result<Option<&[u8]>, ()> {
+            // SAFETY: caller guarantees `ptr` is valid for `len` readable bytes when non-null.
+            match unsafe { optional_slice(ptr, len) } {
+                Some(bytes) if !bytes.is_empty() => Ok(Some(bytes)),
+                Some(_) => Ok(None),
+                None => Err(()),
             }
         };
-        let (Some(n), Some(e)) = (part(n, n_len), part(e, e_len)) else {
+        let (Ok(Some(n)), Ok(Some(e))) = (opt_part(n, n_len), opt_part(e, e_len)) else {
             return std::ptr::null_mut();
         };
         let public = match RsaPublicKey::from_components(n, e) {
             Ok(v) => v,
             Err(_) => return std::ptr::null_mut(),
         };
-        let Some(d) = part(d, d_len) else {
+        let Ok(d_opt) = opt_part(d, d_len) else {
+            return std::ptr::null_mut();
+        };
+        let Some(d) = d_opt else {
             return Box::into_raw(Box::new(RsaKeyHandle {
                 public,
                 private: None,
             }));
         };
-        match RsaPrivateKey::from_components(
-            n,
-            e,
-            d,
-            part(p, p_len),
-            part(q, q_len),
-            part(dp, dp_len),
-            part(dq, dq_len),
-            part(qinv, qinv_len),
-        ) {
+        let (Ok(p), Ok(q), Ok(dp), Ok(dq), Ok(qinv)) = (
+            opt_part(p, p_len),
+            opt_part(q, q_len),
+            opt_part(dp, dp_len),
+            opt_part(dq, dq_len),
+            opt_part(qinv, qinv_len),
+        ) else {
+            return std::ptr::null_mut();
+        };
+        match RsaPrivateKey::from_components(n, e, d, p, q, dp, dq, qinv) {
             Ok(private) => Box::into_raw(Box::new(RsaKeyHandle {
                 public,
                 private: Some(private),

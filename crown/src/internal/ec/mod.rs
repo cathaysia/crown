@@ -11,6 +11,7 @@ pub mod nistz256;
 
 /// Supported curve identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum CurveId {
     /// NIST P-256 (`secp256r1`).
     P256,

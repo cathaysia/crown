@@ -98,3 +98,10 @@ path = "fuzz_targets/rustls_fuzz.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cabi_fuzz"
+path = "fuzz_targets/cabi_fuzz.rs"
+test = false
+doc = false
+bench = false

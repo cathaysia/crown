@@ -2,18 +2,16 @@
 //!
 //! # WARNING
 //!
-//! Deprecated: Twofish is a legacy cipher and should not be used for new
-//! applications. Also, this package does not and will not provide an optimized
-//! implementation. Instead, use AES (from crypto/aes, if necessary in an AEAD
-//! mode like crypto/cipher.NewGCM) or XChaCha20-Poly1305 (from
-//! golang.org/x/crypto/chacha20poly1305).
+//! Twofish is a legacy cipher and should not be used for new applications;
+//! this module provides a portable reference implementation. Prefer AES-GCM
+//! ([`crate::aead::AesGcm`]) or XChaCha20-Poly1305
+//! ([`crate::aead::XChaCha20Poly1305`]) for new designs.
 //!
 //! Twofish is defined in <https://www.schneier.com/paper-twofish-paper.pdf> \[TWOFISH]
 //!
 //! This code is a port of the LibTom C implementation.
 //! See <http://libtom.org/?page=features&newsitems=5&whatfile=crypt>.
 //! LibTomCrypt is free for all purposes under the public domain.
-//! It was heavily inspired by the go blowfish package.
 
 #[cfg(test)]
 mod tests;
@@ -55,8 +53,9 @@ impl Twofish {
         self.k.zeroize();
     }
 
-    /// NewCipher creates and returns a Cipher.
-    /// The key argument should be the Twofish key, 16, 24 or 32 bytes.
+    /// Creates and returns a [`Twofish`] cipher.
+    ///
+    /// The `key` argument must be 16, 24, or 32 bytes.
     pub fn new(key: &[u8]) -> CryptoResult<Twofish> {
         if ![16, 24, 32].contains(&key.len()) {
             return Err(CryptoError::InvalidKeySize {
@@ -192,6 +191,12 @@ impl Twofish {
     }
 }
 
+impl Zeroize for Twofish {
+    fn zeroize(&mut self) {
+        self.zeroize_secrets();
+    }
+}
+
 impl Drop for Twofish {
     fn drop(&mut self) {
         self.zeroize_secrets();
@@ -199,15 +204,13 @@ impl Drop for Twofish {
 }
 
 impl BlockCipher for Twofish {
-    // BlockSize returns the Twofish block size, 16 bytes.
+    // Returns the Twofish block size, 16 bytes.
     fn block_size(&self) -> usize {
         Self::BLOCK_SIZE
     }
 
-    // Encrypt encrypts a 16-byte block from src to dst, which may overlap.
-    // Note that for amounts of data larger than a block,
-    // it is not safe to just call Encrypt on successive blocks;
-    // instead, use an encryption mode like CBC (see crypto/cipher/cbc.go).
+    // Encrypts a 16-byte block in place.
+    // For data larger than a block, use an AEAD or block mode (e.g. `crate::modes::cbc`).
     fn encrypt_block(&self, inout: &mut [u8]) -> CryptoResult<()> {
         if inout.len() != Self::BLOCK_SIZE {
             return Err(CryptoError::InvalidBlockSize(inout.len()));

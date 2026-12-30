@@ -7,9 +7,11 @@ use crate::block::aes::Aes;
 use crate::block::des::TripleDes;
 use crate::block::BlockCipher;
 use crate::error::{CryptoError, CryptoResult};
+use crate::utils::subtle::constant_time_eq;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq, ConstantTimeGreater};
 use zeroize::{Zeroize, Zeroizing};
 /// Default IV for AES Key Wrap (RFC 3394 §2.2.3.1).
 const IV: [u8; 8] = [0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6];
@@ -140,7 +142,7 @@ pub fn key_unwrap(c: &Aes, ct: &[u8]) -> CryptoResult<Vec<u8>> {
 /// AES Key Unwrap with a caller-supplied initial value.
 pub fn key_unwrap_iv(c: &Aes, ct: &[u8], iv: &[u8; 8]) -> CryptoResult<Vec<u8>> {
     let (a, mut data) = unwrap_core(c, ct, false)?;
-    if *a != *iv {
+    if !constant_time_eq(&*a, iv) {
         return Err(CryptoError::AuthenticationFailed);
     }
     Ok(core::mem::take(&mut *data))
@@ -154,7 +156,7 @@ pub fn key_wrap_inv(c: &Aes, plaintext: &[u8]) -> CryptoResult<Vec<u8>> {
 /// AES Key Unwrap using the inverse cipher (OpenSSL `AES-*-WRAP-INV`).
 pub fn key_unwrap_inv(c: &Aes, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     let (a, mut data) = unwrap_core(c, ct, true)?;
-    if *a != IV {
+    if !constant_time_eq(&*a, &IV) {
         return Err(CryptoError::AuthenticationFailed);
     }
     Ok(core::mem::take(&mut *data))
@@ -268,17 +270,26 @@ fn finish_unwrap_padded(
     mut padded: Zeroizing<Vec<u8>>,
     n: usize,
 ) -> CryptoResult<Vec<u8>> {
-    // AIV verification (RFC 5649 §3).
-    if a[..4] != MAGIC {
-        return Err(CryptoError::AuthenticationFailed);
-    }
+    // Constant-time AIV verification (RFC 5649 §3): magic, MLI bounds, and zero padding.
+    let magic_ok = Choice::from(constant_time_eq(&a[..4], &MAGIC) as u8);
     let mli = u32::from_be_bytes([a[4], a[5], a[6], a[7]]) as usize;
     // 8*(n-1) < MLI <= 8*n
-    if mli == 0 || mli > 8 * n || mli <= 8 * (n.saturating_sub(1)) {
-        return Err(CryptoError::AuthenticationFailed);
+    let max_mli = 8 * n;
+    let min_mli_excl = 8 * (n.saturating_sub(1));
+    let mli_ok = !(mli as u64).ct_eq(&0)
+        & !(mli as u64).ct_gt(&(max_mli as u64))
+        & (mli as u64).ct_gt(&(min_mli_excl as u64));
+
+    // Check in constant time that all trailing padding octets in the final 8-byte block are zero.
+    let mut pad_or = 0u8;
+    for (offset, &byte) in padded[min_mli_excl..max_mli].iter().enumerate() {
+        let idx = min_mli_excl + offset;
+        let in_pad = !(mli as u64).ct_gt(&(idx as u64));
+        pad_or |= u8::conditional_select(&0u8, &byte, in_pad);
     }
-    // Padding: the rightmost (8*n - MLI) octets must be zero.
-    if padded[mli..].iter().any(|&x| x != 0) {
+    let pad_ok = pad_or.ct_eq(&0u8);
+
+    if !bool::from(magic_ok & mli_ok & pad_ok) {
         return Err(CryptoError::AuthenticationFailed);
     }
     padded[mli..].zeroize();
@@ -316,6 +327,7 @@ fn cbc8(c: &TripleDes, iv: &[u8; 8], buf: &mut [u8], encrypt: bool) -> CryptoRes
 /// Like OpenSSL's `DES3-WRAP`, the RFC 3217 §3.1 step 1 odd-parity fixup is
 /// not applied; the SHA-1 key checksum is the only integrity check.
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub fn des3_key_wrap(kek: &TripleDes, cek: &[u8], iv: &[u8; 8]) -> CryptoResult<Vec<u8>> {
     match cek.len() {
         16 | 24 => {}
@@ -349,6 +361,7 @@ pub fn des3_key_wrap(kek: &TripleDes, cek: &[u8], iv: &[u8; 8]) -> CryptoResult<
 /// Triple-DES Key Unwrap (RFC 3217 §3.2). Returns the CEK after ICV and
 /// parity verification.
 #[cfg(feature = "legacy")]
+#[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub fn des3_key_unwrap(kek: &TripleDes, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     // Wrapped length = CEK (16 or 24) + IV (8) + ICV (8).
     if ct.len() != 32 && ct.len() != 40 {
@@ -370,7 +383,7 @@ pub fn des3_key_unwrap(kek: &TripleDes, ct: &[u8]) -> CryptoResult<Vec<u8>> {
     // step 8 is intentionally omitted, matching OpenSSL's DES3-WRAP.
     let expected_digest = Zeroizing::new(crate::hash::sha1::sum(cek));
     let expected = &expected_digest[..8];
-    if icv != expected {
+    if !constant_time_eq(icv, expected) {
         return Err(CryptoError::AuthenticationFailed);
     }
     Ok(cek.to_vec())

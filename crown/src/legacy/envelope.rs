@@ -325,9 +325,9 @@ macro_rules! decl_legacy_block_ext {
                         actual: key.len(),
                     });
                 }
-                let mut k1 = [0u8; 8];
-                let mut k2 = [0u8; 8];
-                let mut dk = [0u8; 8];
+                let mut k1 = zeroize::Zeroizing::new([0u8; 8]);
+                let mut k2 = zeroize::Zeroizing::new([0u8; 8]);
+                let mut dk = zeroize::Zeroizing::new([0u8; 8]);
                 k1.copy_from_slice(&key[0..8]);
                 k2.copy_from_slice(&key[8..16]);
                 dk.copy_from_slice(&key[16..24]);

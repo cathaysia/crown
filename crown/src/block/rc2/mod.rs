@@ -11,6 +11,7 @@ use crate::{
     block::{BlockCipher, BlockCipherMarker},
     error::{CryptoError, CryptoResult},
 };
+use zeroize::Zeroize;
 
 const BLOCK_SIZE: usize = 8;
 
@@ -44,10 +45,15 @@ impl core::fmt::Debug for Rc2 {
     }
 }
 
+impl Zeroize for Rc2 {
+    fn zeroize(&mut self) {
+        self.k.zeroize();
+    }
+}
+
 impl Drop for Rc2 {
     fn drop(&mut self) {
-        use zeroize::Zeroize;
-        self.k.zeroize();
+        self.zeroize();
     }
 }
 
@@ -378,6 +384,7 @@ fn expand_key(key: &[u8], t1: usize) -> [u16; 64] {
     for i in 0..64 {
         k[i] = u16::from_le_bytes([l[2 * i], l[2 * i + 1]]);
     }
+    l.zeroize();
 
     k
 }

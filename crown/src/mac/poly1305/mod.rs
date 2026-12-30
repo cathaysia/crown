@@ -8,8 +8,8 @@
 //! messages with the same key.
 //!
 //! Poly1305 was originally coupled with AES in order to make Poly1305-AES. AES was
-//! used with a fixed key in order to generate one-time keys from an nonce.
-//! However, in this package AES isn't used and the one-time key is specified
+//! used with a fixed key in order to generate one-time keys from a nonce.
+//! However, in this module AES isn't used and the one-time key is specified
 //! directly.
 #[cfg(test)]
 mod tests;
@@ -20,16 +20,19 @@ use sum::*;
 use crate::core::Update;
 use crate::mac::Mac as MacTrait;
 
-/// Sum generates an authenticator for msg using a one-time key and puts the
-/// 16-byte result into out. Authenticating two different messages with the same
+/// Generates and returns a 16-byte Poly1305 authenticator for `msg` using a
+/// one-time 32-byte `key`. Authenticating two different messages with the same
 /// key allows an attacker to forge messages at will.
+#[must_use]
 pub fn sum(msg: &[u8], key: &[u8; 32]) -> [u8; Poly1305::TAG_SIZE] {
     let mut mac = Poly1305::new(key);
     mac.update(msg);
     mac.finalize()
 }
 
-/// Verify returns true if mac is a valid authenticator for m with the given key.
+/// Returns `true` if `mac` is a valid Poly1305 authenticator for `m` under the
+/// given one-time `key`.
+#[must_use]
 pub fn verify(mac: &[u8; Poly1305::TAG_SIZE], m: &[u8], key: &[u8; 32]) -> bool {
     let mut state = Poly1305::new(key);
     state.update(m);
@@ -54,7 +57,7 @@ impl core::fmt::Debug for Poly1305 {
 }
 
 impl Poly1305 {
-    /// TagSize is the size, in bytes, of a poly1305 authenticator.
+    /// Size, in bytes, of a Poly1305 authenticator (16).
     pub const TAG_SIZE: usize = 16;
 
     fn zeroize_secrets(&mut self) {
@@ -62,11 +65,9 @@ impl Poly1305 {
         core::hint::black_box(&self.mac);
     }
 
-    /// New returns a new MAC computing an authentication
-    /// tag of all data written to it with the given key.
-    /// This allows writing the message progressively instead
-    /// of passing it as a single slice. Common users should use
-    /// the [`sum`] function instead.
+    /// Creates a new streaming Poly1305 MAC computing an authentication tag of
+    /// all data fed via [`Update::update`] with the given one-time `key`.
+    /// For single-buffer messages, prefer [`sum`].
     ///
     /// The key must be unique for each message, as authenticating
     /// two different messages with the same key allows an attacker

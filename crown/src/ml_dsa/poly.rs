@@ -2,6 +2,7 @@
 
 use super::ntt::{mod_sub, reduce_once};
 use super::params::{D_BITS, GAMMA2_Q_MINUS1_DIV32, N, Q, Q_MINUS1_DIV2};
+use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
 
 /// A degree-255 polynomial over Z_q; coefficients are stored in `0..q`.
 #[derive(Clone)]
@@ -34,15 +35,17 @@ pub(crate) fn poly_sub(a: &Poly, b: &Poly, out: &mut Poly) {
 ///
 /// `r0` is kept as a non-negative residue (`q - |r0|` when negative).
 pub(crate) fn power2_round(r: u32) -> (u32, u32) {
-    let mut r1 = r >> D_BITS;
-    let mut r0 = r - (r1 << D_BITS);
+    let r1 = r >> D_BITS;
+    let r0 = r - (r1 << D_BITS);
     // If r0 > 2^12, shift one 2^13 into r1 and make r0 negative (as q - x).
-    let mask = (((1u32 << (D_BITS - 1)) < r0) as u32).wrapping_neg();
+    let (_, borrow) = (1u32 << (D_BITS - 1)).overflowing_sub(r0);
+    let adjust = Choice::from(borrow as u8);
     let r0_adj = mod_sub(r0, 1 << D_BITS);
     let r1_adj = r1 + 1;
-    r0 = (r0 & !mask) | (r0_adj & mask);
-    r1 = (r1 & !mask) | (r1_adj & mask);
-    (r1, r0)
+    (
+        u32::conditional_select(&r1, &r1_adj, adjust),
+        u32::conditional_select(&r0, &r0_adj, adjust),
+    )
 }
 
 /// FIPS 204 Algorithm 37 `HighBits`.
@@ -53,9 +56,9 @@ pub(crate) fn high_bits(r: u32, gamma2: u32) -> u32 {
         (r1 & 15) as u32
     } else {
         r1 = (r1 * 11275 + (1 << 23)) >> 24;
-        // Zero r1 when it would exceed 43.
-        let mask = ((43 - r1) >> 31) as u32;
-        (r1 as u32) ^ (mask & (r1 as u32))
+        // Zero r1 when it exceeds 43 without secret-dependent branches.
+        let gt_43 = Choice::from((((43 - r1) >> 31) & 1) as u8);
+        u32::conditional_select(&(r1 as u32), &0u32, gt_43)
     }
 }
 
@@ -64,10 +67,11 @@ pub(crate) fn high_bits(r: u32, gamma2: u32) -> u32 {
 /// centred around 0.
 pub(crate) fn decompose(r: u32, gamma2: u32) -> (u32, i32) {
     let r1 = high_bits(r, gamma2);
-    let mut r0 = r as i32 - (r1 as i32) * 2 * (gamma2 as i32);
-    // Fold into (-q/2, q/2].
-    let borrow = ((Q_MINUS1_DIV2 as i32 - r0) >> 31) & (Q as i32);
-    r0 -= borrow;
+    let r0 = r as i32 - (r1 as i32) * 2 * (gamma2 as i32);
+    // Fold into (-q/2, q/2] branchlessly via subtle barrier.
+    let wrap = Choice::from((((Q_MINUS1_DIV2 as i32 - r0) >> 31) & 1) as u8);
+    let r0_adj = r0 - (Q as i32);
+    let r0 = i32::conditional_select(&r0, &r0_adj, wrap);
     (r1, r0)
 }
 
@@ -84,7 +88,8 @@ pub(crate) fn low_bits(r: u32, gamma2: u32) -> i32 {
 pub(crate) fn make_hint(ct0: u32, cs2: u32, gamma2: u32, w: u32) -> u32 {
     let r_plus_z = mod_sub(w, cs2);
     let r = reduce_once(r_plus_z as u64 + ct0 as u64);
-    (high_bits(r, gamma2) != high_bits(r_plus_z, gamma2)) as u32
+    let neq = !high_bits(r, gamma2).ct_eq(&high_bits(r_plus_z, gamma2));
+    u32::conditional_select(&0u32, &1u32, neq)
 }
 
 /// FIPS 204 Algorithm 40 `UseHint`.
@@ -112,27 +117,29 @@ pub(crate) fn use_hint(hint: u32, r: u32, gamma2: u32) -> u32 {
     }
 }
 
-/// Maximum `|coeff| mod q` (centred absolute value) over a polynomial.
+/// Maximum `|coeff| mod q` (centred absolute value) over a polynomial
+/// (branchless via `subtle::ConditionallySelectable`).
 pub(crate) fn poly_max_mod(p: &Poly) -> u32 {
     let mut mx = 0u32;
     for &c in &p.coeff {
-        let abs = if c > Q_MINUS1_DIV2 { Q - c } else { c };
-        if abs > mx {
-            mx = abs;
-        }
+        let (_, gt_half) = Q_MINUS1_DIV2.overflowing_sub(c);
+        let abs = u32::conditional_select(&c, &Q.wrapping_sub(c), Choice::from(gt_half as u8));
+        let (_, gt_mx) = mx.overflowing_sub(abs);
+        mx = u32::conditional_select(&mx, &abs, Choice::from(gt_mx as u8));
     }
     mx
 }
 
 /// Maximum absolute value over a polynomial whose coefficients are signed
-/// values stored as two's complement in a `u32` (used for `r0`).
+/// values stored as two's complement in a `u32` (used for `r0`),
+/// branchless via `subtle::ConditionallySelectable`.
 pub(crate) fn poly_max_signed(p: &Poly) -> u32 {
     let mut mx = 0u32;
     for &c in &p.coeff {
-        let abs = if (c as i32) < 0 { c.wrapping_neg() } else { c };
-        if abs > mx {
-            mx = abs;
-        }
+        let is_neg = Choice::from((c >> 31) as u8);
+        let abs = u32::conditional_select(&c, &c.wrapping_neg(), is_neg);
+        let (_, gt_mx) = mx.overflowing_sub(abs);
+        mx = u32::conditional_select(&mx, &abs, Choice::from(gt_mx as u8));
     }
     mx
 }

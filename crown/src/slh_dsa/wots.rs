@@ -7,6 +7,7 @@
 use super::adrs::{Adrs, TYPE_WOTS_PK, TYPE_WOTS_PRF};
 use super::hash;
 use super::params::{Params, MAX_N, WOTS_W};
+use zeroize::Zeroize;
 
 /// Split an `n`-byte message into `2n` base-w digits and append the 3-digit
 /// checksum (FIPS 205 Algorithm 7, steps 3–6).
@@ -50,6 +51,8 @@ fn chain(
         core::mem::swap(&mut cur, &mut next);
     }
     out[..n].copy_from_slice(&cur[..n]);
+    buf_a.zeroize();
+    buf_b.zeroize();
 }
 
 /// Build the WOTS_PRF address used to derive chain secret `i`.
@@ -98,6 +101,7 @@ pub(crate) fn wots_pk_gen(
             &mut tmp[(i * n)..(i + 1) * n],
         );
     }
+    sk.zeroize();
 
     wots_pk_adrs.set_type_and_clear(TYPE_WOTS_PK);
     wots_pk_adrs.copy_keypair_address(adrs);
@@ -139,6 +143,7 @@ pub(crate) fn wots_sign(
         );
         off += n;
     }
+    sk.zeroize();
     off
 }
 

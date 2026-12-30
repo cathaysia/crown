@@ -58,14 +58,14 @@ impl<B: BlockCipher> BlockModeUser for EcbCipher<B> {
     }
 }
 
-impl<B: BlockCipher> BlockEncryptor for EcbCipher<B> {
+impl<B: BlockCipher + 'static> BlockEncryptor for EcbCipher<B> {
     fn encrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let block_size = self.cipher.block_size();
         if block_size == 0 || !inout.len().is_multiple_of(block_size) {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
-        if self.cipher.bulk_crypt(inout, true) {
+        if crate::block::try_bulk_crypt(&self.cipher, inout, true) {
             return Ok(());
         }
         for chunk in inout.chunks_mut(block_size) {
@@ -75,14 +75,14 @@ impl<B: BlockCipher> BlockEncryptor for EcbCipher<B> {
     }
 }
 
-impl<B: BlockCipher> BlockDecryptor for EcbCipher<B> {
+impl<B: BlockCipher + 'static> BlockDecryptor for EcbCipher<B> {
     fn decrypt(&mut self, inout: &mut [u8]) -> CryptoResult<()> {
         let block_size = self.cipher.block_size();
         if block_size == 0 || !inout.len().is_multiple_of(block_size) {
             return Err(CryptoError::InvalidBlockSize(inout.len()));
         }
 
-        if self.cipher.bulk_crypt(inout, false) {
+        if crate::block::try_bulk_crypt(&self.cipher, inout, false) {
             return Ok(());
         }
         for chunk in inout.chunks_mut(block_size) {
@@ -116,5 +116,13 @@ mod tests {
         assert_ne!(buf, pt);
         ecb.decrypt(&mut buf).unwrap();
         assert_eq!(buf, pt);
+
+        // Verify AES multi-block ECB fast-path dispatch roundtrips cleanly too.
+        let mut aes_ecb = EcbCipher::new(crate::block::aes::Aes::new(&[0x22u8; 16]).unwrap());
+        let mut aes_buf = [0x99u8; 64];
+        aes_ecb.encrypt(&mut aes_buf).unwrap();
+        assert_ne!(aes_buf, [0x99u8; 64]);
+        aes_ecb.decrypt(&mut aes_buf).unwrap();
+        assert_eq!(aes_buf, [0x99u8; 64]);
     }
 }

@@ -70,7 +70,7 @@ fn certificate(name: &str) -> Certificate {
 fn private_key(name: &str) -> PrivateKey {
     let der = crown::pki::asn1::pem::parse_first(&String::from_utf8(read(name)).unwrap())
         .unwrap_or_else(|err| panic!("pem {name}: {err:?}"))
-        .data;
+        .into_zeroizing_data();
     PrivateKeyInfo::parse(&der)
         .unwrap_or_else(|err| panic!("pkcs8 {name}: {err:?}"))
         .decode()

@@ -416,19 +416,50 @@ impl AeadCipher {
         special: [chacha20_poly1305, xchacha20_poly1305, aes_gcm_siv, ascon_aead128, aes_siv],
     );
 
+    /// Return the required nonce length in bytes, or `0` if `cipher` is null.
+    ///
+    /// # Safety
+    /// `cipher` must be null or a valid pointer returned by `aead_cipher_new_*`.
     #[unsafe(no_mangle)]
-    pub extern "C" fn aead_cipher_nonce_size(&self) -> usize {
-        crate::ffi_catch(move || self.0.nonce_size())
+    pub unsafe extern "C" fn aead_cipher_nonce_size(cipher: *const Self) -> usize {
+        crate::ffi_catch(move || {
+            // SAFETY: caller guarantees `cipher` is null or a valid `AeadCipher` handle.
+            let Some(cipher) = (unsafe { ref_from_ptr(cipher) }) else {
+                return 0;
+            };
+            cipher.0.nonce_size()
+        })
     }
 
+    /// Return the authentication tag length in bytes, or `0` if `cipher` is null.
+    ///
+    /// # Safety
+    /// `cipher` must be null or a valid pointer returned by `aead_cipher_new_*`.
     #[unsafe(no_mangle)]
-    pub extern "C" fn aead_cipher_tag_size(&self) -> usize {
-        crate::ffi_catch(move || self.0.tag_size())
+    pub unsafe extern "C" fn aead_cipher_tag_size(cipher: *const Self) -> usize {
+        crate::ffi_catch(move || {
+            // SAFETY: caller guarantees `cipher` is null or a valid `AeadCipher` handle.
+            let Some(cipher) = (unsafe { ref_from_ptr(cipher) }) else {
+                return 0;
+            };
+            cipher.0.tag_size()
+        })
     }
 
+    /// Encrypt `inout` in place and write the detached authentication tag to `tag`.
+    ///
+    /// Returns the tag length on success, or `-1` on invalid arguments (leaving
+    /// `inout` unmodified if `tag` is null or smaller than `aead_cipher_tag_size`).
+    ///
+    /// # Safety
+    /// - `cipher` must be null or a valid `AeadCipher` handle.
+    /// - `inout` must be valid for `inout_len` writable bytes (or null when `inout_len == 0`).
+    /// - `nonce` must be valid for `nonce_len` readable bytes.
+    /// - `aad` must be valid for `aad_len` readable bytes (or null when `aad_len == 0`).
+    /// - `tag` must be valid for `tag_len` writable bytes and must not overlap `inout`.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn aead_cipher_seal_in_place_separate_tag(
-        &self,
+        cipher: *const Self,
         inout: *mut u8,
         inout_len: usize,
         nonce: *const u8,
@@ -439,31 +470,27 @@ impl AeadCipher {
         tag_len: usize,
     ) -> i32 {
         crate::ffi_catch(move || {
-            if nonce.is_null() || tag.is_null() {
+            // SAFETY: caller guarantees `cipher` is null or a valid `AeadCipher` handle.
+            let Some(cipher) = (unsafe { ref_from_ptr(cipher) }) else {
+                return -1;
+            };
+            // Validate tag buffer capacity before mutating `inout` in place.
+            if tag.is_null() || tag_len < cipher.0.tag_size() {
                 return -1;
             }
 
-            let Some(inout_slice) = (unsafe { slice_from_raw_parts_mut(inout, inout_len) }) else {
+            // SAFETY: caller guarantees `inout`, `nonce`, and `aad` are valid for their lengths.
+            let Some(inout_slice) = (unsafe { optional_slice_mut(inout, inout_len) }) else {
                 return -1;
             };
-            let nonce_slice = unsafe {
-                match slice_from_raw_parts(nonce, nonce_len) {
-                    Some(slice) => slice,
-                    None => return -1,
-                }
+            let Some(nonce_slice) = (unsafe { optional_slice(nonce, nonce_len) }) else {
+                return -1;
             };
-            let aad_slice = if aad.is_null() {
-                &[]
-            } else {
-                unsafe {
-                    match slice_from_raw_parts(aad, aad_len) {
-                        Some(slice) => slice,
-                        None => return -1,
-                    }
-                }
+            let Some(aad_slice) = (unsafe { optional_slice(aad, aad_len) }) else {
+                return -1;
             };
 
-            let mac = match self
+            let mac = match cipher
                 .0
                 .seal_in_place_separate_tag(inout_slice, nonce_slice, aad_slice)
             {
@@ -471,18 +498,29 @@ impl AeadCipher {
                 Err(_) => return -1,
             };
 
-            if tag_len < mac.len() {
+            if tag_len < mac.len() || mac.len() > i32::MAX as usize {
                 return -1;
             }
 
+            // SAFETY: `tag` is non-null and caller guarantees at least `tag_len >= mac.len()` writable bytes.
             unsafe { std::ptr::copy_nonoverlapping(mac.as_ptr(), tag, mac.len()) };
             mac.len() as i32
         })
     }
 
+    /// Authenticate and decrypt `inout` in place using the detached `tag`.
+    ///
+    /// Returns `0` on success, or `-1` on authentication or argument failure.
+    ///
+    /// # Safety
+    /// - `cipher` must be null or a valid `AeadCipher` handle.
+    /// - `inout` must be valid for `inout_len` writable bytes (or null when `inout_len == 0`).
+    /// - `tag` must be valid for `tag_len` readable bytes.
+    /// - `nonce` must be valid for `nonce_len` readable bytes.
+    /// - `aad` must be valid for `aad_len` readable bytes (or null when `aad_len == 0`).
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn aead_cipher_open_in_place_separate_tag(
-        &self,
+        cipher: *const Self,
         inout: *mut u8,
         inout_len: usize,
         tag: *const u8,
@@ -493,50 +531,50 @@ impl AeadCipher {
         aad_len: usize,
     ) -> i32 {
         crate::ffi_catch(move || {
-            if tag.is_null() || nonce.is_null() {
+            // SAFETY: caller guarantees `cipher` is null or a valid `AeadCipher` handle.
+            let Some(cipher) = (unsafe { ref_from_ptr(cipher) }) else {
+                return -1;
+            };
+            if tag.is_null() {
                 return -1;
             }
 
-            let Some(inout_slice) = (unsafe { slice_from_raw_parts_mut(inout, inout_len) }) else {
+            // SAFETY: caller guarantees `inout`, `tag`, `nonce`, and `aad` are valid for their lengths.
+            let Some(inout_slice) = (unsafe { optional_slice_mut(inout, inout_len) }) else {
                 return -1;
             };
-            let tag_slice = unsafe {
-                match slice_from_raw_parts(tag, tag_len) {
-                    Some(slice) => slice,
-                    None => return -1,
-                }
+            let Some(tag_slice) = (unsafe { slice_from_raw_parts(tag, tag_len) }) else {
+                return -1;
             };
-            let nonce_slice = unsafe {
-                match slice_from_raw_parts(nonce, nonce_len) {
-                    Some(slice) => slice,
-                    None => return -1,
-                }
+            let Some(nonce_slice) = (unsafe { optional_slice(nonce, nonce_len) }) else {
+                return -1;
             };
-            let aad_slice = if aad.is_null() {
-                &[]
-            } else {
-                unsafe {
-                    match slice_from_raw_parts(aad, aad_len) {
-                        Some(slice) => slice,
-                        None => return -1,
-                    }
-                }
+            let Some(aad_slice) = (unsafe { optional_slice(aad, aad_len) }) else {
+                return -1;
             };
 
-            match self
-                .0
-                .open_in_place_separate_tag(inout_slice, tag_slice, nonce_slice, aad_slice)
-            {
+            match cipher.0.open_in_place_separate_tag(
+                inout_slice,
+                tag_slice,
+                nonce_slice,
+                aad_slice,
+            ) {
                 Ok(_) => 0,
                 Err(_) => -1,
             }
         })
     }
 
+    /// Free an `AeadCipher` handle. Passing null is a no-op.
+    ///
+    /// # Safety
+    /// `cipher` must be null or a pointer returned by `aead_cipher_new_*` that
+    /// has not already been freed.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn aead_cipher_free(cipher: *mut Self) {
         crate::ffi_catch(move || {
             if !cipher.is_null() {
+                // SAFETY: caller transfers unique ownership of a live `AeadCipher`.
                 unsafe {
                     let _ = Box::from_raw(cipher);
                 }

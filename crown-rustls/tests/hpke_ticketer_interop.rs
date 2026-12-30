@@ -177,6 +177,7 @@ fn gen_ecdsa(curve: CurveId, rng: &mut TestRng) -> GeneratedKey {
         CurveId::P256 => (oid::OID_SECP256R1, SignatureAlgorithm::Ecdsa(Hash::Sha256)),
         CurveId::P384 => (oid::OID_SECP384R1, SignatureAlgorithm::Ecdsa(Hash::Sha384)),
         CurveId::P521 => (oid::OID_SECP521R1, SignatureAlgorithm::Ecdsa(Hash::Sha512)),
+        other => unreachable!("unsupported test curve: {other:?}"),
     };
     let pub_bytes = sk.public_key().to_sec1_bytes();
     let scalar_bytes = sk.to_bytes();
@@ -2103,5 +2104,128 @@ mod std_tests {
         assert_eq!(decrypt_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(c4.handshake_kind(), Some(HandshakeKind::Resumed));
         assert_eq!(s4.handshake_kind(), Some(HandshakeKind::Resumed));
+    }
+
+    #[test]
+    fn ring_interop_tls13_key_update_and_exporter_both_directions() {
+        let mut rng = TestRng::seeded(0x1309_0001);
+        let chain = TestChain::build(gen_ed25519(&mut rng), "keyupdate.interop.example", &mut rng);
+
+        let suites = [
+            (
+                cipher_suite::TLS13_AES_256_GCM_SHA384,
+                rustls_ring::cipher_suite::TLS13_AES_256_GCM_SHA384,
+            ),
+            (
+                cipher_suite::TLS13_AES_128_GCM_SHA256,
+                rustls_ring::cipher_suite::TLS13_AES_128_GCM_SHA256,
+            ),
+            (
+                cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+                rustls_ring::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+            ),
+        ];
+
+        fn verify_key_update_and_exporter(
+            client: &mut ClientConnection,
+            server: &mut ServerConnection,
+        ) {
+            complete_handshake_and_exchange(client, server, b"before-ku-c2s", b"before-ku-s2c");
+            assert_eq!(client.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+
+            // 1. Client initiates TLS 1.3 KeyUpdate (RFC 8446 §4.6.3) and sends app data.
+            client.refresh_traffic_keys().unwrap();
+            client.writer().write_all(b"after-client-ku-c2s").unwrap();
+            transfer_one_way(client, server).unwrap();
+            // Server replies with its reciprocal KeyUpdate + application data.
+            server.writer().write_all(b"after-client-ku-s2c").unwrap();
+            transfer_one_way(server, client).unwrap();
+
+            let mut s_buf = [0u8; 19];
+            server.reader().read_exact(&mut s_buf).unwrap();
+            assert_eq!(&s_buf, b"after-client-ku-c2s");
+            let mut c_buf = [0u8; 19];
+            client.reader().read_exact(&mut c_buf).unwrap();
+            assert_eq!(&c_buf, b"after-client-ku-s2c");
+
+            // 2. Server initiates a second KeyUpdate and exchanges app data both ways.
+            server.refresh_traffic_keys().unwrap();
+            server.writer().write_all(b"after-server-ku-s2c").unwrap();
+            transfer_one_way(server, client).unwrap();
+            client.writer().write_all(b"after-server-ku-c2s").unwrap();
+            transfer_one_way(client, server).unwrap();
+
+            let mut c_buf2 = [0u8; 19];
+            client.reader().read_exact(&mut c_buf2).unwrap();
+            assert_eq!(&c_buf2, b"after-server-ku-s2c");
+            let mut s_buf2 = [0u8; 19];
+            server.reader().read_exact(&mut s_buf2).unwrap();
+            assert_eq!(&s_buf2, b"after-server-ku-c2s");
+
+            // 3. RFC 8446 §7.5 / RFC 5705 keying material exporter matches across crown & ring.
+            let mut c_exp_none = [0u8; 32];
+            let mut s_exp_none = [0u8; 32];
+            client
+                .export_keying_material(&mut c_exp_none, b"EXPORTER-crown-ring-test", None)
+                .unwrap();
+            server
+                .export_keying_material(&mut s_exp_none, b"EXPORTER-crown-ring-test", None)
+                .unwrap();
+            assert_eq!(c_exp_none, s_exp_none);
+            assert_ne!(c_exp_none, [0u8; 32]);
+
+            let mut c_exp_ctx = [0u8; 48];
+            let mut s_exp_ctx = [0u8; 48];
+            client
+                .export_keying_material(
+                    &mut c_exp_ctx,
+                    b"EXPORTER-crown-ring-test",
+                    Some(b"channel-binding-context"),
+                )
+                .unwrap();
+            server
+                .export_keying_material(
+                    &mut s_exp_ctx,
+                    b"EXPORTER-crown-ring-test",
+                    Some(b"channel-binding-context"),
+                )
+                .unwrap();
+            assert_eq!(c_exp_ctx, s_exp_ctx);
+            assert_ne!(&c_exp_ctx[..32], &c_exp_none[..]);
+        }
+
+        for (crown_cs, ring_cs) in suites {
+            let crown_provider = Arc::new(CryptoProvider {
+                cipher_suites: vec![crown_cs],
+                ..default_provider()
+            });
+            let ring_provider = Arc::new(CryptoProvider {
+                cipher_suites: vec![ring_cs],
+                ..ring_default_provider()
+            });
+
+            // Direction 1: crown client <-> ring server
+            let c_cfg =
+                build_client_config(crown_provider.clone(), &[&version::TLS13], &chain, true);
+            let s_cfg = build_server_config(ring_provider.clone(), &[&version::TLS13], &chain);
+            let mut client = ClientConnection::new(
+                c_cfg,
+                ServerName::try_from("keyupdate.interop.example").unwrap(),
+            )
+            .unwrap();
+            let mut server = ServerConnection::new(s_cfg).unwrap();
+            verify_key_update_and_exporter(&mut client, &mut server);
+
+            // Direction 2: ring client <-> crown server
+            let c_cfg = build_client_config(ring_provider, &[&version::TLS13], &chain, false);
+            let s_cfg = build_server_config(crown_provider, &[&version::TLS13], &chain);
+            let mut client = ClientConnection::new(
+                c_cfg,
+                ServerName::try_from("keyupdate.interop.example").unwrap(),
+            )
+            .unwrap();
+            let mut server = ServerConnection::new(s_cfg).unwrap();
+            verify_key_update_and_exporter(&mut client, &mut server);
+        }
     }
 }

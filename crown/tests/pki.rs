@@ -47,7 +47,9 @@ fn pyca_x509_roots_verify() {
             .verify_signature(certificate.public_key())
             .unwrap_or_else(|err| panic!("verify {path}: {err:?}"));
         // Re-encoding is byte-exact.
-        let der = crown::pki::asn1::pem::parse_first(&text).unwrap().data;
+        let der = crown::pki::asn1::pem::parse_first(&text)
+            .unwrap()
+            .into_data();
         assert_eq!(certificate.encode(), der, "{path}: re-encode");
         checked += 1;
     }

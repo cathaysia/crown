@@ -228,6 +228,9 @@ fn report(data: &SignedData) -> String {
                     pki::colon_hex(key_id)
                 );
             }
+            _ => {
+                let _ = writeln!(out, "            Signer Identifier: (unknown)");
+            }
         }
         match &signer.signed_attrs {
             Some(attributes) => {

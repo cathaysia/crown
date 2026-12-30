@@ -3,6 +3,7 @@
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::asn1::der::{self, Reader};
 use crate::asn1::oid::{self, ObjectIdentifier, OID_PKCS7_ENVELOPED_DATA};
@@ -271,12 +272,13 @@ impl EnvelopedData {
             match recipient {
                 RecipientInfo::KeyTrans(info) => {
                     if info.rid.matches(certificate) {
-                        let cek = info.decrypt(key)?;
+                        let cek = Zeroizing::new(info.decrypt(key)?);
                         return self.decrypt_content(&cek);
                     }
                 }
                 RecipientInfo::KeyAgree(info) => {
                     if let Some(cek) = info.decrypt(key, certificate)? {
+                        let cek = Zeroizing::new(cek);
                         return self.decrypt_content(&cek);
                     }
                 }
@@ -290,7 +292,7 @@ impl EnvelopedData {
     pub fn decrypt_with_password(&self, password: &[u8]) -> CryptoResult<Vec<u8>> {
         for recipient in &self.recipient_infos {
             if let RecipientInfo::Password(info) = recipient {
-                let cek = info.decrypt(password)?;
+                let cek = Zeroizing::new(info.decrypt(password)?);
                 return self.decrypt_content(&cek);
             }
         }
@@ -302,7 +304,7 @@ impl EnvelopedData {
         for recipient in &self.recipient_infos {
             if let RecipientInfo::Kek(info) = recipient {
                 if info.kekid.key_id == key_id {
-                    let cek = info.decrypt(kek)?;
+                    let cek = Zeroizing::new(info.decrypt(kek)?);
                     return self.decrypt_content(&cek);
                 }
             }
@@ -327,7 +329,10 @@ impl EnvelopedData {
 ///
 /// Add the recipients first, then call [`Self::build`] to generate the CEK
 /// and content IV and encrypt the content.
-#[derive(Debug, Clone, Default)]
+///
+/// [`Debug`] output redacts plaintext content, the generated CEK, passwords,
+/// and KEKs; all secret material is zeroized on [`Drop`].
+#[derive(Clone, Default)]
 pub struct EnvelopedDataBuilder {
     content: Vec<u8>,
     cipher: Option<Cipher>,
@@ -340,13 +345,57 @@ pub struct EnvelopedDataBuilder {
     error: Option<CryptoError>,
 }
 
+impl core::fmt::Debug for EnvelopedDataBuilder {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EnvelopedDataBuilder")
+            .field("content_len", &self.content.len())
+            .field("cipher", &self.cipher)
+            .field("has_cek", &self.cek.is_some())
+            .field("recipients", &self.recipients.len())
+            .field("pending_password", &self.pending_password.len())
+            .field("pending_kek", &self.pending_kek.len())
+            .field("has_originator_info", &self.originator_info.is_some())
+            .field("unprotected_attrs", &self.unprotected_attrs.len())
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+impl Zeroize for EnvelopedDataBuilder {
+    fn zeroize(&mut self) {
+        self.content.zeroize();
+        if let Some(cek) = &mut self.cek {
+            cek.zeroize();
+        }
+        for (password, _) in &mut self.pending_password {
+            password.zeroize();
+        }
+        for (kek, _) in &mut self.pending_kek {
+            kek.zeroize();
+        }
+    }
+}
+
+impl Drop for EnvelopedDataBuilder {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 impl EnvelopedDataBuilder {
     /// An `id-data` builder over `content`.
     #[must_use]
     pub fn new(content: Vec<u8>) -> Self {
         EnvelopedDataBuilder {
             content,
-            ..Default::default()
+            cipher: None,
+            cek: None,
+            recipients: Vec::new(),
+            pending_password: Vec::new(),
+            pending_kek: Vec::new(),
+            originator_info: None,
+            unprotected_attrs: Vec::new(),
+            error: None,
         }
     }
 
@@ -376,8 +425,8 @@ impl EnvelopedDataBuilder {
         if self.error.is_some() {
             return self;
         }
-        let cek = self.cek.clone().unwrap_or_default();
-        match KeyTransRecipientInfo::wrap(certificate, &cek, rng) {
+        let res = KeyTransRecipientInfo::wrap(certificate, self.cek.as_deref().unwrap_or(&[]), rng);
+        match res {
             Ok(info) => self.recipients.push(RecipientInfo::KeyTrans(info)),
             Err(err) => self.fail(err),
         }
@@ -397,9 +446,14 @@ impl EnvelopedDataBuilder {
         if self.error.is_some() {
             return self;
         }
-        let cek = self.cek.clone().unwrap_or_default();
         let encryption = super::recipient::RsaKeyEncryption::Oaep { hash };
-        match KeyTransRecipientInfo::wrap_with(certificate, encryption, &cek, rng) {
+        let res = KeyTransRecipientInfo::wrap_with(
+            certificate,
+            encryption,
+            self.cek.as_deref().unwrap_or(&[]),
+            rng,
+        );
+        match res {
             Ok(info) => self.recipients.push(RecipientInfo::KeyTrans(info)),
             Err(err) => self.fail(err),
         }
@@ -425,8 +479,8 @@ impl EnvelopedDataBuilder {
     pub fn add_kek_recipient(mut self, kek: &[u8], key_id: &[u8], cipher: Cipher) -> Self {
         self.set_cipher(cipher);
         if self.cek.is_some() {
-            let cek = self.cek.clone().unwrap_or_default();
-            match KekRecipientInfo::wrap(kek, key_id, &cek) {
+            let res = KekRecipientInfo::wrap(kek, key_id, self.cek.as_deref().unwrap_or(&[]));
+            match res {
                 Ok(info) => self.recipients.push(RecipientInfo::Kek(info)),
                 Err(err) => self.fail(err),
             }
@@ -448,8 +502,8 @@ impl EnvelopedDataBuilder {
         if self.error.is_some() {
             return self;
         }
-        let cek = self.cek.clone().unwrap_or_default();
-        match KeyAgreeRecipientInfo::wrap(certificate, &cek, rng) {
+        let res = KeyAgreeRecipientInfo::wrap(certificate, self.cek.as_deref().unwrap_or(&[]), rng);
+        match res {
             Ok(info) => self.recipients.push(RecipientInfo::KeyAgree(info)),
             Err(err) => self.fail(err),
         }
@@ -465,16 +519,19 @@ impl EnvelopedDataBuilder {
             .cipher
             .ok_or(CryptoError::PkiError("cms: no recipients"))?;
         self.ensure_cek(cipher, rng)?;
-        let cek = self
-            .cek
-            .clone()
-            .ok_or(CryptoError::PkiError("cms: missing CEK"))?;
+        let cek = Zeroizing::new(
+            self.cek
+                .take()
+                .ok_or(CryptoError::PkiError("cms: missing CEK"))?,
+        );
 
         for (kek, key_id) in core::mem::take(&mut self.pending_kek) {
+            let kek = Zeroizing::new(kek);
             let info = KekRecipientInfo::wrap(&kek, &key_id, &cek)?;
             self.recipients.push(RecipientInfo::Kek(info));
         }
         for (password, iterations) in core::mem::take(&mut self.pending_password) {
+            let password = Zeroizing::new(password);
             let info = PasswordRecipientInfo::wrap(&password, iterations, cipher, &cek, rng)?;
             self.recipients.push(RecipientInfo::Password(info));
         }
@@ -483,21 +540,20 @@ impl EnvelopedDataBuilder {
         }
         let content_cipher = cipher.new_content_cipher(rng)?;
         let encrypted_content = content_cipher.encrypt(&cek, &self.content)?;
-        let version = envelope_version(
-            &self.recipients,
-            &self.originator_info,
-            &self.unprotected_attrs,
-        );
+        let originator_info = self.originator_info.take();
+        let recipients = core::mem::take(&mut self.recipients);
+        let unprotected_attrs = core::mem::take(&mut self.unprotected_attrs);
+        let version = envelope_version(&recipients, &originator_info, &unprotected_attrs);
         Ok(EnvelopedData {
             version,
-            originator_info: self.originator_info,
-            recipient_infos: self.recipients,
+            originator_info,
+            recipient_infos: recipients,
             encrypted_content_info: EncryptedContentInfo {
                 content_type: oid_of(oid::OID_PKCS7_DATA),
                 content_encryption_algorithm: content_cipher.to_algorithm(),
                 encrypted_content: Some(encrypted_content),
             },
-            unprotected_attrs: self.unprotected_attrs,
+            unprotected_attrs,
         })
     }
 

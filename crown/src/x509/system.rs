@@ -146,7 +146,7 @@ pub(crate) fn load_on_disk_roots(
     for file in &file_candidates {
         match fs::read(file) {
             Ok(data) => {
-                roots.append_certs_from_pem(&data);
+                let _ = roots.append_certs_from_pem(&data);
                 break;
             }
             Err(err) => {
@@ -489,6 +489,8 @@ mod darwin {
     impl Drop for CfRefGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `self.0` is a non-null CoreFoundation object owned by this guard
+                // (created/copied under the CF Create Rule) and has not been released yet.
                 unsafe { CFRelease(self.0) };
             }
         }
@@ -503,6 +505,9 @@ mod darwin {
     impl Drop for CfManualArrayGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `self.0` is a valid `CFMutableArrayRef` created with NULL callbacks;
+                // every element in `0..count` is an owned CF object appended by `verify` and
+                // each element plus the array itself is released exactly once here.
                 unsafe {
                     let count = CFArrayGetCount(self.0);
                     for i in 0..count {
@@ -524,6 +529,8 @@ mod darwin {
                 "x509: certificate DER exceeds CFData length limit",
             )));
         };
+        // SAFETY: `der.as_ptr()` is valid for `der_len` readable bytes for the duration of the call,
+        // and `ptr::null()` selects `kCFAllocatorDefault`.
         let data = unsafe { CFDataCreate(ptr::null(), der.as_ptr(), der_len) };
         if data.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
@@ -531,6 +538,8 @@ mod darwin {
             )));
         }
         let _data_guard = CfRefGuard(data);
+        // SAFETY: `data` is a non-null `CFDataRef` alive via `_data_guard`, and `ptr::null()`
+        // selects the default allocator.
         let sec_cert = unsafe { SecCertificateCreateWithData(ptr::null(), data) };
         if sec_cert.is_null() {
             return Err(VerifyError::UnableToGetIssuerCertificateLocally);
@@ -544,6 +553,8 @@ mod darwin {
                 "x509: null SecCertificateRef in verified chain",
             )));
         }
+        // SAFETY: `cert_ref` is non-null and borrowed from the live `CFArrayRef` returned by
+        // `SecTrustCopyCertificateChain`.
         let data = unsafe { SecCertificateCopyData(cert_ref) };
         if data.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
@@ -551,13 +562,17 @@ mod darwin {
             )));
         }
         let _data_guard = CfRefGuard(data);
+        // SAFETY: `data` is a valid non-null `CFDataRef` owned by `_data_guard`.
         let len = unsafe { CFDataGetLength(data) };
+        // SAFETY: `data` is a valid non-null `CFDataRef` owned by `_data_guard`.
         let ptr = unsafe { CFDataGetBytePtr(data) };
         if len <= 0 || ptr.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
                 "x509: empty DER from SecCertificateCopyData",
             )));
         }
+        // SAFETY: `CFDataGetBytePtr` returned a non-null pointer to `len` initialized immutable
+        // bytes that remain valid while `_data_guard` keeps `data` alive.
         let slice = unsafe { core::slice::from_raw_parts(ptr, len as usize) };
         Certificate::parse(slice).map_err(VerifyError::Other)
     }
@@ -569,6 +584,8 @@ mod darwin {
     ) -> Result<Vec<Certificate>, VerifyError> {
         let now = options.time.or_else(system_time);
 
+        // SAFETY: `ptr::null()` selects the default allocator and NULL callbacks (elements are
+        // released manually by `CfManualArrayGuard`).
         let certs = unsafe { CFArrayCreateMutable(ptr::null(), 0, ptr::null()) };
         if certs.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
@@ -578,14 +595,20 @@ mod darwin {
         let _certs_guard = CfManualArrayGuard(certs);
 
         let leaf_ref = create_sec_certificate(leaf)?;
+        // SAFETY: `certs` is a valid mutable `CFArrayRef` and ownership of the create-rule
+        // `leaf_ref` is transferred into `_certs_guard`.
         unsafe { CFArrayAppendValue(certs, leaf_ref) };
 
         for intermediate in &options.untrusted {
             if let Ok(sec_cert) = create_sec_certificate(intermediate) {
+                // SAFETY: `certs` is a valid mutable `CFArrayRef` and ownership of `sec_cert`
+                // is transferred into `_certs_guard`.
                 unsafe { CFArrayAppendValue(certs, sec_cert) };
             }
         }
 
+        // SAFETY: `ptr::null()` selects the default allocator and NULL callbacks (elements are
+        // released manually by `CfManualArrayGuard`).
         let policies = unsafe { CFArrayCreateMutable(ptr::null(), 0, ptr::null()) };
         if policies.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
@@ -594,6 +617,8 @@ mod darwin {
         }
         let _policies_guard = CfManualArrayGuard(policies);
 
+        // SAFETY: `SecPolicyCreateSSL` accepts a boolean flag and nullable hostname `CFStringRef`,
+        // and `SecPolicyCreateBasicX509` takes no pointers.
         let policy = unsafe {
             match options.purpose {
                 Purpose::SslServer => SecPolicyCreateSSL(1, ptr::null()),
@@ -606,9 +631,13 @@ mod darwin {
                 "x509: SecPolicyCreate failed",
             )));
         }
+        // SAFETY: `policies` is a valid mutable `CFArrayRef` and ownership of `policy` is
+        // transferred into `_policies_guard`.
         unsafe { CFArrayAppendValue(policies, policy) };
 
         let mut trust_obj: SecTrustRef = ptr::null_mut();
+        // SAFETY: `certs` and `policies` are valid live `CFArrayRef`s and `&mut trust_obj` is a
+        // valid writable out-pointer.
         let status = unsafe { SecTrustCreateWithCertificates(certs, policies, &mut trust_obj) };
         if status != 0 || trust_obj.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
@@ -619,6 +648,7 @@ mod darwin {
 
         if let Some(verify_unix) = now {
             let cf_secs = (verify_unix as i128 - APPLE_EPOCH_UNIX_SECS as i128) as CFTimeInterval;
+            // SAFETY: `ptr::null()` selects `kCFAllocatorDefault` and `cf_secs` is a valid `f64`.
             let date_ref = unsafe { CFDateCreate(ptr::null(), cf_secs) };
             if date_ref.is_null() {
                 return Err(VerifyError::Other(CryptoError::PkiError(
@@ -626,6 +656,7 @@ mod darwin {
                 )));
             }
             let _date_guard = CfRefGuard(date_ref);
+            // SAFETY: `trust_obj` and `date_ref` are both non-null, valid, and kept alive by guards.
             let date_status = unsafe { SecTrustSetVerifyDate(trust_obj, date_ref) };
             if date_status != 0 {
                 return Err(VerifyError::Other(CryptoError::PkiError(
@@ -635,10 +666,15 @@ mod darwin {
         }
 
         let mut err_ref: CFErrorRef = ptr::null();
+        // SAFETY: `trust_obj` is a valid `SecTrustRef` and `&mut err_ref` is a valid writable
+        // out-pointer for an optional retained `CFErrorRef`.
         let trusted = unsafe { SecTrustEvaluateWithError(trust_obj, &mut err_ref) };
+        // Always guard `err_ref` immediately so any non-null `CFErrorRef` is released regardless
+        // of the boolean return value.
+        let _err_guard = CfRefGuard(err_ref);
         if trusted == 0 {
             let code = if !err_ref.is_null() {
-                let _err_guard = CfRefGuard(err_ref);
+                // SAFETY: `err_ref` is non-null and kept alive by `_err_guard` for this scope.
                 unsafe { CFErrorGetCode(err_ref) }
             } else {
                 0
@@ -646,6 +682,7 @@ mod darwin {
             return Err(map_darwin_error(code, leaf, &options.untrusted, now));
         }
 
+        // SAFETY: `trust_obj` is a valid evaluated `SecTrustRef` kept alive by `_trust_guard`.
         let chain_ref = unsafe { SecTrustCopyCertificateChain(trust_obj) };
         if chain_ref.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
@@ -654,6 +691,7 @@ mod darwin {
         }
         let _chain_guard = CfRefGuard(chain_ref);
 
+        // SAFETY: `chain_ref` is a valid non-null `CFArrayRef` owned by `_chain_guard`.
         let count = unsafe { CFArrayGetCount(chain_ref) };
         if count <= 0 {
             return Err(VerifyError::Other(CryptoError::PkiError(
@@ -663,6 +701,7 @@ mod darwin {
 
         let mut chain = Vec::with_capacity(count as usize);
         for i in 0..count {
+            // SAFETY: `chain_ref` is valid and `0 <= i < count`.
             let cert_ref = unsafe { CFArrayGetValueAtIndex(chain_ref, i) };
             chain.push(export_certificate(cert_ref)?);
         }
@@ -814,6 +853,8 @@ mod windows {
     impl Drop for CertContextGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `self.0` is an owned non-null `PCCERT_CONTEXT` returned by CryptoAPI
+                // and has not yet been freed.
                 unsafe {
                     CertFreeCertificateContext(self.0);
                 }
@@ -826,6 +867,8 @@ mod windows {
     impl Drop for StoreGuard {
         fn drop(&mut self) {
             if self.0 != 0 {
+                // SAFETY: `self.0` is a valid `HCERTSTORE` opened by `CertOpenStore` with
+                // `CERT_STORE_DEFER_CLOSE_UNTIL_LAST_FREE_FLAG` and closed exactly once here.
                 unsafe {
                     CertCloseStore(self.0, 0);
                 }
@@ -838,6 +881,8 @@ mod windows {
     impl Drop for ChainContextGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: `self.0` is an owned non-null `PCCERT_CHAIN_CONTEXT` returned by
+                // `CertGetCertificateChain` and freed exactly once here.
                 unsafe {
                     CertFreeCertificateChain(self.0);
                 }
@@ -870,6 +915,7 @@ mod windows {
                 "x509: certificate DER exceeds u32 length limit",
             )));
         };
+        // SAFETY: `leaf_der.as_ptr()` is valid for `leaf_len` readable bytes for this call.
         let leaf_ctx = unsafe {
             CertCreateCertificateContext(
                 X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
@@ -882,6 +928,8 @@ mod windows {
         }
         let _leaf_guard = CertContextGuard(leaf_ctx);
 
+        // SAFETY: `CERT_STORE_PROV_MEMORY` takes a NULL provider parameter and creates an
+        // in-memory store whose lifetime is deferred until all its contexts are freed.
         let store_handle = unsafe {
             CertOpenStore(
                 CERT_STORE_PROV_MEMORY,
@@ -899,6 +947,8 @@ mod windows {
         let _store_guard = StoreGuard(store_handle);
 
         let mut store_ctx: *const CertContext = ptr::null();
+        // SAFETY: `store_handle` is a valid open `HCERTSTORE`, `leaf_ctx` is a valid
+        // `PCCERT_CONTEXT` kept alive by `_leaf_guard`, and `&mut store_ctx` is a valid out-pointer.
         let added = unsafe {
             CertAddCertificateContextToStore(
                 store_handle,
@@ -919,6 +969,7 @@ mod windows {
             let Ok(der_len) = u32::try_from(der.len()) else {
                 continue;
             };
+            // SAFETY: `der.as_ptr()` is valid for `der_len` readable bytes for this call.
             let ctx = unsafe {
                 CertCreateCertificateContext(
                     X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
@@ -927,6 +978,8 @@ mod windows {
                 )
             };
             if !ctx.is_null() {
+                // SAFETY: `store_handle` is valid, `ctx` is a valid newly-created `PCCERT_CONTEXT`,
+                // `ptr::null_mut()` requests no duplicate context out-param, and `ctx` is freed once.
                 unsafe {
                     CertAddCertificateContextToStore(
                         store_handle,
@@ -957,6 +1010,8 @@ mod windows {
                 "x509: windows verifier returned invalid simple chain",
             )));
         }
+        // SAFETY: `chain_ctx.chains` is non-null and CryptoAPI guarantees `chain_count` valid
+        // pointers for the lifetime of `chain_ctx`.
         let simple_chains = unsafe {
             core::slice::from_raw_parts(chain_ctx.chains, chain_ctx.chain_count as usize)
         };
@@ -967,12 +1022,16 @@ mod windows {
                     "x509: windows verifier returned null simple chain",
                 )));
             }
+            // SAFETY: `sc_ptr` is non-null and points to an immutable `CERT_SIMPLE_CHAIN` owned
+            // by `chain_ctx`.
             let sc = unsafe { &*sc_ptr };
             if sc.elements.is_null() || sc.num_elements == 0 {
                 return Err(VerifyError::Other(CryptoError::PkiError(
                     "x509: windows verifier returned empty chain",
                 )));
             }
+            // SAFETY: `sc.elements` is non-null with `sc.num_elements` initialized entries owned
+            // by `chain_ctx`.
             let elements =
                 unsafe { core::slice::from_raw_parts(sc.elements, sc.num_elements as usize) };
             let mut chain = Vec::with_capacity(elements.len());
@@ -982,18 +1041,24 @@ mod windows {
                         "x509: null chain element",
                     )));
                 }
+                // SAFETY: `elem_ptr` is non-null and points to a valid `CERT_CHAIN_ELEMENT` owned
+                // by `chain_ctx`.
                 let elem = unsafe { &*elem_ptr };
                 if elem.cert_context.is_null() {
                     return Err(VerifyError::Other(CryptoError::PkiError(
                         "x509: null cert context in chain element",
                     )));
                 }
+                // SAFETY: `elem.cert_context` is non-null and points to a valid `CERT_CONTEXT`
+                // kept alive by `chain_ctx`.
                 let cert_ctx = unsafe { &*elem.cert_context };
                 if cert_ctx.encoded_cert.is_null() || cert_ctx.length == 0 {
                     return Err(VerifyError::Other(CryptoError::PkiError(
                         "x509: empty encoded cert in chain element",
                     )));
                 }
+                // SAFETY: `cert_ctx.encoded_cert` is non-null and points to `cert_ctx.length`
+                // immutable DER bytes valid for the lifetime of `chain_ctx`.
                 let der = unsafe {
                     core::slice::from_raw_parts(cert_ctx.encoded_cert, cert_ctx.length as usize)
                 };
@@ -1092,7 +1157,12 @@ mod windows {
             .map_or(ptr::null(), |ft| ft as *const Filetime);
 
         let mut top_ctx: *const CertChainContext = ptr::null();
+        // SAFETY: `store_ctx.0` is a valid non-null `PCCERT_CONTEXT` returned by
+        // `create_store_context` and kept alive by `store_ctx`.
         let additional_store = unsafe { (*store_ctx.0).store };
+        // SAFETY: `store_ctx.0` is valid, `verify_ft_ptr` is null or points to `verify_ft`,
+        // `additional_store` is kept alive by `store_ctx`, `para` (and `eku_oid_ptrs` / static
+        // NUL-terminated OID C-strings) remain live for the call, and `&mut top_ctx` is writable.
         let ok = unsafe {
             CertGetCertificateChain(
                 0,
@@ -1111,6 +1181,8 @@ mod windows {
             )));
         }
         let _chain_guard = ChainContextGuard(top_ctx);
+        // SAFETY: `top_ctx` is non-null and kept alive as an immutable `CERT_CHAIN_CONTEXT`
+        // by `_chain_guard`.
         let top_ref = unsafe { &*top_ctx };
 
         let top_err = match verify_chain_context(store, leaf, top_ref, now, options) {
@@ -1119,6 +1191,8 @@ mod windows {
         };
 
         if top_ref.lower_quality_chain_count > 0 && !top_ref.lower_quality_chains.is_null() {
+            // SAFETY: `lower_quality_chains` is non-null with `lower_quality_chain_count` entries
+            // owned by `top_ref` / `_chain_guard`.
             let lq_slice = unsafe {
                 core::slice::from_raw_parts(
                     top_ref.lower_quality_chains,
@@ -1127,6 +1201,8 @@ mod windows {
             };
             for &lq_ptr in lq_slice {
                 if !lq_ptr.is_null() {
+                    // SAFETY: `lq_ptr` is non-null and points to an immutable `CERT_CHAIN_CONTEXT`
+                    // owned by `_chain_guard`.
                     let lq_ref = unsafe { &*lq_ptr };
                     if let Ok(chain) = verify_chain_context(store, leaf, lq_ref, now, options) {
                         return Ok(chain);

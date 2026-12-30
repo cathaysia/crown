@@ -91,25 +91,53 @@ impl TbsCertificate {
         let mut issuer_unique_id = None;
         let mut subject_unique_id = None;
         let mut extensions = Vec::new();
+        let mut saw_extensions = false;
         while !seq.is_empty() {
             let tag = seq.peek_tag()?;
             match tag {
                 t if t == der::Tag::context(1) => {
+                    if version == 0 || issuer_unique_id.is_some() || saw_extensions {
+                        return Err(CryptoError::PkiError(
+                            "x509: invalid issuerUniqueID in TBSCertificate",
+                        ));
+                    }
                     issuer_unique_id = Some(read_unique_id(&mut seq, 1)?);
                 }
                 t if t == der::Tag::context(2) => {
+                    if version == 0 || subject_unique_id.is_some() || saw_extensions {
+                        return Err(CryptoError::PkiError(
+                            "x509: invalid subjectUniqueID in TBSCertificate",
+                        ));
+                    }
                     subject_unique_id = Some(read_unique_id(&mut seq, 2)?);
                 }
                 t if t == der::Tag::context_constructed(3) => {
+                    if version < 2 || saw_extensions {
+                        return Err(CryptoError::PkiError(
+                            "x509: extensions require v3 certificate",
+                        ));
+                    }
+                    saw_extensions = true;
                     let mut inner = seq.read_explicit(3)?;
                     let mut ext_reader = inner.read_sequence()?;
+                    inner.expect_end()?;
                     while !ext_reader.is_empty() {
-                        extensions.push(Extension::parse(&mut ext_reader)?);
+                        let extension = Extension::parse(&mut ext_reader)?;
+                        if extensions
+                            .iter()
+                            .any(|existing: &Extension| existing.oid == extension.oid)
+                        {
+                            return Err(CryptoError::PkiError(
+                                "x509: duplicate certificate extension",
+                            ));
+                        }
+                        extensions.push(extension);
                     }
                 }
                 _ => return Err(CryptoError::PkiError("x509: invalid TBSCertificate")),
             }
         }
+        reader.expect_end()?;
         Ok(TbsCertificate {
             version,
             serial_number,
@@ -219,6 +247,7 @@ impl TbsCertificate {
     }
 
     /// Whether the certificate claims to be a CA.
+    #[must_use]
     pub fn is_ca(&self) -> bool {
         self.basic_constraints().is_some_and(|bc| bc.ca)
     }
@@ -329,9 +358,10 @@ impl Certificate {
         &self.tbs.subject_public_key_info.public_key
     }
 
-    /// Whether subject and issuer are the same name.
+    /// Whether subject and issuer are the same name (per RFC 5280 §7.1).
+    #[must_use]
     pub fn is_self_signed(&self) -> bool {
-        self.tbs.subject == self.tbs.issuer
+        self.tbs.subject.canonical_eq(&self.tbs.issuer)
     }
 
     /// The OCSP responder URLs from `authorityInfoAccess`
@@ -429,7 +459,7 @@ impl Certificate {
         now: Option<i64>,
         sm2_id: &[u8],
     ) -> CryptoResult<()> {
-        if self.tbs.issuer != issuer.tbs.subject {
+        if !self.tbs.issuer.canonical_eq(&issuer.tbs.subject) {
             return Err(CryptoError::PkiError("x509: issuer name mismatch"));
         }
         if let Some(now) = now {

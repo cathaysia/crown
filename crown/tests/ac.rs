@@ -33,7 +33,7 @@ fn openssl_attribute_certificates_parse_and_reencode() {
         assert_eq!(certificate.info().version, 1, "{file}");
         parsed += 1;
         let der = match crown::pki::asn1::pem::parse_first(&text) {
-            Ok(block) => block.data,
+            Ok(block) => block.into_data(),
             Err(error) => panic!("{file}: {error}"),
         };
         if certificate.encode() == der {

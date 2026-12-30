@@ -171,9 +171,7 @@ fn dbl(block: &mut [u8; BLOCK_SIZE]) {
         *b = (*b << 1) | carry;
         carry = bit;
     }
-    if carry != 0 {
-        block[BLOCK_SIZE - 1] ^= 0x87;
-    }
+    block[BLOCK_SIZE - 1] ^= 0u8.wrapping_sub(carry) & 0x87;
 }
 
 #[cfg(test)]

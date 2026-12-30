@@ -14,7 +14,7 @@
 //! # let key_pem = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/rsa_pkcs8.pem"));
 //! let info = ContentInfo::parse(der)?;
 //! let message = EnvelopedData::from_content_info(&info)?;
-//! let key_der = crown::pki::asn1::pem::parse_first(key_pem)?.data;
+//! let key_der = crown::pki::asn1::pem::parse_first(key_pem)?.into_zeroizing_data();
 //! let key = PrivateKeyInfo::parse(&key_der)?.decode()?;
 //! assert_eq!(message.decrypt_with_key(&key, &cert)?, b"crown pkcs7 test payload\r\n");
 //! # Ok::<(), crown::error::CryptoError>(())

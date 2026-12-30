@@ -111,16 +111,13 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
         let reduction: u8 = if BLOCK_SIZE == 16 { 0x87 } else { 0x1b };
 
         let mut out = [0u8; BLOCK_SIZE];
-        let msb = v[0] & 0x80 != 0;
-        for i in 0..BLOCK_SIZE {
-            out[i] = v[i] << 1;
-            if i + 1 < BLOCK_SIZE && v[i + 1] & 0x80 != 0 {
-                out[i] |= 1;
-            }
+        let mut carry = 0u8;
+        for i in (0..BLOCK_SIZE).rev() {
+            let bit = v[i] >> 7;
+            out[i] = (v[i] << 1) | carry;
+            carry = bit;
         }
-        if msb {
-            out[BLOCK_SIZE - 1] ^= reduction;
-        }
+        out[BLOCK_SIZE - 1] ^= 0u8.wrapping_sub(carry) & reduction;
         out
     }
 

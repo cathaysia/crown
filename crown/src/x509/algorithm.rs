@@ -78,12 +78,15 @@ impl AlgorithmIdentifier {
 pub enum Hash {
     /// MD2.
     #[cfg(feature = "legacy")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
     Md2,
     /// MD4.
     #[cfg(feature = "legacy")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
     Md4,
     /// MD5.
     #[cfg(feature = "legacy")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
     Md5,
     /// SHA-1.
     Sha1,
@@ -281,6 +284,7 @@ pub enum SignatureAlgorithm {
     Sm2,
     /// DSA with the given digest.
     #[cfg(feature = "legacy")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
     Dsa(Hash),
     /// ML-DSA.
     MlDsa(MlDsaVariant),
@@ -569,12 +573,12 @@ impl SignatureAlgorithm {
             (SignatureAlgorithm::Ed25519, PublicKey::Ed25519(public)) => {
                 let sig = Ed25519Signature::from_slice(sig)
                     .map_err(|_| CryptoError::PkiError("x509: invalid Ed25519 signature"))?;
-                public.verify(msg, &sig)
+                public.verify_strict(msg, &sig)
             }
             (SignatureAlgorithm::Ed448, PublicKey::Ed448(public)) => {
                 let sig = Ed448Signature::from_slice(sig)
                     .map_err(|_| CryptoError::PkiError("x509: invalid Ed448 signature"))?;
-                public.verify(msg, b"", &sig)
+                public.verify_strict(msg, b"", &sig)
             }
             (SignatureAlgorithm::Sm2, PublicKey::Sm2(public)) => {
                 let sig = Sm2Signature::from_der(sig)?;

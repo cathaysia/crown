@@ -365,16 +365,33 @@ impl StreamCipher {
         special: [rc4, salsa20, chacha20, rabbit, sosemanuk, sober128],
     );
 
+    /// Encrypt `inout[..len]` in place.
+    ///
+    /// Returns `0` on success, or `-1` on error (including null `cipher` or
+    /// `(NULL, len > 0)`).
+    ///
+    /// # Safety
+    /// - `cipher` must be null or a uniquely borrowed `StreamCipher` handle.
+    /// - `inout` must be valid for `len` writable bytes (or null when `len == 0`).
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn stream_cipher_encrypt(&mut self, inout: *mut u8, len: usize) -> i32 {
+    pub unsafe extern "C" fn stream_cipher_encrypt(
+        cipher: *mut Self,
+        inout: *mut u8,
+        len: usize,
+    ) -> i32 {
         crate::ffi_catch(move || {
-            if inout.is_null() || len == 0 {
-                return 0;
-            }
-            let Some(inout) = (unsafe { slice_from_raw_parts_mut(inout, len) }) else {
+            // SAFETY: caller guarantees `cipher` is null or a valid uniquely borrowed handle.
+            let Some(cipher) = (unsafe { ref_from_ptr_mut(cipher) }) else {
                 return -1;
             };
-            if self.0.encrypt(inout).is_err() {
+            // SAFETY: caller guarantees `inout` is valid for `len` writable bytes when non-null.
+            let Some(inout) = (unsafe { optional_slice_mut(inout, len) }) else {
+                return -1;
+            };
+            if inout.is_empty() {
+                return 0;
+            }
+            if cipher.0.encrypt(inout).is_err() {
                 return -1;
             }
 
@@ -382,16 +399,33 @@ impl StreamCipher {
         })
     }
 
+    /// Decrypt `inout[..len]` in place.
+    ///
+    /// Returns `0` on success, or `-1` on error (including null `cipher` or
+    /// `(NULL, len > 0)`).
+    ///
+    /// # Safety
+    /// - `cipher` must be null or a uniquely borrowed `StreamCipher` handle.
+    /// - `inout` must be valid for `len` writable bytes (or null when `len == 0`).
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn stream_cipher_decrypt(&mut self, inout: *mut u8, len: usize) -> i32 {
+    pub unsafe extern "C" fn stream_cipher_decrypt(
+        cipher: *mut Self,
+        inout: *mut u8,
+        len: usize,
+    ) -> i32 {
         crate::ffi_catch(move || {
-            if inout.is_null() || len == 0 {
-                return 0;
-            }
-            let Some(inout) = (unsafe { slice_from_raw_parts_mut(inout, len) }) else {
+            // SAFETY: caller guarantees `cipher` is null or a valid uniquely borrowed handle.
+            let Some(cipher) = (unsafe { ref_from_ptr_mut(cipher) }) else {
                 return -1;
             };
-            if self.0.decrypt(inout).is_err() {
+            // SAFETY: caller guarantees `inout` is valid for `len` writable bytes when non-null.
+            let Some(inout) = (unsafe { optional_slice_mut(inout, len) }) else {
+                return -1;
+            };
+            if inout.is_empty() {
+                return 0;
+            }
+            if cipher.0.decrypt(inout).is_err() {
                 return -1;
             }
 
@@ -399,10 +433,16 @@ impl StreamCipher {
         })
     }
 
+    /// Free a `StreamCipher` handle. Passing null is a no-op.
+    ///
+    /// # Safety
+    /// `cipher` must be null or a pointer returned by `stream_cipher_new_*`
+    /// that has not already been freed.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn stream_cipher_free(cipher: *mut Self) {
         crate::ffi_catch(move || {
             if !cipher.is_null() {
+                // SAFETY: caller transfers unique ownership of a live `StreamCipher`.
                 unsafe {
                     let _ = Box::from_raw(cipher);
                 }

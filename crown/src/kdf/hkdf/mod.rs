@@ -18,7 +18,7 @@ use crate::{
     core::Update,
     error::{CryptoError, CryptoResult},
     hash::{Hash, HashUser},
-    mac::hmac::{self, MaybeMarshalable, HMAC},
+    mac::hmac::{self, HMAC},
     utils::copy,
 };
 
@@ -28,7 +28,7 @@ use crate::{
 /// `N` zero bytes, matching RFC 5869.
 pub fn extract<const N: usize, H, F>(hash_fn: F, secret: &[u8], salt: &[u8]) -> [u8; N]
 where
-    H: Hash<N> + MaybeMarshalable,
+    H: Hash<N>,
     F: Fn() -> H,
 {
     extract_multi(hash_fn, &[secret], salt)
@@ -38,7 +38,7 @@ where
 /// allocating an intermediate buffer.
 pub fn extract_multi<const N: usize, H, F>(hash_fn: F, secrets: &[&[u8]], salt: &[u8]) -> [u8; N]
 where
-    H: Hash<N> + MaybeMarshalable,
+    H: Hash<N>,
     F: Fn() -> H,
 {
     // RFC 5869 sets a missing salt to HashLen zero bytes. As an HMAC key that
@@ -51,17 +51,17 @@ where
 }
 
 /// Reusable, allocation-free HKDF expander holding a keyed PRK HMAC instance.
-pub struct Hkdf<const N: usize, H: Hash<N> + MaybeMarshalable> {
+pub struct Hkdf<const N: usize, H: Hash<N>> {
     expander: HMAC<N, H>,
 }
 
-impl<const N: usize, H: Hash<N> + MaybeMarshalable> core::fmt::Debug for Hkdf<N, H> {
+impl<const N: usize, H: Hash<N>> core::fmt::Debug for Hkdf<N, H> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Hkdf").finish_non_exhaustive()
     }
 }
 
-impl<const N: usize, H: Hash<N> + MaybeMarshalable> Hkdf<N, H> {
+impl<const N: usize, H: Hash<N>> Hkdf<N, H> {
     /// Construct an expander from an already-extracted pseudorandom key (`PRK`).
     pub fn from_prk<F>(hash_fn: F, prk: &[u8]) -> Self
     where
@@ -143,7 +143,7 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> Hkdf<N, H> {
 }
 
 /// Incremental, allocation-free HKDF-Expand stream over a borrowed `info` slice.
-pub struct HkdfStream<'a, const N: usize, H: Hash<N> + MaybeMarshalable> {
+pub struct HkdfStream<'a, const N: usize, H: Hash<N>> {
     expander: HMAC<N, H>,
     info: &'a [u8],
     /// Next RFC 5869 block counter in `1..=256` (`256` means all 255 blocks have been generated).
@@ -157,13 +157,13 @@ pub struct HkdfStream<'a, const N: usize, H: Hash<N> + MaybeMarshalable> {
     buf_len: usize,
 }
 
-impl<const N: usize, H: Hash<N> + MaybeMarshalable> core::fmt::Debug for HkdfStream<'_, N, H> {
+impl<const N: usize, H: Hash<N>> core::fmt::Debug for HkdfStream<'_, N, H> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("HkdfStream").finish_non_exhaustive()
     }
 }
 
-impl<'a, const N: usize, H: Hash<N> + MaybeMarshalable> HkdfStream<'a, N, H> {
+impl<'a, const N: usize, H: Hash<N>> HkdfStream<'a, N, H> {
     #[inline]
     fn buf_remain(&self) -> usize {
         self.buf_len - self.buf_pos
@@ -210,7 +210,7 @@ impl<'a, const N: usize, H: Hash<N> + MaybeMarshalable> HkdfStream<'a, N, H> {
     }
 }
 
-impl<const N: usize, H: Hash<N> + MaybeMarshalable> Zeroize for HkdfStream<'_, N, H> {
+impl<const N: usize, H: Hash<N>> Zeroize for HkdfStream<'_, N, H> {
     fn zeroize(&mut self) {
         self.expander.reset();
         core::hint::black_box(&self.expander);
@@ -223,7 +223,7 @@ impl<const N: usize, H: Hash<N> + MaybeMarshalable> Zeroize for HkdfStream<'_, N
     }
 }
 
-impl<const N: usize, H: Hash<N> + MaybeMarshalable> Drop for HkdfStream<'_, N, H> {
+impl<const N: usize, H: Hash<N>> Drop for HkdfStream<'_, N, H> {
     fn drop(&mut self) {
         self.zeroize();
     }
@@ -237,7 +237,7 @@ pub fn expand<const N: usize, H, F>(
     okm: &mut [u8],
 ) -> CryptoResult<()>
 where
-    H: Hash<N> + MaybeMarshalable,
+    H: Hash<N>,
     F: Fn() -> H,
 {
     Hkdf::from_prk(hash_fn, pseudorandom_key).expand(info, okm)
@@ -252,7 +252,7 @@ pub fn derive<const N: usize, H, F>(
     okm: &mut [u8],
 ) -> CryptoResult<()>
 where
-    H: Hash<N> + MaybeMarshalable,
+    H: Hash<N>,
     F: Fn() -> H,
 {
     Hkdf::new(hash_fn, secret, salt).expand(info, okm)

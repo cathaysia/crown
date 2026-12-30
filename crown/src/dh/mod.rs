@@ -158,13 +158,17 @@ impl DhParams {
     }
 
     /// Construct custom DH domain parameters from big-endian `(p, g)`.
+    ///
+    /// Requires an odd modulus `p` of at least 512 bits (and at most 16384 bits)
+    /// and a generator `2 <= g <= p - 2`.
     pub fn from_components(p: &[u8], g: &[u8]) -> CryptoResult<Self> {
         let p = Bn::from_be_bytes(p);
         let g = Bn::from_be_bytes(g);
-        if !p.is_odd() || p.bit_len() < 2 {
+        if !p.is_odd() || !(512..=16_384).contains(&p.bit_len()) {
             return Err(CryptoError::InvalidParameter("dh: invalid modulus"));
         }
-        if g.is_zero() || g.is_one() || !g.lt(&p) {
+        let pm1 = p.sub(&Bn::one())?;
+        if g.is_zero() || g.is_one() || !g.lt(&pm1) {
             return Err(CryptoError::InvalidParameter("dh: invalid generator"));
         }
         Ok(Self { p, g })
@@ -207,6 +211,12 @@ impl DhSharedSecret {
     /// Returns `true` if the shared secret has zero length.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+}
+
+impl AsRef<[u8]> for DhSharedSecret {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
     }
 }
 
@@ -374,7 +384,7 @@ impl DhPrivateKey {
         check_public(&peer.y, &self.params.p)?;
         let s = Zeroizing::new(peer.y.mod_pow_odd_consttime(&self.x, &self.params.p)?);
         check_public(&s, &self.params.p)?;
-        let bytes = s.to_be_bytes_padded(self.params.p.byte_len())?;
+        let bytes = s.to_be_bytes_padded_ct(self.params.p.byte_len())?;
         Ok(DhSharedSecret(bytes))
     }
 }
@@ -546,7 +556,7 @@ mod tests {
             CryptoError::InvalidKey("dh: failed to sample private key")
         );
 
-        // Valid custom params check.
+        // Valid custom params check: reject even, tiny (< 512 bits), and bad generators (0, 1, p-1, p).
         assert_eq!(
             DhParams::from_components(&[2], &[2]).unwrap_err(),
             CryptoError::InvalidParameter("dh: invalid modulus")
@@ -556,18 +566,32 @@ mod tests {
             CryptoError::InvalidParameter("dh: invalid modulus")
         );
         assert_eq!(
-            DhParams::from_components(&[23], &[0]).unwrap_err(),
+            DhParams::from_components(&[23], &[5]).unwrap_err(),
+            CryptoError::InvalidParameter("dh: invalid modulus")
+        );
+        assert_eq!(
+            DhParams::from_components(&p_bytes, &[0]).unwrap_err(),
             CryptoError::InvalidParameter("dh: invalid generator")
         );
         assert_eq!(
-            DhParams::from_components(&[23], &[1]).unwrap_err(),
+            DhParams::from_components(&p_bytes, &[1]).unwrap_err(),
             CryptoError::InvalidParameter("dh: invalid generator")
         );
         assert_eq!(
-            DhParams::from_components(&[23], &[23]).unwrap_err(),
+            DhParams::from_components(&p_bytes, &pm1).unwrap_err(),
             CryptoError::InvalidParameter("dh: invalid generator")
         );
-        assert!(DhParams::from_components(&[23], &[5]).is_ok());
+        assert_eq!(
+            DhParams::from_components(&p_bytes, &p_bytes).unwrap_err(),
+            CryptoError::InvalidParameter("dh: invalid generator")
+        );
+        let mut p512 = alloc::vec![0xffu8; 64];
+        p512[0] = 0x80;
+        assert!(DhParams::from_components(&p512, &[2]).is_ok());
+        assert_eq!(
+            DhParams::from_components(&p512, &[0xff; 64]).unwrap_err(),
+            CryptoError::InvalidParameter("dh: invalid generator")
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@
 /// (`s` for small signatures, `f` for fast signing).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 #[allow(non_camel_case_types)]
+#[non_exhaustive]
 pub enum SlhDsaVariant {
     /// SLH-DSA-SHA2-128s (FIPS 205 security category 1, small signature).
     Sha2_128s,

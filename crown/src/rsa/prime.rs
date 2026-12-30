@@ -53,6 +53,12 @@ pub fn generate_prime(bits: usize, e: u64, rng: &mut impl CryptoRng) -> CryptoRe
     if bits < 128 {
         return Err(CryptoError::InvalidParameter("rsa: prime too small"));
     }
+    if e < 3 || e.is_multiple_of(2) {
+        return Err(CryptoError::InvalidParameter(
+            "rsa: exponent must be odd and >= 3",
+        ));
+    }
+    let e_bn = Bn::from_u64(e);
     let primes = small_primes();
 
     loop {
@@ -68,9 +74,9 @@ pub fn generate_prime(bits: usize, e: u64, rng: &mut impl CryptoRng) -> CryptoRe
         *bytes.last_mut().unwrap() |= 1;
         let mut cand = Zeroizing::new(Bn::from_be_bytes(&bytes));
 
-        // The RSA exponent must be invertible modulo p - 1.
+        // The RSA exponent must be invertible modulo p - 1: gcd(p - 1, e) == 1.
         let cand1 = Zeroizing::new(cand.sub(&Bn::one())?);
-        if cand1.rem_small(e) == 0 {
+        if !cand1.gcd(&e_bn).is_one() {
             continue;
         }
 

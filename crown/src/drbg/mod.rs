@@ -9,6 +9,10 @@ use crate::mac::hmac::HMAC;
 use alloc::vec::Vec;
 use zeroize::Zeroize;
 const SHA256_LEN: usize = 32;
+/// Minimum entropy length in bytes for 256-bit security strength (NIST SP 800-90A Table 2).
+const MIN_ENTROPY_LEN: usize = 32;
+/// Maximum bytes permitted in a single SP 800-90A generate request (2^19 bits = 65536 bytes).
+pub const MAX_BYTES_PER_REQUEST: usize = 65_536;
 /// SP 800-90A seedlen for SHA-256 Hash_DRBG = 440 bits.
 const HASH_SEED_LEN: usize = 55;
 const RESEED_INTERVAL: u64 = 1 << 48;
@@ -55,6 +59,8 @@ pub struct HmacDrbg {
     k: [u8; SHA256_LEN],
     v: [u8; SHA256_LEN],
     reseed_counter: u64,
+    #[cfg(all(feature = "std", unix))]
+    pid: u32,
 }
 
 impl HmacDrbg {
@@ -62,9 +68,16 @@ impl HmacDrbg {
         self.k.zeroize();
         self.v.zeroize();
         self.reseed_counter.zeroize();
+        #[cfg(all(feature = "std", unix))]
+        self.pid.zeroize();
     }
 
-    /// Instantiate with entropy || nonce || personalization as seed material.
+    /// Instantiate with `entropy || nonce || personalization` as seed material.
+    ///
+    /// This constructor accepts arbitrary entropy lengths for deterministic
+    /// testing and KAT vectors. For production callers supplying manual entropy,
+    /// prefer [`Self::try_new`] (which enforces at least 32 bytes of entropy) or
+    /// [`Self::from_os_entropy`].
     pub fn new(entropy: &[u8], nonce: &[u8], personalization: &[u8]) -> Self {
         let mut seed = Vec::with_capacity(entropy.len() + nonce.len() + personalization.len());
         seed.extend_from_slice(entropy);
@@ -79,18 +92,35 @@ impl HmacDrbg {
             k,
             v,
             reseed_counter: 1,
+            #[cfg(all(feature = "std", unix))]
+            pid: std::process::id(),
         }
+    }
+
+    /// Instantiate with `entropy || nonce || personalization`, rejecting
+    /// entropy shorter than 32 bytes (256-bit security strength per SP 800-90A).
+    pub fn try_new(entropy: &[u8], nonce: &[u8], personalization: &[u8]) -> CryptoResult<Self> {
+        if entropy.len() < MIN_ENTROPY_LEN {
+            return Err(CryptoError::InvalidParameter(
+                "drbg: entropy must be at least 32 bytes",
+            ));
+        }
+        Ok(Self::new(entropy, nonce, personalization))
     }
 
     /// Instantiate from OS CSPRNG entropy (32-byte entropy and 16-byte nonce).
     #[cfg(feature = "getrandom")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
     pub fn from_os_entropy(personalization: &[u8]) -> CryptoResult<Self> {
         let mut seed = zeroize::Zeroizing::new([0u8; 48]);
         crate::rng::fill_os_random(&mut seed[..])?;
         Ok(Self::new(&seed[..32], &seed[32..], personalization))
     }
 
-    /// Reseed with entropy || additional as seed material.
+    /// Reseed with `entropy || additional` as seed material.
+    ///
+    /// For production callers enforcing the SP 800-90A 32-byte entropy floor,
+    /// prefer [`Self::try_reseed`] or [`Self::reseed_from_os`].
     pub fn reseed(&mut self, entropy: &[u8], additional: &[u8]) {
         let mut seed = Vec::with_capacity(entropy.len() + additional.len());
         seed.extend_from_slice(entropy);
@@ -98,10 +128,27 @@ impl HmacDrbg {
         hmac_drbg_update(&seed, &mut self.k, &mut self.v);
         seed.zeroize();
         self.reseed_counter = 1;
+        #[cfg(all(feature = "std", unix))]
+        {
+            self.pid = std::process::id();
+        }
+    }
+
+    /// Reseed with `entropy || additional`, rejecting entropy shorter than
+    /// 32 bytes (256-bit security strength per SP 800-90A).
+    pub fn try_reseed(&mut self, entropy: &[u8], additional: &[u8]) -> CryptoResult<()> {
+        if entropy.len() < MIN_ENTROPY_LEN {
+            return Err(CryptoError::InvalidParameter(
+                "drbg: entropy must be at least 32 bytes",
+            ));
+        }
+        self.reseed(entropy, additional);
+        Ok(())
     }
 
     /// Reseed with 32 bytes of fresh entropy from the OS CSPRNG.
     #[cfg(feature = "getrandom")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
     pub fn reseed_from_os(&mut self, additional: &[u8]) -> CryptoResult<()> {
         let mut entropy = zeroize::Zeroizing::new([0u8; 32]);
         crate::rng::fill_os_random(&mut entropy[..])?;
@@ -109,10 +156,31 @@ impl HmacDrbg {
         Ok(())
     }
 
-    /// Generate `out.len()` bytes. `additional` may be empty.
+    /// Generate `out.len()` bytes (at most [`MAX_BYTES_PER_REQUEST`] = 65536).
+    /// `additional` may be empty.
     pub fn generate(&mut self, out: &mut [u8], additional: &[u8]) -> CryptoResult<()> {
+        if out.len() > MAX_BYTES_PER_REQUEST {
+            return Err(CryptoError::InvalidParameter(
+                "drbg: request exceeds 65536 bytes",
+            ));
+        }
         if self.reseed_counter > RESEED_INTERVAL {
             return Err(CryptoError::InvalidParameter("reseed required"));
+        }
+        #[cfg(all(feature = "std", unix))]
+        {
+            let cur_pid = std::process::id();
+            if cur_pid != self.pid {
+                #[cfg(feature = "getrandom")]
+                {
+                    self.reseed_from_os(&[])?;
+                    self.pid = cur_pid;
+                }
+                #[cfg(not(feature = "getrandom"))]
+                {
+                    return Err(CryptoError::RngError);
+                }
+            }
         }
         if !additional.is_empty() {
             hmac_drbg_update(additional, &mut self.k, &mut self.v);
@@ -148,6 +216,7 @@ impl crate::rng::CryptoRng for HmacDrbg {
 }
 
 #[cfg(feature = "rand-core")]
+#[cfg_attr(docsrs, doc(cfg(feature = "rand-core")))]
 impl rand_core::TryRngCore for HmacDrbg {
     type Error = CryptoError;
 
@@ -169,6 +238,7 @@ impl rand_core::TryRngCore for HmacDrbg {
 }
 
 #[cfg(feature = "rand-core")]
+#[cfg_attr(docsrs, doc(cfg(feature = "rand-core")))]
 impl rand_core::TryCryptoRng for HmacDrbg {}
 
 impl Drop for HmacDrbg {
@@ -235,6 +305,8 @@ pub struct HashDrbg {
     v: [u8; HASH_SEED_LEN],
     c: [u8; HASH_SEED_LEN],
     reseed_counter: u64,
+    #[cfg(all(feature = "std", unix))]
+    pid: u32,
 }
 
 impl HashDrbg {
@@ -242,9 +314,16 @@ impl HashDrbg {
         self.v.zeroize();
         self.c.zeroize();
         self.reseed_counter.zeroize();
+        #[cfg(all(feature = "std", unix))]
+        self.pid.zeroize();
     }
 
-    /// Instantiate with entropy || nonce || personalization as seed material.
+    /// Instantiate with `entropy || nonce || personalization` as seed material.
+    ///
+    /// This constructor accepts arbitrary entropy lengths for deterministic
+    /// testing and KAT vectors. For production callers supplying manual entropy,
+    /// prefer [`Self::try_new`] (which enforces at least 32 bytes of entropy) or
+    /// [`Self::from_os_entropy`].
     pub fn new(entropy: &[u8], nonce: &[u8], personalization: &[u8]) -> Self {
         let mut seed = Vec::with_capacity(entropy.len() + nonce.len() + personalization.len());
         seed.extend_from_slice(entropy);
@@ -266,18 +345,35 @@ impl HashDrbg {
             v,
             c,
             reseed_counter: 1,
+            #[cfg(all(feature = "std", unix))]
+            pid: std::process::id(),
         }
+    }
+
+    /// Instantiate with `entropy || nonce || personalization`, rejecting
+    /// entropy shorter than 32 bytes (256-bit security strength per SP 800-90A).
+    pub fn try_new(entropy: &[u8], nonce: &[u8], personalization: &[u8]) -> CryptoResult<Self> {
+        if entropy.len() < MIN_ENTROPY_LEN {
+            return Err(CryptoError::InvalidParameter(
+                "drbg: entropy must be at least 32 bytes",
+            ));
+        }
+        Ok(Self::new(entropy, nonce, personalization))
     }
 
     /// Instantiate from OS CSPRNG entropy (32-byte entropy and 16-byte nonce).
     #[cfg(feature = "getrandom")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
     pub fn from_os_entropy(personalization: &[u8]) -> CryptoResult<Self> {
         let mut seed = zeroize::Zeroizing::new([0u8; 48]);
         crate::rng::fill_os_random(&mut seed[..])?;
         Ok(Self::new(&seed[..32], &seed[32..], personalization))
     }
 
-    /// Reseed with entropy || additional as seed material.
+    /// Reseed with `entropy || additional` as seed material.
+    ///
+    /// For production callers enforcing the SP 800-90A 32-byte entropy floor,
+    /// prefer [`Self::try_reseed`] or [`Self::reseed_from_os`].
     pub fn reseed(&mut self, entropy: &[u8], additional: &[u8]) {
         let mut seed = Vec::with_capacity(entropy.len() + additional.len());
         seed.extend_from_slice(entropy);
@@ -297,10 +393,27 @@ impl HashDrbg {
         hash_df(&c_in, &mut self.c);
         c_in.zeroize();
         self.reseed_counter = 1;
+        #[cfg(all(feature = "std", unix))]
+        {
+            self.pid = std::process::id();
+        }
+    }
+
+    /// Reseed with `entropy || additional`, rejecting entropy shorter than
+    /// 32 bytes (256-bit security strength per SP 800-90A).
+    pub fn try_reseed(&mut self, entropy: &[u8], additional: &[u8]) -> CryptoResult<()> {
+        if entropy.len() < MIN_ENTROPY_LEN {
+            return Err(CryptoError::InvalidParameter(
+                "drbg: entropy must be at least 32 bytes",
+            ));
+        }
+        self.reseed(entropy, additional);
+        Ok(())
     }
 
     /// Reseed with 32 bytes of fresh entropy from the OS CSPRNG.
     #[cfg(feature = "getrandom")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
     pub fn reseed_from_os(&mut self, additional: &[u8]) -> CryptoResult<()> {
         let mut entropy = zeroize::Zeroizing::new([0u8; 32]);
         crate::rng::fill_os_random(&mut entropy[..])?;
@@ -308,18 +421,47 @@ impl HashDrbg {
         Ok(())
     }
 
-    /// Generate `out.len()` bytes. `additional` may be empty.
+    /// Generate `out.len()` bytes (at most [`MAX_BYTES_PER_REQUEST`] = 65536).
+    /// `additional` may be empty.
     pub fn generate(&mut self, out: &mut [u8], additional: &[u8]) -> CryptoResult<()> {
+        if out.len() > MAX_BYTES_PER_REQUEST {
+            return Err(CryptoError::InvalidParameter(
+                "drbg: request exceeds 65536 bytes",
+            ));
+        }
         if self.reseed_counter > RESEED_INTERVAL {
             return Err(CryptoError::InvalidParameter("reseed required"));
         }
+        #[cfg(all(feature = "std", unix))]
+        {
+            let cur_pid = std::process::id();
+            if cur_pid != self.pid {
+                #[cfg(feature = "getrandom")]
+                {
+                    self.reseed_from_os(&[])?;
+                    self.pid = cur_pid;
+                }
+                #[cfg(not(feature = "getrandom"))]
+                {
+                    return Err(CryptoError::RngError);
+                }
+            }
+        }
+        // SP 800-90A §10.1.1.4 step 2:
+        // w = Hash(0x02 || V || additional_input); V = (V + w) mod 2^seedlen.
         if !additional.is_empty() {
-            let mut v_in = Vec::with_capacity(1 + HASH_SEED_LEN + additional.len());
-            v_in.push(0x02);
-            v_in.extend_from_slice(&self.v);
-            v_in.extend_from_slice(additional);
-            hash_df(&v_in, &mut self.v);
-            v_in.zeroize();
+            let mut w_in = Vec::with_capacity(1 + HASH_SEED_LEN + additional.len());
+            w_in.push(0x02);
+            w_in.extend_from_slice(&self.v);
+            w_in.extend_from_slice(additional);
+            let mut w = sum256(&w_in);
+            w_in.zeroize();
+
+            let mut w_seeded = [0u8; HASH_SEED_LEN];
+            w_seeded[HASH_SEED_LEN - SHA256_LEN..].copy_from_slice(&w);
+            w.zeroize();
+            add_assign(&mut self.v, &w_seeded);
+            w_seeded.zeroize();
         }
 
         let mut temp = hashgen(out.len(), &self.v);
@@ -364,6 +506,7 @@ impl crate::rng::CryptoRng for HashDrbg {
 }
 
 #[cfg(feature = "rand-core")]
+#[cfg_attr(docsrs, doc(cfg(feature = "rand-core")))]
 impl rand_core::TryRngCore for HashDrbg {
     type Error = CryptoError;
 
@@ -385,6 +528,7 @@ impl rand_core::TryRngCore for HashDrbg {
 }
 
 #[cfg(feature = "rand-core")]
+#[cfg_attr(docsrs, doc(cfg(feature = "rand-core")))]
 impl rand_core::TryCryptoRng for HashDrbg {}
 
 impl Drop for HashDrbg {
@@ -1026,5 +1170,141 @@ mod tests {
             Err(CryptoError::RngError)
         );
         assert_eq!(err_buf_hash, [0x55u8; 16]);
+    }
+
+    #[test]
+    fn drbg_max_request_size_and_min_entropy_validation() {
+        let entropy = [0x11u8; 32];
+        let nonce = [0x22u8; 16];
+
+        assert_eq!(
+            HmacDrbg::try_new(&[0u8; 31], &nonce, b"").unwrap_err(),
+            CryptoError::InvalidParameter("drbg: entropy must be at least 32 bytes")
+        );
+        assert_eq!(
+            HashDrbg::try_new(&[0u8; 31], &nonce, b"").unwrap_err(),
+            CryptoError::InvalidParameter("drbg: entropy must be at least 32 bytes")
+        );
+
+        let mut hmac = HmacDrbg::try_new(&entropy, &nonce, b"pers").unwrap();
+        let mut hash = HashDrbg::try_new(&entropy, &nonce, b"pers").unwrap();
+
+        assert_eq!(
+            hmac.try_reseed(&[0u8; 16], b""),
+            Err(CryptoError::InvalidParameter(
+                "drbg: entropy must be at least 32 bytes"
+            ))
+        );
+        assert_eq!(
+            hash.try_reseed(&[0u8; 16], b""),
+            Err(CryptoError::InvalidParameter(
+                "drbg: entropy must be at least 32 bytes"
+            ))
+        );
+        hmac.try_reseed(&[0x33u8; 32], b"add").unwrap();
+        hash.try_reseed(&[0x33u8; 32], b"add").unwrap();
+
+        // Exactly 65536 bytes succeeds; 65537 bytes is rejected without mutating output.
+        let mut max_buf = alloc::vec![0u8; MAX_BYTES_PER_REQUEST];
+        hmac.generate(&mut max_buf, b"").unwrap();
+        hash.generate(&mut max_buf, b"").unwrap();
+
+        let mut over_buf = alloc::vec![0xAAu8; MAX_BYTES_PER_REQUEST + 1];
+        assert_eq!(
+            hmac.generate(&mut over_buf, b""),
+            Err(CryptoError::InvalidParameter(
+                "drbg: request exceeds 65536 bytes"
+            ))
+        );
+        assert_eq!(
+            hash.generate(&mut over_buf, b""),
+            Err(CryptoError::InvalidParameter(
+                "drbg: request exceeds 65536 bytes"
+            ))
+        );
+        assert!(over_buf.iter().all(|&b| b == 0xAA));
+    }
+
+    /// Verify NIST SP 800-90A §10.1.1.4 step 2 (`w = Hash(0x02 || V || additional)`,
+    /// `V = (V + w) mod 2^440`) on `HashDrbg::generate` with non-empty additional input.
+    #[test]
+    fn hash_drbg_additional_input_matches_sp800_90a_10_1_1_4() {
+        let entropy = [0x01u8; 32];
+        let nonce = [0x02u8; 16];
+        let pers = b"nist-sp800-90a";
+        let additional = b"additional-input-check";
+
+        let mut drbg = HashDrbg::new(&entropy, &nonce, pers);
+        let v_before = drbg.v;
+
+        // Independently compute SP 800-90A §10.1.1.4 step 2 + step 3 (Hashgen).
+        let mut w_in = Vec::new();
+        w_in.push(0x02);
+        w_in.extend_from_slice(&v_before);
+        w_in.extend_from_slice(additional);
+        let w = sum256(&w_in);
+
+        let mut v_expected = v_before;
+        let mut w_padded = [0u8; HASH_SEED_LEN];
+        w_padded[HASH_SEED_LEN - SHA256_LEN..].copy_from_slice(&w);
+        add_assign(&mut v_expected, &w_padded);
+
+        let expected_out = hashgen(64, &v_expected);
+
+        let mut actual_out = [0u8; 64];
+        drbg.generate(&mut actual_out, additional).unwrap();
+        assert_eq!(actual_out.as_slice(), expected_out.as_slice());
+
+        // Also test wrap-around modulo 2^440 by setting V to all 0xFF.
+        let mut wrap_drbg = HashDrbg::new(&entropy, &nonce, pers);
+        wrap_drbg.v = [0xffu8; HASH_SEED_LEN];
+        let mut w_in2 = Vec::new();
+        w_in2.push(0x02);
+        w_in2.extend_from_slice(&wrap_drbg.v);
+        w_in2.extend_from_slice(additional);
+        let w2 = sum256(&w_in2);
+        let mut v_wrap_expected = [0xffu8; HASH_SEED_LEN];
+        let mut w2_padded = [0u8; HASH_SEED_LEN];
+        w2_padded[HASH_SEED_LEN - SHA256_LEN..].copy_from_slice(&w2);
+        add_assign(&mut v_wrap_expected, &w2_padded);
+        let expected_wrap_out = hashgen(32, &v_wrap_expected);
+
+        let mut actual_wrap_out = [0u8; 32];
+        wrap_drbg
+            .generate(&mut actual_wrap_out, additional)
+            .unwrap();
+        assert_eq!(actual_wrap_out.as_slice(), expected_wrap_out.as_slice());
+    }
+
+    #[cfg(all(feature = "std", unix))]
+    #[test]
+    fn drbg_fork_detection_auto_reseeds_and_diverges() {
+        let entropy = [0x42u8; 32];
+        let nonce = [0x24u8; 16];
+        let real_pid = std::process::id();
+
+        let mut hmac_parent = HmacDrbg::new(&entropy, &nonce, b"fork");
+        let mut hmac_child = HmacDrbg::new(&entropy, &nonce, b"fork");
+        assert_eq!(hmac_child.pid, real_pid);
+        hmac_child.pid = real_pid.wrapping_add(1);
+
+        let mut p_out = [0u8; 32];
+        let mut c_out = [0u8; 32];
+        hmac_parent.generate(&mut p_out, b"").unwrap();
+        hmac_child.generate(&mut c_out, b"").unwrap();
+        assert_eq!(hmac_child.pid, real_pid);
+        assert_ne!(p_out, c_out, "forked HmacDrbg must reseed and diverge");
+
+        let mut hash_parent = HashDrbg::new(&entropy, &nonce, b"fork");
+        let mut hash_child = HashDrbg::new(&entropy, &nonce, b"fork");
+        assert_eq!(hash_child.pid, real_pid);
+        hash_child.pid = real_pid.wrapping_add(1);
+
+        let mut hp_out = [0u8; 32];
+        let mut hc_out = [0u8; 32];
+        hash_parent.generate(&mut hp_out, b"").unwrap();
+        hash_child.generate(&mut hc_out, b"").unwrap();
+        assert_eq!(hash_child.pid, real_pid);
+        assert_ne!(hp_out, hc_out, "forked HashDrbg must reseed and diverge");
     }
 }

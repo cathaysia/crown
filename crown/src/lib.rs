@@ -55,7 +55,7 @@
 //! - **[`kdf`]** — General-purpose key derivation (`Hkdf`)
 //! - **[`otp`]** — One-time passwords (`HOTP` / `TOTP`)
 //! - **[`rng`]** — CSPRNG traits, OS randomness (`OsRng`), and NIST SP 800-90A DRBGs (`rng::drbg`)
-//! - **[`core`]** & **[`error`]** — Streaming traits (`Update`, `ExtendableOutput`, `XofReader`), `SharedSecret`, and `CryptoError`
+//! - **[`core`]** & **[`error`]** — Streaming traits (`Update`, `ExtendableOutput`, `XofReader`), `SharedSecret`, `Zeroizing`, and `CryptoError`
 //!
 //! ### Recommended Feature-Gated Modules
 //!
@@ -225,6 +225,7 @@ mod auto_trait_tests {
     fn public_types_satisfy_std_auto_traits() {
         assert_auto_traits::<crate::error::CryptoError>();
         assert_auto_traits::<crate::core::SharedSecret<32>>();
+        assert_auto_traits::<crate::core::Zeroizing<[u8; 32]>>();
         assert_auto_traits::<crate::hazmat::block::aes::Aes>();
         assert_auto_traits::<crate::hazmat::block::aria::Aria>();
         assert_auto_traits::<crate::hazmat::block::camellia::Camellia>();
