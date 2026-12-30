@@ -6,8 +6,8 @@
 //! 3.0.13); see `tests/data/pki/pki_match_SOURCE.txt` for the generation
 //! commands. `-verify_hostname` also serves as the CN-fallback reference.
 
-use crown::asn1::pem;
-use crown::asn1::time::Asn1Time;
+use crown::pki::asn1::pem;
+use crown::pki::asn1::time::Asn1Time;
 use crown::x509::extensions::subject_alt_name;
 use crown::x509::keys::{PrivateKeyInfo, SubjectPublicKeyInfo};
 use crown::x509::name::Name;

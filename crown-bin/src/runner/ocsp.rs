@@ -1,6 +1,6 @@
 use crate::args::{ArgsOcsp, OcspOp};
 use crate::utils::pki;
-use crown::ocsp::{CertStatus, OcspRequest, OcspResponse, OcspResponseStatus};
+use crown::pki::ocsp::{CertStatus, OcspRequest, OcspResponse, OcspResponseStatus};
 
 pub fn run_ocsp(args: ArgsOcsp) -> anyhow::Result<()> {
     match args.op {

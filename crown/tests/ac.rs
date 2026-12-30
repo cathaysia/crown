@@ -32,7 +32,7 @@ fn openssl_attribute_certificates_parse_and_reencode() {
         assert!(!certificate.serial_number().is_empty(), "{file}");
         assert_eq!(certificate.info().version, 1, "{file}");
         parsed += 1;
-        let der = match crown::asn1::pem::parse_first(&text) {
+        let der = match crown::pki::asn1::pem::parse_first(&text) {
             Ok(block) => block.data,
             Err(error) => panic!("{file}: {error}"),
         };
@@ -76,9 +76,9 @@ impl crown::rng::CryptoRng for TestRng {
 
 #[test]
 fn attribute_certificate_sign_and_verify() {
-    use crown::asn1::oid::ObjectIdentifier;
-    use crown::asn1::time::Asn1Time;
     use crown::ecdsa::CurveId;
+    use crown::pki::asn1::oid::ObjectIdentifier;
+    use crown::pki::asn1::time::Asn1Time;
     use crown::x509::ac::{
         attr, attribute_from_text, AttCertIssuer, AttCertValidityPeriod, AttributeCertificate,
         AttributeCertificateInfo, Holder, V2Form,

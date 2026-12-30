@@ -3,6 +3,8 @@ use crown::core::{ExtendableOutput, Update, XofReader};
 use crown::envelope::EvpHash;
 use crown::hash::sha3::{self, Shake, ShakeReader};
 use crown::hash::{Hash as CrownHash, HashUser};
+use crown::hazmat::envelope::EvpHashHazmatExt;
+use crown::legacy::envelope::EvpHashLegacyExt;
 
 #[derive(Clone, Copy)]
 enum XofKind {

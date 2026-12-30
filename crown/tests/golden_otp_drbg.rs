@@ -6,9 +6,9 @@
 //! PBES2 in-module tests are roundtrip-only; we keep that and add the
 //! wrong-password rejection.
 
-use crown::drbg::{HashDrbg, HmacDrbg};
+use crown::hazmat::pbes2::{pbes2_decrypt, pbes2_encrypt, HashId, Pbes2Cipher, Pbes2Kdf};
 use crown::otp::{hotp, totp};
-use crown::password_hash::pbes2::{pbes2_decrypt, pbes2_encrypt, HashId, Pbes2Cipher, Pbes2Kdf};
+use crown::rng::drbg::{HashDrbg, HmacDrbg};
 
 // HOTP — RFC 4226 Appendix D (SHA-1, 6 digits, counters 0..9)
 

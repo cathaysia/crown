@@ -9,9 +9,9 @@
 
 use super::*;
 use crate::math::OsRng;
-use crown::asn1::pem;
-use crown::pkcs12::{Bag, Pfx, SafeBag};
-use crown::pkcs7::Pkcs7 as InnerPkcs7;
+use crown::pki::asn1::pem;
+use crown::pki::pkcs12::{Bag, Pfx, SafeBag};
+use crown::pki::pkcs7::Pkcs7 as InnerPkcs7;
 use crown::x509::{
     Certificate as InnerCertificate, CertificateList, CertificationRequest, CurveId, Hash,
     PrivateKeyInfo, PublicKey, SignatureAlgorithm,
@@ -1239,8 +1239,8 @@ pub unsafe extern "C" fn cms_encrypt(
         }) else {
             return -1;
         };
-        let enveloped = match crown::cms::EnvelopedDataBuilder::new(content.to_vec())
-            .add_rsa_recipient(&recipient.0, crown::cms::Cipher::Aes256Cbc, &mut OsRng)
+        let enveloped = match crown::pki::cms::EnvelopedDataBuilder::new(content.to_vec())
+            .add_rsa_recipient(&recipient.0, crown::pki::cms::Cipher::Aes256Cbc, &mut OsRng)
             .build(&mut OsRng)
         {
             Ok(enveloped) => enveloped,
@@ -1279,10 +1279,10 @@ pub unsafe extern "C" fn cms_decrypt(
         let Ok(private_key) = info.decode() else {
             return -1;
         };
-        let Ok(content_info) = crown::pkcs7::ContentInfo::parse(data) else {
+        let Ok(content_info) = crown::pki::pkcs7::ContentInfo::parse(data) else {
             return -1;
         };
-        let Ok(enveloped) = crown::cms::EnvelopedData::from_content_info(&content_info) else {
+        let Ok(enveloped) = crown::pki::cms::EnvelopedData::from_content_info(&content_info) else {
             return -1;
         };
         match enveloped.decrypt_with_key(&private_key, &certificate.0) {
@@ -1311,10 +1311,10 @@ pub unsafe extern "C" fn cms_decrypt_password(
         }) else {
             return -1;
         };
-        let Ok(content_info) = crown::pkcs7::ContentInfo::parse(data) else {
+        let Ok(content_info) = crown::pki::pkcs7::ContentInfo::parse(data) else {
             return -1;
         };
-        let Ok(enveloped) = crown::cms::EnvelopedData::from_content_info(&content_info) else {
+        let Ok(enveloped) = crown::pki::cms::EnvelopedData::from_content_info(&content_info) else {
             return -1;
         };
         match enveloped.decrypt_with_password(password) {
@@ -1342,8 +1342,10 @@ pub unsafe extern "C" fn ocsp_response_verify(
             return -1;
         };
         let parsed = match core::str::from_utf8(response) {
-            Ok(text) if text.contains("-----BEGIN") => crown::ocsp::OcspResponse::from_pem(text),
-            _ => crown::ocsp::OcspResponse::parse(response),
+            Ok(text) if text.contains("-----BEGIN") => {
+                crown::pki::ocsp::OcspResponse::from_pem(text)
+            }
+            _ => crown::pki::ocsp::OcspResponse::parse(response),
         };
         let Ok(parsed) = parsed else {
             return -1;
@@ -1502,10 +1504,11 @@ pub unsafe extern "C" fn cms_authdata_verify(
         let Ok(private_key) = info.decode() else {
             return -1;
         };
-        let Ok(content_info) = crown::pkcs7::ContentInfo::parse(data) else {
+        let Ok(content_info) = crown::pki::pkcs7::ContentInfo::parse(data) else {
             return -1;
         };
-        let Ok(authenticated) = crown::cms::AuthenticatedData::from_content_info(&content_info)
+        let Ok(authenticated) =
+            crown::pki::cms::AuthenticatedData::from_content_info(&content_info)
         else {
             return -1;
         };
@@ -1535,10 +1538,11 @@ pub unsafe extern "C" fn cms_authdata_verify_password(
         }) else {
             return -1;
         };
-        let Ok(content_info) = crown::pkcs7::ContentInfo::parse(data) else {
+        let Ok(content_info) = crown::pki::pkcs7::ContentInfo::parse(data) else {
             return -1;
         };
-        let Ok(authenticated) = crown::cms::AuthenticatedData::from_content_info(&content_info)
+        let Ok(authenticated) =
+            crown::pki::cms::AuthenticatedData::from_content_info(&content_info)
         else {
             return -1;
         };
@@ -1573,8 +1577,10 @@ pub unsafe extern "C" fn ts_verify(
             return -1;
         };
         let parsed = match core::str::from_utf8(response) {
-            Ok(text) if text.contains("-----BEGIN") => crown::ts::TimeStampResp::from_pem(text),
-            _ => crown::ts::TimeStampResp::parse(response),
+            Ok(text) if text.contains("-----BEGIN") => {
+                crown::pki::ts::TimeStampResp::from_pem(text)
+            }
+            _ => crown::pki::ts::TimeStampResp::parse(response),
         };
         let Ok(parsed) = parsed else {
             return -1;
@@ -1582,7 +1588,7 @@ pub unsafe extern "C" fn ts_verify(
         let result = if request.is_empty() {
             parsed.verify(&tsa.0)
         } else {
-            match crown::ts::TimeStampReq::parse(request) {
+            match crown::pki::ts::TimeStampReq::parse(request) {
                 Ok(request) => parsed.verify_request(&tsa.0, &request),
                 Err(_) => return -1,
             }
@@ -1595,7 +1601,7 @@ pub unsafe extern "C" fn ts_verify(
 }
 
 /// An opaque parsed CMP message (RFC 4210).
-pub struct CmpMessage(crown::cmp::PkiMessage);
+pub struct CmpMessage(crown::pki::cmp::PkiMessage);
 
 /// Parse a CMP message from DER or PEM.
 #[unsafe(no_mangle)]
@@ -1604,7 +1610,7 @@ pub unsafe extern "C" fn cmp_message_parse(data: *const u8, len: usize) -> *mut 
         let Some(data) = (unsafe { slice_from_raw_parts(data, len) }) else {
             return std::ptr::null_mut();
         };
-        match crown::cmp::PkiMessage::parse(data) {
+        match crown::pki::cmp::PkiMessage::parse(data) {
             Ok(message) => Box::into_raw(Box::new(CmpMessage(message))),
             Err(_) => std::ptr::null_mut(),
         }
@@ -1637,7 +1643,7 @@ pub unsafe extern "C" fn cmp_message_pvno(message: *const CmpMessage) -> i32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cmp_message_body_kind(message: *const CmpMessage) -> i32 {
     crate::ffi_catch(move || {
-        use crown::cmp::PkiBody;
+        use crown::pki::cmp::PkiBody;
         let Some(message) = (unsafe { ref_from_ptr(message) }) else {
             return -1;
         };
@@ -1811,7 +1817,7 @@ mod tests {
             assert_eq!(cmp_message_verify_signature(std::ptr::null()), -1);
             cmp_message_free(cmp_signed);
 
-            let mut tampered_msg = crown::cmp::PkiMessage::parse(CMP_IR_SIGNED).unwrap();
+            let mut tampered_msg = crown::pki::cmp::PkiMessage::parse(CMP_IR_SIGNED).unwrap();
             let sig = &mut tampered_msg.protection.as_mut().unwrap().value;
             let last = sig.len() - 1;
             sig[last] ^= 0x01;

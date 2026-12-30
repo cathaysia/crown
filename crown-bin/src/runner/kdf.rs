@@ -25,7 +25,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
     };
 
     let derived_key = match algorithm {
-        crate::args::KdfAlgorithm::Pbkdf2 => crown::password_hash::pbkdf2::key(
+        crate::args::KdfAlgorithm::Pbkdf2 => crown::password::pbkdf2::key(
             password_bytes,
             salt_bytes,
             iterations,
@@ -33,9 +33,9 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
             crown::hash::sha256::new256,
         ),
         crate::args::KdfAlgorithm::Scrypt => {
-            crown::password_hash::scrypt::key(password_bytes, salt_bytes, 14, 8, 1, length)?
+            crown::password::scrypt::key(password_bytes, salt_bytes, 14, 8, 1, length)?
         }
-        crate::args::KdfAlgorithm::Argon2 => crown::password_hash::argon2::id_key(
+        crate::args::KdfAlgorithm::Argon2 => crown::password::argon2::id_key(
             password_bytes,
             salt_bytes,
             iterations,
@@ -56,22 +56,22 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
         }
         crate::args::KdfAlgorithm::Bcrypt => {
             let cost = (iterations as f64).log2().round() as u32;
-            crown::password_hash::bcrypt::generate_from_password(password_bytes, cost)?
+            crown::password::bcrypt::generate_from_password(password_bytes, cost)?
         }
-        crate::args::KdfAlgorithm::Pbkdf1 => crown::kdf::pbkdf1::derive(
+        crate::args::KdfAlgorithm::Pbkdf1 => crown::legacy::kdf::pbkdf1::derive(
             crown::envelope::EvpHash::new_sha256,
             password_bytes,
             salt_bytes,
             iterations as u64,
             length,
         )?,
-        crate::args::KdfAlgorithm::Tls1Prf => crown::kdf::tls1_prf::derive(
+        crate::args::KdfAlgorithm::Tls1Prf => crown::hazmat::kdf::tls1_prf::derive(
             crown::envelope::EvpHash::new_sha256_hmac,
             &secret_bytes,
             label.as_bytes(),
             length,
         )?,
-        crate::args::KdfAlgorithm::Sskdf => crown::kdf::sskdf::derive_hash(
+        crate::args::KdfAlgorithm::Sskdf => crown::hazmat::kdf::sskdf::derive_hash(
             crown::envelope::EvpHash::new_sha256,
             &secret_bytes,
             label.as_bytes(),
@@ -79,15 +79,15 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
         )?,
         crate::args::KdfAlgorithm::SshKdf => {
             let typ = match kdf_type.chars().next().unwrap_or('A') {
-                'B' | 'b' => crown::kdf::sshkdf::SshKdfType::B,
-                'C' | 'c' => crown::kdf::sshkdf::SshKdfType::C,
-                'D' | 'd' => crown::kdf::sshkdf::SshKdfType::D,
-                'E' | 'e' => crown::kdf::sshkdf::SshKdfType::E,
-                'F' | 'f' => crown::kdf::sshkdf::SshKdfType::F,
-                _ => crown::kdf::sshkdf::SshKdfType::A,
+                'B' | 'b' => crown::hazmat::kdf::sshkdf::SshKdfType::B,
+                'C' | 'c' => crown::hazmat::kdf::sshkdf::SshKdfType::C,
+                'D' | 'd' => crown::hazmat::kdf::sshkdf::SshKdfType::D,
+                'E' | 'e' => crown::hazmat::kdf::sshkdf::SshKdfType::E,
+                'F' | 'f' => crown::hazmat::kdf::sshkdf::SshKdfType::F,
+                _ => crown::hazmat::kdf::sshkdf::SshKdfType::A,
             };
             // password = shared secret K, salt = exchange hash H, label = session id
-            crown::kdf::sshkdf::derive(
+            crown::hazmat::kdf::sshkdf::derive(
                 crown::envelope::EvpHash::new_sha256,
                 &secret_bytes,
                 salt_bytes,
@@ -96,7 +96,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
                 length,
             )?
         }
-        crate::args::KdfAlgorithm::Pkcs12Kdf => crown::kdf::pkcs12kdf::derive(
+        crate::args::KdfAlgorithm::Pkcs12Kdf => crown::hazmat::kdf::pkcs12kdf::derive(
             crown::envelope::EvpHash::new_sha256,
             password_bytes,
             salt_bytes,
@@ -106,7 +106,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
         )?,
         crate::args::KdfAlgorithm::SrtpKdf => {
             // password = master key, salt = master salt, label = RFC 3711 label
-            crown::kdf::srtpkdf::derive_aes_cm(
+            crown::hazmat::kdf::srtpkdf::derive_aes_cm(
                 &secret_bytes,
                 salt_bytes,
                 &[],
@@ -114,14 +114,14 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
                 srtp_label,
             )?
         }
-        crate::args::KdfAlgorithm::X963Kdf => crown::kdf::sskdf::x963_derive_hash(
+        crate::args::KdfAlgorithm::X963Kdf => crown::hazmat::kdf::sskdf::x963_derive_hash(
             crown::envelope::EvpHash::new_sha256,
             &secret_bytes,
             label.as_bytes(),
             length,
         )?,
         crate::args::KdfAlgorithm::X942Kdf => {
-            use crown::kdf::x942kdf::{derive, CekAlg};
+            use crown::hazmat::kdf::x942kdf::{derive, CekAlg};
             // password = Z (shared secret); label = empty; partyU/partyV from salt
             let cek = match id {
                 1 => CekAlg::Aes128Wrap,
@@ -142,9 +142,9 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
             )?
         }
         crate::args::KdfAlgorithm::Krb5Kdf => {
-            use crown::block::aes::Aes;
-            use crown::block::des::TripleDes;
-            use crown::kdf::krb5kdf::{derive, derive_des3};
+            use crown::hazmat::block::aes::Aes;
+            use crown::hazmat::kdf::krb5kdf::{derive, derive_des3};
+            use crown::legacy::block::des::TripleDes;
             // secret = cipher key; salt = constant; id: 1=AES, 2=3DES
             match id {
                 1 => {
@@ -158,7 +158,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
             }
         }
         crate::args::KdfAlgorithm::Kbkdf => {
-            use crown::kdf::kbkdf::{derive_hmac, FixedInput, Mode};
+            use crown::hazmat::kdf::kbkdf::{derive_hmac, FixedInput, Mode};
             let fi = FixedInput {
                 label: label.as_bytes(),
                 context: salt_bytes,
@@ -176,7 +176,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
             )?
         }
         crate::args::KdfAlgorithm::Ikev2Kdf => {
-            use crown::kdf::ikev2kdf::seedkey_gen;
+            use crown::hazmat::kdf::ikev2kdf::seedkey_gen;
             // password = DH secret; salt = Ni||Nr concatenated
             let mid = salt_bytes.len() / 2;
             let (ni, nr) = salt_bytes.split_at(mid);
@@ -192,7 +192,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
     let output = if hex {
         hex::encode(&derived_key)
     } else if base64 {
-        crown::asn1::pem::base64_encode(&derived_key)
+        crown::pki::asn1::pem::base64_encode(&derived_key)
     } else {
         String::from_utf8_lossy(&derived_key).to_string()
     };

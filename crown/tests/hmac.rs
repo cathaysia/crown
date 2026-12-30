@@ -1,3 +1,6 @@
+use crown::hazmat::envelope::EvpHashHazmatExt;
+#[cfg(feature = "legacy")]
+use crown::legacy::envelope::EvpHashLegacyExt;
 use crown::{core::Update, envelope::EvpHash, error::CryptoResult, hash::HashUser, mac::hmac};
 
 use crate::wycheproof::mac::{MacTestFile, MacTestGroup, MacTestVector};
@@ -94,6 +97,7 @@ fn test_pyca_hmac_vectors() {
         #[cfg(feature = "legacy")]
         ("rfc-2202-md5.txt", EvpHash::new_md5_hmac),
         ("rfc-2202-sha1.txt", EvpHash::new_sha1_hmac),
+        #[cfg(feature = "legacy")]
         ("rfc-2286-ripemd160.txt", EvpHash::new_ripemd160_hmac),
         ("rfc-4231-sha224.txt", EvpHash::new_sha224_hmac),
         ("rfc-4231-sha256.txt", EvpHash::new_sha256_hmac),

@@ -4,8 +4,8 @@
 //! The fixture was generated with the CLI as documented in
 //! `tests/data/pki/pki_match_SOURCE.txt`.
 
-use crown::asn1::pem;
-use crown::asn1::time::Asn1Time;
+use crown::pki::asn1::pem;
+use crown::pki::asn1::time::Asn1Time;
 use crown::x509::extensions::{key_usage, subject_alt_name, GeneralName, KeyUsage};
 use crown::x509::keys::{PrivateKeyInfo, SubjectPublicKeyInfo};
 use crown::x509::name::Name;
@@ -54,13 +54,13 @@ fn extension_request_parses_from_an_openssl_csr() {
             .unwrap_or_else(|| panic!("extension {:?} absent", arcs))
     };
 
-    let basic = by_oid(crown::asn1::oid::OID_BASIC_CONSTRAINTS);
+    let basic = by_oid(crown::pki::asn1::oid::OID_BASIC_CONSTRAINTS);
     assert!(matches!(
         basic.parsed().unwrap(),
         crown::x509::ParsedExtension::BasicConstraints(constraints) if !constraints.ca
     ));
 
-    let usage = by_oid(crown::asn1::oid::OID_KEY_USAGE);
+    let usage = by_oid(crown::pki::asn1::oid::OID_KEY_USAGE);
     assert!(usage.critical);
     let crown::x509::ParsedExtension::KeyUsage(usage) = usage.parsed().unwrap() else {
         panic!("not keyUsage");
@@ -68,14 +68,14 @@ fn extension_request_parses_from_an_openssl_csr() {
     assert!(usage.digital_signature && usage.key_encipherment);
     assert!(!usage.key_cert_sign);
 
-    let eku = by_oid(crown::asn1::oid::OID_EXTENDED_KEY_USAGE);
+    let eku = by_oid(crown::pki::asn1::oid::OID_EXTENDED_KEY_USAGE);
     let crown::x509::ParsedExtension::ExtendedKeyUsage(eku) = eku.parsed().unwrap() else {
         panic!("not extKeyUsage");
     };
-    assert!(eku.contains(crown::asn1::oid::OID_KP_SERVER_AUTH));
-    assert!(eku.contains(crown::asn1::oid::OID_KP_CLIENT_AUTH));
+    assert!(eku.contains(crown::pki::asn1::oid::OID_KP_SERVER_AUTH));
+    assert!(eku.contains(crown::pki::asn1::oid::OID_KP_CLIENT_AUTH));
 
-    let san = by_oid(crown::asn1::oid::OID_SUBJECT_ALT_NAME);
+    let san = by_oid(crown::pki::asn1::oid::OID_SUBJECT_ALT_NAME);
     let crown::x509::ParsedExtension::SubjectAltName(names) = san.parsed().unwrap() else {
         panic!("not subjectAltName");
     };
@@ -91,7 +91,7 @@ fn extension_request_parses_from_an_openssl_csr() {
         .find(|attribute| {
             attribute
                 .oid
-                .matches(crown::asn1::oid::OID_PKCS9_EXTENSION_REQUEST)
+                .matches(crown::pki::asn1::oid::OID_PKCS9_EXTENSION_REQUEST)
         })
         .expect("extensionRequest attribute");
     assert_eq!(rebuilt.encode(), original.encode());
@@ -139,7 +139,7 @@ fn certificates_can_carry_the_requested_extensions() {
     ];
     let attribute = crown::x509::attribute::extension_request(&extensions);
     let encoded = attribute.encode();
-    let mut reader = crown::asn1::der::Reader::new(&encoded);
+    let mut reader = crown::pki::asn1::der::Reader::new(&encoded);
     let reparsed_attribute = crown::x509::Attribute::parse(&mut reader).unwrap();
     let parsed = crown::x509::attribute::parse_extension_request(&reparsed_attribute).unwrap();
     assert_eq!(parsed.len(), 2);

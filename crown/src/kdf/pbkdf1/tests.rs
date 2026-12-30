@@ -1,5 +1,7 @@
 use super::*;
 use crate::envelope::EvpHash;
+use crate::hazmat::envelope::EvpHashHazmatExt;
+use crate::legacy::envelope::EvpHashLegacyExt;
 
 fn hex_to_bytes(s: &str) -> alloc::vec::Vec<u8> {
     (0..s.len())

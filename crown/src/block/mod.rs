@@ -96,7 +96,7 @@ pub const MAX_BLOCK_SIZE: usize = 144;
 
 /// A block cipher keyed with a fixed key, operating on single fixed-size blocks.
 ///
-/// Higher-level modes ([`crate::modes`]) and AEADs ([`crate::aead`]) build on
+/// Higher-level modes ([`crate::hazmat::modes`]) and AEADs ([`crate::aead`]) build on
 /// top of this trait.
 pub trait BlockCipher {
     /// The cipher's block size in bytes.

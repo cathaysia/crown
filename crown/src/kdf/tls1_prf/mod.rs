@@ -47,13 +47,13 @@ pub fn derive_md5_sha1(secret: &[u8], seed: &[u8], key_len: usize) -> CryptoResu
 
     let l_s = secret.len().div_ceil(2);
     let md5 = Zeroizing::new(p_hash(
-        EvpHash::new_md5_hmac,
+        EvpHash::new_md5_hmac_internal,
         &secret[..l_s],
         seed,
         key_len,
     )?);
     let sha1 = Zeroizing::new(p_hash(
-        EvpHash::new_sha1_hmac,
+        EvpHash::new_sha1_hmac_internal,
         &secret[secret.len() - l_s..],
         seed,
         key_len,

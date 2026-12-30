@@ -28,7 +28,7 @@ Try Crown online without installation — encrypt, decrypt, hash and more in you
 
 ## Features
 
-* **API-first design**: clean and intuitive, minimal boilerplate
+* **Three-tier API hierarchy**: modern, safe-by-default algorithms live at the crate root (`crown::aead`, `crown::hash`, `crown::mac`, `crown::kdf`, `crown::password`, `crown::ed25519`, `crown::ml_kem`, `crown::x509`, `crown::pki`, …); low-level / unauthenticated building blocks live under `crown::hazmat`; broken/obsolete algorithms are isolated under `crown::legacy` *(opt-in `legacy` feature)*
 * **First-class documentation**: comprehensive guides, examples, and references to get you started quickly — see [docs.rs](https://docs.rs/crown/latest/crown/)
 * **`no_std` support**: works in embedded and bare-metal environments
 * **Modern cryptographic primitives**: symmetric/asymmetric encryption, hashing, AEAD, post-quantum cryptography, and PKI
@@ -41,18 +41,18 @@ Try Crown online without installation — encrypt, decrypt, hash and more in you
 | Feature | Default | Implies | Description |
 |---|---|---|---|
 | `std` | Yes | `alloc`, `getrandom` | Standard library support and OS CSPRNG |
-| `alloc` | via `std` | — | Heap-allocated APIs (`envelope`, `drbg`, `rsa`, `dh`, `ed448`, `hpke`, `modes::{cts, ff1, kw}`, etc.) |
+| `alloc` | via `std` | — | Heap-allocated APIs (`envelope`, `rng::drbg`, `rsa`, `ed448`, `hpke`, `mac::kmac`, `hazmat::{dh, kdf, modes::{cts, ff1, kw}}`, etc.) |
 | `getrandom` | via `std` | — | OS CSPRNG (`crown::rng::{OsRng, fill_os_random}` and OS-seeded DRBGs) |
 | `rand-core` | No | — | `rand_core` 0.9 trait interoperability (`RandCoreAdapter` and RNG/DRBG traits) |
-| `password` | Yes | `alloc` | Password hashing schemes (Argon2, scrypt, bcrypt, PBKDF2, PBES2) |
+| `password` | Yes | `alloc` | Password hashing (`crown::password::{argon2, scrypt, pbkdf2, bcrypt}`) and `crown::hazmat::pbes2` |
 | `marshal` | Yes | — | Hash state serialization and deserialization (`Marshalable`) |
-| `asymmetric` | Yes | — | Classical asymmetric cryptography (ECDH/ECDSA, Ed25519, X25519/X448, SM2 without `alloc`; plus RSA, Ed448, HPKE, DH with `alloc`) |
-| `pqc` | Yes | `alloc` | Post-quantum cryptography (ML-KEM, ML-DSA, SLH-DSA) |
-| `pki` | Yes | `alloc`, `asymmetric`, `pqc` | ASN.1, X.509, PKCS#7, PKCS#12, CMS, OCSP, CMP, CRMF, RFC 3161 TS |
+| `asymmetric` | Yes | — | Classical asymmetric cryptography (`ed25519`, `x25519`, `ecdsa`, `ecdh`, `sm2`, `x448` without `alloc`; plus `rsa`, `ed448`, `hpke`, `hazmat::dh`, and `legacy::dsa` with `alloc`) |
+| `pqc` | Yes | `alloc` | Post-quantum cryptography (`ml_kem`, `ml_dsa`, `slh_dsa`) |
+| `pki` | Yes | `alloc`, `asymmetric`, `pqc` | `x509` and `pki::{asn1, pkcs7, pkcs12, cms, ocsp, cmp, crmf, ts}` |
 | `platform-cert` | No | `std`, `pki` | OS certificate verification & system root store loading (`x509::Store::system`, modeled after Go `crypto/x509.SystemCertPool`) |
 | `asm` | Yes | — | Vetted hardware acceleration: cross-OS `core::arch` SIMD intrinsics + Tier-1 ELF `x86_64`/`aarch64` assembly (see matrix below) |
 | `asm-experimental` | No | `asm` | Experimental assembly backends (Montgomery/RSAZ `bn`, `ec`/`nistz256`, `ed25519`/`x25519`, `ml_dsa` NTT, `sm3`, `sm4`, `xts_avx512`, and `riscv64` assembly) |
-| `legacy` | No | — | Legacy and cryptographically broken algorithms (MD2/MD4/MD5/Whirlpool/MDC-2, DES/3DES/DESX/Blowfish/RC2/RC4/…, ECB/CFB/OFB, CBC-HMAC, PBKDF1, DSA) |
+| `legacy` | No | — | Legacy and cryptographically broken algorithms under `crown::legacy::*` (MD2/MD4/MD5/RIPEMD-160/Whirlpool/MDC-2, DES/3DES/DESX/Blowfish/RC2/RC4/…, ECB/CFB/OFB, CBC-HMAC, PBKDF1, DSA) |
 
 ### Minimal `no_std` symmetric-only usage
 
@@ -64,7 +64,7 @@ crown = { version = "0.34", default-features = false }
 ```
 
 ```rust
-use crown::aead::{chacha20poly1305::ChaCha20Poly1305, Aead};
+use crown::aead::{Aead, ChaCha20Poly1305};
 use crown::hash::sha256::sum256;
 
 let digest = sum256(b"hello world");
@@ -94,8 +94,8 @@ As noted in the disclaimer above, **crown has not undergone a formal third-party
 * **Deterministic & strict signatures**: Built-in RFC 6979 deterministic ECDSA signing avoids nonce-reuse pitfalls, and `crown::ed25519` provides both strict single-signature verification (`verify_strict`, rejecting non-canonical encodings and small-order torsion points) and zero-allocation randomized batch verification (`verify_batch`).
 * **Zeroization on drop**: Secret keys, cipher/MAC schedules, and DRBG internal state are scrubbed on drop via `zeroize`.
 * **CSPRNG & `rand_core` support**: OS-backed randomness is available through `crown::rng::{OsRng, fill_os_random}` (`getrandom`, enabled by `std`) and OS-seeded NIST SP 800-90A `HmacDrbg` / `HashDrbg`, with `rand_core` 0.9 trait adapters (`RandCoreAdapter`) behind `rand-core`.
-* **Thread safety**: High-level `envelope::Evp*` types (`EvpHash`, `EvpMac`, `EvpAeadCipher`, `EvpBlockCipher`, `EvpStreamCipher`, `EvpXts`) are `Send + Sync`.
-* **Legacy isolation**: Broken and legacy algorithms are excluded by default and require explicit opt-in via `feature = "legacy"`.
+* **Thread safety**: High-level `envelope::Evp*` types (`EvpHash`, `EvpMac`, `EvpXof`, `EvpAeadCipher`, plus `hazmat::envelope::{EvpBlockCipher, EvpStreamCipher, EvpXts}`) are `Send + Sync`.
+* **Hazard & legacy namespace isolation**: Low-level/unauthenticated primitives live explicitly under `crown::hazmat::*`, while broken and legacy algorithms are excluded by default and isolated under `crown::legacy::*` behind `feature = "legacy"` (surviving Cargo feature unification).
 
 ## Hardware Acceleration Platform Matrix
 

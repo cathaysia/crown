@@ -1,5 +1,6 @@
 use super::*;
-use crown::envelope::EvpStreamCipher;
+use crown::hazmat::envelope::EvpStreamCipher;
+use crown::legacy::envelope::EvpStreamLegacyExt;
 
 pub struct StreamCipher(EvpStreamCipher);
 

@@ -6,10 +6,10 @@
 //! pure streaming CBC transform that keeps its chaining state across calls.
 
 use super::*;
-use crown::block::aes::Aes;
 use crown::error::CryptoResult;
-use crown::modes::cbc::Cbc;
-use crown::modes::{BlockDecryptor, BlockEncryptor};
+use crown::hazmat::block::aes::Aes;
+use crown::hazmat::modes::cbc::Cbc;
+use crown::hazmat::modes::{BlockDecryptor, BlockEncryptor};
 
 /// CBC chaining state, in the requested direction.
 pub struct CbcHandle {

@@ -1,15 +1,15 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
-use crown::block::aes::Aes;
+use crown::hazmat::block::aes::Aes;
+use crown::hazmat::modes::ctr::Ctr;
+use crown::hazmat::modes::xts::Xts;
+use crown::hazmat::modes::{cbc::Cbc, BlockDecryptor, BlockEncryptor};
+use crown::hazmat::stream::StreamCipher;
 #[cfg(feature = "legacy")]
-use crown::modes::cfb::Cfb;
-use crown::modes::ctr::Ctr;
+use crown::legacy::modes::cfb::Cfb;
 #[cfg(feature = "legacy")]
-use crown::modes::ofb::Ofb;
-use crown::modes::xts::Xts;
-use crown::modes::{cbc::Cbc, BlockDecryptor, BlockEncryptor};
-use crown::stream::StreamCipher;
+use crown::legacy::modes::ofb::Ofb;
 
 fn bench_cbc(c: &mut Criterion) {
     let key = [0x42u8; 16];
@@ -149,16 +149,18 @@ fn bench_key_wrap(c: &mut Criterion) {
 
     for size in [32, 256] {
         let pt = vec![0u8; size];
-        let ct = crown::modes::kw::key_wrap(&aes, &pt).unwrap();
-        assert_eq!(crown::modes::kw::key_unwrap(&aes, &ct).unwrap(), pt);
+        let ct = crown::hazmat::modes::kw::key_wrap(&aes, &pt).unwrap();
+        assert_eq!(crown::hazmat::modes::kw::key_unwrap(&aes, &ct).unwrap(), pt);
 
         let mut group = c.benchmark_group(format!("aes128_kw_{size}"));
         group.throughput(Throughput::Bytes(size as u64));
         group.bench_function(format!("crown_wrap_{size}"), |b| {
-            b.iter(|| black_box(crown::modes::kw::key_wrap(&aes, black_box(&pt)).unwrap()))
+            b.iter(|| black_box(crown::hazmat::modes::kw::key_wrap(&aes, black_box(&pt)).unwrap()))
         });
         group.bench_function(format!("crown_unwrap_{size}"), |b| {
-            b.iter(|| black_box(crown::modes::kw::key_unwrap(&aes, black_box(&ct)).unwrap()))
+            b.iter(|| {
+                black_box(crown::hazmat::modes::kw::key_unwrap(&aes, black_box(&ct)).unwrap())
+            })
         });
         group.finish();
     }
@@ -168,7 +170,9 @@ fn bench_key_wrap(c: &mut Criterion) {
     let mut group = c.benchmark_group("aes128_kwp");
     group.throughput(Throughput::Bytes(100));
     group.bench_function("crown_wrap_padded", |b| {
-        b.iter(|| black_box(crown::modes::kw::key_wrap_padded(&aes, black_box(&pt)).unwrap()))
+        b.iter(|| {
+            black_box(crown::hazmat::modes::kw::key_wrap_padded(&aes, black_box(&pt)).unwrap())
+        })
     });
     group.finish();
 }
@@ -178,9 +182,9 @@ fn bench_ff1(c: &mut Criterion) {
     let tweak = [0x24u8; 7];
     let numeral = "1234567890123456789";
 
-    let ct = crown::modes::ff1::ff1_encrypt_decimal(&key, &tweak, numeral).unwrap();
+    let ct = crown::hazmat::modes::ff1::ff1_encrypt_decimal(&key, &tweak, numeral).unwrap();
     assert_eq!(
-        crown::modes::ff1::ff1_decrypt_decimal(&key, &tweak, &ct).unwrap(),
+        crown::hazmat::modes::ff1::ff1_decrypt_decimal(&key, &tweak, &ct).unwrap(),
         numeral
     );
 
@@ -189,13 +193,17 @@ fn bench_ff1(c: &mut Criterion) {
     group.bench_function("crown_encrypt", |b| {
         b.iter(|| {
             black_box(
-                crown::modes::ff1::ff1_encrypt_decimal(black_box(&key), &tweak, numeral).unwrap(),
+                crown::hazmat::modes::ff1::ff1_encrypt_decimal(black_box(&key), &tweak, numeral)
+                    .unwrap(),
             )
         })
     });
     group.bench_function("crown_decrypt", |b| {
         b.iter(|| {
-            black_box(crown::modes::ff1::ff1_decrypt_decimal(black_box(&key), &tweak, &ct).unwrap())
+            black_box(
+                crown::hazmat::modes::ff1::ff1_decrypt_decimal(black_box(&key), &tweak, &ct)
+                    .unwrap(),
+            )
         })
     });
     group.finish();
@@ -204,7 +212,7 @@ fn bench_ff1(c: &mut Criterion) {
 fn bench_cts(c: &mut Criterion) {
     let key = [0x42u8; 16];
     let iv = [0x24u8; 16];
-    let cts = crown::modes::cts::Cts::new(Aes::new(&key).unwrap(), &iv).unwrap();
+    let cts = crown::hazmat::modes::cts::Cts::new(Aes::new(&key).unwrap(), &iv).unwrap();
 
     for size in [512, 4096] {
         let pt = vec![0u8; size];

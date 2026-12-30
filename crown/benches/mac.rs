@@ -1,9 +1,9 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use std::hint::black_box;
 
-use crown::block::aes::Aes;
 use crown::core::Update;
 use crown::hash::Hash;
+use crown::hazmat::block::aes::Aes;
 
 fn bench_kmac(c: &mut Criterion) {
     let key = [0x42u8; 32];
@@ -67,7 +67,8 @@ fn bench_gmac(c: &mut Criterion) {
         group.bench_function(format!("crown_{size}"), |b| {
             b.iter(|| {
                 black_box(
-                    crown::mac::gmac::sum(Aes::new(&key).unwrap(), &iv, black_box(&data)).unwrap(),
+                    crown::hazmat::mac::gmac::sum(Aes::new(&key).unwrap(), &iv, black_box(&data))
+                        .unwrap(),
                 )
             })
         });
@@ -95,7 +96,7 @@ fn bench_siphash(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(size as u64));
 
         group.bench_function(format!("crown_{size}"), |b| {
-            b.iter(|| black_box(crown::mac::siphash::sum(black_box(&data), &key)))
+            b.iter(|| black_box(crown::hazmat::mac::siphash::sum(black_box(&data), &key)))
         });
         group.bench_function(format!("rustcrypto_{size}"), |b| {
             use siphasher::sip::SipHasher;

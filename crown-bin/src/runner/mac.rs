@@ -14,7 +14,7 @@ pub fn run_mac(args: ArgsMac) -> anyhow::Result<()> {
             }
             let mut k = [0u8; 16];
             k.copy_from_slice(&key);
-            let mut h = crown::mac::siphash::SipHash::new(&k, args.length)?;
+            let mut h = crown::hazmat::mac::siphash::SipHash::new(&k, args.length)?;
             h.update(&data);
             h.finalize_vec()
         }
@@ -29,7 +29,7 @@ pub fn run_mac(args: ArgsMac) -> anyhow::Result<()> {
             h.finalize_vec(args.length)
         }
         MacAlgorithm::CmacAes => {
-            use crown::block::aes::Aes;
+            use crown::hazmat::block::aes::Aes;
             use crown::mac::cmac::Cmac;
             let cipher = Aes::new(&key)?;
             let mut h = Cmac::<Aes, 16>::new(cipher)?;
@@ -42,8 +42,8 @@ pub fn run_mac(args: ArgsMac) -> anyhow::Result<()> {
             }
             let mut iv = [0u8; 12];
             iv.copy_from_slice(&custom);
-            let cipher = crown::block::aes::Aes::new(&key)?;
-            let mut h = crown::mac::gmac::Gmac::new(cipher, &iv)?;
+            let cipher = crown::hazmat::block::aes::Aes::new(&key)?;
+            let mut h = crown::hazmat::mac::gmac::Gmac::new(cipher, &iv)?;
             h.update(&data);
             h.finalize().to_vec()
         }

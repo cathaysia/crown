@@ -1,10 +1,8 @@
 use alloc::boxed::Box;
 
-use crown::aead::chacha20poly1305::ChaCha20Poly1305;
-use crown::aead::gcm::Gcm;
-use crown::aead::Aead;
-use crown::block::aes::Aes;
-use crown::block::BlockCipher;
+use crown::aead::{Aead, AesGcm, ChaCha20Poly1305};
+use crown::hazmat::block::aes::Aes;
+use crown::hazmat::block::BlockCipher;
 use rustls::crypto::cipher::{AeadKey, Iv, Nonce, NONCE_LEN};
 use rustls::quic;
 use rustls::Error;
@@ -64,10 +62,7 @@ impl quic::Algorithm for KeyBuilder {
 
         match self.kind {
             AeadKind::Aes128Gcm | AeadKind::Aes256Gcm => {
-                let aead = Aes::new(key.as_ref())
-                    .expect("rustls supplies valid AES key length")
-                    .to_gcm()
-                    .expect("AES-GCM initialization cannot fail");
+                let aead = AesGcm::new(key.as_ref()).expect("rustls supplies valid AES key length");
                 Box::new(PacketKey {
                     aead,
                     iv,

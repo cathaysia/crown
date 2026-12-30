@@ -6,6 +6,7 @@ use crate::{
     block::{aes::Aes, sm4::Sm4},
     envelope::EvpAeadCipher,
     error::CryptoError,
+    hazmat::envelope::EvpAeadHazmatExt,
 };
 use hex;
 

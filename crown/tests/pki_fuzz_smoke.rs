@@ -9,21 +9,23 @@
 
 use std::path::{Path, PathBuf};
 
-use crown::asn1::der::{self, Reader};
-use crown::asn1::oid::{self, ObjectIdentifier};
-use crown::asn1::pem;
-use crown::asn1::time::Asn1Time;
-use crown::cmp::PkiMessage;
-use crown::cms::{
+use crown::error::CryptoError;
+use crown::pki::asn1::der::{self, Reader};
+use crown::pki::asn1::oid::{self, ObjectIdentifier};
+use crown::pki::asn1::pem;
+use crown::pki::asn1::time::Asn1Time;
+use crown::pki::cmp::PkiMessage;
+use crown::pki::cms::{
     AuthEnvelopedData, AuthenticatedData, ContentCipher, DigestedData, EncryptedContentInfo,
     EncryptedData, EnvelopedData, KekRecipientInfo, PasswordRecipientInfo, RecipientInfo,
 };
-use crown::crmf::{CertReqMessages, CertTemplate, EncryptedValue, PbmParameter};
-use crown::error::CryptoError;
-use crown::ocsp::{BasicOcspResponse, OcspRequest, OcspResponse};
-use crown::pkcs12::{self, MacData, Pfx};
-use crown::pkcs7::{ContentInfo, Pkcs7, SignedData};
-use crown::ts::{SigningCertificate, SigningCertificateV2, TimeStampReq, TimeStampResp, TstInfo};
+use crown::pki::crmf::{CertReqMessages, CertTemplate, EncryptedValue, PbmParameter};
+use crown::pki::ocsp::{BasicOcspResponse, OcspRequest, OcspResponse};
+use crown::pki::pkcs12::{self, MacData, Pfx};
+use crown::pki::pkcs7::{ContentInfo, Pkcs7, SignedData};
+use crown::pki::ts::{
+    SigningCertificate, SigningCertificateV2, TimeStampReq, TimeStampResp, TstInfo,
+};
 use crown::x509::ac::AttributeCertificate;
 use crown::x509::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
 use crown::x509::cert::Certificate;
@@ -1055,7 +1057,7 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
 
     let kek = KekRecipientInfo {
         version: 4,
-        kekid: crown::cms::KekIdentifier {
+        kekid: crown::pki::cms::KekIdentifier {
             key_id: b"id".to_vec(),
             date: None,
             other: None,

@@ -1,5 +1,8 @@
 mod utils;
 
+use crown::hazmat::envelope::EvpHashHazmatExt;
+#[cfg(feature = "legacy")]
+use crown::legacy::envelope::EvpHashLegacyExt;
 use crown::{core::Update, envelope::EvpHash, error::CryptoResult};
 
 #[test]

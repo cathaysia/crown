@@ -11,8 +11,8 @@ use crate::ecdsa::{DigestId, EcdsaSignature};
 use crate::ed25519::Ed25519Signature;
 use crate::ed448::Ed448Signature;
 use crate::envelope::EvpHash;
+use crate::envelope::HashFactory;
 use crate::error::{CryptoError, CryptoResult};
-use crate::kdf::HashFactory;
 use crate::ml_dsa::MlDsaVariant;
 use crate::slh_dsa::SlhDsaVariant;
 use crate::sm2::Sm2Signature;
@@ -182,12 +182,12 @@ impl Hash {
     pub fn factory(self) -> HashFactory {
         match self {
             #[cfg(feature = "legacy")]
-            Hash::Md2 => EvpHash::new_md2,
+            Hash::Md2 => EvpHash::new_md2_internal,
             #[cfg(feature = "legacy")]
-            Hash::Md4 => EvpHash::new_md4,
+            Hash::Md4 => EvpHash::new_md4_internal,
             #[cfg(feature = "legacy")]
-            Hash::Md5 => EvpHash::new_md5,
-            Hash::Sha1 => EvpHash::new_sha1,
+            Hash::Md5 => EvpHash::new_md5_internal,
+            Hash::Sha1 => EvpHash::new_sha1_internal,
             Hash::Sha224 => EvpHash::new_sha224,
             Hash::Sha256 => EvpHash::new_sha256,
             Hash::Sha384 => EvpHash::new_sha384,
@@ -199,7 +199,7 @@ impl Hash {
             Hash::Sha3_384 => EvpHash::new_sha3_384,
             Hash::Sha3_512 => EvpHash::new_sha3_512,
             Hash::Sm3 => EvpHash::new_sm3,
-            Hash::Ripemd160 => EvpHash::new_ripemd160,
+            Hash::Ripemd160 => EvpHash::new_ripemd160_internal,
         }
     }
 
@@ -234,12 +234,12 @@ impl Hash {
     pub(crate) fn hmac(self, key: &[u8], msg: &[u8]) -> CryptoResult<Vec<u8>> {
         let mut mac = match self {
             #[cfg(feature = "legacy")]
-            Hash::Md2 => EvpHash::new_md2_hmac(key),
+            Hash::Md2 => EvpHash::new_md2_hmac_internal(key),
             #[cfg(feature = "legacy")]
-            Hash::Md4 => EvpHash::new_md4_hmac(key),
+            Hash::Md4 => EvpHash::new_md4_hmac_internal(key),
             #[cfg(feature = "legacy")]
-            Hash::Md5 => EvpHash::new_md5_hmac(key),
-            Hash::Sha1 => EvpHash::new_sha1_hmac(key),
+            Hash::Md5 => EvpHash::new_md5_hmac_internal(key),
+            Hash::Sha1 => EvpHash::new_sha1_hmac_internal(key),
             Hash::Sha224 => EvpHash::new_sha224_hmac(key),
             Hash::Sha256 => EvpHash::new_sha256_hmac(key),
             Hash::Sha384 => EvpHash::new_sha384_hmac(key),
@@ -251,7 +251,7 @@ impl Hash {
             Hash::Sha3_384 => EvpHash::new_sha3_384_hmac(key),
             Hash::Sha3_512 => EvpHash::new_sha3_512_hmac(key),
             Hash::Sm3 => EvpHash::new_sm3_hmac(key),
-            Hash::Ripemd160 => EvpHash::new_ripemd160_hmac(key),
+            Hash::Ripemd160 => EvpHash::new_ripemd160_hmac_internal(key),
         }?;
         mac.update(msg);
         Ok(mac.sum())

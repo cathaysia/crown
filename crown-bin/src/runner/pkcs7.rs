@@ -2,8 +2,8 @@ use std::fmt::Write as _;
 
 use crate::args::{ArgsPkcs7, Pkcs7Op};
 use crate::utils::pki::{self, FileRng};
-use crown::asn1::pem;
-use crown::pkcs7::{Pkcs7, SignedData, SignerIdentifier};
+use crown::pki::asn1::pem;
+use crown::pki::pkcs7::{Pkcs7, SignedData, SignerIdentifier};
 use crown::x509::Hash;
 
 pub fn run_pkcs7(args: ArgsPkcs7) -> anyhow::Result<()> {
@@ -58,7 +58,7 @@ pub fn run_pkcs7(args: ArgsPkcs7) -> anyhow::Result<()> {
             out,
             sm2_id,
         } => {
-            use crown::cms::{SignedDataMultiBuilder, SignerSpec};
+            use crown::pki::cms::{SignedDataMultiBuilder, SignerSpec};
             let content = std::fs::read(&input)?;
             if keys.len() != certs.len() {
                 anyhow::bail!("--key and --cert must be given the same number of times");
@@ -124,9 +124,9 @@ pub fn run_pkcs7(args: ArgsPkcs7) -> anyhow::Result<()> {
             kek_id,
             out,
         } => {
-            use crown::cms::AuthenticatedData;
+            use crown::pki::cms::AuthenticatedData;
             let der = pki::load_der_payload(&input)?;
-            let content_info = crown::pkcs7::ContentInfo::parse(&der)?;
+            let content_info = crown::pki::pkcs7::ContentInfo::parse(&der)?;
             let authenticated = AuthenticatedData::from_content_info(&content_info)?;
             let plaintext = if let Some(password) = &password {
                 authenticated.verify_with_password(password.as_bytes())?
@@ -254,17 +254,17 @@ fn run_encrypt(
     der: bool,
     out: Option<String>,
 ) -> anyhow::Result<()> {
-    use crown::cms::EnvelopedDataBuilder;
+    use crown::pki::cms::EnvelopedDataBuilder;
     let content = std::fs::read(&input)?;
     let mut builder = EnvelopedDataBuilder::new(content);
     let cipher = cipher.map(pki::cms_cipher_from_cli);
     for path in &recipients {
         let certificate = pki::load_certificate(path)?;
-        let cipher = cipher.unwrap_or(crown::cms::Cipher::Aes256Cbc);
+        let cipher = cipher.unwrap_or(crown::pki::cms::Cipher::Aes256Cbc);
         builder = builder.add_rsa_recipient(&certificate, cipher, &mut FileRng);
     }
     if let Some(password) = &password {
-        let cipher = cipher.unwrap_or(crown::cms::Cipher::Aes256Cbc);
+        let cipher = cipher.unwrap_or(crown::pki::cms::Cipher::Aes256Cbc);
         builder = builder.add_password_recipient(password.as_bytes(), cipher, iterations);
     }
     if recipients.is_empty() && password.is_none() {
@@ -288,9 +288,9 @@ fn run_decrypt(
     password: Option<String>,
     out: Option<String>,
 ) -> anyhow::Result<()> {
-    use crown::cms::EnvelopedData;
+    use crown::pki::cms::EnvelopedData;
     let der = pki::load_der_payload(&input)?;
-    let content_info = crown::pkcs7::ContentInfo::parse(&der)?;
+    let content_info = crown::pki::pkcs7::ContentInfo::parse(&der)?;
     let enveloped = EnvelopedData::from_content_info(&content_info)?;
     let plaintext = if let Some(password) = &password {
         enveloped.decrypt_with_password(password.as_bytes())?

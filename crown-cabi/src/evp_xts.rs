@@ -1,5 +1,5 @@
 use super::*;
-use crown::envelope::EvpXts;
+use crown::hazmat::envelope::EvpXts;
 
 pub struct Xts(EvpXts);
 

@@ -14,7 +14,7 @@
 //!   OpenSSL `ts` command.
 //!
 //! ```
-//! use crown::ts::{TimeStampReq, TimeStampResp};
+//! use crown::pki::ts::{TimeStampReq, TimeStampResp};
 //! use crown::x509::algorithm::Hash;
 //! use crown::x509::cert::Certificate;
 //!

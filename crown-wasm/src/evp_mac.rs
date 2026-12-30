@@ -1,5 +1,6 @@
 use crown::core::Update;
 use crown::envelope::EvpMac;
+use crown::hazmat::envelope::EvpMacHazmatExt;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]

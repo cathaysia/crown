@@ -1,8 +1,12 @@
 use clap::{Parser, ValueEnum};
 use crown::{
-    envelope::{EvpAeadCipher, EvpBlockCipher, EvpStreamCipher, EvpXts},
+    envelope::EvpAeadCipher,
     error::CryptoResult,
-    padding::Padding,
+    hazmat::{
+        envelope::{EvpAeadHazmatExt, EvpBlockCipher, EvpStreamCipher, EvpXts},
+        padding::{self, Padding},
+    },
+    legacy::envelope::{EvpAeadLegacyExt, EvpBlockLegacyExt, EvpStreamLegacyExt},
 };
 use strum_macros::EnumString;
 
@@ -64,12 +68,12 @@ pub enum PaddingMode {
 impl From<PaddingMode> for Box<dyn Padding> {
     fn from(value: PaddingMode) -> Self {
         match value {
-            PaddingMode::Pkcs7 => Box::new(crown::padding::Pkcs7),
-            PaddingMode::AnsiX923 => Box::new(crown::padding::AnsiX923),
-            PaddingMode::Iso10126 => Box::new(crown::padding::Iso10126),
-            PaddingMode::Iso7816 => Box::new(crown::padding::Iso7816),
-            PaddingMode::NoPadding => Box::new(crown::padding::NoPadding),
-            PaddingMode::ZeroPadding => Box::new(crown::padding::ZeroPadding),
+            PaddingMode::Pkcs7 => Box::new(padding::Pkcs7),
+            PaddingMode::AnsiX923 => Box::new(padding::AnsiX923),
+            PaddingMode::Iso10126 => Box::new(padding::Iso10126),
+            PaddingMode::Iso7816 => Box::new(padding::Iso7816),
+            PaddingMode::NoPadding => Box::new(padding::NoPadding),
+            PaddingMode::ZeroPadding => Box::new(padding::ZeroPadding),
         }
     }
 }

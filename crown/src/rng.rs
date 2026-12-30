@@ -1,8 +1,17 @@
-//! Cryptographically secure random byte source traits and OS CSPRNG support.
+//! Cryptographically secure random byte source traits, OS CSPRNG support, and
+//! NIST SP 800-90A deterministic random bit generators (`drbg`).
 
 #[cfg(any(feature = "getrandom", feature = "rand-core"))]
 use crate::error::CryptoError;
 use crate::error::CryptoResult;
+
+#[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+#[path = "drbg/mod.rs"]
+pub mod drbg;
+#[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+pub use drbg::{HashDrbg, HmacDrbg};
 
 /// Cryptographically secure random byte source used by key generation,
 /// randomized signatures/encryption, padding, and PKI operations.

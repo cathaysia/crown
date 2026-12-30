@@ -10,10 +10,10 @@
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
-use crown::asn1::pem;
-use crown::asn1::time::Asn1Time;
 use crown::error::CryptoError;
-use crown::ocsp::{
+use crown::pki::asn1::pem;
+use crown::pki::asn1::time::Asn1Time;
+use crown::pki::ocsp::{
     CertId, CertStatus, CrlReason, OcspRequest, OcspResponder, OcspResponse, OcspResponseStatus,
     ResponderId, SingleResponse,
 };
@@ -492,7 +492,7 @@ fn crown_signed_request_roundtrips_and_verifies() {
     // The requestorName now names the signer.
     assert_eq!(
         request.requestor_name,
-        Some(crown::asn1::der::explicit(
+        Some(crown::pki::asn1::der::explicit(
             1,
             &crown::x509::GeneralName::DirectoryName(ca.subject().clone()).encode()
         ))

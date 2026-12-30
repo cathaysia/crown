@@ -12,8 +12,8 @@ impl crown::rng::CryptoRng for BenchRng {
 
 #[cfg(feature = "legacy")]
 fn bench_dsa(c: &mut Criterion) {
-    use crown::dsa::{DsaParams, DsaPrivateKey};
     use crown::ecdsa::DigestId;
+    use crown::legacy::dsa::{DsaParams, DsaPrivateKey};
 
     let params = DsaParams::dsa_2048_256();
     let key = DsaPrivateKey::generate(params.clone(), &mut BenchRng).unwrap();
@@ -52,7 +52,7 @@ fn bench_dsa(c: &mut Criterion) {
 }
 
 fn bench_dh(c: &mut Criterion) {
-    use crown::dh::{DhParams, DhPrivateKey};
+    use crown::hazmat::dh::{DhParams, DhPrivateKey};
 
     let params = DhParams::modp2048();
     let sk = DhPrivateKey::generate(params.clone(), &mut BenchRng).unwrap();

@@ -17,18 +17,19 @@ fn bench_hash(c: &mut Criterion) {
         }
 
         #[cfg(feature = "legacy")]
-        one!("whirlpool", crown::hash::whirlpool::sum_whirlpool);
-        one!("ripemd160", crown::hash::ripemd160::sum_ripemd160);
+        one!("whirlpool", crown::legacy::hash::whirlpool::sum_whirlpool);
         #[cfg(feature = "legacy")]
-        one!("mdc2", crown::hash::mdc2::sum_mdc2);
+        one!("ripemd160", crown::legacy::hash::ripemd160::sum_ripemd160);
         #[cfg(feature = "legacy")]
-        one!("md5_sha1", crown::hash::md5_sha1::sum_md5_sha1);
+        one!("mdc2", crown::legacy::hash::mdc2::sum_mdc2);
         #[cfg(feature = "legacy")]
-        one!("md2", crown::hash::md2::sum_md2);
+        one!("md5_sha1", crown::legacy::hash::md5_sha1::sum_md5_sha1);
         #[cfg(feature = "legacy")]
-        one!("md4", crown::hash::md4::sum_md4);
+        one!("md2", crown::legacy::hash::md2::sum_md2);
+        #[cfg(feature = "legacy")]
+        one!("md4", crown::legacy::hash::md4::sum_md4);
         one!("blake2s", crown::hash::blake2s::sum256);
-        one!("sha1", crown::hash::sha1::sum);
+        one!("sha1", crown::hazmat::hash::sha1::sum);
 
         if size <= 1024 {
             #[cfg(feature = "legacy")]
@@ -40,6 +41,7 @@ fn bench_hash(c: &mut Criterion) {
                     black_box(Digest::finalize(h))
                 })
             });
+            #[cfg(feature = "legacy")]
             group.bench_function("ripemd160_rustcrypto", |b| {
                 use ripemd::Digest;
                 b.iter(|| {

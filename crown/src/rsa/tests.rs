@@ -3,8 +3,8 @@
 
 use super::der;
 use super::*;
-use crate::envelope::EvpHash;
-use crate::kdf::HashFactory;
+use crate::envelope::{EvpHash, HashFactory};
+use crate::hazmat::envelope::EvpHashHazmatExt;
 use alloc::vec::Vec;
 
 /// Deterministic splitmix64-based RNG for reproducible padding and keys.

@@ -4,16 +4,18 @@
 //! envelope-vs-direct differential checks.
 
 use arbitrary::Arbitrary;
-use crown::block::aes::Aes;
-use crown::block::sm4::Sm4;
-use crown::block::twofish::Twofish;
 use crown::core::Update;
-use crown::envelope::{
+use crown::envelope::{EvpHash, EvpMac};
+use crown::hazmat::block::aes::Aes;
+use crown::hazmat::block::sm4::Sm4;
+use crown::hazmat::block::twofish::Twofish;
+use crown::hazmat::envelope::{
     aes_key_unwrap, aes_key_unwrap_padded, aes_key_wrap, aes_key_wrap_padded, ff1_decrypt,
-    ff1_encrypt, EvpHash, EvpMac, EvpXts,
+    ff1_encrypt, EvpMacHazmatExt, EvpXts,
 };
-use crown::mac::{cmac, gmac, kmac, poly1305, siphash, Mac};
-use crown::modes::cts::Cts;
+use crown::hazmat::mac::{gmac, poly1305, siphash};
+use crown::hazmat::modes::cts::Cts;
+use crown::mac::{cmac, kmac, Mac};
 use crown::otp;
 use libfuzzer_sys::fuzz_target;
 
@@ -101,7 +103,12 @@ enum Action {
     },
 }
 
-fn cts_round_trip<B: crown::block::BlockCipher>(b: B, iv: &[u8], data: &[u8], what: &'static str) {
+fn cts_round_trip<B: crown::hazmat::block::BlockCipher>(
+    b: B,
+    iv: &[u8],
+    data: &[u8],
+    what: &'static str,
+) {
     if let Ok(cts) = Cts::new(b, iv) {
         if let Ok(ct) = cts.encrypt(data) {
             let back = cts.decrypt(&ct).unwrap();

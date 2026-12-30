@@ -24,7 +24,7 @@
 //! RFC 9480/9810) are accepted.
 //!
 //! ```
-//! use crown::cmp::PkiMessage;
+//! use crown::pki::cmp::PkiMessage;
 //!
 //! # fn main() -> Result<(), crown::error::CryptoError> {
 //! let der = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/cmp_ir_secret.der"));

@@ -35,7 +35,7 @@ fn bench_md5(c: &mut Criterion) {
             ),
             |b| {
                 b.iter(|| {
-                    let _ = crown::hash::md5::sum_md5(black_box(data));
+                    let _ = crown::legacy::hash::md5::sum_md5(black_box(data));
                 })
             },
         );

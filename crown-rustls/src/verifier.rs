@@ -7,7 +7,7 @@ use core::fmt::{self, Debug, Formatter};
 use crown::ecdsa::{CurveId, DigestId};
 use crown::error::CryptoError;
 use crown::ml_dsa::MlDsaVariant;
-use crown::ocsp::{
+use crown::pki::ocsp::{
     BasicOcspResponse, CertStatus, OcspResponse, OcspResponseStatus, OID_ID_PKIX_OCSP_BASIC,
 };
 use crown::x509::extensions::GeneralName;
@@ -795,11 +795,11 @@ fn verify_handshake_signature_parts(
 mod tests {
     use alloc::format;
 
-    use crown::asn1::time::Asn1Time;
     use crown::ecdsa::EcdsaPrivateKey;
     use crown::ed25519::Ed25519PrivateKey;
     use crown::error::CryptoResult;
     use crown::ml_dsa::MlDsaPrivateKey;
+    use crown::pki::asn1::time::Asn1Time;
     use crown::rng::CryptoRng;
     use crown::x509::{
         CertificateBuilder, Hash as X509Hash, Name, PrivateKey, SignatureAlgorithm as X509SigAlg,
@@ -1079,15 +1079,15 @@ mod tests {
         for (scheme, hash_fn) in [
             (
                 SignatureScheme::RSA_PKCS1_SHA256,
-                crown::envelope::EvpHash::new_sha256 as crown::kdf::HashFactory,
+                crown::envelope::EvpHash::new_sha256 as crown::envelope::HashFactory,
             ),
             (
                 SignatureScheme::RSA_PKCS1_SHA384,
-                crown::envelope::EvpHash::new_sha384 as crown::kdf::HashFactory,
+                crown::envelope::EvpHash::new_sha384 as crown::envelope::HashFactory,
             ),
             (
                 SignatureScheme::RSA_PKCS1_SHA512,
-                crown::envelope::EvpHash::new_sha512 as crown::kdf::HashFactory,
+                crown::envelope::EvpHash::new_sha512 as crown::envelope::HashFactory,
             ),
         ] {
             let mut sig = rsa_sk

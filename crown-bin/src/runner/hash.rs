@@ -1,7 +1,10 @@
 use crate::args::{ArgsHash, HashAlgorithm};
 use crate::utils::read_file;
 use anyhow::Context;
-use crown::{core::Update, envelope::EvpHash};
+use crown::{
+    core::Update, envelope::EvpHash, hazmat::envelope::EvpHashHazmatExt,
+    legacy::envelope::EvpHashLegacyExt,
+};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 

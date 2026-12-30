@@ -1,4 +1,6 @@
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
+use crown::hazmat::envelope::{EvpBlockCipher, EvpStreamCipher};
+use crown::legacy::envelope::{EvpBlockLegacyExt, EvpStreamLegacyExt};
 
 fn bench_des(c: &mut Criterion) {
     let mut key = [0u8; 8];
@@ -21,7 +23,7 @@ fn bench_des(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(i as u64));
 
         group.bench_function("crown".to_string(), |b| {
-            let mut cipher = crown::envelope::EvpBlockCipher::new_des_cbc(&key, &iv).unwrap();
+            let mut cipher = EvpBlockCipher::new_des_cbc(&key, &iv).unwrap();
             let mut block = block.to_vec();
             b.iter(|| {
                 let _ = cipher.encrypt_alloc(&mut block);
@@ -39,7 +41,7 @@ fn bench_des(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(i as u64));
 
         group.bench_function("crown".to_string(), |b| {
-            let mut cipher = crown::envelope::EvpStreamCipher::new_des_ctr(&key, &iv).unwrap();
+            let mut cipher = EvpStreamCipher::new_des_ctr(&key, &iv).unwrap();
             let block = block.as_mut_slice();
             b.iter(|| {
                 let _ = cipher.encrypt(block);

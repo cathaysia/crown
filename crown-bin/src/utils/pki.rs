@@ -4,8 +4,8 @@
 use std::fmt::Write as _;
 
 use anyhow::{anyhow, bail, Context};
-use crown::asn1::pem;
-use crown::asn1::time::Asn1Time;
+use crown::pki::asn1::pem;
+use crown::pki::asn1::time::Asn1Time;
 use crown::rng::CryptoRng;
 use crown::x509::{
     AlgorithmIdentifier, AuthorityKeyIdentifier, Certificate, CertificateList,
@@ -229,7 +229,7 @@ pub fn load_private_key_info(path: &str, password: Option<&str>) -> anyhow::Resu
 
 /// Wrap an RFC 5915 `ECPrivateKey` (SEC1, "EC PRIVATE KEY") into PKCS#8.
 fn wrap_ec_private_key(der: &[u8]) -> anyhow::Result<PrivateKeyInfo> {
-    use crown::asn1::der::{Class, Reader};
+    use crown::pki::asn1::der::{Class, Reader};
     use crown::x509::AlgorithmIdentifier;
     let mut reader = Reader::new(der);
     let mut sequence = reader.read_sequence()?;
@@ -260,8 +260,10 @@ fn wrap_ec_private_key(der: &[u8]) -> anyhow::Result<PrivateKeyInfo> {
     };
     let curve = curve.ok_or_else(|| anyhow!("EC key without named-curve parameters"))?;
     let algorithm = AlgorithmIdentifier::new(
-        crown::asn1::oid::ObjectIdentifier::from_static(crown::asn1::oid::OID_EC_PUBLIC_KEY),
-        Some(crown::asn1::der::oid(&curve)),
+        crown::pki::asn1::oid::ObjectIdentifier::from_static(
+            crown::pki::asn1::oid::OID_EC_PUBLIC_KEY,
+        ),
+        Some(crown::pki::asn1::der::oid(&curve)),
     );
     Ok(PrivateKeyInfo {
         algorithm,
@@ -273,7 +275,7 @@ fn wrap_ec_private_key(der: &[u8]) -> anyhow::Result<PrivateKeyInfo> {
 
 /// Wrap a PKCS#1 `RSAPrivateKey` ("RSA PRIVATE KEY") into PKCS#8.
 fn wrap_rsa_private_key(der: &[u8]) -> anyhow::Result<PrivateKeyInfo> {
-    use crown::asn1::der::Reader;
+    use crown::pki::asn1::der::Reader;
     use crown::x509::AlgorithmIdentifier;
     let mut reader = Reader::new(der);
     let mut sequence = reader.read_sequence()?;
@@ -283,9 +285,11 @@ fn wrap_rsa_private_key(der: &[u8]) -> anyhow::Result<PrivateKeyInfo> {
     sequence.expect_end()?;
     reader.expect_end()?;
     Ok(PrivateKeyInfo {
-        algorithm: AlgorithmIdentifier::with_null(crown::asn1::oid::ObjectIdentifier::from_static(
-            crown::asn1::oid::OID_RSA_ENCRYPTION,
-        )),
+        algorithm: AlgorithmIdentifier::with_null(
+            crown::pki::asn1::oid::ObjectIdentifier::from_static(
+                crown::pki::asn1::oid::OID_RSA_ENCRYPTION,
+            ),
+        ),
         private_key: der.to_vec(),
         attributes: None,
         public_key: None,
@@ -516,8 +520,8 @@ fn key_usage_text(usage: &KeyUsage) -> String {
     }
 }
 
-fn purpose_name(oid: &crown::asn1::ObjectIdentifier) -> String {
-    use crown::asn1::oid;
+fn purpose_name(oid: &crown::pki::asn1::ObjectIdentifier) -> String {
+    use crown::pki::asn1::oid;
     let known: &[(&[u64], &str)] = &[
         (oid::OID_KP_SERVER_AUTH, "TLS Web Server Authentication"),
         (oid::OID_KP_CLIENT_AUTH, "TLS Web Client Authentication"),
@@ -599,8 +603,8 @@ fn authority_key_identifier_text(aki: &AuthorityKeyIdentifier) -> String {
     }
 }
 
-fn extension_name(oid: &crown::asn1::ObjectIdentifier) -> String {
-    use crown::asn1::oid;
+fn extension_name(oid: &crown::pki::asn1::ObjectIdentifier) -> String {
+    use crown::pki::asn1::oid;
     let known: &[(&[u64], &str)] = &[
         (oid::OID_BASIC_CONSTRAINTS, "X509v3 Basic Constraints"),
         (oid::OID_KEY_USAGE, "X509v3 Key Usage"),
@@ -904,7 +908,7 @@ pub fn crl_report(crl: &CertificateList) -> String {
 /// Parse a CLI name of the form `C=CN,O=Org,CN=example.com` into an X.500
 /// name (RDNs root first).
 pub fn parse_name(text: &str) -> anyhow::Result<crown::x509::Name> {
-    use crown::asn1::oid::{self, ObjectIdentifier};
+    use crown::pki::asn1::oid::{self, ObjectIdentifier};
     use crown::x509::{AttributeTypeAndValue, Name, Rdn};
     let mut rdns = Vec::new();
     for part in text.split(',') {
@@ -952,9 +956,9 @@ pub fn purpose_from_cli(purpose: crate::args::CertPurpose) -> crown::x509::Purpo
 }
 
 /// Map the CLI CMS cipher onto the library cipher.
-pub fn cms_cipher_from_cli(cipher: crate::args::CmsCipher) -> crown::cms::Cipher {
+pub fn cms_cipher_from_cli(cipher: crate::args::CmsCipher) -> crown::pki::cms::Cipher {
     use crate::args::CmsCipher as From;
-    use crown::cms::Cipher as To;
+    use crown::pki::cms::Cipher as To;
     match cipher {
         From::Aes128Cbc => To::Aes128Cbc,
         From::Aes192Cbc => To::Aes192Cbc,

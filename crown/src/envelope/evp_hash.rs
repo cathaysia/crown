@@ -46,6 +46,24 @@ pub(crate) enum EvpHashId {
     Whirlpool,
 }
 
+macro_rules! impl_internal_hash_methods {
+    (
+        [$(($new_fn:ident, $hmac_fn:ident, $alg_id:expr, $hash_fn:expr)),* $(,)?]
+    ) => {
+        $(
+            #[allow(dead_code)]
+            pub(crate) fn $new_fn() -> CryptoResult<Self> {
+                Ok(Self::new_impl($hash_fn(), Some($alg_id)))
+            }
+
+            #[allow(dead_code)]
+            pub(crate) fn $hmac_fn(key: &[u8]) -> CryptoResult<Self> {
+                Ok(Self::new_impl(HMAC::new($hash_fn, key), None))
+            }
+        )*
+    };
+}
+
 macro_rules! impl_hash_methods {
     (
         normal: [$(($new_fn:ident, $hmac_fn:ident, $alg_id:expr, $hash_fn:expr)),* $(,)?],
@@ -160,7 +178,6 @@ impl EvpHash {
 
     impl_hash_methods!(
         normal: [
-            (new_sha1, new_sha1_hmac, EvpHashId::Sha1, crate::hash::sha1::new),
             (new_sha224, new_sha224_hmac, EvpHashId::Sha224, crate::hash::sha256::new224),
             (new_sha256, new_sha256_hmac, EvpHashId::Sha256, crate::hash::sha256::new256),
             (new_sha2_256_192, new_sha2_256_192_hmac, EvpHashId::Sha2_256_192, crate::hash::sha256::new256_192),
@@ -181,13 +198,27 @@ impl EvpHash {
             (new_keccak_kmac_128, new_keccak_kmac_128_hmac, EvpHashId::KeccakKmac128, crate::hash::sha3::new_keccak_kmac128),
             (new_keccak_kmac_256, new_keccak_kmac_256_hmac, EvpHashId::KeccakKmac256, crate::hash::sha3::new_keccak_kmac256),
             (new_sm3, new_sm3_hmac, EvpHashId::Sm3, crate::hash::sm3::new_sm3),
-            (new_ripemd160, new_ripemd160_hmac, EvpHashId::Ripemd160, crate::hash::ripemd160::new_ripemd160),
         ],
         variant: [
             (new_blake2s, crate::hash::blake2s::Blake2sVariable::new),
             (new_blake2b, crate::hash::blake2b::Blake2bVariable::new),
         ],
     );
+
+    impl_internal_hash_methods!([
+        (
+            new_sha1_internal,
+            new_sha1_hmac_internal,
+            EvpHashId::Sha1,
+            crate::hash::sha1::new
+        ),
+        (
+            new_ripemd160_internal,
+            new_ripemd160_hmac_internal,
+            EvpHashId::Ripemd160,
+            crate::hash::ripemd160::new_ripemd160
+        ),
+    ]);
 
     /// Compute the digest without destroying the absorbed state.
     pub fn sum(&mut self) -> Vec<u8> {
@@ -197,17 +228,44 @@ impl EvpHash {
 
 #[cfg(feature = "legacy")]
 impl EvpHash {
-    impl_hash_methods!(
-        normal: [
-            (new_md2, new_md2_hmac, EvpHashId::Md2, crate::hash::md2::new_md2),
-            (new_md4, new_md4_hmac, EvpHashId::Md4, crate::hash::md4::new_md4),
-            (new_md5, new_md5_hmac, EvpHashId::Md5, crate::hash::md5::new_md5),
-            (new_md5_sha1, new_md5_sha1_hmac, EvpHashId::Md5Sha1, crate::hash::md5_sha1::new_md5_sha1),
-            (new_mdc2, new_mdc2_hmac, EvpHashId::Mdc2, crate::hash::mdc2::new_mdc2),
-            (new_whirlpool, new_whirlpool_hmac, EvpHashId::Whirlpool, crate::hash::whirlpool::new_whirlpool),
-        ],
-        variant: [],
-    );
+    impl_internal_hash_methods!([
+        (
+            new_md2_internal,
+            new_md2_hmac_internal,
+            EvpHashId::Md2,
+            crate::hash::md2::new_md2
+        ),
+        (
+            new_md4_internal,
+            new_md4_hmac_internal,
+            EvpHashId::Md4,
+            crate::hash::md4::new_md4
+        ),
+        (
+            new_md5_internal,
+            new_md5_hmac_internal,
+            EvpHashId::Md5,
+            crate::hash::md5::new_md5
+        ),
+        (
+            new_md5_sha1_internal,
+            new_md5_sha1_hmac_internal,
+            EvpHashId::Md5Sha1,
+            crate::hash::md5_sha1::new_md5_sha1
+        ),
+        (
+            new_mdc2_internal,
+            new_mdc2_hmac_internal,
+            EvpHashId::Mdc2,
+            crate::hash::mdc2::new_mdc2
+        ),
+        (
+            new_whirlpool_internal,
+            new_whirlpool_hmac_internal,
+            EvpHashId::Whirlpool,
+            crate::hash::whirlpool::new_whirlpool
+        ),
+    ]);
 }
 
 impl Update for EvpHash {

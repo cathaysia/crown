@@ -1,6 +1,9 @@
 mod utils;
 
-use crown::{envelope::EvpStreamCipher, error::CryptoResult};
+use crown::error::CryptoResult;
+use crown::hazmat::envelope::EvpStreamCipher;
+#[cfg(feature = "legacy")]
+use crown::legacy::envelope::EvpStreamLegacyExt;
 use utils::{parse_vectors, read_pyca, Vector};
 
 /// Stream modes are padding free, so the vectors are applied directly.

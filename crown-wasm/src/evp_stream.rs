@@ -1,4 +1,5 @@
-use crown::envelope::EvpStreamCipher;
+use crown::hazmat::envelope::EvpStreamCipher;
+use crown::legacy::envelope::EvpStreamLegacyExt;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]

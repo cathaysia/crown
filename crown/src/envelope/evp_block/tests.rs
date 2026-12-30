@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "legacy")]
+use crate::legacy::envelope::EvpBlockLegacyExt;
 
 fn check_cbc_roundtrip(cipher: &mut EvpBlockCipher, block_size: usize, non_miri_iters: usize) {
     const BOUNDARY_LENS: &[usize] = &[0, 1, 15, 16, 17, 32, 65];

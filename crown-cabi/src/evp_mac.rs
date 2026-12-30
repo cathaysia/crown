@@ -1,6 +1,7 @@
 use super::*;
 use crown::core::Update;
 use crown::envelope::EvpMac;
+use crown::hazmat::envelope::EvpMacHazmatExt;
 
 pub struct Mac(Option<EvpMac>);
 

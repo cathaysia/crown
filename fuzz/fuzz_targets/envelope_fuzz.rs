@@ -2,7 +2,13 @@
 
 use arbitrary::Arbitrary;
 use crown::core::Update;
-use crown::envelope::{EvpAeadCipher, EvpBlockCipher, EvpHash, EvpStreamCipher};
+use crown::envelope::{EvpAeadCipher, EvpHash};
+use crown::hazmat::envelope::{
+    EvpAeadHazmatExt, EvpBlockCipher, EvpHashHazmatExt, EvpStreamCipher,
+};
+use crown::legacy::envelope::{
+    EvpAeadLegacyExt, EvpBlockLegacyExt, EvpHashLegacyExt, EvpStreamLegacyExt,
+};
 use libfuzzer_sys::fuzz_target;
 
 macro_rules! define_fuzz_actions {

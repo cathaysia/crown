@@ -40,7 +40,7 @@ fn bench_pbkdf2(c: &mut Criterion) {
 
     group.bench_function("crown_32", |b| {
         b.iter(|| {
-            black_box(crown::password_hash::pbkdf2::key::<32, _, _>(
+            black_box(crown::password::pbkdf2::key::<32, _, _>(
                 password,
                 &salt,
                 1000,
@@ -71,7 +71,7 @@ fn bench_scrypt(c: &mut Criterion) {
 
     group.bench_function("crown_32", |b| {
         b.iter(|| {
-            black_box(crown::password_hash::scrypt::key(password, &salt, 16384, 8, 1, 32).unwrap())
+            black_box(crown::password::scrypt::key(password, &salt, 16384, 8, 1, 32).unwrap())
         })
     });
     group.bench_function("rustcrypto_32", |b| {
@@ -96,9 +96,7 @@ fn bench_argon2(c: &mut Criterion) {
 
     group.bench_function("crown_32", |b| {
         b.iter(|| {
-            black_box(
-                crown::password_hash::argon2::id_key(password, &salt, 1, 65536, 1, 32).unwrap(),
-            )
+            black_box(crown::password::argon2::id_key(password, &salt, 1, 65536, 1, 32).unwrap())
         })
     });
     group.bench_function("rustcrypto_32", |b| {
@@ -121,9 +119,9 @@ fn bench_argon2(c: &mut Criterion) {
 /// Certificate-style / protocol KDFs. No RustCrypto equivalent ships most
 /// of these, so they are crown-only throughput baselines.
 fn bench_kdf_variants(c: &mut Criterion) {
-    use crown::block::aes::Aes;
     use crown::envelope::EvpHash;
-    use crown::kdf::kbkdf::{FixedInput, Mode};
+    use crown::hazmat::block::aes::Aes;
+    use crown::hazmat::kdf::kbkdf::{FixedInput, Mode};
 
     let key = [0x42u8; 32];
     let key16 = [0x42u8; 16];
@@ -137,23 +135,35 @@ fn bench_kdf_variants(c: &mut Criterion) {
     group.bench_function("tls1_prf_sha256_32", |b| {
         b.iter(|| {
             black_box(
-                crown::kdf::tls1_prf::derive(EvpHash::new_sha256_hmac, &secret, &info, 32).unwrap(),
+                crown::hazmat::kdf::tls1_prf::derive(EvpHash::new_sha256_hmac, &secret, &info, 32)
+                    .unwrap(),
             )
         })
     });
     group.bench_function("sskdf_hmac_sha256_32", |b| {
         b.iter(|| {
             black_box(
-                crown::kdf::sskdf::derive_hmac(EvpHash::new_sha256_hmac, &salt, &secret, &info, 32)
-                    .unwrap(),
+                crown::hazmat::kdf::sskdf::derive_hmac(
+                    EvpHash::new_sha256_hmac,
+                    &salt,
+                    &secret,
+                    &info,
+                    32,
+                )
+                .unwrap(),
             )
         })
     });
     group.bench_function("x963_sha256_32", |b| {
         b.iter(|| {
             black_box(
-                crown::kdf::sskdf::x963_derive_hash(EvpHash::new_sha256, &secret, &info, 32)
-                    .unwrap(),
+                crown::hazmat::kdf::sskdf::x963_derive_hash(
+                    EvpHash::new_sha256,
+                    &secret,
+                    &info,
+                    32,
+                )
+                .unwrap(),
             )
         })
     });
@@ -168,7 +178,7 @@ fn bench_kdf_variants(c: &mut Criterion) {
         };
         b.iter(|| {
             black_box(
-                crown::kdf::kbkdf::derive_hmac(
+                crown::hazmat::kdf::kbkdf::derive_hmac(
                     EvpHash::new_sha256_hmac,
                     Mode::Counter,
                     &key,
@@ -181,17 +191,17 @@ fn bench_kdf_variants(c: &mut Criterion) {
     });
     group.bench_function("krb5kdf_aes128_32", |b| {
         let aes = Aes::new(&key16).unwrap();
-        b.iter(|| black_box(crown::kdf::krb5kdf::derive(&aes, 32, b"constant").unwrap()))
+        b.iter(|| black_box(crown::hazmat::kdf::krb5kdf::derive(&aes, 32, b"constant").unwrap()))
     });
     group.bench_function("sshkdf_sha256_32", |b| {
         b.iter(|| {
             black_box(
-                crown::kdf::sshkdf::derive(
+                crown::hazmat::kdf::sshkdf::derive(
                     EvpHash::new_sha256,
                     &secret,
                     &info,
                     &salt,
-                    crown::kdf::sshkdf::SshKdfType::A,
+                    crown::hazmat::kdf::sshkdf::SshKdfType::A,
                     32,
                 )
                 .unwrap(),
@@ -203,7 +213,8 @@ fn bench_kdf_variants(c: &mut Criterion) {
         let index = [0x11u8; 6];
         b.iter(|| {
             black_box(
-                crown::kdf::srtpkdf::derive_aes_cm(&key16, &master_salt, &index, 0, 0).unwrap(),
+                crown::hazmat::kdf::srtpkdf::derive_aes_cm(&key16, &master_salt, &index, 0, 0)
+                    .unwrap(),
             )
         })
     });
@@ -212,7 +223,7 @@ fn bench_kdf_variants(c: &mut Criterion) {
         let nr = [0x42u8; 32];
         b.iter(|| {
             black_box(
-                crown::kdf::ikev2kdf::dkm(
+                crown::hazmat::kdf::ikev2kdf::dkm(
                     EvpHash::new_sha256_hmac,
                     &secret,
                     &ni,
@@ -229,10 +240,10 @@ fn bench_kdf_variants(c: &mut Criterion) {
     group.bench_function("x942_sha256_32", |b| {
         b.iter(|| {
             black_box(
-                crown::kdf::x942kdf::derive(
+                crown::hazmat::kdf::x942kdf::derive(
                     EvpHash::new_sha256,
                     &secret,
-                    crown::kdf::x942kdf::CekAlg::Aes128Wrap,
+                    crown::hazmat::kdf::x942kdf::CekAlg::Aes128Wrap,
                     &info,
                     &salt,
                     &[],
@@ -247,8 +258,15 @@ fn bench_kdf_variants(c: &mut Criterion) {
     group.bench_function("pkcs12kdf_sha256_1000", |b| {
         b.iter(|| {
             black_box(
-                crown::kdf::pkcs12kdf::derive(EvpHash::new_sha256, b"password", &salt, 1, 1000, 32)
-                    .unwrap(),
+                crown::hazmat::kdf::pkcs12kdf::derive(
+                    EvpHash::new_sha256,
+                    b"password",
+                    &salt,
+                    1,
+                    1000,
+                    32,
+                )
+                .unwrap(),
             )
         })
     });
@@ -256,8 +274,14 @@ fn bench_kdf_variants(c: &mut Criterion) {
     group.bench_function("pbkdf1_sha256_1000", |b| {
         b.iter(|| {
             black_box(
-                crown::kdf::pbkdf1::derive(EvpHash::new_sha256, b"password", &salt, 1000, 20)
-                    .unwrap(),
+                crown::legacy::kdf::pbkdf1::derive(
+                    EvpHash::new_sha256,
+                    b"password",
+                    &salt,
+                    1000,
+                    20,
+                )
+                .unwrap(),
             )
         })
     });

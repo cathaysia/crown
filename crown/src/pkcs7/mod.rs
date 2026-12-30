@@ -7,7 +7,7 @@
 //! ECDSA, Ed25519/Ed448, SM2 and DSA.
 //!
 //! ```
-//! use crown::pkcs7::Pkcs7;
+//! use crown::pki::pkcs7::Pkcs7;
 //!
 //! # let der = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pki/cms_attached.der"));
 //! let Pkcs7::SignedData(signed_data) = Pkcs7::parse(der)? else {

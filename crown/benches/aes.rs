@@ -24,7 +24,8 @@ fn bench_aes(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(i as u64));
 
         group.bench_function("crown".to_string(), |b| {
-            let mut cipher = crown::envelope::EvpBlockCipher::new_aes_cbc(&key, &iv).unwrap();
+            let mut cipher =
+                crown::hazmat::envelope::EvpBlockCipher::new_aes_cbc(&key, &iv).unwrap();
             let mut block = block.to_vec();
             b.iter(|| {
                 let _ = cipher.encrypt_alloc(&mut block);
@@ -42,7 +43,8 @@ fn bench_aes(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(i as u64));
 
         group.bench_function("crown".to_string(), |b| {
-            let mut cipher = crown::envelope::EvpStreamCipher::new_aes_ctr(&key, &iv).unwrap();
+            let mut cipher =
+                crown::hazmat::envelope::EvpStreamCipher::new_aes_ctr(&key, &iv).unwrap();
             let block = block.as_mut_slice();
             b.iter(|| {
                 let _ = cipher.encrypt(block);
