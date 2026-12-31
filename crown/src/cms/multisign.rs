@@ -174,7 +174,9 @@ impl SignedDataMultiBuilder {
             });
         }
         if signer_infos.is_empty() {
-            return Err(crate::error::CryptoError::PkiError("cms: no signers"));
+            return Err(crate::error::CryptoError::PkiError(
+                crate::error::PkiError::NoSigners,
+            ));
         }
         Ok(SignedData {
             version: 1,

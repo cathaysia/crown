@@ -91,20 +91,20 @@ pub fn parse(input: &str) -> CryptoResult<Vec<PemBlock>> {
             continue;
         };
         let Some(label) = rest.strip_suffix("-----") else {
-            return Err(CryptoError::Asn1Error("pem: malformed begin line"));
+            return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidPem));
         };
         let mut body = String::new();
         loop {
             let Some(line) = lines.next() else {
-                return Err(CryptoError::Asn1Error("pem: missing end line"));
+                return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidPem));
             };
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("-----END ") {
                 let end_label = rest
                     .strip_suffix("-----")
-                    .ok_or(CryptoError::Asn1Error("pem: malformed end line"))?;
+                    .ok_or(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidPem))?;
                 if end_label != label {
-                    return Err(CryptoError::Asn1Error("pem: mismatched end label"));
+                    return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidPem));
                 }
                 break;
             }
@@ -124,7 +124,7 @@ pub fn parse(input: &str) -> CryptoResult<Vec<PemBlock>> {
         });
     }
     if blocks.is_empty() {
-        return Err(CryptoError::Asn1Error("pem: no block found"));
+        return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidPem));
     }
     Ok(blocks)
 }
@@ -134,7 +134,7 @@ pub fn parse_first(input: &str) -> CryptoResult<PemBlock> {
     parse(input)?
         .into_iter()
         .next()
-        .ok_or(CryptoError::Asn1Error("pem: no block found"))
+        .ok_or(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidPem))
 }
 
 /// Encode bytes as standard padded RFC 4648 Base64 (without line breaks).
@@ -148,11 +148,13 @@ pub fn base64_decode(text: &str) -> CryptoResult<Vec<u8>> {
     use crate::utils::base64::Base64DecodeError;
     crate::utils::base64::decode_standard_padded(text.as_bytes()).map_err(|err| match err {
         Base64DecodeError::DataAfterPadding => {
-            CryptoError::Asn1Error("pem: base64 data after padding")
+            CryptoError::Asn1Error(crate::error::Asn1Error::InvalidBase64)
         }
         Base64DecodeError::InvalidCharacter => {
-            CryptoError::Asn1Error("pem: invalid base64 character")
+            CryptoError::Asn1Error(crate::error::Asn1Error::InvalidBase64)
         }
-        Base64DecodeError::InvalidLength => CryptoError::Asn1Error("pem: invalid base64 length"),
+        Base64DecodeError::InvalidLength => {
+            CryptoError::Asn1Error(crate::error::Asn1Error::InvalidBase64)
+        }
     })
 }

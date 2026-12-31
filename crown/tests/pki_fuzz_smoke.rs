@@ -546,11 +546,11 @@ fn adversarial_asn1_and_ber_inputs() {
         let unclosed = make_indef_sequences(depth, false);
         assert_eq!(
             Reader::new(&closed).read_tlv().unwrap_err(),
-            CryptoError::Asn1Error("asn1: nesting too deep")
+            CryptoError::Asn1Error(crown::error::Asn1Error::DepthExceeded)
         );
         assert_eq!(
             Reader::new(&unclosed).read_tlv().unwrap_err(),
-            CryptoError::Asn1Error("asn1: nesting too deep")
+            CryptoError::Asn1Error(crown::error::Asn1Error::DepthExceeded)
         );
         exercise_all(&closed);
         exercise_all(&unclosed);
@@ -570,7 +570,7 @@ fn adversarial_asn1_and_ber_inputs() {
         let nested = wrap_definite_constructed_octets(depth, der::octet_string(b"x"));
         assert_eq!(
             Reader::new(&nested).read_octet_string_owned().unwrap_err(),
-            CryptoError::Asn1Error("asn1: nesting too deep")
+            CryptoError::Asn1Error(crown::error::Asn1Error::DepthExceeded)
         );
         exercise_all(&nested);
     }
@@ -585,7 +585,7 @@ fn adversarial_asn1_and_ber_inputs() {
             Reader::new(&indef_octets)
                 .read_octet_string_owned()
                 .unwrap_err(),
-            CryptoError::Asn1Error("asn1: nesting too deep")
+            CryptoError::Asn1Error(crown::error::Asn1Error::DepthExceeded)
         );
         exercise_all(&indef_octets);
     }
@@ -595,50 +595,56 @@ fn adversarial_asn1_and_ber_inputs() {
         Reader::new(&[0x04, 0x80, 0x00, 0x00])
             .read_tlv()
             .unwrap_err(),
-        CryptoError::Asn1Error("asn1: indefinite length")
+        CryptoError::Asn1Error(crown::error::Asn1Error::InvalidLength)
     );
     assert_eq!(
         Reader::new(&[0x02, 0x80, 0x00, 0x00])
             .read_tlv()
             .unwrap_err(),
-        CryptoError::Asn1Error("asn1: indefinite length")
+        CryptoError::Asn1Error(crown::error::Asn1Error::InvalidLength)
     );
     assert_eq!(
         Reader::new(&[0x30, 0x84, 0xff, 0xff, 0xff, 0xff])
             .read_tlv()
             .unwrap_err(),
-        CryptoError::Asn1Error("asn1: truncated")
+        CryptoError::Asn1Error(crown::error::Asn1Error::UnexpectedEof)
     );
     assert_eq!(
         Reader::new(&[0x30, 0x88, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff])
             .read_tlv()
             .unwrap_err(),
-        CryptoError::Asn1Error("asn1: truncated")
+        CryptoError::Asn1Error(crown::error::Asn1Error::UnexpectedEof)
     );
     assert_eq!(
         Reader::new(&[0x30, 0x89, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
             .read_tlv()
             .unwrap_err(),
-        CryptoError::Asn1Error("asn1: length too large")
+        CryptoError::Asn1Error(crown::error::Asn1Error::InvalidLength)
     );
     assert_eq!(
         Reader::new(&[0x30, 0xff, 0x01]).read_tlv().unwrap_err(),
-        CryptoError::Asn1Error("asn1: length too large")
+        CryptoError::Asn1Error(crown::error::Asn1Error::InvalidLength)
     );
     assert_eq!(
         Reader::new(&[0x1f, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x00])
             .read_tlv()
             .unwrap_err(),
-        CryptoError::Asn1Error("asn1: tag too large")
+        CryptoError::Asn1Error(crown::error::Asn1Error::UnexpectedTag)
     );
     assert_eq!(
         Reader::new(&[0x1f]).read_tlv().unwrap_err(),
-        CryptoError::Asn1Error("asn1: truncated")
+        CryptoError::Asn1Error(crown::error::Asn1Error::UnexpectedEof)
     );
     for (bad_bit_string, expected) in [
-        (&[0x03, 0x01, 0x08][..], "asn1: invalid bit string"),
-        (&[0x03, 0x01, 0x01][..], "asn1: invalid bit string"),
-        (&[0x03, 0x00][..], "asn1: empty bit string"),
+        (
+            &[0x03, 0x01, 0x08][..],
+            crown::error::Asn1Error::InvalidBitString,
+        ),
+        (
+            &[0x03, 0x01, 0x01][..],
+            crown::error::Asn1Error::InvalidBitString,
+        ),
+        (&[0x03, 0x00][..], crown::error::Asn1Error::InvalidBitString),
     ] {
         assert_eq!(
             Reader::new(bad_bit_string).read_bit_string().unwrap_err(),
@@ -646,12 +652,15 @@ fn adversarial_asn1_and_ber_inputs() {
         );
     }
     for (bad_oid, expected) in [
-        (&[0x06, 0x01, 0x80][..], "asn1: truncated oid"),
+        (
+            &[0x06, 0x01, 0x80][..],
+            crown::error::Asn1Error::UnexpectedEof,
+        ),
         (
             &[
                 0x06, 0x0a, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
             ][..],
-            "asn1: oid arc too large",
+            crown::error::Asn1Error::InvalidOid,
         ),
     ] {
         assert_eq!(
@@ -663,43 +672,49 @@ fn adversarial_asn1_and_ber_inputs() {
     // 4. Targeted malformed PEM rejection assertions (valid UTF-8 inputs so
     // pem::parse actually executes, including excess/mismatched `=` padding).
     for (bad_pem, expected) in [
-        ("-----BEGIN CERTIFICATE-----\n", "pem: missing end line"),
+        (
+            "-----BEGIN CERTIFICATE-----\n",
+            crown::error::Asn1Error::InvalidPem,
+        ),
         (
             "-----BEGIN CERTIFICATE-----\n=====\n-----END CERTIFICATE-----\n",
-            "pem: invalid base64 length",
+            crown::error::Asn1Error::InvalidBase64,
         ),
         (
             "-----BEGIN CERTIFICATE-----\n==\n-----END CERTIFICATE-----\n",
-            "pem: invalid base64 length",
+            crown::error::Asn1Error::InvalidBase64,
         ),
         (
             "-----BEGIN CERTIFICATE-----\nAAAA=\n-----END CERTIFICATE-----\n",
-            "pem: invalid base64 length",
+            crown::error::Asn1Error::InvalidBase64,
         ),
         (
             "-----BEGIN CERTIFICATE-----\nZg=\n-----END CERTIFICATE-----\n",
-            "pem: invalid base64 length",
+            crown::error::Asn1Error::InvalidBase64,
         ),
         (
             "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----\n",
-            "pem: invalid base64 length",
+            crown::error::Asn1Error::InvalidBase64,
         ),
         (
             "-----BEGIN CERTIFICATE-----\nAA=A\n-----END CERTIFICATE-----\n",
-            "pem: base64 data after padding",
+            crown::error::Asn1Error::InvalidBase64,
         ),
         (
             "-----BEGIN CERTIFICATE-----\nAB==\n-----END CERTIFICATE-----\n",
-            "pem: invalid base64 length",
+            crown::error::Asn1Error::InvalidBase64,
         ),
         (
             "-----BEGIN CERTIFICATE-----\nAA==\n-----END WRONG-----\n",
-            "pem: mismatched end label",
+            crown::error::Asn1Error::InvalidPem,
         ),
-        ("-----BEGIN UNTERMINATED\n", "pem: malformed begin line"),
+        (
+            "-----BEGIN UNTERMINATED\n",
+            crown::error::Asn1Error::InvalidPem,
+        ),
         (
             "-----BEGIN CERTIFICATE-----\n\u{00ff}\u{00fe}\n-----END CERTIFICATE-----\n",
-            "pem: invalid base64 character",
+            crown::error::Asn1Error::InvalidBase64,
         ),
     ] {
         assert_eq!(
@@ -736,15 +751,15 @@ fn adversarial_asn1_and_ber_inputs() {
     );
     assert_eq!(
         ObjectIdentifier::new(&[2, u64::MAX - 79]).unwrap_err(),
-        CryptoError::Asn1Error("asn1: invalid oid second arc")
+        CryptoError::Asn1Error(crown::error::Asn1Error::InvalidOid)
     );
     assert_eq!(
         ObjectIdentifier::new(&[2, u64::MAX]).unwrap_err(),
-        CryptoError::Asn1Error("asn1: invalid oid second arc")
+        CryptoError::Asn1Error(crown::error::Asn1Error::InvalidOid)
     );
     assert_eq!(
         ObjectIdentifier::from_dotted_string("2.18446744073709551615").unwrap_err(),
-        CryptoError::Asn1Error("asn1: invalid oid second arc")
+        CryptoError::Asn1Error(crown::error::Asn1Error::InvalidOid)
     );
 }
 
@@ -755,7 +770,7 @@ fn adversarial_pkcs12_deep_safebag_recursion() {
     assert!(pkcs12::parse_safe_contents(&wrap_nested_safe_bags(33)).is_ok());
     assert_eq!(
         pkcs12::parse_safe_contents(&wrap_nested_safe_bags(34)).unwrap_err(),
-        CryptoError::PkiError("pkcs12: safe bag nesting too deep")
+        CryptoError::PkiError(crown::error::PkiError::DepthExceeded)
     );
 
     // 512 levels of nested SafeContentsBag using definite lengths must hit the
@@ -763,7 +778,7 @@ fn adversarial_pkcs12_deep_safebag_recursion() {
     let deep_safe_contents = wrap_nested_safe_bags(512);
     assert_eq!(
         pkcs12::parse_safe_contents(&deep_safe_contents).unwrap_err(),
-        CryptoError::PkiError("pkcs12: safe bag nesting too deep")
+        CryptoError::PkiError(crown::error::PkiError::DepthExceeded)
     );
 
     // Outer PFX wrapper holds the SafeContents inside an opaque OCTET STRING,
@@ -775,7 +790,7 @@ fn adversarial_pkcs12_deep_safebag_recursion() {
     let pfx = Pfx::parse(&pfx_der).expect("outer PFX wrapper must parse");
     assert_eq!(
         pfx.decoded_bags(b"").unwrap_err(),
-        CryptoError::PkiError("pkcs12: safe bag nesting too deep")
+        CryptoError::PkiError(crown::error::PkiError::DepthExceeded)
     );
 }
 
@@ -797,7 +812,9 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
             };
             assert_eq!(
                 pbe::decrypt_private_key(&epki, b"pw").unwrap_err(),
-                CryptoError::PkiError("pkcs: invalid PBE ciphertext length"),
+                CryptoError::PkiError(crown::error::PkiError::Other(
+                    "pkcs: invalid PBE ciphertext length"
+                )),
                 "unaligned legacy PBE ct_len={ct_len}"
             );
         }
@@ -835,7 +852,9 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
             };
             assert_eq!(
                 pbe::decrypt_private_key(&epki, b"pw").unwrap_err(),
-                CryptoError::PkiError("pkcs: invalid PBES2 ciphertext length"),
+                CryptoError::PkiError(crown::error::PkiError::Other(
+                    "pkcs: invalid PBES2 ciphertext length"
+                )),
                 "unaligned PBES2 ct_len={ct_len}"
             );
         }
@@ -869,7 +888,9 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
             };
             assert_eq!(
                 ed.decrypt_with_key(&key).unwrap_err(),
-                CryptoError::PkiError("cms: invalid CBC ciphertext length"),
+                CryptoError::PkiError(crown::error::PkiError::Other(
+                    "cms: invalid CBC ciphertext length"
+                )),
                 "unaligned CMS CBC ct_len={ct_len}"
             );
         }
@@ -893,7 +914,9 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
             };
             assert_eq!(
                 ed.decrypt_with_key(&[0x42u8; 16]).unwrap_err(),
-                CryptoError::PkiError("cms: truncated GCM ciphertext")
+                CryptoError::PkiError(crown::error::PkiError::Other(
+                    "cms: truncated GCM ciphertext"
+                ))
             );
         }
     }
@@ -902,17 +925,19 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
     let mut derived = [0u8; 16];
     assert_eq!(
         pbe::pbkdf2(Hash::Sha256, b"pw", b"salt", 0, &mut derived).unwrap_err(),
-        CryptoError::InvalidParameter("pbkdf2: zero iterations")
+        CryptoError::InvalidParameter(crown::error::ParameterError::InvalidCost)
     );
     assert_eq!(
         pbe::pbkdf2(Hash::Sha256, b"pw", b"salt", 2_000_001, &mut derived).unwrap_err(),
-        CryptoError::InvalidParameter("pbkdf2: iteration count too large")
+        CryptoError::InvalidParameter(crown::error::ParameterError::InvalidCost)
     );
     for bad_pbm_iter in [0u32, 99, 100_001, u32::MAX] {
         let pbm = PbmParameter::new(vec![1u8; 8], Hash::Sha256, bad_pbm_iter, Hash::Sha256);
         assert_eq!(
             pbm.derive_key(b"pw").unwrap_err(),
-            CryptoError::PkiError("crmf: invalid PBMParameter iteration count")
+            CryptoError::PkiError(crown::error::PkiError::Other(
+                "crmf: invalid PBMParameter iteration count"
+            ))
         );
     }
 
@@ -945,7 +970,9 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
         };
         assert_eq!(
             pbe::decrypt_private_key(&epki_pbes2, b"pw").unwrap_err(),
-            CryptoError::PkiError("pkcs: invalid PBKDF2 iterations")
+            CryptoError::PkiError(crown::error::PkiError::Other(
+                "pkcs: invalid PBKDF2 iterations"
+            ))
         );
 
         let legacy_alg = AlgorithmIdentifier::new(
@@ -960,7 +987,9 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
         };
         assert_eq!(
             pbe::decrypt_private_key(&epki_legacy, b"pw").unwrap_err(),
-            CryptoError::PkiError("pkcs: invalid PBE iterations")
+            CryptoError::PkiError(crown::error::PkiError::Other(
+                "pkcs: invalid PBE iterations"
+            ))
         );
 
         let mac_data = der::sequence(
@@ -981,7 +1010,9 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
         );
         assert_eq!(
             Pfx::parse(&pfx_der).unwrap_err(),
-            CryptoError::PkiError("pkcs12: invalid MAC iterations")
+            CryptoError::PkiError(crown::error::PkiError::Other(
+                "pkcs12: invalid MAC iterations"
+            ))
         );
 
         let pwri_alg = AlgorithmIdentifier::new(
@@ -996,7 +1027,9 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
         };
         assert_eq!(
             pwri.decrypt(b"pw").unwrap_err(),
-            CryptoError::PkiError("cms: invalid PBKDF2 iterations")
+            CryptoError::PkiError(crown::error::PkiError::Other(
+                "cms: invalid PBKDF2 iterations"
+            ))
         );
     }
 
@@ -1038,7 +1071,9 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
     };
     assert_eq!(
         direct_pfx.verify_mac(b"pw").unwrap_err(),
-        CryptoError::PkiError("pkcs12: invalid MAC iterations")
+        CryptoError::PkiError(crown::error::PkiError::Other(
+            "pkcs12: invalid MAC iterations"
+        ))
     );
 
     // 7. CMS PWRI short/unaligned encrypted_key and KEK invalid wrapped key.
@@ -1098,7 +1133,7 @@ fn adversarial_unaligned_cbc_and_extreme_iterations() {
     for bad_salt in [-1i64, 4097, i64::MAX] {
         assert_eq!(
             SignatureAlgorithm::from_identifier(&make_pss_alg(bad_salt)).unwrap_err(),
-            CryptoError::PkiError("x509: invalid PSS salt length")
+            CryptoError::PkiError(crown::error::PkiError::InvalidSignatureAlgorithm)
         );
     }
 }

@@ -442,7 +442,7 @@ fn wycheproof_sign_vectors() {
                 assert_eq!(
                     sk.sign(&c.msg, &c.ctx, Some(&c.rnd)),
                     Err(CryptoError::InvalidParameter(
-                        "ml-dsa context string too long"
+                        crate::error::ParameterError::InvalidContext
                     ))
                 );
                 continue;
@@ -483,7 +483,7 @@ fn wycheproof_verify_vectors() {
                 assert_eq!(
                     pk.verify(&c.msg, &c.ctx, &c.sig),
                     Err(CryptoError::InvalidParameter(
-                        "ml-dsa context string too long"
+                        crate::error::ParameterError::InvalidContext
                     ))
                 );
                 continue;
@@ -577,7 +577,7 @@ fn wycheproof_seed_keygen_sign_verify_all_variants() {
                     assert_eq!(
                         sk.sign(&msg, &ctx, None),
                         Err(CryptoError::InvalidParameter(
-                            "ml-dsa context string too long"
+                            crate::error::ParameterError::InvalidContext
                         )),
                         "{variant_name} tc {tc_id}: expected overlong context rejection"
                     );
@@ -737,13 +737,13 @@ fn context_length_limit() {
     assert_eq!(
         sk.sign(b"m", &long, None),
         Err(CryptoError::InvalidParameter(
-            "ml-dsa context string too long"
+            crate::error::ParameterError::InvalidContext
         ))
     );
     assert_eq!(
         pk.verify(b"m", &long, &[]),
         Err(CryptoError::InvalidParameter(
-            "ml-dsa context string too long"
+            crate::error::ParameterError::InvalidContext
         ))
     );
     let ok_ctx = [0u8; MAX_CONTEXT_STRING_LEN];
@@ -756,14 +756,14 @@ fn bad_key_and_sig_lengths() {
     assert_eq!(
         MlDsaPublicKey::from_bytes(MlDsaVariant::MlDsa44, &[0u8; 10]).err(),
         Some(CryptoError::InvalidKeySize {
-            expected: "variant public key length",
+            expected: "the ML-DSA public key length",
             actual: 10,
         })
     );
     assert_eq!(
         MlDsaPrivateKey::from_bytes(MlDsaVariant::MlDsa44, &[0u8; 10]).err(),
         Some(CryptoError::InvalidKeySize {
-            expected: "variant private key length",
+            expected: "the ML-DSA private key length",
             actual: 10,
         })
     );

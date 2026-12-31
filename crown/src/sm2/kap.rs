@@ -254,7 +254,9 @@ pub(crate) fn key_agree_on_into(
         input.peer_ephemeral_pub,
     ] {
         if p.is_infinity() || !field::is_on_curve(c, p) {
-            return Err(CryptoError::InvalidKey("sm2: point not on curve"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::PointNotOnCurve,
+            ));
         }
     }
 
@@ -269,7 +271,7 @@ pub(crate) fn key_agree_on_into(
     if !bool::from(d_ok & r_ok) {
         d.zeroize();
         r.zeroize();
-        return Err(CryptoError::InvalidKey("sm2: private key out of range"));
+        return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
     }
 
     let mut x_bar_r = field::sc_mul(&x_bar_self, &r, c);
@@ -280,7 +282,7 @@ pub(crate) fn key_agree_on_into(
     if !bool::from(field::limbs_in_range_1_to(&t, &c.scalar.m, ns)) {
         t.zeroize();
         return Err(CryptoError::InvalidParameter(
-            "sm2: shared point is infinity",
+            crate::error::ParameterError::InvalidValue,
         ));
     }
 
@@ -295,7 +297,7 @@ pub(crate) fn key_agree_on_into(
     if u.is_infinity() {
         u.zeroize();
         return Err(CryptoError::InvalidParameter(
-            "sm2: shared point is infinity",
+            crate::error::ParameterError::InvalidValue,
         ));
     }
 
@@ -545,7 +547,7 @@ mod tests {
                 None,
             ),
             Err(CryptoError::InvalidParameter(
-                "sm2: shared point is infinity"
+                crate::error::ParameterError::InvalidValue
             ))
         );
 
@@ -568,7 +570,7 @@ mod tests {
                 None,
             ),
             Err(CryptoError::InvalidParameter(
-                "sm2: shared point is infinity"
+                crate::error::ParameterError::InvalidValue
             ))
         );
 
@@ -597,7 +599,9 @@ mod tests {
                     &mut out,
                     None,
                 ),
-                Err(CryptoError::InvalidKey("sm2: point not on curve"))
+                Err(CryptoError::InvalidKey(
+                    crate::error::KeyError::PointNotOnCurve
+                ))
             );
         }
 
@@ -620,7 +624,7 @@ mod tests {
                     &mut out,
                     None,
                 ),
-                Err(CryptoError::InvalidKey("sm2: private key out of range"))
+                Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange))
             );
             assert_eq!(
                 key_agree_on_into(
@@ -639,7 +643,7 @@ mod tests {
                     &mut out,
                     None,
                 ),
-                Err(CryptoError::InvalidKey("sm2: private key out of range"))
+                Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange))
             );
         }
     }

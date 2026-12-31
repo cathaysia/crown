@@ -170,7 +170,9 @@ fn attribute_certificate_sign_and_verify() {
     .expect("other certificate");
     assert_eq!(
         certificate.verify(&other_certificate, Some(now)),
-        Err(CryptoError::PkiError("x509: AC issuer name mismatch"))
+        Err(CryptoError::PkiError(crown::error::PkiError::Other(
+            "x509: AC issuer name mismatch"
+        )))
     );
     assert_eq!(
         certificate.verify_signature(other_certificate.public_key()),

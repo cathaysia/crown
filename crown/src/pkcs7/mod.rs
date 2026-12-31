@@ -172,8 +172,11 @@ impl SignerInfo {
     /// Parse a `SignerInfo`.
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
-        let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::PkiError("pkcs7: invalid signer version"))?;
+        let version = u8::try_from(seq.read_integer_i64()?).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs7: invalid signer version",
+            ))
+        })?;
         let sid = if seq.peek_tag()? == der::SEQUENCE {
             let mut inner = seq.read_sequence()?;
             let issuer = Name::parse(&mut inner)?;
@@ -298,8 +301,9 @@ impl SignedData {
     /// Parse a `SignedData` from a reader.
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
-        let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::PkiError("pkcs7: invalid version"))?;
+        let version = u8::try_from(seq.read_integer_i64()?).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other("pkcs7: invalid version"))
+        })?;
         let mut digest_reader = seq.read_set()?;
         let mut digest_algorithms = Vec::new();
         while !digest_reader.is_empty() {
@@ -404,7 +408,9 @@ impl SignedData {
         match (&self.encap_content_info.content, detached) {
             (Some(content), _) => Ok(content),
             (None, Some(content)) => Ok(content),
-            (None, None) => Err(CryptoError::PkiError("pkcs7: detached content missing")),
+            (None, None) => Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs7: detached content missing",
+            ))),
         }
     }
 
@@ -420,7 +426,7 @@ impl SignedData {
     /// [`Self::verify`] with an explicit SM2 identity.
     pub fn verify_with_sm2_id(&self, detached: Option<&[u8]>, sm2_id: &[u8]) -> CryptoResult<()> {
         if self.signer_infos.is_empty() {
-            return Err(CryptoError::PkiError("pkcs7: no signers"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::NoSigners));
         }
         let content = self.content(detached)?;
         for signer in &self.signer_infos {
@@ -438,7 +444,9 @@ impl SignedData {
     ) -> CryptoResult<()> {
         let certificate = self
             .certificate_for(&signer.sid)
-            .ok_or(CryptoError::PkiError("pkcs7: signer certificate not found"))?;
+            .ok_or(CryptoError::PkiError(
+                crate::error::PkiError::SignerNotFound,
+            ))?;
         let hash = Hash::from_oid(&signer.digest_algorithm.oid).ok_or(
             CryptoError::UnsupportedOperation("pkcs7: unsupported digest"),
         )?;
@@ -453,7 +461,7 @@ impl SignedData {
                     .iter()
                     .find(|attr| attr.oid.matches(oid::OID_PKCS9_MESSAGE_DIGEST))
                     .ok_or(CryptoError::PkiError(
-                        "pkcs7: messageDigest attribute missing",
+                        crate::error::PkiError::MissingAttribute,
                     ))?;
                 let expected = hash.digest(content)?;
                 let actual = crate::x509::attribute::octet_string_value(digest_attr)?;
@@ -466,12 +474,11 @@ impl SignedData {
                     .iter()
                     .find(|attr| attr.oid.matches(oid::OID_PKCS9_CONTENT_TYPE))
                     .ok_or(CryptoError::PkiError(
-                        "pkcs7: contentType attribute missing",
+                        crate::error::PkiError::MissingAttribute,
                     ))?;
-                let value = attr
-                    .values
-                    .first()
-                    .ok_or(CryptoError::PkiError("pkcs7: empty contentType attribute"))?;
+                let value = attr.values.first().ok_or(CryptoError::PkiError(
+                    crate::error::PkiError::MissingAttribute,
+                ))?;
                 let mut reader = Reader::new(value);
                 let content_type = reader.read_oid()?;
                 reader.expect_end()?;
@@ -494,9 +501,9 @@ impl SignedData {
                 )?;
             }
             _ => {
-                return Err(CryptoError::PkiError(
+                return Err(CryptoError::PkiError(crate::error::PkiError::Other(
                     "pkcs7: inconsistent signed attributes",
-                ));
+                )));
             }
         }
         Ok(())

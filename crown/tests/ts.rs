@@ -424,9 +424,7 @@ fn verification_falls_back_to_supplied_certificate() {
     // A certificate without the timeStamping EKU must be rejected.
     assert_eq!(
         stripped.verify(&certificate("ts_tsa_no_eku.pem")),
-        Err(CryptoError::PkiError(
-            "ts: TSA certificate has no extendedKeyUsage"
-        ))
+        Err(CryptoError::PkiError(crown::error::PkiError::Purpose))
     );
 }
 
@@ -510,16 +508,14 @@ fn missing_eku_is_rejected() {
         .reply(&request, policy(), &[0x01], sample_time(), None, rng)
         .unwrap();
     // The embedded certificate has no timeStamping EKU.
-    let expected = Err(CryptoError::PkiError(
-        "ts: TSA certificate has no extendedKeyUsage",
-    ));
+    let expected = Err(CryptoError::PkiError(crown::error::PkiError::Purpose));
     assert_eq!(response.verify(&no_eku), expected);
     // The embedded signer is not the supplied TSA, so verification must not
     // accept (or even evaluate) that attacker-controlled certificate.
     assert_eq!(
         response.verify(&certificate("ts_tsa.pem")),
         Err(CryptoError::PkiError(
-            "ts: embedded signer certificate does not match the supplied TSA"
+            crown::error::PkiError::SignerNotFound
         ))
     );
     assert_eq!(response.verify_request(&no_eku, &request), expected);
@@ -588,13 +584,13 @@ fn forged_response_with_attacker_tsa_cert_is_rejected() {
     assert_eq!(
         response.verify(&trusted),
         Err(CryptoError::PkiError(
-            "ts: embedded signer certificate does not match the supplied TSA"
+            crown::error::PkiError::SignerNotFound
         ))
     );
     assert_eq!(
         response.verify_request(&trusted, &request),
         Err(CryptoError::PkiError(
-            "ts: embedded signer certificate does not match the supplied TSA"
+            crown::error::PkiError::SignerNotFound
         ))
     );
 }

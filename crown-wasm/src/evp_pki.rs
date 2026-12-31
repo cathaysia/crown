@@ -585,7 +585,7 @@ fn pkcs7_verify_inner(
     let pkcs7 = load_pkcs7_inner(data)?;
     let Pkcs7::SignedData(signed_data) = &pkcs7 else {
         return Err(crown::error::CryptoError::PkiError(
-            "not a CMS SignedData object",
+            crown::error::PkiError::Other("not a CMS SignedData object"),
         ));
     };
     let result = match sm2_id {
@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(
             pkcs7_verify_inner(CMS_DETACHED, None, None),
             Err(crown::error::CryptoError::PkiError(
-                "pkcs7: detached content missing"
+                crown::error::PkiError::Other("pkcs7: detached content missing")
             ))
         );
     }

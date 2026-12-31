@@ -107,7 +107,7 @@ fn aes_ocb3_rejects_wrong_aad_tampered_ciphertext_and_wrong_tag_len() {
     assert_eq!(
         cipher.open_in_place_separate_tag(&mut untouched, &tag[..15], &nonce, aad),
         Err(CryptoError::InvalidTagSize {
-            expected: "TAG_SIZE",
+            expected: "the configured tag length",
             actual: 15,
         })
     );
@@ -118,7 +118,7 @@ fn aes_ocb3_rejects_wrong_aad_tampered_ciphertext_and_wrong_tag_len() {
     assert_eq!(
         cipher.open_in_place_separate_tag(&mut untouched, &overlong_tag, &nonce, aad),
         Err(CryptoError::InvalidTagSize {
-            expected: "TAG_SIZE",
+            expected: "the configured tag length",
             actual: 17,
         })
     );

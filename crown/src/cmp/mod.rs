@@ -357,8 +357,9 @@ impl PkiHeader {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let pvno_value = seq.read_integer_i64()?;
-        let pvno =
-            u8::try_from(pvno_value).map_err(|_| CryptoError::PkiError("cmp: invalid pvno"))?;
+        let pvno = u8::try_from(pvno_value).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other("cmp: invalid pvno"))
+        })?;
         let sender = GeneralName::parse(&mut seq)?;
         let recipient = GeneralName::parse(&mut seq)?;
         let mut header = PkiHeader::new(sender, recipient);
@@ -366,7 +367,9 @@ impl PkiHeader {
         while !seq.is_empty() {
             let tag = seq.peek_tag()?;
             if tag.class != der::Class::ContextSpecific || !tag.constructed {
-                return Err(CryptoError::PkiError("cmp: invalid PKIHeader"));
+                return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                    "cmp: invalid PKIHeader",
+                )));
             }
             match tag.number {
                 0 => {
@@ -411,7 +414,11 @@ impl PkiHeader {
                     let mut inner = seq.read_explicit(8)?;
                     header.general_info = parse_info_values(&mut inner)?;
                 }
-                _ => return Err(CryptoError::PkiError("cmp: invalid PKIHeader")),
+                _ => {
+                    return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                        "cmp: invalid PKIHeader",
+                    )))
+                }
             }
         }
         Ok(header)
@@ -679,8 +686,9 @@ impl PkiStatusInfo {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
         let status_value = seq.read_integer_i64()?;
-        let status = u8::try_from(status_value)
-            .map_err(|_| CryptoError::PkiError("cmp: invalid PKIStatus"))?;
+        let status = u8::try_from(status_value).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other("cmp: invalid PKIStatus"))
+        })?;
         let mut status_string = Vec::new();
         let mut fail_info = None;
         while !seq.is_empty() {
@@ -1124,7 +1132,9 @@ impl PkiBody {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let tag = reader.peek_tag()?;
         if tag.class != der::Class::ContextSpecific || !tag.constructed {
-            return Err(CryptoError::PkiError("cmp: invalid PKIBody"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cmp: invalid PKIBody",
+            )));
         }
         Ok(match tag.number {
             0 => PkiBody::Ir(CertReqMessages::parse(&read_explicit_tlv(reader, 0)?)?),
@@ -1245,7 +1255,9 @@ impl PkiMessage {
         while !seq.is_empty() {
             let tag = seq.peek_tag()?;
             if tag.class != der::Class::ContextSpecific || !tag.constructed {
-                return Err(CryptoError::PkiError("cmp: invalid PKIMessage"));
+                return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                    "cmp: invalid PKIMessage",
+                )));
             }
             match tag.number {
                 0 => {
@@ -1253,7 +1265,7 @@ impl PkiMessage {
                     let mut inner = Reader::new(&raw);
                     let value = inner.read_bit_string_bytes()?.to_vec();
                     let alg_id = header.protection_alg.clone().ok_or(CryptoError::PkiError(
-                        "cmp: protection without protectionAlg",
+                        crate::error::PkiError::Other("cmp: protection without protectionAlg"),
                     ))?;
                     protection = Some(ProtectionAlg { alg_id, value });
                 }
@@ -1264,7 +1276,11 @@ impl PkiMessage {
                         extra_certs.push(Certificate::parse(certs.read_raw_tlv()?)?);
                     }
                 }
-                _ => return Err(CryptoError::PkiError("cmp: invalid PKIMessage")),
+                _ => {
+                    return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                        "cmp: invalid PKIMessage",
+                    )))
+                }
             }
         }
         reader.expect_end()?;
@@ -1280,7 +1296,9 @@ impl PkiMessage {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "CMP MESSAGE" {
-            return Err(CryptoError::PkiError("cmp: not a CMP MESSAGE PEM block"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cmp: not a CMP MESSAGE PEM block",
+            )));
         }
         Self::parse(&block.data)
     }
@@ -1342,7 +1360,7 @@ impl PkiMessage {
             Ok(()) => {}
             Err(CryptoError::AuthenticationFailed) => {
                 return Err(CryptoError::PkiError(
-                    "cmp: signer certificate does not match the private key",
+                    crate::error::PkiError::SignerNotFound,
                 ));
             }
             Err(err) => return Err(err),
@@ -1433,11 +1451,14 @@ impl PkiMessage {
         if !protection.alg_id.oid.matches(OID_ID_PASSWORD_BASED_MAC) {
             return Err(CryptoError::AuthenticationFailed);
         }
-        let parameters_der = protection
-            .alg_id
-            .parameters
-            .as_deref()
-            .ok_or(CryptoError::PkiError("cmp: missing PBMParameter"))?;
+        let parameters_der =
+            protection
+                .alg_id
+                .parameters
+                .as_deref()
+                .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+                    "cmp: missing PBMParameter",
+                )))?;
         let parameters = PbmParameter::parse(parameters_der)?;
         let signed = self.protected_part();
         let expected = parameters.mac(password, &signed)?;

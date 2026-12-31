@@ -282,7 +282,7 @@ fn rejects_malformed_delimiters_and_trailing_garbage() {
     garbage.push(b'x');
     assert_eq!(
         new_from_hash(&garbage).unwrap_err(),
-        CryptoError::InvalidParameter("bcrypt: trailing garbage")
+        CryptoError::InvalidParameter(crate::error::ParameterError::InvalidValue)
     );
 
     // `$2a` must be followed by `$`, not an arbitrary byte.
@@ -314,6 +314,6 @@ fn rejects_malformed_delimiters_and_trailing_garbage() {
     long_2.push(b'x');
     assert_eq!(
         new_from_hash(&long_2).unwrap_err(),
-        CryptoError::InvalidParameter("bcrypt: trailing garbage")
+        CryptoError::InvalidParameter(crate::error::ParameterError::InvalidValue)
     );
 }

@@ -131,7 +131,7 @@ impl AesSiv {
         // separate input, so the associated-data vector itself stops at 126.
         if aads.len() > 126 {
             return Err(CryptoError::InvalidParameter(
-                "aes-siv: at most 126 associated data components",
+                crate::error::ParameterError::OutOfRange,
             ));
         }
         let tag = self.s2v(aads, inout);
@@ -150,7 +150,7 @@ impl AesSiv {
         }
         if aads.len() > 126 {
             return Err(CryptoError::InvalidParameter(
-                "aes-siv: at most 126 associated data components",
+                crate::error::ParameterError::OutOfRange,
             ));
         }
         let mut expected = zeroize::Zeroizing::new([0u8; BLOCK_SIZE]);
@@ -226,13 +226,13 @@ mod zeroize_tests {
         assert_eq!(
             siv.seal_in_place(&mut buf, &aads),
             Err(CryptoError::InvalidParameter(
-                "aes-siv: at most 126 associated data components"
+                crate::error::ParameterError::OutOfRange
             ))
         );
         assert_eq!(
             siv.open_in_place(&mut buf, &[0u8; 16], &aads),
             Err(CryptoError::InvalidParameter(
-                "aes-siv: at most 126 associated data components"
+                crate::error::ParameterError::OutOfRange
             ))
         );
     }

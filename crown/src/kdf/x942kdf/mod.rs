@@ -94,12 +94,12 @@ pub fn derive(
     // The two options encode to the same field.
     if use_keybits && !supp_pub.is_empty() {
         return Err(CryptoError::InvalidParameter(
-            "x942kdf: supp_pub conflicts with use_keybits",
+            crate::error::ParameterError::InvalidValue,
         ));
     }
     if partyu.len() >= MAX_IN_LEN {
         return Err(CryptoError::InvalidParameter(
-            "x942kdf: ukm length too large",
+            crate::error::ParameterError::InvalidLength,
         ));
     }
 

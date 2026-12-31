@@ -69,13 +69,13 @@ impl TbsCertificate {
         let version = if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(0) {
             let mut inner = seq.read_explicit(0)?;
             u8::try_from(inner.read_integer_i64()?)
-                .map_err(|_| CryptoError::PkiError("x509: unsupported certificate version"))?
+                .map_err(|_| CryptoError::PkiError(crate::error::PkiError::MalformedCertificate))?
         } else {
             0
         };
         if version > 2 {
             return Err(CryptoError::PkiError(
-                "x509: unsupported certificate version",
+                crate::error::PkiError::MalformedCertificate,
             ));
         }
         let serial_number = seq.read_integer()?.to_vec();
@@ -98,7 +98,7 @@ impl TbsCertificate {
                 t if t == der::Tag::context(1) => {
                     if version == 0 || issuer_unique_id.is_some() || saw_extensions {
                         return Err(CryptoError::PkiError(
-                            "x509: invalid issuerUniqueID in TBSCertificate",
+                            crate::error::PkiError::MalformedCertificate,
                         ));
                     }
                     issuer_unique_id = Some(read_unique_id(&mut seq, 1)?);
@@ -106,7 +106,7 @@ impl TbsCertificate {
                 t if t == der::Tag::context(2) => {
                     if version == 0 || subject_unique_id.is_some() || saw_extensions {
                         return Err(CryptoError::PkiError(
-                            "x509: invalid subjectUniqueID in TBSCertificate",
+                            crate::error::PkiError::MalformedCertificate,
                         ));
                     }
                     subject_unique_id = Some(read_unique_id(&mut seq, 2)?);
@@ -114,7 +114,7 @@ impl TbsCertificate {
                 t if t == der::Tag::context_constructed(3) => {
                     if version < 2 || saw_extensions {
                         return Err(CryptoError::PkiError(
-                            "x509: extensions require v3 certificate",
+                            crate::error::PkiError::MalformedCertificate,
                         ));
                     }
                     saw_extensions = true;
@@ -128,13 +128,17 @@ impl TbsCertificate {
                             .any(|existing: &Extension| existing.oid == extension.oid)
                         {
                             return Err(CryptoError::PkiError(
-                                "x509: duplicate certificate extension",
+                                crate::error::PkiError::MalformedExtension,
                             ));
                         }
                         extensions.push(extension);
                     }
                 }
-                _ => return Err(CryptoError::PkiError("x509: invalid TBSCertificate")),
+                _ => {
+                    return Err(CryptoError::PkiError(
+                        crate::error::PkiError::MalformedCertificate,
+                    ))
+                }
             }
         }
         reader.expect_end()?;
@@ -295,7 +299,9 @@ impl Certificate {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "CERTIFICATE" && block.label != "X509 CERTIFICATE" {
-            return Err(CryptoError::PkiError("x509: not a certificate PEM block"));
+            return Err(CryptoError::PkiError(
+                crate::error::PkiError::MalformedCertificate,
+            ));
         }
         Self::parse(&block.data)
     }
@@ -475,26 +481,24 @@ impl Certificate {
         sm2_id: &[u8],
     ) -> CryptoResult<()> {
         if !self.tbs.issuer.canonical_eq(&issuer.tbs.subject) {
-            return Err(CryptoError::PkiError("x509: issuer name mismatch"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "x509: issuer name mismatch",
+            )));
         }
         if let Some(now) = now {
             if !self.tbs.validity.contains(now) {
-                return Err(CryptoError::PkiError(
-                    "x509: certificate expired or not yet valid",
-                ));
+                return Err(CryptoError::PkiError(crate::error::PkiError::Validity));
             }
         }
         let issuer_bc = issuer.tbs.basic_constraints();
         if issuer_bc.is_some_and(|bc| !bc.ca) {
-            return Err(CryptoError::PkiError("x509: issuer is not a CA"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::NotCa));
         }
         if issuer_bc.is_none() && issuer.tbs.version >= 2 && issuer.tbs.key_usage().is_some() {
-            return Err(CryptoError::PkiError("x509: issuer is not a CA"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::NotCa));
         }
         if issuer.tbs.key_usage().is_some_and(|ku| !ku.key_cert_sign) {
-            return Err(CryptoError::PkiError(
-                "x509: issuer key usage forbids signing",
-            ));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Purpose));
         }
         self.verify_signature_with_sm2_id(issuer.public_key(), sm2_id)
     }
@@ -660,11 +664,13 @@ impl CertificateBuilder {
 /// Read an `[n] IMPLICIT BIT STRING` unique-id field.
 fn read_unique_id(reader: &mut Reader<'_>, number: u32) -> CryptoResult<Vec<u8>> {
     let content = reader.read_implicit(number, false)?;
-    let (unused, data) = content
-        .split_first()
-        .ok_or(CryptoError::PkiError("x509: empty unique id"))?;
+    let (unused, data) = content.split_first().ok_or(CryptoError::PkiError(
+        crate::error::PkiError::MalformedExtension,
+    ))?;
     if *unused != 0 {
-        return Err(CryptoError::PkiError("x509: unsupported unique id padding"));
+        return Err(CryptoError::PkiError(
+            crate::error::PkiError::MalformedExtension,
+        ));
     }
     Ok(data.to_vec())
 }

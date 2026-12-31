@@ -381,7 +381,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Aead<TAG_SI
     ) -> CryptoResult<[u8; TAG_SIZE]> {
         if nonce.len() != NONCE_SIZE {
             return Err(CryptoError::InvalidNonceSize {
-                expected: "NONCE_SIZE",
+                expected: "the configured nonce length",
                 actual: nonce.len(),
             });
         }
@@ -407,14 +407,14 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize, T: BlockCipher> Aead<TAG_SI
     ) -> CryptoResult<()> {
         if nonce.len() != NONCE_SIZE {
             return Err(CryptoError::InvalidNonceSize {
-                expected: "NONCE_SIZE",
+                expected: "the configured nonce length",
                 actual: nonce.len(),
             });
         }
 
         if tag.len() != TAG_SIZE {
             return Err(CryptoError::InvalidTagSize {
-                expected: "TAG_SIZE",
+                expected: "the configured tag length",
                 actual: tag.len(),
             });
         }
@@ -485,7 +485,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> AesOcb3<TAG_SIZE, NONCE_SIZ
     fn validate_nonce(&self, nonce: &[u8]) -> CryptoResult<()> {
         if nonce.len() != NONCE_SIZE {
             return Err(CryptoError::InvalidNonceSize {
-                expected: "NONCE_SIZE",
+                expected: "the configured nonce length",
                 actual: nonce.len(),
             });
         }
@@ -605,7 +605,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
             self.validate_nonce(nonce)?;
             if tag.len() != TAG_SIZE {
                 return Err(CryptoError::InvalidTagSize {
-                    expected: "TAG_SIZE",
+                    expected: "the configured tag length",
                     actual: tag.len(),
                 });
             }

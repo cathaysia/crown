@@ -181,7 +181,7 @@ impl<C: XtsCipher> Xts<C> {
             });
         }
         if constant_time_eq(&key[..half], &key[half..]) {
-            return Err(CryptoError::InvalidKey("xts: duplicated keys"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::WeakKey));
         }
 
         Ok(Xts {

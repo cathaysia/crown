@@ -91,7 +91,9 @@ pub(crate) fn encrypt_raw(
     rng: &mut impl CryptoRng,
 ) -> CryptoResult<Vec<u8>> {
     if pub_key.is_infinity() || !field::is_on_curve(c, pub_key) {
-        return Err(CryptoError::InvalidKey("sm2: public key not on curve"));
+        return Err(CryptoError::InvalidKey(
+            crate::error::KeyError::PointNotOnCurve,
+        ));
     }
     for _ in 0..128 {
         let mut k = sample_k(&c.scalar, rng)?;
@@ -121,7 +123,7 @@ pub(crate) fn encrypt_raw(
         return Ok(out);
     }
     Err(CryptoError::InvalidParameter(
-        "sm2: failed to produce ciphertext",
+        crate::error::ParameterError::InvalidValue,
     ))
 }
 

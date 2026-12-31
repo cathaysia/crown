@@ -221,7 +221,7 @@ fn generate_matches_from_seed() {
     assert_eq!(
         SlhDsaPrivateKey::from_seed(SlhDsaVariant::Sha2_128f, &[0u8; 32]).unwrap_err(),
         CryptoError::InvalidKeySize {
-            expected: "3n bytes",
+            expected: "three times the SLH-DSA parameter n",
             actual: 32,
         }
     );
@@ -286,14 +286,14 @@ fn key_bytes_roundtrip() {
     assert_eq!(
         SlhDsaPublicKey::from_bytes(var, &pk.to_bytes()[..16]).unwrap_err(),
         CryptoError::InvalidKeySize {
-            expected: "2n bytes",
+            expected: "twice the SLH-DSA parameter n",
             actual: 16,
         }
     );
     assert_eq!(
         SlhDsaPrivateKey::from_bytes(var, &sk.to_bytes()[..32]).unwrap_err(),
         CryptoError::InvalidKeySize {
-            expected: "4n bytes",
+            expected: "four times the SLH-DSA parameter n",
             actual: 32,
         }
     );

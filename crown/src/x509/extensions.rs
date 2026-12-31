@@ -265,15 +265,15 @@ impl BasicConstraints {
         } else {
             false
         };
-        let path_len = if !seq.is_empty() {
-            let value = seq.read_integer_i64()?;
-            Some(
-                u32::try_from(value)
-                    .map_err(|_| CryptoError::PkiError("x509: invalid path length"))?,
-            )
-        } else {
-            None
-        };
+        let path_len =
+            if !seq.is_empty() {
+                let value = seq.read_integer_i64()?;
+                Some(u32::try_from(value).map_err(|_| {
+                    CryptoError::PkiError(crate::error::PkiError::MalformedExtension)
+                })?)
+            } else {
+                None
+            };
         seq.expect_end()?;
         reader.expect_end()?;
         Ok(BasicConstraints { ca, path_len })
@@ -325,7 +325,9 @@ impl KeyUsage {
             .len()
             .checked_mul(8)
             .and_then(|len| len.checked_sub(unused as usize))
-            .ok_or(CryptoError::PkiError("x509: invalid key usage"))?;
+            .ok_or(CryptoError::PkiError(
+                crate::error::PkiError::MalformedExtension,
+            ))?;
         let get = |index: usize| -> bool {
             if index >= bit_len {
                 return false;
@@ -409,7 +411,9 @@ impl ExtendedKeyUsage {
         }
         reader.expect_end()?;
         if purposes.is_empty() {
-            return Err(CryptoError::PkiError("x509: empty extended key usage"));
+            return Err(CryptoError::PkiError(
+                crate::error::PkiError::MalformedExtension,
+            ));
         }
         Ok(ExtendedKeyUsage { purposes })
     }
@@ -478,12 +482,14 @@ impl GeneralName {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let (tag, content) = reader.read_tlv()?;
         if tag.class != der::Class::ContextSpecific {
-            return Err(CryptoError::PkiError("x509: invalid general name"));
+            return Err(CryptoError::PkiError(
+                crate::error::PkiError::MalformedExtension,
+            ));
         }
         let text = |content: &[u8]| -> CryptoResult<String> {
             core::str::from_utf8(content)
                 .map(String::from)
-                .map_err(|_| CryptoError::PkiError("x509: invalid general name string"))
+                .map_err(|_| CryptoError::PkiError(crate::error::PkiError::MalformedExtension))
         };
         Ok(match (tag.number, tag.constructed) {
             (0, true) => {
@@ -596,12 +602,16 @@ impl AuthorityKeyIdentifier {
                     let content = seq.read_implicit(2, false)?;
                     if content.is_empty() || content[0] & 0x80 != 0 {
                         return Err(CryptoError::PkiError(
-                            "x509: invalid authorityCertSerialNumber",
+                            crate::error::PkiError::MalformedCertificate,
                         ));
                     }
                     out.authority_cert_serial = Some(content.to_vec());
                 }
-                _ => return Err(CryptoError::PkiError("x509: invalid authority key id")),
+                _ => {
+                    return Err(CryptoError::PkiError(
+                        crate::error::PkiError::MalformedExtension,
+                    ))
+                }
             }
         }
         reader.expect_end()?;
@@ -702,9 +712,9 @@ impl CrlDistributionPoints {
                     }
                     (der::Class::ContextSpecific, 1) => {
                         let content = point.read_implicit(1, false)?;
-                        let (unused, data) = content
-                            .split_first()
-                            .ok_or(CryptoError::PkiError("x509: invalid reason flags"))?;
+                        let (unused, data) = content.split_first().ok_or(CryptoError::PkiError(
+                            crate::error::PkiError::MalformedExtension,
+                        ))?;
                         parsed.reasons = Some(bit_string_bits(*unused, data)?);
                     }
                     (der::Class::ContextSpecific, 2) => {
@@ -713,7 +723,7 @@ impl CrlDistributionPoints {
                             parsed.crl_issuer.push(GeneralName::parse(&mut inner)?);
                         }
                     }
-                    _ => return Err(CryptoError::PkiError("x509: invalid crlDistributionPoints")),
+                    _ => return Err(CryptoError::PkiError(crate::error::PkiError::MalformedCrl)),
                 }
             }
             points.push(parsed);
@@ -892,7 +902,9 @@ impl DisplayText {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let (tag, content) = reader.read_tlv()?;
         if tag.class != der::Class::Universal || tag.constructed {
-            return Err(CryptoError::PkiError("x509: invalid display text"));
+            return Err(CryptoError::PkiError(
+                crate::error::PkiError::MalformedExtension,
+            ));
         }
         Ok(DisplayText {
             tag,
@@ -943,11 +955,13 @@ impl PolicyQualifier {
         }
         let (tag, content) = seq.read_tlv()?;
         if tag.class != der::Class::Universal {
-            return Err(CryptoError::PkiError("x509: invalid policy qualifier"));
+            return Err(CryptoError::PkiError(
+                crate::error::PkiError::MalformedExtension,
+            ));
         }
         if oid.matches(oid::OID_QT_CPS) && tag.number == der::IA5_STRING.number {
             let text = core::str::from_utf8(content)
-                .map_err(|_| CryptoError::PkiError("x509: invalid CPS URI"))?;
+                .map_err(|_| CryptoError::PkiError(crate::error::PkiError::MalformedCertificate))?;
             return Ok(PolicyQualifier::CpsUri(String::from(text)));
         }
         Ok(PolicyQualifier::Other {
@@ -1017,8 +1031,9 @@ impl NoticeReference {
         let mut notice_numbers = Vec::new();
         while !numbers.is_empty() {
             notice_numbers.push(
-                u64::try_from(numbers.read_integer_i64()?)
-                    .map_err(|_| CryptoError::PkiError("x509: invalid notice number"))?,
+                u64::try_from(numbers.read_integer_i64()?).map_err(|_| {
+                    CryptoError::PkiError(crate::error::PkiError::MalformedExtension)
+                })?,
             );
         }
         seq.expect_end()?;
@@ -1338,7 +1353,11 @@ impl GeneralSubtree {
                 (der::Class::ContextSpecific, 1) => {
                     maximum = Some(implicit_u32(&mut seq, 1)?);
                 }
-                _ => return Err(CryptoError::PkiError("x509: invalid general subtree")),
+                _ => {
+                    return Err(CryptoError::PkiError(
+                        crate::error::PkiError::MalformedExtension,
+                    ))
+                }
             }
         }
         Ok(GeneralSubtree {
@@ -1660,7 +1679,7 @@ impl NameConstraints {
                 (der::Class::ContextSpecific, 0) => {
                     if constraints.permitted.is_some() {
                         return Err(CryptoError::PkiError(
-                            "x509: duplicate permittedSubtrees in name constraints",
+                            crate::error::PkiError::MalformedExtension,
                         ));
                     }
                     let mut inner = seq.read_implicit_constructed(0)?;
@@ -1669,7 +1688,7 @@ impl NameConstraints {
                         if let GeneralName::IpAddress(bytes) = &subtree.base {
                             if !is_valid_ip_constraint(bytes) {
                                 return Err(CryptoError::PkiError(
-                                    "x509: invalid IP name constraint",
+                                    crate::error::PkiError::MalformedExtension,
                                 ));
                             }
                         }
@@ -1677,7 +1696,7 @@ impl NameConstraints {
                     }
                     if subtrees.is_empty() {
                         return Err(CryptoError::PkiError(
-                            "x509: empty permittedSubtrees in name constraints",
+                            crate::error::PkiError::MalformedExtension,
                         ));
                     }
                     constraints.permitted = Some(subtrees);
@@ -1685,7 +1704,7 @@ impl NameConstraints {
                 (der::Class::ContextSpecific, 1) => {
                     if constraints.excluded.is_some() {
                         return Err(CryptoError::PkiError(
-                            "x509: duplicate excludedSubtrees in name constraints",
+                            crate::error::PkiError::MalformedExtension,
                         ));
                     }
                     let mut inner = seq.read_implicit_constructed(1)?;
@@ -1694,7 +1713,7 @@ impl NameConstraints {
                         if let GeneralName::IpAddress(bytes) = &subtree.base {
                             if !is_valid_ip_constraint(bytes) {
                                 return Err(CryptoError::PkiError(
-                                    "x509: invalid IP name constraint",
+                                    crate::error::PkiError::MalformedExtension,
                                 ));
                             }
                         }
@@ -1702,17 +1721,23 @@ impl NameConstraints {
                     }
                     if subtrees.is_empty() {
                         return Err(CryptoError::PkiError(
-                            "x509: empty excludedSubtrees in name constraints",
+                            crate::error::PkiError::MalformedExtension,
                         ));
                     }
                     constraints.excluded = Some(subtrees);
                 }
-                _ => return Err(CryptoError::PkiError("x509: invalid name constraints")),
+                _ => {
+                    return Err(CryptoError::PkiError(
+                        crate::error::PkiError::MalformedExtension,
+                    ))
+                }
             }
         }
         reader.expect_end()?;
         if constraints.permitted.is_none() && constraints.excluded.is_none() {
-            return Err(CryptoError::PkiError("x509: empty name constraints"));
+            return Err(CryptoError::PkiError(
+                crate::error::PkiError::MalformedExtension,
+            ));
         }
         Ok(constraints)
     }
@@ -1831,7 +1856,11 @@ impl PolicyConstraints {
                 (der::Class::ContextSpecific, 1) => {
                     constraints.inhibit_policy_mapping = Some(implicit_u32(&mut seq, 1)?);
                 }
-                _ => return Err(CryptoError::PkiError("x509: invalid policy constraint")),
+                _ => {
+                    return Err(CryptoError::PkiError(
+                        crate::error::PkiError::MalformedExtension,
+                    ))
+                }
             }
         }
         reader.expect_end()?;
@@ -1867,7 +1896,7 @@ impl InhibitAnyPolicy {
         reader.expect_end()?;
         Ok(InhibitAnyPolicy {
             skip_certs: u32::try_from(value)
-                .map_err(|_| CryptoError::PkiError("x509: invalid inhibitAnyPolicy"))?,
+                .map_err(|_| CryptoError::PkiError(crate::error::PkiError::MalformedExtension))?,
         })
     }
 
@@ -2031,7 +2060,7 @@ impl CrlReason {
             8 => CrlReason::RemoveFromCrl,
             9 => CrlReason::PrivilegeWithdrawn,
             10 => CrlReason::AaCompromise,
-            _ => return Err(CryptoError::PkiError("x509: unknown CRL reason value")),
+            _ => return Err(CryptoError::PkiError(crate::error::PkiError::MalformedCrl)),
         })
     }
 
@@ -2075,7 +2104,7 @@ impl CrlReason {
         let enumerated = tag.class == der::Class::Universal && tag.number == 0x0a;
         let context = tag.class == der::Class::ContextSpecific && tag.number == 0;
         if !(enumerated || context) || tag.constructed || content.len() != 1 {
-            return Err(CryptoError::PkiError("x509: invalid crl reason code"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::MalformedCrl));
         }
         reader.expect_end()?;
         CrlReason::from_u8(content[0])
@@ -2189,7 +2218,7 @@ impl IssuingDistributionPoint {
                 (der::Class::ContextSpecific, 3) => {
                     let content = seq.read_implicit(3, false)?;
                     let (unused, data) = content.split_first().ok_or(CryptoError::PkiError(
-                        "x509: invalid issuingDistributionPoint reasons",
+                        crate::error::PkiError::MalformedExtension,
                     ))?;
                     point.only_some_reasons = Some(bit_string_bits(*unused, data)?);
                 }
@@ -2201,7 +2230,7 @@ impl IssuingDistributionPoint {
                 }
                 _ => {
                     return Err(CryptoError::PkiError(
-                        "x509: invalid issuingDistributionPoint",
+                        crate::error::PkiError::MalformedExtension,
                     ));
                 }
             }
@@ -2285,14 +2314,16 @@ fn parse_distribution_point_name(reader: &mut Reader<'_>) -> CryptoResult<Distri
             })
         }
         _ => Err(CryptoError::PkiError(
-            "x509: invalid distribution point name",
+            crate::error::PkiError::MalformedExtension,
         )),
     }
 }
 
 fn bit_string_bits(unused: u8, data: &[u8]) -> CryptoResult<u16> {
     if unused > 7 || (data.is_empty() && unused != 0) {
-        return Err(CryptoError::PkiError("x509: invalid bit string"));
+        return Err(CryptoError::PkiError(
+            crate::error::PkiError::MalformedCertificate,
+        ));
     }
     let mut masked = data.to_vec();
     if unused > 0 {
@@ -2347,14 +2378,18 @@ fn implicit_u32(reader: &mut Reader<'_>, number: u32) -> CryptoResult<u32> {
     // Allow a leading 0x00 so a positive value with the high bit set
     // (five content octets, e.g. 0x00 0x80 0x00 0x00 0x00) still fits in u32.
     if content.is_empty() || content.len() > 5 || content[0] & 0x80 != 0 {
-        return Err(CryptoError::PkiError("x509: invalid implicit integer"));
+        return Err(CryptoError::PkiError(
+            crate::error::PkiError::MalformedCertificate,
+        ));
     }
     let mut value = 0u32;
     for &byte in content {
         value = value
             .checked_shl(8)
             .and_then(|next| next.checked_add(u32::from(byte)))
-            .ok_or(CryptoError::PkiError("x509: invalid implicit integer"))?;
+            .ok_or(CryptoError::PkiError(
+                crate::error::PkiError::MalformedCertificate,
+            ))?;
     }
     Ok(value)
 }
@@ -2363,7 +2398,9 @@ fn implicit_u32(reader: &mut Reader<'_>, number: u32) -> CryptoResult<u32> {
 fn implicit_boolean(reader: &mut Reader<'_>, number: u32) -> CryptoResult<bool> {
     let content = reader.read_implicit(number, false)?;
     if content.len() != 1 {
-        return Err(CryptoError::PkiError("x509: invalid implicit boolean"));
+        return Err(CryptoError::PkiError(
+            crate::error::PkiError::MalformedCertificate,
+        ));
     }
     Ok(content[0] != 0)
 }
@@ -2382,10 +2419,9 @@ impl TlsFeature {
         let mut seq = reader.read_sequence()?;
         let mut features = Vec::new();
         while !seq.is_empty() {
-            features.push(
-                u64::try_from(seq.read_integer_i64()?)
-                    .map_err(|_| CryptoError::PkiError("x509: invalid TLS feature value"))?,
-            );
+            features.push(u64::try_from(seq.read_integer_i64()?).map_err(|_| {
+                CryptoError::PkiError(crate::error::PkiError::MalformedCertificate)
+            })?);
         }
         reader.expect_end()?;
         Ok(TlsFeature { features })

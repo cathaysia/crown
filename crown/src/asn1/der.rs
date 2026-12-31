@@ -190,7 +190,9 @@ impl<'a> Reader<'a> {
         if self.data.is_empty() {
             Ok(())
         } else {
-            Err(CryptoError::Asn1Error("asn1: trailing data"))
+            Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::TrailingData,
+            ))
         }
     }
 
@@ -223,7 +225,9 @@ impl<'a> Reader<'a> {
         if actual == tag {
             Ok(content)
         } else {
-            Err(CryptoError::Asn1Error("asn1: unexpected tag"))
+            Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedTag,
+            ))
         }
     }
 
@@ -247,12 +251,14 @@ impl<'a> Reader<'a> {
     pub fn read_integer(&mut self) -> CryptoResult<&'a [u8]> {
         let content = self.read_expected(INTEGER)?;
         match content {
-            [] => Err(CryptoError::Asn1Error("asn1: empty integer")),
+            [] => Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::InvalidInteger,
+            )),
             [0] => Ok(&[]),
             [0, rest @ ..] => Ok(rest),
-            [first, ..] if first & 0x80 != 0 => {
-                Err(CryptoError::Asn1Error("asn1: negative integer"))
-            }
+            [first, ..] if first & 0x80 != 0 => Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::InvalidInteger,
+            )),
             _ => Ok(content),
         }
     }
@@ -261,10 +267,14 @@ impl<'a> Reader<'a> {
     pub fn read_integer_i64(&mut self) -> CryptoResult<i64> {
         let (tag, content) = self.read_tlv()?;
         if tag != INTEGER {
-            return Err(CryptoError::Asn1Error("asn1: unexpected tag"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedTag,
+            ));
         }
         if content.is_empty() || content.len() > 8 {
-            return Err(CryptoError::Asn1Error("asn1: integer out of range"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::InvalidInteger,
+            ));
         }
         let mut value: i64 = if content[0] & 0x80 != 0 { -1 } else { 0 };
         for &b in content {
@@ -280,7 +290,9 @@ impl<'a> Reader<'a> {
         match content {
             [0x00] => Ok(false),
             [_] => Ok(true),
-            _ => Err(CryptoError::Asn1Error("asn1: invalid boolean")),
+            _ => Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::InvalidBoolean,
+            )),
         }
     }
 
@@ -301,10 +313,14 @@ impl<'a> Reader<'a> {
 
     fn collect_octets(tag: Tag, content: &[u8], depth: usize) -> CryptoResult<Vec<u8>> {
         if depth > 64 {
-            return Err(CryptoError::Asn1Error("asn1: nesting too deep"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::DepthExceeded,
+            ));
         }
         if tag.class != Class::Universal || tag.number != 0x04 {
-            return Err(CryptoError::Asn1Error("asn1: unexpected tag"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedTag,
+            ));
         }
         if !tag.constructed {
             return Ok(content.to_vec());
@@ -321,14 +337,18 @@ impl<'a> Reader<'a> {
     /// Read a BIT STRING, returning `(unused_bits, data)`.
     pub fn read_bit_string(&mut self) -> CryptoResult<(u8, &'a [u8])> {
         let content = self.read_expected(BIT_STRING)?;
-        let (unused, data) = content
-            .split_first()
-            .ok_or(CryptoError::Asn1Error("asn1: empty bit string"))?;
+        let (unused, data) = content.split_first().ok_or(CryptoError::Asn1Error(
+            crate::error::Asn1Error::InvalidBitString,
+        ))?;
         if *unused > 7 {
-            return Err(CryptoError::Asn1Error("asn1: invalid bit string"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::InvalidBitString,
+            ));
         }
         if data.is_empty() && *unused != 0 {
-            return Err(CryptoError::Asn1Error("asn1: invalid bit string"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::InvalidBitString,
+            ));
         }
         Ok((*unused, data))
     }
@@ -338,7 +358,7 @@ impl<'a> Reader<'a> {
         let (unused, data) = self.read_bit_string()?;
         if unused != 0 {
             return Err(CryptoError::Asn1Error(
-                "asn1: unsupported bit string padding",
+                crate::error::Asn1Error::InvalidBitString,
             ));
         }
         Ok(data)
@@ -350,7 +370,9 @@ impl<'a> Reader<'a> {
         if content.is_empty() {
             Ok(())
         } else {
-            Err(CryptoError::Asn1Error("asn1: invalid null"))
+            Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedTag,
+            ))
         }
     }
 
@@ -387,7 +409,7 @@ impl<'a> Reader<'a> {
         match self.peek_tag()? {
             tag if tag == UTC_TIME => self.read_utc_time(),
             tag if tag == GENERALIZED_TIME => self.read_generalized_time(),
-            _ => Err(CryptoError::Asn1Error("asn1: invalid time")),
+            _ => Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidTime)),
         }
     }
 
@@ -427,11 +449,13 @@ impl<'a> Reader<'a> {
     fn read_header_depth(input: &'a [u8], depth: usize) -> CryptoResult<(Tag, &'a [u8], &'a [u8])> {
         const MAX_DEPTH: usize = 96;
         if depth > MAX_DEPTH {
-            return Err(CryptoError::Asn1Error("asn1: nesting too deep"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::DepthExceeded,
+            ));
         }
-        let (&first, after_first) = input
-            .split_first()
-            .ok_or(CryptoError::Asn1Error("asn1: truncated"))?;
+        let (&first, after_first) = input.split_first().ok_or(CryptoError::Asn1Error(
+            crate::error::Asn1Error::UnexpectedEof,
+        ))?;
         let class = match first >> 6 {
             0 => Class::Universal,
             1 => Class::Application,
@@ -444,20 +468,24 @@ impl<'a> Reader<'a> {
             let mut rest = after_first;
             let mut count = 0;
             loop {
-                let (&b, next) = rest
-                    .split_first()
-                    .ok_or(CryptoError::Asn1Error("asn1: truncated"))?;
+                let (&b, next) = rest.split_first().ok_or(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::UnexpectedEof,
+                ))?;
                 number = number
                     .checked_mul(128)
                     .and_then(|n| n.checked_add((b & 0x7f) as u32))
-                    .ok_or(CryptoError::Asn1Error("asn1: tag too large"))?;
+                    .ok_or(CryptoError::Asn1Error(
+                        crate::error::Asn1Error::UnexpectedTag,
+                    ))?;
                 count += 1;
                 rest = next;
                 if b & 0x80 == 0 {
                     break;
                 }
                 if count > 4 {
-                    return Err(CryptoError::Asn1Error("asn1: tag too large"));
+                    return Err(CryptoError::Asn1Error(
+                        crate::error::Asn1Error::UnexpectedTag,
+                    ));
                 }
             }
             (number, rest)
@@ -465,9 +493,9 @@ impl<'a> Reader<'a> {
             ((first & 0x1f) as u32, after_first)
         };
 
-        let (&first_len, after_len) = after_tag
-            .split_first()
-            .ok_or(CryptoError::Asn1Error("asn1: truncated"))?;
+        let (&first_len, after_len) = after_tag.split_first().ok_or(CryptoError::Asn1Error(
+            crate::error::Asn1Error::UnexpectedEof,
+        ))?;
         let (length, content): (usize, &'a [u8]) = if first_len & 0x80 == 0 {
             (first_len as usize, after_len)
         } else {
@@ -475,7 +503,9 @@ impl<'a> Reader<'a> {
             if n == 0 {
                 // BER indefinite length: only constructed values may use it.
                 if !constructed {
-                    return Err(CryptoError::Asn1Error("asn1: indefinite length"));
+                    return Err(CryptoError::Asn1Error(
+                        crate::error::Asn1Error::InvalidLength,
+                    ));
                 }
                 let (content, rest) = Self::skip_indefinite(after_len, depth)?;
                 return Ok((
@@ -489,21 +519,25 @@ impl<'a> Reader<'a> {
                 ));
             }
             if n > core::mem::size_of::<usize>() {
-                return Err(CryptoError::Asn1Error("asn1: length too large"));
+                return Err(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::InvalidLength,
+                ));
             }
             let mut length: usize = 0;
             let mut rest = after_len;
             for _ in 0..n {
-                let (&b, next) = rest
-                    .split_first()
-                    .ok_or(CryptoError::Asn1Error("asn1: truncated"))?;
+                let (&b, next) = rest.split_first().ok_or(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::UnexpectedEof,
+                ))?;
                 length = (length << 8) | b as usize;
                 rest = next;
             }
             (length, rest)
         };
         if content.len() < length {
-            return Err(CryptoError::Asn1Error("asn1: truncated"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedEof,
+            ));
         }
         let (value, rest) = content.split_at(length);
         Ok((
@@ -523,7 +557,9 @@ impl<'a> Reader<'a> {
         let mut rest = input;
         loop {
             if rest.len() < 2 {
-                return Err(CryptoError::Asn1Error("asn1: truncated"));
+                return Err(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::UnexpectedEof,
+                ));
             }
             if rest[0] == 0 && rest[1] == 0 {
                 let consumed = input.len() - rest.len();
@@ -556,18 +592,18 @@ pub fn decode_string(tag: Tag, content: &[u8]) -> CryptoResult<alloc::string::St
     match tag {
         t if t == UTF8_STRING => core::str::from_utf8(content)
             .map(String::from)
-            .map_err(|_| CryptoError::Asn1Error("asn1: invalid utf8 string")),
+            .map_err(|_| CryptoError::Asn1Error(crate::error::Asn1Error::InvalidUtf8)),
         t if t == PRINTABLE_STRING || t == IA5_STRING || t == VISIBLE_STRING => {
             if content.is_ascii() {
                 Ok(content.iter().map(|&b| b as char).collect())
             } else {
-                Err(CryptoError::Asn1Error("asn1: invalid ascii string"))
+                Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidUtf8))
             }
         }
         t if t == TELETEX_STRING => Ok(content.iter().map(|&b| b as char).collect()),
         t if t == BMP_STRING => {
             if !content.len().is_multiple_of(2) {
-                return Err(CryptoError::Asn1Error("asn1: invalid bmp string"));
+                return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidUtf8));
             }
             let units: Vec<u16> = content
                 .as_chunks::<2>()
@@ -576,9 +612,11 @@ pub fn decode_string(tag: Tag, content: &[u8]) -> CryptoResult<alloc::string::St
                 .map(|c| u16::from_be_bytes([c[0], c[1]]))
                 .collect();
             String::from_utf16(&units)
-                .map_err(|_| CryptoError::Asn1Error("asn1: invalid bmp string"))
+                .map_err(|_| CryptoError::Asn1Error(crate::error::Asn1Error::InvalidUtf8))
         }
-        _ => Err(CryptoError::Asn1Error("asn1: unsupported string type")),
+        _ => Err(CryptoError::Asn1Error(crate::error::Asn1Error::Other(
+            "asn1: unsupported string type",
+        ))),
     }
 }
 

@@ -764,14 +764,18 @@ mod bn_ec {
         /// and check the point lies on `c`.
         pub fn from_bytes(c: &Curve, b: &[u8]) -> CryptoResult<Point> {
             if b.is_empty() {
-                return Err(CryptoError::InvalidKey("ec: empty point encoding"));
+                return Err(CryptoError::InvalidKey(
+                    crate::error::KeyError::InvalidEncoding,
+                ));
             }
             if b.len() == 1 && b[0] == 0x00 {
                 return Ok(Point::infinity());
             }
             let n = field_bytes(c);
             if b.len() != 1 + 2 * n || b[0] != 0x04 {
-                return Err(CryptoError::InvalidKey("ec: bad point encoding"));
+                return Err(CryptoError::InvalidKey(
+                    crate::error::KeyError::InvalidEncoding,
+                ));
             }
             let pt = Point {
                 x: Bn::from_be_bytes(&b[1..1 + n]),
@@ -779,7 +783,9 @@ mod bn_ec {
                 infinity: false,
             };
             if !pt.is_on_curve(c) {
-                return Err(CryptoError::InvalidKey("ec: point not on curve"));
+                return Err(CryptoError::InvalidKey(
+                    crate::error::KeyError::PointNotOnCurve,
+                ));
             }
             Ok(pt)
         }
@@ -790,14 +796,14 @@ mod bn_ec {
     pub(crate) fn decode_strict_uncompressed(c: &Curve, bytes: &[u8]) -> CryptoResult<Point> {
         let n = field_bytes(c);
         if bytes.len() != 1 + 2 * n || bytes[0] != 0x04 {
-            return Err(CryptoError::InvalidKey("ec: bad point encoding"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidEncoding,
+            ));
         }
         let x = Bn::from_be_bytes(&bytes[1..1 + n]);
         let y = Bn::from_be_bytes(&bytes[1 + n..]);
         if !x.lt(&c.p) || !y.lt(&c.p) {
-            return Err(CryptoError::InvalidKey(
-                "ec: non-canonical point coordinate",
-            ));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         let pt = Point {
             x,
@@ -805,7 +811,9 @@ mod bn_ec {
             infinity: false,
         };
         if !pt.is_on_curve(c) {
-            return Err(CryptoError::InvalidKey("ec: point not on curve"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::PointNotOnCurve,
+            ));
         }
         Ok(pt)
     }
@@ -818,29 +826,33 @@ mod bn_ec {
     /// Requires `c.p ≡ 3 (mod 4)` (true for P-256, P-384, P-521, and SM2).
     pub(crate) fn decode_strict_sec1(c: &Curve, bytes: &[u8]) -> CryptoResult<Point> {
         let Some(&first) = bytes.first() else {
-            return Err(CryptoError::InvalidKey("ec: empty point encoding"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidEncoding,
+            ));
         };
         if first == 0x04 {
             return decode_strict_uncompressed(c, bytes);
         }
         if first != 0x02 && first != 0x03 {
-            return Err(CryptoError::InvalidKey("ec: bad point encoding"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidEncoding,
+            ));
         }
         let n = field_bytes(c);
         if bytes.len() != 1 + n {
-            return Err(CryptoError::InvalidKey("ec: bad point encoding"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidEncoding,
+            ));
         }
         // Verify p ≡ 3 (mod 4) so sqrt(rhs) = rhs^((p + 1) / 4) mod p holds.
         if (c.p.limbs.first().copied().unwrap_or(0) & 3) != 3 {
             return Err(CryptoError::InvalidKey(
-                "ec: compressed point unsupported for curve prime",
+                crate::error::KeyError::InvalidEncoding,
             ));
         }
         let x = Bn::from_be_bytes(&bytes[1..]);
         if !x.lt(&c.p) {
-            return Err(CryptoError::InvalidKey(
-                "ec: non-canonical point coordinate",
-            ));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         let x2 = x.modmul(&x, &c.p);
         let x3 = x2.modmul(&x, &c.p);
@@ -852,14 +864,18 @@ mod bn_ec {
         exp.shr1();
         let y_root = rhs.mod_pow(&exp, &c.p)?;
         if y_root.modmul(&y_root, &c.p) != rhs {
-            return Err(CryptoError::InvalidKey("ec: point not on curve"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::PointNotOnCurve,
+            ));
         }
 
         let want_odd = first == 0x03;
         let y = if y_root.is_odd() == want_odd {
             y_root
         } else if y_root.is_zero() {
-            return Err(CryptoError::InvalidKey("ec: point not on curve"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::PointNotOnCurve,
+            ));
         } else {
             c.p.sub(&y_root)?
         };
@@ -869,7 +885,9 @@ mod bn_ec {
             infinity: false,
         };
         if !pt.is_on_curve(c) {
-            return Err(CryptoError::InvalidKey("ec: point not on curve"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::PointNotOnCurve,
+            ));
         }
         Ok(pt)
     }
@@ -905,7 +923,9 @@ mod bn_ec {
 
     fn read_der_tlv(input: &[u8], expected_tag: u8) -> CryptoResult<(&[u8], &[u8])> {
         if input.len() < 2 || input[0] != expected_tag {
-            return Err(CryptoError::Asn1Error("der: invalid tag"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedTag,
+            ));
         }
         let b1 = input[1] as usize;
         let (hdr_len, len) = if b1 < 0x80 {
@@ -913,19 +933,25 @@ mod bn_ec {
         } else {
             let n = b1 & 0x7f;
             if n == 0 || n > 2 || input.len() < 2 + n {
-                return Err(CryptoError::Asn1Error("der: invalid length"));
+                return Err(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::InvalidLength,
+                ));
             }
             let mut len = 0usize;
             for &b in &input[2..2 + n] {
                 len = (len << 8) | (b as usize);
             }
             if len < 0x80 || (n == 2 && len <= 0xff) {
-                return Err(CryptoError::Asn1Error("der: non-canonical length"));
+                return Err(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::NonCanonical,
+                ));
             }
             (2 + n, len)
         };
         if input.len() < hdr_len + len {
-            return Err(CryptoError::Asn1Error("der: truncated"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedEof,
+            ));
         }
         Ok((&input[hdr_len..hdr_len + len], &input[hdr_len + len..]))
     }
@@ -933,10 +959,14 @@ mod bn_ec {
     fn read_der_uint(input: &[u8]) -> CryptoResult<(Bn, &[u8])> {
         let (body, rest) = read_der_tlv(input, 0x02)?;
         if body.is_empty() || (body[0] & 0x80) != 0 {
-            return Err(CryptoError::Asn1Error("der: invalid unsigned integer"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::InvalidInteger,
+            ));
         }
         if body.len() > 1 && body[0] == 0x00 && (body[1] & 0x80) == 0 {
-            return Err(CryptoError::Asn1Error("der: non-canonical integer"));
+            return Err(CryptoError::InvalidSignature(
+                crate::error::SignatureError::NonCanonical,
+            ));
         }
         let trimmed = if body.len() > 1 && body[0] == 0x00 {
             &body[1..]
@@ -962,13 +992,15 @@ mod bn_ec {
     pub(crate) fn decode_der_sig(der: &[u8]) -> CryptoResult<(Bn, Bn)> {
         let (seq, trailing) = read_der_tlv(der, 0x30)?;
         if !trailing.is_empty() {
-            return Err(CryptoError::Asn1Error("der: trailing bytes"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::TrailingData,
+            ));
         }
         let (r, rest) = read_der_uint(seq)?;
         let (s, rest) = read_der_uint(rest)?;
         if !rest.is_empty() {
             return Err(CryptoError::Asn1Error(
-                "der: trailing fields in signature sequence",
+                crate::error::Asn1Error::TrailingData,
             ));
         }
         Ok((r, s))
@@ -2232,7 +2264,9 @@ mod bn_ec {
             );
             assert_eq!(
                 decode_strict_sec1(&c_mod3, &[0x03, 0x00]),
-                Err(CryptoError::InvalidKey("ec: point not on curve"))
+                Err(CryptoError::InvalidKey(
+                    crate::error::KeyError::PointNotOnCurve
+                ))
             );
 
             // Curve y^2 = x^3 + 2x + 2 (mod 17), p = 17 ≡ 1 (mod 4), containing (5, 1).
@@ -2247,7 +2281,7 @@ mod bn_ec {
             assert_eq!(
                 decode_strict_sec1(&c_mod1, &[0x02, 0x05]),
                 Err(CryptoError::InvalidKey(
-                    "ec: compressed point unsupported for curve prime"
+                    crate::error::KeyError::InvalidEncoding
                 ))
             );
             assert_eq!(

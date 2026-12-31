@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use crown::ed25519::Ed25519PrivateKey;
-use crown::error::CryptoError;
+use crown::error::{CryptoError, PkiError};
 use crown::pki::asn1::der;
 use crown::pki::asn1::oid::{self, ObjectIdentifier};
 use crown::pki::asn1::Asn1Time;
@@ -557,12 +557,18 @@ fn timestamp_response_rejects_embedded_attacker_cert_and_non_granted_status() {
         .reply(&request, policy, &[2], time(2026), None, &mut rng)
         .unwrap();
     let embedded = forged.verify(&tsa).unwrap_err();
-    assert!(embedded.to_string().contains("embedded signer"));
+    assert!(matches!(
+        embedded,
+        CryptoError::PkiError(PkiError::SignerNotFound)
+    ));
 
     let mut rejected = response;
     rejected.status.status = PKI_STATUS_REJECTION;
     let status = rejected.verify(&tsa).unwrap_err();
-    assert!(status.to_string().contains("not granted"));
+    assert!(matches!(
+        status,
+        CryptoError::PkiError(PkiError::StatusNotGranted)
+    ));
 }
 
 #[test]
@@ -580,7 +586,7 @@ fn pkcs7_rejects_empty_signers_and_missing_content_type() {
         signer_infos: vec![],
     };
     let err = empty.verify(None).unwrap_err();
-    assert!(err.to_string().contains("no signers"));
+    assert!(matches!(err, CryptoError::PkiError(PkiError::NoSigners)));
 
     let mut rng = TestRng(0x7C57);
     let key = ed_key(22);
@@ -618,7 +624,10 @@ fn pkcs7_rejects_empty_signers_and_missing_content_type() {
         }],
     };
     let err = missing_ct.verify(None).unwrap_err();
-    assert!(err.to_string().contains("contentType"));
+    assert!(matches!(
+        err,
+        CryptoError::PkiError(PkiError::MissingAttribute)
+    ));
 }
 
 #[test]
@@ -693,7 +702,7 @@ fn ocsp_verifies_noncanonical_tbs_and_rejects_any_eku_responder() {
     };
     let denied = response_for(&responder, ed_key(32));
     let err = denied.verify(&issuer).unwrap_err();
-    assert!(err.to_string().contains("not authorized"));
+    assert!(matches!(err, CryptoError::PkiError(PkiError::Purpose)));
     let ok = response_for(&allowed, ed_key(32));
     ok.verify(&issuer).expect("ocspSigning EKU");
 }

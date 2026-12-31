@@ -163,19 +163,19 @@ impl EcdsaSignature {
     pub fn from_components(r: &[u8], s: &[u8]) -> CryptoResult<Self> {
         if r.is_empty() || s.is_empty() {
             return Err(CryptoError::InvalidSignature(
-                "ecdsa: empty signature component",
+                crate::error::SignatureError::InvalidEncoding,
             ));
         }
         let r_trim = trim_leading_zeros(r);
         let s_trim = trim_leading_zeros(s);
         if r_trim.is_empty() || s_trim.is_empty() {
             return Err(CryptoError::InvalidSignature(
-                "ecdsa: zero signature component",
+                crate::error::SignatureError::OutOfRange,
             ));
         }
         if r_trim.len() > MAX_FIELD_BYTES || s_trim.len() > MAX_FIELD_BYTES {
             return Err(CryptoError::InvalidSignature(
-                "ecdsa: signature component too large",
+                crate::error::SignatureError::OutOfRange,
             ));
         }
         Ok(Self {
@@ -187,14 +187,14 @@ impl EcdsaSignature {
     pub(crate) fn from_limbs(r: Limbs, s: Limbs) -> CryptoResult<Self> {
         if bool::from(field::limbs_is_zero(&r, MAX_LIMBS) | field::limbs_is_zero(&s, MAX_LIMBS)) {
             return Err(CryptoError::InvalidSignature(
-                "ecdsa: zero signature component",
+                crate::error::SignatureError::OutOfRange,
             ));
         }
         if field::limbs_byte_len(&r) > MAX_FIELD_BYTES
             || field::limbs_byte_len(&s) > MAX_FIELD_BYTES
         {
             return Err(CryptoError::InvalidSignature(
-                "ecdsa: signature component too large",
+                crate::error::SignatureError::OutOfRange,
             ));
         }
         Ok(Self { r, s })
@@ -251,7 +251,7 @@ impl EcdsaSignature {
         let width = curve_id.field_bytes();
         if field::limbs_byte_len(&self.r) > width || field::limbs_byte_len(&self.s) > width {
             return Err(CryptoError::InvalidSignature(
-                "ecdsa: signature component exceeds curve width",
+                crate::error::SignatureError::OutOfRange,
             ));
         }
         let total = 2 * width;
@@ -354,19 +354,21 @@ impl EcdsaPublicKey {
     pub(crate) fn from_affine(curve_id: CurveId, point: AffinePoint) -> CryptoResult<Self> {
         let c = field::curve_for(curve_id);
         if point.is_infinity() {
-            return Err(CryptoError::InvalidKey("ecdsa: point at infinity"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::IdentityPoint,
+            ));
         }
         let s = c.field.limbs;
         if !bool::from(
             field::limbs_lt_canonical(&point.x, &c.field.m, s)
                 & field::limbs_lt_canonical(&point.y, &c.field.m, s),
         ) {
-            return Err(CryptoError::InvalidKey(
-                "ecdsa: non-canonical point coordinate",
-            ));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         if !field::is_on_curve(c, &point) {
-            return Err(CryptoError::InvalidKey("ecdsa: point not on curve"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::PointNotOnCurve,
+            ));
         }
         Ok(Self {
             curve: curve_id,
@@ -492,7 +494,7 @@ impl EcdsaPrivateKey {
             d.zeroize();
         }
         Err(CryptoError::InvalidKey(
-            "ecdsa: failed to sample private key",
+            crate::error::KeyError::InvalidScalar,
         ))
     }
 
@@ -514,7 +516,7 @@ impl EcdsaPrivateKey {
         let mut d = field::from_be_bytes(bytes, max_len);
         if !bool::from(field::limbs_in_range_1_to(&d, &c.scalar.m, c.scalar.limbs)) {
             d.zeroize();
-            return Err(CryptoError::InvalidKey("ecdsa: private key out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         Ok(Self { curve: curve_id, d })
     }
@@ -525,7 +527,7 @@ impl EcdsaPrivateKey {
         let c = field::curve_for(curve_id);
         if scalar.limbs.len() > c.scalar.limbs {
             scalar.zeroize();
-            return Err(CryptoError::InvalidKey("ecdsa: private key out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         let mut d = field::limbs_zero();
         for (dst, &src) in d.iter_mut().zip(scalar.limbs.iter()) {
@@ -534,7 +536,7 @@ impl EcdsaPrivateKey {
         scalar.zeroize();
         if !bool::from(field::limbs_in_range_1_to(&d, &c.scalar.m, c.scalar.limbs)) {
             d.zeroize();
-            return Err(CryptoError::InvalidKey("ecdsa: private key out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         Ok(Self { curve: curve_id, d })
     }
@@ -613,7 +615,7 @@ impl EcdsaPrivateKey {
             &c.scalar.m,
             c.scalar.limbs,
         )) {
-            return Err(CryptoError::InvalidKey("ecdsa: private key out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         let e_mod = field::ecdsa_bits2int_mod(digest_bytes, &c.scalar);
 
@@ -807,7 +809,7 @@ where
     let c = field::curve_for(curve_id);
     let ns = c.scalar.limbs;
     if !bool::from(field::limbs_in_range_1_to(d, &c.scalar.m, ns)) {
-        return Err(CryptoError::InvalidKey("ecdsa: private key out of range"));
+        return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
     }
 
     let qlen = c.scalar.bit_len;
@@ -1679,7 +1681,7 @@ mod tests {
         assert_eq!(
             wide.to_fixed_bytes_into(CurveId::P256, &mut out[..64])
                 .unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: signature component exceeds curve width")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         assert!(wide.to_fixed_bytes_into(CurveId::P384, &mut out).is_ok());
     }
@@ -1689,58 +1691,58 @@ mod tests {
     fn reject_invalid_keys_and_signatures() {
         assert_eq!(
             EcdsaSignature::from_components(&[], &[1]).unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: empty signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::InvalidEncoding)
         );
         assert_eq!(
             EcdsaSignature::from_components(&[1], &[]).unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: empty signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::InvalidEncoding)
         );
         assert_eq!(
             EcdsaSignature::from_components(&[0, 0], &[1]).unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: zero signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         assert_eq!(
             EcdsaSignature::from_components(&[1], &[0]).unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: zero signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         assert_eq!(
             EcdsaSignature::from_limbs(field::limbs_zero(), field::limbs_one()).unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: zero signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         assert_eq!(
             EcdsaSignature::from_limbs(field::limbs_one(), field::limbs_zero()).unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: zero signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
 
         // Malformed / non-canonical / zero-component DER signatures.
         assert_eq!(
             EcdsaSignature::from_der(&[]).unwrap_err(),
-            CryptoError::Asn1Error("der: invalid tag")
+            CryptoError::Asn1Error(crate::error::Asn1Error::UnexpectedTag)
         );
         assert_eq!(
             EcdsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01])
                 .unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: zero signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         assert_eq!(
             EcdsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00])
                 .unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: zero signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         assert_eq!(
             EcdsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01])
                 .unwrap_err(),
-            CryptoError::Asn1Error("der: invalid unsigned integer")
+            CryptoError::Asn1Error(crate::error::Asn1Error::InvalidInteger)
         );
         assert_eq!(
             EcdsaSignature::from_der(&[0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01])
                 .unwrap_err(),
-            CryptoError::Asn1Error("der: non-canonical integer")
+            CryptoError::InvalidSignature(crate::error::SignatureError::NonCanonical)
         );
         assert_eq!(
             EcdsaSignature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00])
                 .unwrap_err(),
-            CryptoError::Asn1Error("der: trailing bytes")
+            CryptoError::Asn1Error(crate::error::Asn1Error::TrailingData)
         );
 
         // Invalid fixed-width signatures: wrong length or zero r/s.
@@ -1760,13 +1762,13 @@ mod tests {
         zero_r[63] = 1;
         assert_eq!(
             EcdsaSignature::from_fixed_bytes(CurveId::P256, &zero_r).unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: zero signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         let mut zero_s = [0u8; 64];
         zero_s[31] = 1;
         assert_eq!(
             EcdsaSignature::from_fixed_bytes(CurveId::P256, &zero_s).unwrap_err(),
-            CryptoError::InvalidSignature("ecdsa: zero signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
 
         for cid in [CurveId::P256, CurveId::P384, CurveId::P521] {
@@ -1799,13 +1801,13 @@ mod tests {
             let zeros = [0u8; MAX_FIELD_BYTES];
             assert_eq!(
                 EcdsaPrivateKey::from_bytes(cid, &zeros[..width]).unwrap_err(),
-                CryptoError::InvalidKey("ecdsa: private key out of range")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
             let mut n_bytes = [0u8; MAX_FIELD_BYTES];
             field::to_be_bytes_padded(&c.scalar.m, &mut n_bytes[..width]);
             assert_eq!(
                 EcdsaPrivateKey::from_bytes(cid, &n_bytes[..width]).unwrap_err(),
-                CryptoError::InvalidKey("ecdsa: private key out of range")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
 
             #[cfg(feature = "alloc")]
@@ -1813,38 +1815,38 @@ mod tests {
                 let bn_c = crate::internal::ec::curve(cid);
                 assert_eq!(
                     EcdsaPrivateKey::from_bn(cid, Bn::zero()).unwrap_err(),
-                    CryptoError::InvalidKey("ecdsa: private key out of range")
+                    CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
                 );
                 assert_eq!(
                     EcdsaPrivateKey::from_bn(cid, bn_c.n.clone()).unwrap_err(),
-                    CryptoError::InvalidKey("ecdsa: private key out of range")
+                    CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
                 );
                 assert_eq!(
                     EcdsaPrivateKey::from_bn(cid, bn_c.n.add(&Bn::one())).unwrap_err(),
-                    CryptoError::InvalidKey("ecdsa: private key out of range")
+                    CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
                 );
                 assert_eq!(
                     EcdsaPrivateKey::from_bn(cid, bn_c.n.add(&bn_c.n)).unwrap_err(),
-                    CryptoError::InvalidKey("ecdsa: private key out of range")
+                    CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
                 );
             }
 
             assert_eq!(
                 EcdsaPrivateKey::generate(cid, &mut ConstRng(0x00)).unwrap_err(),
-                CryptoError::InvalidKey("ecdsa: failed to sample private key")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidScalar)
             );
             assert_eq!(
                 EcdsaPrivateKey::generate(cid, &mut ConstRng(0xff)).unwrap_err(),
-                CryptoError::InvalidKey("ecdsa: failed to sample private key")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidScalar)
             );
 
             assert_eq!(
                 EcdsaPublicKey::from_sec1_bytes(cid, &[]).unwrap_err(),
-                CryptoError::InvalidKey("ec: empty point encoding")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
             );
             assert_eq!(
                 EcdsaPublicKey::from_sec1_bytes(cid, &[0x00]).unwrap_err(),
-                CryptoError::InvalidKey("ec: bad point encoding")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
             );
             for bad_prefix in [0x01u8, 0x05u8, 0x06u8] {
                 let mut bad = [0u8; 1 + MAX_FIELD_BYTES];
@@ -1852,7 +1854,7 @@ mod tests {
                 field::to_be_bytes_padded(&c.gx, &mut bad[1..1 + width]);
                 assert_eq!(
                     EcdsaPublicKey::from_sec1_bytes(cid, &bad[..1 + width]).unwrap_err(),
-                    CryptoError::InvalidKey("ec: bad point encoding")
+                    CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
                 );
             }
 
@@ -1867,7 +1869,7 @@ mod tests {
             field::to_be_bytes_padded(&off_curve.y, &mut sec1_off[1 + width..1 + 2 * width]);
             assert_eq!(
                 EcdsaPublicKey::from_sec1_bytes(cid, &sec1_off[..1 + 2 * width]).unwrap_err(),
-                CryptoError::InvalidKey("ec: point not on curve")
+                CryptoError::InvalidKey(crate::error::KeyError::PointNotOnCurve)
             );
 
             // True non-canonical SEC1 encoding: lift a small-x point to (x + p, y).
@@ -1911,12 +1913,12 @@ mod tests {
             field::to_be_bytes_padded(&y_valid, &mut sec1_non_canon[1 + width..1 + 2 * width]);
             assert_eq!(
                 EcdsaPublicKey::from_sec1_bytes(cid, &sec1_non_canon[..1 + 2 * width]).unwrap_err(),
-                CryptoError::InvalidKey("ec: non-canonical point coordinate")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
 
             assert_eq!(
                 EcdsaPublicKey::from_affine(cid, AffinePoint::infinity()).unwrap_err(),
-                CryptoError::InvalidKey("ecdsa: point at infinity")
+                CryptoError::InvalidKey(crate::error::KeyError::IdentityPoint)
             );
             assert_eq!(
                 EcdsaPublicKey::from_affine(
@@ -1928,11 +1930,11 @@ mod tests {
                     }
                 )
                 .unwrap_err(),
-                CryptoError::InvalidKey("ecdsa: non-canonical point coordinate")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
             assert_eq!(
                 EcdsaPublicKey::from_affine(cid, off_curve).unwrap_err(),
-                CryptoError::InvalidKey("ecdsa: point not on curve")
+                CryptoError::InvalidKey(crate::error::KeyError::PointNotOnCurve)
             );
 
             // Verification must reject r >= n and s >= n with AuthenticationFailed.
@@ -2067,7 +2069,7 @@ mod tests {
             field::to_be_bytes_padded(p, &mut x_eq_p[1..1 + width]);
             assert_eq!(
                 EcdsaPublicKey::from_sec1_bytes(cid, &x_eq_p[..1 + width]).unwrap_err(),
-                CryptoError::InvalidKey("ec: non-canonical point coordinate")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
             let mut x_gt_p = *p;
             let mut carry = 1u64;
@@ -2082,7 +2084,7 @@ mod tests {
             field::to_be_bytes_padded(&x_gt_p, &mut x_over_p[1..1 + width]);
             assert_eq!(
                 EcdsaPublicKey::from_sec1_bytes(cid, &x_over_p[..1 + width]).unwrap_err(),
-                CryptoError::InvalidKey("ec: non-canonical point coordinate")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
 
             // Quadratic non-residue x.
@@ -2107,7 +2109,7 @@ mod tests {
                 field::to_be_bytes_padded(&non_residue_x, &mut non_res[1..1 + width]);
                 assert_eq!(
                     EcdsaPublicKey::from_sec1_bytes(cid, &non_res[..1 + width]).unwrap_err(),
-                    CryptoError::InvalidKey("ec: point not on curve")
+                    CryptoError::InvalidKey(crate::error::KeyError::PointNotOnCurve)
                 );
             }
 
@@ -2118,7 +2120,7 @@ mod tests {
                     bad[0] = tag;
                     assert_eq!(
                         EcdsaPublicKey::from_sec1_bytes(cid, &bad[..bad_len]).unwrap_err(),
-                        CryptoError::InvalidKey("ec: bad point encoding")
+                        CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
                     );
                 }
             }

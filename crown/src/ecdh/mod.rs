@@ -156,19 +156,21 @@ impl EcdhPublicKey {
     pub(crate) fn from_affine(curve_id: CurveId, point: AffinePoint) -> CryptoResult<Self> {
         let c = field::curve_for(curve_id);
         if point.is_infinity() {
-            return Err(CryptoError::InvalidKey("ecdh: point at infinity"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::IdentityPoint,
+            ));
         }
         let s = c.field.limbs;
         if !bool::from(
             field::limbs_lt_canonical(&point.x, &c.field.m, s)
                 & field::limbs_lt_canonical(&point.y, &c.field.m, s),
         ) {
-            return Err(CryptoError::InvalidKey(
-                "ecdh: non-canonical point coordinate",
-            ));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         if !field::is_on_curve(c, &point) {
-            return Err(CryptoError::InvalidKey("ecdh: point not on curve"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::PointNotOnCurve,
+            ));
         }
         Ok(Self {
             curve: curve_id,
@@ -247,7 +249,7 @@ impl EcdhPrivateKey {
             d.zeroize();
         }
         Err(CryptoError::InvalidKey(
-            "ecdh: failed to sample private key",
+            crate::error::KeyError::InvalidScalar,
         ))
     }
 
@@ -269,7 +271,7 @@ impl EcdhPrivateKey {
         let mut d = field::from_be_bytes(bytes, max_len);
         if !bool::from(field::limbs_in_range_1_to(&d, &c.scalar.m, c.scalar.limbs)) {
             d.zeroize();
-            return Err(CryptoError::InvalidKey("ecdh: private key out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         Ok(Self { curve: curve_id, d })
     }
@@ -280,7 +282,7 @@ impl EcdhPrivateKey {
         let c = field::curve_for(curve_id);
         if scalar.limbs.len() > c.scalar.limbs {
             scalar.zeroize();
-            return Err(CryptoError::InvalidKey("ecdh: private key out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         let mut d = field::limbs_zero();
         for (dst, &src) in d.iter_mut().zip(scalar.limbs.iter()) {
@@ -289,7 +291,7 @@ impl EcdhPrivateKey {
         scalar.zeroize();
         if !bool::from(field::limbs_in_range_1_to(&d, &c.scalar.m, c.scalar.limbs)) {
             d.zeroize();
-            return Err(CryptoError::InvalidKey("ecdh: private key out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         Ok(Self { curve: curve_id, d })
     }
@@ -334,7 +336,7 @@ impl EcdhPrivateKey {
 
     /// Compute the ECDH shared secret with `peer`.
     ///
-    /// Rejects cross-curve peers with `CryptoError::InvalidKey("ecdh: curve mismatch")`
+    /// Rejects cross-curve peers with `CryptoError::InvalidKey(crate::error::KeyError::Mismatch)`
     /// and scrubs intermediate shared point coordinates before returning.
     ///
     /// # Errors
@@ -344,7 +346,7 @@ impl EcdhPrivateKey {
     #[must_use = "result must be used"]
     pub fn diffie_hellman(&self, peer: &EcdhPublicKey) -> CryptoResult<EcdhSharedSecret> {
         if self.curve != peer.curve {
-            return Err(CryptoError::InvalidKey("ecdh: curve mismatch"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::Mismatch));
         }
         let c = field::curve_for(self.curve);
         if !bool::from(field::limbs_in_range_1_to(
@@ -352,15 +354,19 @@ impl EcdhPrivateKey {
             &c.scalar.m,
             c.scalar.limbs,
         )) {
-            return Err(CryptoError::InvalidKey("ecdh: private key out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         if peer.point.is_infinity() {
-            return Err(CryptoError::InvalidKey("ecdh: invalid peer point"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidPoint,
+            ));
         }
         let mut shared = field::scalar_mul(c, &peer.point, &self.d);
         if shared.is_infinity() {
             shared.zeroize();
-            return Err(CryptoError::InvalidKey("ecdh: shared point at infinity"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::IdentityPoint,
+            ));
         }
         let width = self.curve.field_bytes();
         let mut buf = [0u8; MAX_FIELD_BYTES];
@@ -727,7 +733,7 @@ mod tests {
                 }
                 assert_eq!(
                     sks[i].diffie_hellman(&pks[j]).unwrap_err(),
-                    CryptoError::InvalidKey("ecdh: curve mismatch")
+                    CryptoError::InvalidKey(crate::error::KeyError::Mismatch)
                 );
             }
         }
@@ -765,13 +771,13 @@ mod tests {
             let zeros = [0u8; MAX_FIELD_BYTES];
             assert_eq!(
                 EcdhPrivateKey::from_bytes(id, &zeros[..width]).unwrap_err(),
-                CryptoError::InvalidKey("ecdh: private key out of range")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
             let mut n_bytes = [0u8; MAX_FIELD_BYTES];
             field::to_be_bytes_padded(&c.scalar.m, &mut n_bytes[..width]);
             assert_eq!(
                 EcdhPrivateKey::from_bytes(id, &n_bytes[..width]).unwrap_err(),
-                CryptoError::InvalidKey("ecdh: private key out of range")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
 
             #[cfg(feature = "alloc")]
@@ -779,25 +785,25 @@ mod tests {
                 let bn_c = crate::internal::ec::curve(id);
                 assert_eq!(
                     EcdhPrivateKey::from_bn(id, Bn::zero()).unwrap_err(),
-                    CryptoError::InvalidKey("ecdh: private key out of range")
+                    CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
                 );
                 assert_eq!(
                     EcdhPrivateKey::from_bn(id, bn_c.n.clone()).unwrap_err(),
-                    CryptoError::InvalidKey("ecdh: private key out of range")
+                    CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
                 );
                 assert_eq!(
                     EcdhPrivateKey::from_bn(id, bn_c.n.add(&Bn::one())).unwrap_err(),
-                    CryptoError::InvalidKey("ecdh: private key out of range")
+                    CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
                 );
             }
 
             assert_eq!(
                 EcdhPrivateKey::generate(id, &mut ConstRng(0x00)).unwrap_err(),
-                CryptoError::InvalidKey("ecdh: failed to sample private key")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidScalar)
             );
             assert_eq!(
                 EcdhPrivateKey::generate(id, &mut ConstRng(0xff)).unwrap_err(),
-                CryptoError::InvalidKey("ecdh: failed to sample private key")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidScalar)
             );
 
             // Minimal scalar `1` is valid and pads to `field_bytes()`.
@@ -813,11 +819,11 @@ mod tests {
             // Public key validation: empty, infinity, compressed (valid & malformed), wrong len, off-curve, >= p.
             assert_eq!(
                 EcdhPublicKey::from_sec1_bytes(id, &[]).unwrap_err(),
-                CryptoError::InvalidKey("ec: empty point encoding")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
             );
             assert_eq!(
                 EcdhPublicKey::from_sec1_bytes(id, &[0x00]).unwrap_err(),
-                CryptoError::InvalidKey("ec: bad point encoding")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
             );
             // Compressed SEC1 encoding of G (even/odd parity) must decode to ±G.
             let g_parity = if bool::from(field::limbs_is_odd(&c.gy)) {
@@ -836,12 +842,12 @@ mod tests {
             // Truncated compressed point and unknown prefix must fail.
             assert_eq!(
                 EcdhPublicKey::from_sec1_bytes(id, &compressed_g[..width]).unwrap_err(),
-                CryptoError::InvalidKey("ec: bad point encoding")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
             );
             compressed_g[0] = 0x05;
             assert_eq!(
                 EcdhPublicKey::from_sec1_bytes(id, &compressed_g[..1 + width]).unwrap_err(),
-                CryptoError::InvalidKey("ec: bad point encoding")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
             );
             // Opposite parity yields -G = (gx, p - gy), and ECDH agrees with uncompressed.
             compressed_g[0] = neg_g_parity;
@@ -864,11 +870,11 @@ mod tests {
             field::to_be_bytes_padded(&c.field.m, &mut compressed_non_canon[1..1 + width]);
             assert_eq!(
                 EcdhPublicKey::from_sec1_bytes(id, &compressed_non_canon[..1 + width]).unwrap_err(),
-                CryptoError::InvalidKey("ec: non-canonical point coordinate")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
             assert_eq!(
                 EcdhPublicKey::from_affine(id, AffinePoint::infinity()).unwrap_err(),
-                CryptoError::InvalidKey("ecdh: point at infinity")
+                CryptoError::InvalidKey(crate::error::KeyError::IdentityPoint)
             );
 
             // Non-canonical coordinate x == p rejected by from_affine.
@@ -882,7 +888,7 @@ mod tests {
                     }
                 )
                 .unwrap_err(),
-                CryptoError::InvalidKey("ecdh: non-canonical point coordinate")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
 
             // True non-canonical SEC1 encoding: find a small-x on-curve point (x, y)
@@ -930,7 +936,7 @@ mod tests {
             field::to_be_bytes_padded(&y_valid, &mut sec1_non_canon[1 + width..1 + 2 * width]);
             assert_eq!(
                 EcdhPublicKey::from_sec1_bytes(id, &sec1_non_canon[..1 + 2 * width]).unwrap_err(),
-                CryptoError::InvalidKey("ec: non-canonical point coordinate")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
 
             // Off-curve point with canonical coordinates.
@@ -941,7 +947,7 @@ mod tests {
             };
             assert_eq!(
                 EcdhPublicKey::from_affine(id, off_curve).unwrap_err(),
-                CryptoError::InvalidKey("ecdh: point not on curve")
+                CryptoError::InvalidKey(crate::error::KeyError::PointNotOnCurve)
             );
             let mut sec1_off = [0u8; 1 + 2 * MAX_FIELD_BYTES];
             sec1_off[0] = 0x04;
@@ -949,7 +955,7 @@ mod tests {
             field::to_be_bytes_padded(&off_curve.y, &mut sec1_off[1 + width..1 + 2 * width]);
             assert_eq!(
                 EcdhPublicKey::from_sec1_bytes(id, &sec1_off[..1 + 2 * width]).unwrap_err(),
-                CryptoError::InvalidKey("ec: point not on curve")
+                CryptoError::InvalidKey(crate::error::KeyError::PointNotOnCurve)
             );
         }
     }

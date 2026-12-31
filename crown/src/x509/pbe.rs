@@ -40,11 +40,13 @@ pub fn pbkdf2(
     out: &mut [u8],
 ) -> CryptoResult<()> {
     if iterations == 0 {
-        return Err(CryptoError::InvalidParameter("pbkdf2: zero iterations"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::InvalidCost,
+        ));
     }
     if iterations > MAX_PBE_ITERATIONS {
         return Err(CryptoError::InvalidParameter(
-            "pbkdf2: iteration count too large",
+            crate::error::ParameterError::InvalidCost,
         ));
     }
     let hlen = hash.output_len();
@@ -131,12 +133,14 @@ impl Pbes2Cipher {
     fn encrypt(&self, key: &[u8], data: &mut [u8]) -> CryptoResult<()> {
         let iv = self.iv();
         if iv.len() != self.block_size() {
-            return Err(CryptoError::PkiError("pkcs: invalid PBES2 IV size"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs: invalid PBES2 IV size",
+            )));
         }
         if !data.len().is_multiple_of(self.block_size()) {
-            return Err(CryptoError::PkiError(
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
                 "pkcs: invalid PBES2 ciphertext length",
-            ));
+            )));
         }
         match self {
             Pbes2Cipher::Aes128Cbc { .. }
@@ -158,12 +162,14 @@ impl Pbes2Cipher {
     fn decrypt(&self, key: &[u8], data: &mut [u8]) -> CryptoResult<()> {
         let iv = self.iv();
         if iv.len() != self.block_size() {
-            return Err(CryptoError::PkiError("pkcs: invalid PBES2 IV size"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs: invalid PBES2 IV size",
+            )));
         }
         if !data.len().is_multiple_of(self.block_size()) {
-            return Err(CryptoError::PkiError(
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
                 "pkcs: invalid PBES2 ciphertext length",
-            ));
+            )));
         }
         match self {
             Pbes2Cipher::Aes128Cbc { .. }
@@ -228,10 +234,9 @@ fn hash_to_prf_oid(hash: Hash) -> &'static [u64] {
 impl Pbes2 {
     /// Parse a PBES2 `AlgorithmIdentifier`.
     pub fn parse(alg: &AlgorithmIdentifier) -> CryptoResult<Self> {
-        let params = alg
-            .parameters
-            .as_deref()
-            .ok_or(CryptoError::PkiError("pkcs: PBES2 parameters missing"))?;
+        let params = alg.parameters.as_deref().ok_or(CryptoError::PkiError(
+            crate::error::PkiError::Other("pkcs: PBES2 parameters missing"),
+        ))?;
         let mut reader = Reader::new(params);
         let mut seq = reader.read_sequence()?;
         let kdf = AlgorithmIdentifier::parse(&mut seq)?;
@@ -240,23 +245,28 @@ impl Pbes2 {
                 "pkcs: unsupported PBES2 key derivation function",
             ));
         }
-        let kdf_params = kdf
-            .parameters
-            .as_deref()
-            .ok_or(CryptoError::PkiError("pkcs: PBKDF2 parameters missing"))?;
+        let kdf_params = kdf.parameters.as_deref().ok_or(CryptoError::PkiError(
+            crate::error::PkiError::Other("pkcs: PBKDF2 parameters missing"),
+        ))?;
         let mut kdf_reader = Reader::new(kdf_params);
         let mut kdf_seq = kdf_reader.read_sequence()?;
         let salt = kdf_seq.read_octet_string()?.to_vec();
-        let iterations = u32::try_from(kdf_seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::PkiError("pkcs: invalid PBKDF2 iterations"))?;
+        let iterations = u32::try_from(kdf_seq.read_integer_i64()?).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs: invalid PBKDF2 iterations",
+            ))
+        })?;
         if iterations == 0 || iterations > MAX_PBE_ITERATIONS {
-            return Err(CryptoError::PkiError("pkcs: invalid PBKDF2 iterations"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs: invalid PBKDF2 iterations",
+            )));
         }
         let key_length = if !kdf_seq.is_empty() && kdf_seq.peek_tag()? == der::INTEGER {
-            Some(
-                usize::try_from(kdf_seq.read_integer_i64()?)
-                    .map_err(|_| CryptoError::PkiError("pkcs: invalid PBKDF2 key length"))?,
-            )
+            Some(usize::try_from(kdf_seq.read_integer_i64()?).map_err(|_| {
+                CryptoError::PkiError(crate::error::PkiError::Other(
+                    "pkcs: invalid PBKDF2 key length",
+                ))
+            })?)
         } else {
             None
         };
@@ -281,9 +291,9 @@ impl Pbes2 {
         let params = encryption
             .parameters
             .as_deref()
-            .ok_or(CryptoError::PkiError(
+            .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
                 "pkcs: missing PBES2 cipher parameters",
-            ))?;
+            )))?;
         let mut reader = Reader::new(params);
         let iv = reader.read_octet_string()?.to_vec();
         let cipher = if encryption.oid.matches(oid::OID_AES_128_CBC) {
@@ -300,7 +310,9 @@ impl Pbes2 {
             ));
         };
         if cipher.iv().len() != cipher.block_size() {
-            return Err(CryptoError::PkiError("pkcs: invalid PBES2 IV size"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs: invalid PBES2 IV size",
+            )));
         }
         Ok(cipher)
     }
@@ -347,9 +359,9 @@ impl Pbes2 {
     /// Decrypt (and PKCS#7-unpad) `data`.
     pub fn decrypt(&self, data: &[u8], password: &[u8]) -> CryptoResult<Vec<u8>> {
         if data.is_empty() || !data.len().is_multiple_of(self.cipher.block_size()) {
-            return Err(CryptoError::PkiError(
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
                 "pkcs: invalid PBES2 ciphertext length",
-            ));
+            )));
         }
         let key = self.derive_key(password)?;
         let mut buffer = Zeroizing::new(data.to_vec());
@@ -411,17 +423,21 @@ impl LegacyPbe {
                 "pkcs: unsupported PKCS#12 PBE scheme",
             ));
         };
-        let params = alg
-            .parameters
-            .as_deref()
-            .ok_or(CryptoError::PkiError("pkcs: PBE parameters missing"))?;
+        let params = alg.parameters.as_deref().ok_or(CryptoError::PkiError(
+            crate::error::PkiError::Other("pkcs: PBE parameters missing"),
+        ))?;
         let mut reader = Reader::new(params);
         let mut seq = reader.read_sequence()?;
         let salt = seq.read_octet_string()?.to_vec();
-        let iterations = u32::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::PkiError("pkcs: invalid PBE iterations"))?;
+        let iterations = u32::try_from(seq.read_integer_i64()?).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs: invalid PBE iterations",
+            ))
+        })?;
         if iterations == 0 || iterations > MAX_PBE_ITERATIONS {
-            return Err(CryptoError::PkiError("pkcs: invalid PBE iterations"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs: invalid PBE iterations",
+            )));
         }
         Ok(LegacyPbe {
             salt,
@@ -450,7 +466,9 @@ impl LegacyPbe {
     /// Decrypt (and PKCS#7-unpad) `data`.
     pub fn decrypt(&self, data: &[u8], password: &[u8]) -> CryptoResult<Vec<u8>> {
         if self.iterations == 0 || self.iterations > MAX_PBE_ITERATIONS {
-            return Err(CryptoError::PkiError("pkcs: invalid PBE iterations"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs: invalid PBE iterations",
+            )));
         }
         let bmp = Zeroizing::new(pkcs12_password(password));
         let mut out = Zeroizing::new(data.to_vec());
@@ -475,7 +493,9 @@ impl LegacyPbe {
             }
             LegacyPbeKind::DesEde3 | LegacyPbeKind::DesEde2 => {
                 if out.is_empty() || !out.len().is_multiple_of(8) {
-                    return Err(CryptoError::PkiError("pkcs: invalid PBE ciphertext length"));
+                    return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                        "pkcs: invalid PBE ciphertext length",
+                    )));
                 }
                 let mut key = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
@@ -506,7 +526,9 @@ impl LegacyPbe {
             }
             LegacyPbeKind::Rc2_40 => {
                 if out.is_empty() || !out.len().is_multiple_of(8) {
-                    return Err(CryptoError::PkiError("pkcs: invalid PBE ciphertext length"));
+                    return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                        "pkcs: invalid PBE ciphertext length",
+                    )));
                 }
                 let key = Zeroizing::new(pkcs12kdf::derive(
                     Hash::Sha1.factory(),
@@ -692,11 +714,15 @@ pub fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
 /// Constant-time PKCS#7 unpadding (zeroizing `data` on error).
 pub fn pkcs7_unpad(data: &mut Vec<u8>, block_size: usize) -> CryptoResult<Vec<u8>> {
     if data.is_empty() {
-        return Err(CryptoError::PkiError("pkcs: empty plaintext"));
+        return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+            "pkcs: empty plaintext",
+        )));
     }
     if block_size == 0 || block_size > 255 {
         data.zeroize();
-        return Err(CryptoError::PkiError("pkcs: invalid padding"));
+        return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+            "pkcs: invalid padding",
+        )));
     }
     let tail_len = data.len().min(block_size);
     let tail = &data[data.len() - tail_len..];
@@ -717,7 +743,9 @@ pub fn pkcs7_unpad(data: &mut Vec<u8>, block_size: usize) -> CryptoResult<Vec<u8
     let valid = pad_nonzero & pad_le_tail & !bad_pad;
     if !bool::from(valid) {
         data.zeroize();
-        return Err(CryptoError::PkiError("pkcs: invalid padding"));
+        return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+            "pkcs: invalid padding",
+        )));
     }
     let new_len = data.len() - pad;
     data[new_len..].zeroize();

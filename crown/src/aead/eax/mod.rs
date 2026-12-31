@@ -241,7 +241,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize> Aead<TAG_SIZE> for EaxCipher<B, TAG_
         self.validate_nonce(nonce)?;
         if tag.len() != TAG_SIZE {
             return Err(CryptoError::InvalidTagSize {
-                expected: "TAG_SIZE",
+                expected: "the configured tag length",
                 actual: tag.len(),
             });
         }

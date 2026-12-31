@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 fn dynamic_truncate<const N: usize>(mac: &[u8; N], digits: usize) -> CryptoResult<u32> {
     if !(6..=10).contains(&digits) {
         return Err(CryptoError::InvalidParameter(
-            "otp: digits must be in 6..=10",
+            crate::error::ParameterError::OutOfRange,
         ));
     }
     let offset = (mac[N - 1] & 0x0f) as usize;
@@ -61,7 +61,9 @@ pub fn hotp(key: &[u8], counter: u64, digits: usize) -> u32 {
 /// `digits` is the OTP length (`6..=10`), and `t0` is the epoch offset (default 0).
 pub fn try_totp(key: &[u8], time: u64, step: u64, digits: usize, t0: u64) -> CryptoResult<u32> {
     if step == 0 {
-        return Err(CryptoError::InvalidParameter("otp: step must be > 0"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::OutOfRange,
+        ));
     }
     let t = time.saturating_sub(t0) / step;
     try_hotp(key, t, digits)
@@ -76,7 +78,9 @@ pub fn try_totp_sha256(
     t0: u64,
 ) -> CryptoResult<u32> {
     if step == 0 {
-        return Err(CryptoError::InvalidParameter("otp: step must be > 0"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::OutOfRange,
+        ));
     }
     let t = time.saturating_sub(t0) / step;
     let mac = hmac_counter(new256, key, t);
@@ -92,7 +96,9 @@ pub fn try_totp_sha512(
     t0: u64,
 ) -> CryptoResult<u32> {
     if step == 0 {
-        return Err(CryptoError::InvalidParameter("otp: step must be > 0"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::OutOfRange,
+        ));
     }
     let t = time.saturating_sub(t0) / step;
     let mac = hmac_counter(new512, key, t);
@@ -206,26 +212,32 @@ mod tests {
         assert_eq!(
             try_hotp(RFC_SECRET, 0, 5),
             Err(CryptoError::InvalidParameter(
-                "otp: digits must be in 6..=10"
+                crate::error::ParameterError::OutOfRange
             ))
         );
         assert_eq!(
             try_hotp(RFC_SECRET, 0, 11),
             Err(CryptoError::InvalidParameter(
-                "otp: digits must be in 6..=10"
+                crate::error::ParameterError::OutOfRange
             ))
         );
         assert_eq!(
             try_totp(RFC_SECRET, 59, 0, 6, 0),
-            Err(CryptoError::InvalidParameter("otp: step must be > 0"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::OutOfRange
+            ))
         );
         assert_eq!(
             try_totp_sha256(RFC_SECRET_SHA256, 59, 0, 8, 0),
-            Err(CryptoError::InvalidParameter("otp: step must be > 0"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::OutOfRange
+            ))
         );
         assert_eq!(
             try_totp_sha512(RFC_SECRET_SHA512, 59, 0, 8, 0),
-            Err(CryptoError::InvalidParameter("otp: step must be > 0"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::OutOfRange
+            ))
         );
     }
 

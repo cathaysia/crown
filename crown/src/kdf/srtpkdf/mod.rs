@@ -37,11 +37,13 @@ pub fn derive_aes_cm(
 ) -> CryptoResult<Vec<u8>> {
     if label > 7 {
         return Err(CryptoError::InvalidParameter(
-            "srtpkdf: label must be 0..=7",
+            crate::error::ParameterError::OutOfRange,
         ));
     }
     if master_salt.len() != SALT_LEN {
-        return Err(CryptoError::InvalidParameter("srtp: salt must be 14 bytes"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::InvalidSalt,
+        ));
     }
 
     let o_len = match label {
@@ -63,11 +65,13 @@ pub fn derive_aes_cm(
     if kdr > 0 {
         if !kdr.is_power_of_two() {
             return Err(CryptoError::InvalidParameter(
-                "srtpkdf: kdr must be a power of two",
+                crate::error::ParameterError::OutOfRange,
             ));
         }
         if index.len() < idx_len {
-            return Err(CryptoError::InvalidParameter("srtpkdf: index too short"));
+            return Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidLength,
+            ));
         }
 
         // iv = index >> log2(kdr), big-endian, right-aligned in the salt.

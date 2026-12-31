@@ -113,7 +113,7 @@ impl SlhDsaPublicKey {
         let n = variant.params().n;
         if bytes.len() != 2 * n {
             return Err(CryptoError::InvalidKeySize {
-                expected: "2n bytes",
+                expected: "twice the SLH-DSA parameter n",
                 actual: bytes.len(),
             });
         }
@@ -212,7 +212,7 @@ impl SlhDsaPrivateKey {
         let n = p.n;
         if seed.len() != 3 * n {
             return Err(CryptoError::InvalidKeySize {
-                expected: "3n bytes",
+                expected: "three times the SLH-DSA parameter n",
                 actual: seed.len(),
             });
         }
@@ -245,7 +245,7 @@ impl SlhDsaPrivateKey {
         let n = variant.params().n;
         if bytes.len() != 4 * n {
             return Err(CryptoError::InvalidKeySize {
-                expected: "4n bytes",
+                expected: "four times the SLH-DSA parameter n",
                 actual: bytes.len(),
             });
         }

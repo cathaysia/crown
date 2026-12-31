@@ -275,14 +275,18 @@ fn new_from_hash(hashed_secret: &[u8]) -> Result<Hashed, CryptoError> {
         return Err(CryptoError::HashTooShort);
     }
     if hashed_secret.len() != expected {
-        return Err(CryptoError::InvalidParameter("bcrypt: trailing garbage"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::InvalidValue,
+        ));
     }
 
     let hashed_secret = &hashed_secret[n..];
     let n = p.decode_cost(hashed_secret)?;
     let hashed_secret = &hashed_secret[n..];
     if hashed_secret.len() != ENCODED_SALT_SIZE + ENCODED_HASH_SIZE {
-        return Err(CryptoError::InvalidParameter("bcrypt: invalid hash length"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::InvalidLength,
+        ));
     }
 
     p.salt = hashed_secret[..ENCODED_SALT_SIZE].to_vec();

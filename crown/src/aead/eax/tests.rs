@@ -169,7 +169,7 @@ fn eax_rejects_tampered_ciphertext_wrong_aad_and_wrong_tag_len() {
     assert_eq!(
         cipher.open_in_place_separate_tag(&mut short_tag_ct, &tag[..15], &nonce, aad),
         Err(CryptoError::InvalidTagSize {
-            expected: "TAG_SIZE",
+            expected: "the configured tag length",
             actual: 15,
         })
     );
@@ -181,7 +181,7 @@ fn eax_rejects_tampered_ciphertext_wrong_aad_and_wrong_tag_len() {
     assert_eq!(
         cipher.open_in_place_separate_tag(&mut long_tag_ct, &overlong_tag, &nonce, aad),
         Err(CryptoError::InvalidTagSize {
-            expected: "TAG_SIZE",
+            expected: "the configured tag length",
             actual: 17,
         })
     );

@@ -65,8 +65,9 @@ impl PkiStatusInfo {
     /// Parse a `PKIStatusInfo`.
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
-        let status = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::PkiError("ts: invalid PKI status"))?;
+        let status = u8::try_from(seq.read_integer_i64()?).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other("ts: invalid PKI status"))
+        })?;
         let mut status_string = Vec::new();
         if !seq.is_empty() && seq.peek_tag()? == der::SEQUENCE {
             let mut strings = seq.read_sequence()?;
@@ -153,9 +154,9 @@ impl TimeStampResp {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "TIME STAMP RESPONSE" {
-            return Err(CryptoError::PkiError(
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
                 "ts: not a timestamp response PEM block",
-            ));
+            )));
         }
         Self::parse(&block.data)
     }
@@ -173,9 +174,11 @@ impl TimeStampResp {
 
     /// The CMS token, when present.
     pub fn token(&self) -> CryptoResult<&ContentInfo> {
-        self.time_stamp_token.as_ref().ok_or(CryptoError::PkiError(
-            "ts: response carries no timestamp token",
-        ))
+        self.time_stamp_token
+            .as_ref()
+            .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+                "ts: response carries no timestamp token",
+            )))
     }
 
     /// Extract the `TSTInfo` from the token without verifying the signature.
@@ -202,11 +205,14 @@ impl TimeStampResp {
                 "ts: encapsulated content type is not id-ct-TSTInfo",
             ));
         }
-        let content = signed_data
-            .encap_content_info
-            .content
-            .as_deref()
-            .ok_or(CryptoError::PkiError("ts: timestamp token is detached"))?;
+        let content =
+            signed_data
+                .encap_content_info
+                .content
+                .as_deref()
+                .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+                    "ts: timestamp token is detached",
+                )))?;
         let info = TstInfo::parse(content)?;
         Ok((signed_data, info))
     }
@@ -221,14 +227,12 @@ impl TimeStampResp {
     pub fn verify(&self, tsa: &Certificate) -> CryptoResult<TstInfo> {
         if !self.status.is_granted() {
             return Err(CryptoError::PkiError(
-                "ts: timestamp response was not granted",
+                crate::error::PkiError::StatusNotGranted,
             ));
         }
         let (signed_data, info) = self.token_and_info()?;
         if signed_data.signer_infos.len() != 1 {
-            return Err(CryptoError::PkiError(
-                "ts: timestamp token does not have exactly one signer",
-            ));
+            return Err(CryptoError::PkiError(crate::error::PkiError::NoSigners));
         }
         let signer = &signed_data.signer_infos[0];
         // An embedded certificate is attacker-controlled. Accept it only when
@@ -238,7 +242,7 @@ impl TimeStampResp {
             Some(embedded) => {
                 if !same_tsa_certificate(embedded, tsa) {
                     return Err(CryptoError::PkiError(
-                        "ts: embedded signer certificate does not match the supplied TSA",
+                        crate::error::PkiError::SignerNotFound,
                     ));
                 }
                 embedded
@@ -283,13 +287,9 @@ fn check_tsa_eku(certificate: &Certificate) -> CryptoResult<()> {
     let extension = certificate
         .tbs()
         .extension(oid::OID_EXTENDED_KEY_USAGE)
-        .ok_or(CryptoError::PkiError(
-            "ts: TSA certificate has no extendedKeyUsage",
-        ))?;
+        .ok_or(CryptoError::PkiError(crate::error::PkiError::Purpose))?;
     if !extension.critical {
-        return Err(CryptoError::PkiError(
-            "ts: TSA extendedKeyUsage is not critical",
-        ));
+        return Err(CryptoError::PkiError(crate::error::PkiError::Purpose));
     }
     match extension.parsed()? {
         ParsedExtension::ExtendedKeyUsage(usage)
@@ -300,9 +300,7 @@ fn check_tsa_eku(certificate: &Certificate) -> CryptoResult<()> {
         {
             Ok(())
         }
-        _ => Err(CryptoError::PkiError(
-            "ts: TSA certificate lacks the timeStamping extended key usage",
-        )),
+        _ => Err(CryptoError::PkiError(crate::error::PkiError::Purpose)),
     }
 }
 
@@ -316,11 +314,14 @@ fn verify_signer_with_certificate(
     signer: &SignerInfo,
     certificate: &Certificate,
 ) -> CryptoResult<()> {
-    let content = signed_data
-        .encap_content_info
-        .content
-        .as_deref()
-        .ok_or(CryptoError::PkiError("ts: timestamp token is detached"))?;
+    let content =
+        signed_data
+            .encap_content_info
+            .content
+            .as_deref()
+            .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+                "ts: timestamp token is detached",
+            )))?;
     let hash = Hash::from_oid(&signer.digest_algorithm.oid).ok_or(
         CryptoError::UnsupportedOperation("ts: unsupported digest algorithm"),
     )?;
@@ -334,7 +335,7 @@ fn verify_signer_with_certificate(
                 .iter()
                 .find(|attribute| attribute.oid.matches(oid::OID_PKCS9_MESSAGE_DIGEST))
                 .ok_or(CryptoError::PkiError(
-                    "ts: messageDigest attribute missing from token",
+                    crate::error::PkiError::MissingAttribute,
                 ))?;
             let expected = hash.digest(content)?;
             if !constant_time_eq(&expected, octet_string_value(digest_attribute)?) {
@@ -345,12 +346,11 @@ fn verify_signer_with_certificate(
                 .iter()
                 .find(|attribute| attribute.oid.matches(oid::OID_PKCS9_CONTENT_TYPE))
                 .ok_or(CryptoError::PkiError(
-                    "ts: contentType attribute missing from token",
+                    crate::error::PkiError::MissingAttribute,
                 ))?;
-            let value = attribute
-                .values
-                .first()
-                .ok_or(CryptoError::PkiError("ts: empty contentType attribute"))?;
+            let value = attribute.values.first().ok_or(CryptoError::PkiError(
+                crate::error::PkiError::MissingAttribute,
+            ))?;
             let mut reader = Reader::new(value);
             if reader.read_oid()? != signed_data.encap_content_info.content_type {
                 return Err(CryptoError::AuthenticationFailed);
@@ -372,9 +372,9 @@ fn verify_signer_with_certificate(
             )?;
         }
         _ => {
-            return Err(CryptoError::PkiError(
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
                 "ts: inconsistent signed attributes in token",
-            ));
+            )));
         }
     }
     Ok(())
@@ -403,7 +403,7 @@ fn verify_signing_certificate(signer: &SignerInfo, certificate: &Certificate) ->
         return Err(CryptoError::AuthenticationFailed);
     }
     Err(CryptoError::PkiError(
-        "ts: token has no signingCertificate attribute",
+        crate::error::PkiError::MissingAttribute,
     ))
 }
 

@@ -293,7 +293,7 @@ pub fn derive_key_pair(kem: KemId, ikm: &[u8]) -> CryptoResult<(HpkePrivateKey, 
                 }
             }
             Err(CryptoError::InvalidKey(
-                "hpke: DeriveKeyPair rejection sampling failed",
+                crate::error::KeyError::InvalidScalar,
             ))
         }
     }
@@ -375,7 +375,7 @@ fn validate_public_key(kem: KemId, pk_bytes: &[u8]) -> CryptoResult<()> {
     match kem.curve_id() {
         None => {
             let _ = X25519PublicKey::from_slice(pk_bytes)
-                .map_err(|_| CryptoError::InvalidKey("hpke: invalid X25519 public key length"))?;
+                .map_err(|_| CryptoError::InvalidKey(crate::error::KeyError::InvalidLength))?;
             Ok(())
         }
         Some(curve_id) => {
@@ -391,23 +391,19 @@ fn validate_public_key(kem: KemId, pk_bytes: &[u8]) -> CryptoResult<()> {
 fn parse_nist_public_key(curve_id: CurveId, bytes: &[u8]) -> CryptoResult<EcdhPublicKey> {
     if bytes.len() != 1 + 2 * curve_id.field_bytes() || bytes[0] != 0x04 {
         return Err(CryptoError::InvalidKey(
-            "hpke: invalid uncompressed EC public key encoding",
+            crate::error::KeyError::InvalidEncoding,
         ));
     }
     EcdhPublicKey::from_sec1_bytes(curve_id, bytes).map_err(|err| match err {
-        CryptoError::InvalidKey("ec: bad point encoding")
-        | CryptoError::InvalidKey("ec: empty point encoding")
-        | CryptoError::InvalidParameter("ec: bad point encoding") => {
-            CryptoError::InvalidKey("hpke: invalid uncompressed EC public key encoding")
-        }
-        CryptoError::InvalidKey("ec: non-canonical point coordinate")
-        | CryptoError::InvalidParameter("ec: non-canonical point coordinate") => {
-            CryptoError::InvalidKey("hpke: EC public key coordinate out of field range")
-        }
-        CryptoError::InvalidKey("ec: point not on curve")
-        | CryptoError::InvalidParameter("ec: point not on curve") => {
-            CryptoError::InvalidKey("hpke: EC public key is not on curve")
-        }
+        CryptoError::InvalidKey(
+            crate::error::KeyError::InvalidPoint
+            | crate::error::KeyError::InvalidEncoding
+            | crate::error::KeyError::InvalidLength
+            | crate::error::KeyError::OutOfRange
+            | crate::error::KeyError::PointNotOnCurve
+            | crate::error::KeyError::IdentityPoint
+            | crate::error::KeyError::SmallOrderPoint,
+        ) => err,
         other => other,
     })
 }
@@ -416,12 +412,12 @@ fn parse_nist_public_key(curve_id: CurveId, bytes: &[u8]) -> CryptoResult<EcdhPu
 fn parse_nist_private_key(curve_id: CurveId, bytes: &[u8]) -> CryptoResult<EcdhPrivateKey> {
     if bytes.len() != curve_id.field_bytes() {
         return Err(CryptoError::InvalidKeySize {
-            expected: "curve scalar size",
+            expected: "the curve scalar length",
             actual: bytes.len(),
         });
     }
     EcdhPrivateKey::from_bytes(curve_id, bytes)
-        .map_err(|_| CryptoError::InvalidKey("hpke: EC private key out of range"))
+        .map_err(|_| CryptoError::InvalidKey(crate::error::KeyError::OutOfRange))
 }
 
 /// Compute serialized public key `pk(sk)` from serialized private key `sk`.
@@ -444,10 +440,10 @@ fn dh_exchange(kem: KemId, sk_bytes: &[u8], pk_bytes: &[u8]) -> CryptoResult<Zer
         None => {
             let sk = X25519PrivateKey::from_slice(sk_bytes)?;
             let peer = X25519PublicKey::from_slice(pk_bytes)
-                .map_err(|_| CryptoError::InvalidKey("hpke: invalid X25519 public key length"))?;
+                .map_err(|_| CryptoError::InvalidKey(crate::error::KeyError::InvalidLength))?;
             let shared = sk
                 .diffie_hellman(&peer)
-                .map_err(|_| CryptoError::InvalidKey("hpke: low-order X25519 public key"))?;
+                .map_err(|_| CryptoError::InvalidKey(crate::error::KeyError::SmallOrderPoint))?;
             Ok(Zeroizing::new(shared.as_bytes().to_vec()))
         }
         Some(curve_id) => {

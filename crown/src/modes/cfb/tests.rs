@@ -169,7 +169,9 @@ fn cfb_rejects_invalid_iv_size_and_bit_widths() {
         for decrypt in [false, true] {
             assert_eq!(
                 CfbBitsCipher::new_bits(aes.clone(), &valid_iv, bad_bits, decrypt).err(),
-                Some(CryptoError::InvalidParameter("cfb: bits must be 1 or 8"))
+                Some(CryptoError::InvalidParameter(
+                    crate::error::ParameterError::OutOfRange
+                ))
             );
         }
     }

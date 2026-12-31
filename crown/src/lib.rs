@@ -229,6 +229,12 @@ mod auto_trait_tests {
     #[test]
     fn public_types_satisfy_std_auto_traits() {
         assert_auto_traits::<crate::error::CryptoError>();
+        assert_auto_traits::<crate::error::ErrorKind>();
+        assert_auto_traits::<crate::error::KeyError>();
+        assert_auto_traits::<crate::error::SignatureError>();
+        assert_auto_traits::<crate::error::ParameterError>();
+        assert_auto_traits::<crate::error::Asn1Error>();
+        assert_auto_traits::<crate::error::PkiError>();
         assert_auto_traits::<crate::core::SharedSecret<32>>();
         assert_auto_traits::<crate::core::Zeroizing<[u8; 32]>>();
         assert_auto_traits::<crate::hazmat::block::aes::Aes>();

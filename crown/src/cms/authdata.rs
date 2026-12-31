@@ -100,8 +100,11 @@ impl AuthenticatedData {
     /// Parse an `AuthenticatedData` from a reader.
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
-        let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::PkiError("cms: invalid authenticated data version"))?;
+        let version = u8::try_from(seq.read_integer_i64()?).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: invalid authenticated data version",
+            ))
+        })?;
         let originator_info =
             if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(0) {
                 let mut inner = seq.read_implicit_constructed(0)?;
@@ -207,7 +210,9 @@ impl AuthenticatedData {
     pub fn from_pem(text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(text)?;
         if block.label != "CMS" {
-            return Err(CryptoError::PkiError("cms: unexpected PEM label"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: unexpected PEM label",
+            )));
         }
         Self::from_content_info(&ContentInfo::parse(&block.data)?)
     }
@@ -217,7 +222,9 @@ impl AuthenticatedData {
         self.encap_content_info
             .content
             .as_deref()
-            .ok_or(CryptoError::PkiError("cms: content is detached"))
+            .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: content is detached",
+            )))
     }
 
     /// Verify the MAC under an explicit key and return the content.
@@ -255,7 +262,9 @@ impl AuthenticatedData {
                 _ => {}
             }
         }
-        Err(CryptoError::PkiError("cms: no matching recipient"))
+        Err(CryptoError::PkiError(crate::error::PkiError::Other(
+            "cms: no matching recipient",
+        )))
     }
 
     /// Verify the MAC with a password recipient.
@@ -266,7 +275,9 @@ impl AuthenticatedData {
                 return self.verify_mac(&mac_key);
             }
         }
-        Err(CryptoError::PkiError("cms: no password recipient"))
+        Err(CryptoError::PkiError(crate::error::PkiError::Other(
+            "cms: no password recipient",
+        )))
     }
 
     /// Verify the MAC with a `kekri` recipient.
@@ -279,7 +290,9 @@ impl AuthenticatedData {
                 }
             }
         }
-        Err(CryptoError::PkiError("cms: no matching KEK recipient"))
+        Err(CryptoError::PkiError(crate::error::PkiError::Other(
+            "cms: no matching KEK recipient",
+        )))
     }
 
     /// The MAC input: the content followed by the DER `SET OF` authAttrs.
@@ -473,7 +486,9 @@ impl AuthenticatedDataBuilder {
             }
         }
         if recipient_infos.is_empty() {
-            return Err(CryptoError::PkiError("cms: no recipients"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: no recipients",
+            )));
         }
 
         let content = core::mem::take(&mut self.content);

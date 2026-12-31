@@ -110,10 +110,13 @@ impl TimeStampReq {
     /// Parse a `TimeStampReq` from a reader.
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
-        let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::PkiError("ts: invalid request version"))?;
+        let version = u8::try_from(seq.read_integer_i64()?).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other("ts: invalid request version"))
+        })?;
         if version != 1 {
-            return Err(CryptoError::PkiError("ts: unsupported request version"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "ts: unsupported request version",
+            )));
         }
         let message_imprint = MessageImprint::parse(&mut seq)?;
         let req_policy = if !seq.is_empty() && seq.peek_tag()? == der::OBJECT_IDENTIFIER {
@@ -170,9 +173,9 @@ impl TimeStampReq {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "TIME STAMP REQUEST" {
-            return Err(CryptoError::PkiError(
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
                 "ts: not a timestamp request PEM block",
-            ));
+            )));
         }
         Self::parse(&block.data)
     }

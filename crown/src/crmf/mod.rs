@@ -89,10 +89,14 @@ fn integer_content(magnitude: &[u8]) -> Vec<u8> {
 /// Decode an unsigned `INTEGER` content into a magnitude.
 fn unsigned_integer(content: &[u8]) -> CryptoResult<Vec<u8>> {
     match content {
-        [] => Err(CryptoError::PkiError("crmf: empty integer")),
+        [] => Err(CryptoError::PkiError(crate::error::PkiError::Other(
+            "crmf: empty integer",
+        ))),
         [0] => Ok(Vec::new()),
         [0, rest @ ..] => Ok(rest.to_vec()),
-        [first, ..] if first & 0x80 != 0 => Err(CryptoError::PkiError("crmf: negative integer")),
+        [first, ..] if first & 0x80 != 0 => Err(CryptoError::PkiError(
+            crate::error::PkiError::Other("crmf: negative integer"),
+        )),
         _ => Ok(content.to_vec()),
     }
 }
@@ -105,13 +109,16 @@ fn read_implicit_integer(reader: &mut Reader<'_>, number: u32) -> CryptoResult<V
 /// Read an `[n] IMPLICIT BIT STRING` payload (no unused bits).
 fn read_implicit_bit_string(reader: &mut Reader<'_>, number: u32) -> CryptoResult<Vec<u8>> {
     let content = reader.read_implicit(number, false)?;
-    let (unused, data) = content
-        .split_first()
-        .ok_or(CryptoError::PkiError("crmf: empty bit string"))?;
+    let (unused, data) =
+        content
+            .split_first()
+            .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+                "crmf: empty bit string",
+            )))?;
     if *unused != 0 {
-        return Err(CryptoError::PkiError(
+        return Err(CryptoError::PkiError(crate::error::PkiError::Other(
             "crmf: unsupported bit string padding",
-        ));
+        )));
     }
     Ok(data.to_vec())
 }
@@ -146,7 +153,9 @@ impl TimeChoice {
             tag if tag == der::GENERALIZED_TIME => {
                 Ok(TimeChoice::GeneralizedTime(reader.read_generalized_time()?))
             }
-            _ => Err(CryptoError::PkiError("crmf: invalid time")),
+            _ => Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "crmf: invalid time",
+            ))),
         }
     }
 
@@ -214,7 +223,9 @@ impl OptionalValidity {
         while !reader.is_empty() {
             let tag = reader.peek_tag()?;
             if tag.class != der::Class::ContextSpecific {
-                return Err(CryptoError::PkiError("crmf: invalid OptionalValidity"));
+                return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                    "crmf: invalid OptionalValidity",
+                )));
             }
             match tag.number {
                 0 => {
@@ -225,7 +236,11 @@ impl OptionalValidity {
                     let mut inner = reader.read_explicit(1)?;
                     validity.not_after = Some(TimeChoice::parse(&mut inner)?);
                 }
-                _ => return Err(CryptoError::PkiError("crmf: invalid OptionalValidity")),
+                _ => {
+                    return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                        "crmf: invalid OptionalValidity",
+                    )))
+                }
             }
         }
         Ok(validity)
@@ -315,10 +330,12 @@ impl AttributeTypeAndValue {
         if !self.oid.matches(OID_ID_REG_INFO_CERT_REQ) {
             return Ok(None);
         }
-        let value = self
-            .value
-            .as_deref()
-            .ok_or(CryptoError::PkiError("crmf: empty regInfo value"))?;
+        let value =
+            self.value
+                .as_deref()
+                .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+                    "crmf: empty regInfo value",
+                )))?;
         Ok(Some(CertRequest::parse(value)?))
     }
 }
@@ -424,13 +441,17 @@ impl CertTemplate {
         while !seq.is_empty() {
             let tag = seq.peek_tag()?;
             if tag.class != der::Class::ContextSpecific {
-                return Err(CryptoError::PkiError("crmf: invalid CertTemplate"));
+                return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                    "crmf: invalid CertTemplate",
+                )));
             }
             match tag.number {
                 0 => {
                     let version = read_implicit_integer(seq, 0)?;
                     if version.len() > 1 {
-                        return Err(CryptoError::PkiError("crmf: invalid version"));
+                        return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                            "crmf: invalid version",
+                        )));
                     }
                     template.version = Some(version.first().copied().unwrap_or(0));
                 }
@@ -464,7 +485,11 @@ impl CertTemplate {
                         template.extensions.push(Extension::parse(&mut inner)?);
                     }
                 }
-                _ => return Err(CryptoError::PkiError("crmf: invalid CertTemplate")),
+                _ => {
+                    return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                        "crmf: invalid CertTemplate",
+                    )))
+                }
             }
         }
         Ok(template)
@@ -727,7 +752,9 @@ impl CertReqMsg {
             return Ok(Some(()));
         }
         let Some(public_key) = &self.cert_req.cert_template.public_key else {
-            return Err(CryptoError::PkiError("crmf: template has no public key"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "crmf: template has no public key",
+            )));
         };
         let signed_data = self.cert_req.encode();
         popo.verify_signature(&signed_data, &public_key.public_key)?;
@@ -758,7 +785,9 @@ impl CertReqMessages {
         }
         reader.expect_end()?;
         if messages.is_empty() {
-            return Err(CryptoError::PkiError("crmf: empty CertReqMessages"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "crmf: empty CertReqMessages",
+            )));
         }
         Ok(CertReqMessages { messages })
     }
@@ -800,13 +829,17 @@ impl ProofOfPossession {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let tag = reader.peek_tag()?;
         if tag.class != der::Class::ContextSpecific {
-            return Err(CryptoError::PkiError("crmf: invalid ProofOfPossession"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "crmf: invalid ProofOfPossession",
+            )));
         }
         match tag.number {
             0 => {
                 let content = reader.read_implicit(0, false)?;
                 if !content.is_empty() {
-                    return Err(CryptoError::PkiError("crmf: invalid raVerified"));
+                    return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                        "crmf: invalid raVerified",
+                    )));
                 }
                 Ok(ProofOfPossession::RaVerified)
             }
@@ -828,7 +861,9 @@ impl ProofOfPossession {
                     &mut inner,
                 )?))
             }
-            _ => Err(CryptoError::PkiError("crmf: invalid ProofOfPossession")),
+            _ => Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "crmf: invalid ProofOfPossession",
+            ))),
         }
     }
 
@@ -1025,7 +1060,9 @@ impl PopoPrivKey {
     pub fn parse(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let tag = reader.peek_tag()?;
         if tag.class != der::Class::ContextSpecific {
-            return Err(CryptoError::PkiError("crmf: invalid POPOPrivKey"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "crmf: invalid POPOPrivKey",
+            )));
         }
         match tag.number {
             0 => Ok(PopoPrivKey::ThisMessage(read_implicit_bit_string(
@@ -1034,7 +1071,9 @@ impl PopoPrivKey {
             1 => {
                 let value = read_implicit_integer(reader, 1)?;
                 if value.len() > 1 {
-                    return Err(CryptoError::PkiError("crmf: invalid subsequentMessage"));
+                    return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                        "crmf: invalid subsequentMessage",
+                    )));
                 }
                 Ok(PopoPrivKey::SubsequentMessage(
                     value.first().copied().unwrap_or(0),
@@ -1054,7 +1093,9 @@ impl PopoPrivKey {
                 let content = reader.read_implicit(4, true)?;
                 Ok(PopoPrivKey::EncryptedKey(der::sequence(content)))
             }
-            _ => Err(CryptoError::PkiError("crmf: invalid POPOPrivKey")),
+            _ => Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "crmf: invalid POPOPrivKey",
+            ))),
         }
     }
 
@@ -1198,8 +1239,11 @@ impl PbmParameter {
         let iteration_count = seq.read_integer_i64()?;
         let mac = AlgorithmIdentifier::parse(&mut seq)?;
         seq.expect_end()?;
-        let iteration_count = u32::try_from(iteration_count)
-            .map_err(|_| CryptoError::PkiError("crmf: invalid iteration count"))?;
+        let iteration_count = u32::try_from(iteration_count).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other(
+                "crmf: invalid iteration count",
+            ))
+        })?;
         Ok(PbmParameter {
             salt,
             owf,
@@ -1225,9 +1269,9 @@ impl PbmParameter {
     /// set cannot force unbounded hashing.
     pub fn derive_key(&self, password: &[u8]) -> CryptoResult<Vec<u8>> {
         if !(100..=100_000).contains(&self.iteration_count) {
-            return Err(CryptoError::PkiError(
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
                 "crmf: invalid PBMParameter iteration count",
-            ));
+            )));
         }
         let owf = Hash::from_oid(&self.owf.oid)
             .ok_or(CryptoError::UnsupportedOperation("crmf: unsupported OWF"))?;
@@ -1303,7 +1347,11 @@ impl EncryptedValue {
                         value.value_hint = Some(seq.read_implicit(4, false)?.to_vec());
                         continue;
                     }
-                    _ => return Err(CryptoError::PkiError("crmf: invalid EncryptedValue")),
+                    _ => {
+                        return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                            "crmf: invalid EncryptedValue",
+                        )))
+                    }
                 }
             }
             value.enc_value = seq.read_bit_string_bytes()?.to_vec();

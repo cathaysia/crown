@@ -128,11 +128,15 @@ fn low_order_peer_returns_error() {
 
     assert_eq!(
         priv_key.diffie_hellman(&zero_pub),
-        Err(CryptoError::InvalidKey("x25519: low-order peer public key"))
+        Err(CryptoError::InvalidKey(
+            crate::error::KeyError::SmallOrderPoint
+        ))
     );
     assert_eq!(
         priv_key.diffie_hellman(&one_pub),
-        Err(CryptoError::InvalidKey("x25519: low-order peer public key"))
+        Err(CryptoError::InvalidKey(
+            crate::error::KeyError::SmallOrderPoint
+        ))
     );
 }
 

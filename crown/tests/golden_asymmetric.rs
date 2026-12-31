@@ -857,18 +857,18 @@ fn test_golden_dh_modp2048() {
         let p = Bn::from_be_bytes(&params.p_bytes());
         assert_eq!(
             DhPublicKey::from_bytes(params.clone(), &[0]),
-            Err(CryptoError::InvalidKey("dh: public value too small")),
+            Err(CryptoError::InvalidKey(crown::error::KeyError::OutOfRange)),
             "reject y=0"
         );
         assert_eq!(
             DhPublicKey::from_bytes(params.clone(), &[1]),
-            Err(CryptoError::InvalidKey("dh: public value too small")),
+            Err(CryptoError::InvalidKey(crown::error::KeyError::OutOfRange)),
             "reject y=1"
         );
         let pm1 = p.sub(&Bn::one()).unwrap();
         assert_eq!(
             DhPublicKey::from_bytes(params, &pm1.to_be_bytes()),
-            Err(CryptoError::InvalidKey("dh: public value too large")),
+            Err(CryptoError::InvalidKey(crown::error::KeyError::OutOfRange)),
             "reject y=p-1"
         );
         checked += 1;

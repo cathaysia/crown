@@ -103,7 +103,7 @@ impl HmacDrbg {
     pub fn try_new(entropy: &[u8], nonce: &[u8], personalization: &[u8]) -> CryptoResult<Self> {
         if entropy.len() < MIN_ENTROPY_LEN {
             return Err(CryptoError::InvalidParameter(
-                "drbg: entropy must be at least 32 bytes",
+                crate::error::ParameterError::InvalidLength,
             ));
         }
         Ok(Self::new(entropy, nonce, personalization))
@@ -140,7 +140,7 @@ impl HmacDrbg {
     pub fn try_reseed(&mut self, entropy: &[u8], additional: &[u8]) -> CryptoResult<()> {
         if entropy.len() < MIN_ENTROPY_LEN {
             return Err(CryptoError::InvalidParameter(
-                "drbg: entropy must be at least 32 bytes",
+                crate::error::ParameterError::InvalidLength,
             ));
         }
         self.reseed(entropy, additional);
@@ -162,11 +162,13 @@ impl HmacDrbg {
     pub fn generate(&mut self, out: &mut [u8], additional: &[u8]) -> CryptoResult<()> {
         if out.len() > MAX_BYTES_PER_REQUEST {
             return Err(CryptoError::InvalidParameter(
-                "drbg: request exceeds 65536 bytes",
+                crate::error::ParameterError::InvalidLength,
             ));
         }
         if self.reseed_counter > RESEED_INTERVAL {
-            return Err(CryptoError::InvalidParameter("reseed required"));
+            return Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue,
+            ));
         }
         #[cfg(all(feature = "std", unix))]
         {
@@ -367,7 +369,7 @@ impl HashDrbg {
     pub fn try_new(entropy: &[u8], nonce: &[u8], personalization: &[u8]) -> CryptoResult<Self> {
         if entropy.len() < MIN_ENTROPY_LEN {
             return Err(CryptoError::InvalidParameter(
-                "drbg: entropy must be at least 32 bytes",
+                crate::error::ParameterError::InvalidLength,
             ));
         }
         Ok(Self::new(entropy, nonce, personalization))
@@ -416,7 +418,7 @@ impl HashDrbg {
     pub fn try_reseed(&mut self, entropy: &[u8], additional: &[u8]) -> CryptoResult<()> {
         if entropy.len() < MIN_ENTROPY_LEN {
             return Err(CryptoError::InvalidParameter(
-                "drbg: entropy must be at least 32 bytes",
+                crate::error::ParameterError::InvalidLength,
             ));
         }
         self.reseed(entropy, additional);
@@ -438,11 +440,13 @@ impl HashDrbg {
     pub fn generate(&mut self, out: &mut [u8], additional: &[u8]) -> CryptoResult<()> {
         if out.len() > MAX_BYTES_PER_REQUEST {
             return Err(CryptoError::InvalidParameter(
-                "drbg: request exceeds 65536 bytes",
+                crate::error::ParameterError::InvalidLength,
             ));
         }
         if self.reseed_counter > RESEED_INTERVAL {
-            return Err(CryptoError::InvalidParameter("reseed required"));
+            return Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue,
+            ));
         }
         #[cfg(all(feature = "std", unix))]
         {
@@ -740,7 +744,9 @@ mod tests {
         let mut err_buf = [0xAAu8; 32];
         assert_eq!(
             r_os1.generate(&mut err_buf, b""),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(err_buf, [0xAAu8; 32]);
 
@@ -808,7 +814,9 @@ mod tests {
         let mut err_buf = [0x55u8; 32];
         assert_eq!(
             r_os1.generate(&mut err_buf, b""),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(err_buf, [0x55u8; 32]);
 
@@ -893,20 +901,28 @@ mod tests {
         let mut sentinel = [0xAAu8; 16];
         assert_eq!(
             rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut sentinel),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(sentinel, [0xAAu8; 16]);
         assert_eq!(
             rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut []),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(
             rand_core::TryRngCore::try_next_u32(&mut via_trait),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(
             rand_core::TryRngCore::try_next_u64(&mut via_trait),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(via_trait.reseed_counter, RESEED_INTERVAL + 1);
 
@@ -974,20 +990,28 @@ mod tests {
         let mut sentinel = [0x55u8; 16];
         assert_eq!(
             rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut sentinel),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(sentinel, [0x55u8; 16]);
         assert_eq!(
             rand_core::TryRngCore::try_fill_bytes(&mut via_trait, &mut []),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(
             rand_core::TryRngCore::try_next_u32(&mut via_trait),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(
             rand_core::TryRngCore::try_next_u64(&mut via_trait),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(via_trait.reseed_counter, RESEED_INTERVAL + 1);
 
@@ -1042,12 +1066,16 @@ mod tests {
         let mut sentinel = [0xAAu8; 16];
         assert_eq!(
             crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut sentinel),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(sentinel, [0xAAu8; 16]);
         assert_eq!(
             crate::rng::CryptoRng::try_fill_bytes(&mut trait_hmac, &mut []),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(trait_hmac.reseed_counter, RESEED_INTERVAL + 1);
 
@@ -1104,12 +1132,16 @@ mod tests {
         let mut sentinel_hash = [0x55u8; 16];
         assert_eq!(
             crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut sentinel_hash),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(sentinel_hash, [0x55u8; 16]);
         assert_eq!(
             crate::rng::CryptoRng::try_fill_bytes(&mut trait_hash, &mut []),
-            Err(CryptoError::InvalidParameter("reseed required"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidValue
+            ))
         );
         assert_eq!(trait_hash.reseed_counter, RESEED_INTERVAL + 1);
 
@@ -1193,11 +1225,11 @@ mod tests {
 
         assert_eq!(
             HmacDrbg::try_new(&[0u8; 31], &nonce, b"").unwrap_err(),
-            CryptoError::InvalidParameter("drbg: entropy must be at least 32 bytes")
+            CryptoError::InvalidParameter(crate::error::ParameterError::InvalidLength)
         );
         assert_eq!(
             HashDrbg::try_new(&[0u8; 31], &nonce, b"").unwrap_err(),
-            CryptoError::InvalidParameter("drbg: entropy must be at least 32 bytes")
+            CryptoError::InvalidParameter(crate::error::ParameterError::InvalidLength)
         );
 
         let mut hmac = HmacDrbg::try_new(&entropy, &nonce, b"pers").unwrap();
@@ -1206,13 +1238,13 @@ mod tests {
         assert_eq!(
             hmac.try_reseed(&[0u8; 16], b""),
             Err(CryptoError::InvalidParameter(
-                "drbg: entropy must be at least 32 bytes"
+                crate::error::ParameterError::InvalidLength
             ))
         );
         assert_eq!(
             hash.try_reseed(&[0u8; 16], b""),
             Err(CryptoError::InvalidParameter(
-                "drbg: entropy must be at least 32 bytes"
+                crate::error::ParameterError::InvalidLength
             ))
         );
         hmac.try_reseed(&[0x33u8; 32], b"add").unwrap();
@@ -1227,13 +1259,13 @@ mod tests {
         assert_eq!(
             hmac.generate(&mut over_buf, b""),
             Err(CryptoError::InvalidParameter(
-                "drbg: request exceeds 65536 bytes"
+                crate::error::ParameterError::InvalidLength
             ))
         );
         assert_eq!(
             hash.generate(&mut over_buf, b""),
             Err(CryptoError::InvalidParameter(
-                "drbg: request exceeds 65536 bytes"
+                crate::error::ParameterError::InvalidLength
             ))
         );
         assert!(over_buf.iter().all(|&b| b == 0xAA));
