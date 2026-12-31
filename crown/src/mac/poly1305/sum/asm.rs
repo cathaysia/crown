@@ -9,6 +9,8 @@
 //! scalar entry points must be kept, exactly as `crypto/poly1305/poly1305.c`
 //! does.
 
+use zeroize::Zeroize;
+
 #[cfg(crown_x86_64_asm)]
 core::arch::global_asm!(
     include_str!(concat!(
@@ -160,6 +162,7 @@ impl MacAsm {
             unsafe {
                 (self.func.blocks)(ctx.as_mut_ptr(), block.as_ptr(), TAG_SIZE, 0);
             }
+            block.zeroize();
         }
 
         let mut tag = [0u8; TAG_SIZE];
@@ -168,6 +171,7 @@ impl MacAsm {
         unsafe {
             (self.func.emit)(ctx.as_ptr(), tag.as_mut_ptr(), self.s.as_ptr());
         }
+        ctx.zeroize();
         tag
     }
 }

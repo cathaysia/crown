@@ -1,18 +1,20 @@
-//! Cross-OS `core::arch` hardware-accelerated SHA-512 compression
-//! (ARMv8.2 SHA-512 on `aarch64`).
+//! Cross-OS `core::arch` hardware-accelerated SHA-512 compression.
+//!
+//! ARMv8.2 SHA-512 on non-ELF `aarch64`. On non-ELF `x86_64` (Windows, Intel
+//! macOS) there is no SHA-512 NI, so the message schedule is extended two
+//! words at a time with SSE2 after an SSSE3 or AVX2 byte swap, and the
+//! compression rounds stay scalar.
 
-use super::K;
-
-/// Returns `true` when ARMv8.2 SHA-512 instructions are available on this CPU.
+/// Returns `true` when this CPU can take the intrinsic SHA-512 path.
 #[inline]
 pub(super) fn supported() -> bool {
-    #[cfg(feature = "std")]
+    #[cfg(target_arch = "aarch64")]
     {
-        cfg!(target_endian = "little") && std::arch::is_aarch64_feature_detected!("sha3")
+        aarch64_sha512::supported()
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(target_arch = "x86_64")]
     {
-        cfg!(all(target_endian = "little", target_feature = "sha3"))
+        x86_64_sha512::supported()
     }
 }
 
@@ -25,19 +27,39 @@ pub(super) fn block(state: &mut [u64; 8], blocks: &[u8]) {
     if blocks.len() < 128 {
         return;
     }
+    #[cfg(target_arch = "aarch64")]
     // SAFETY: `supported()` verified ARMv8.2 SHA-512 (`sha3`) and little-endian layout.
     unsafe {
         aarch64_sha512::compress(state, blocks);
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // `compress` is a safe dispatcher. The SSSE3 and AVX2 schedules are
+        // entered only after `supported()` / `avx2_supported()` inside it.
+        x86_64_sha512::compress(state, blocks);
+    }
 }
 
+#[cfg(target_arch = "aarch64")]
 mod aarch64_sha512 {
+    use super::super::K;
+
+    #[inline]
+    pub(super) fn supported() -> bool {
+        #[cfg(feature = "std")]
+        {
+            cfg!(target_endian = "little") && std::arch::is_aarch64_feature_detected!("sha3")
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            cfg!(all(target_endian = "little", target_feature = "sha3"))
+        }
+    }
+
     use core::arch::aarch64::{
         uint64x2_t, vaddq_u64, vextq_u64, vld1q_u64, vld1q_u8, vreinterpretq_u64_u8, vrev64q_u8,
         vsha512h2q_u64, vsha512hq_u64, vsha512su0q_u64, vsha512su1q_u64, vst1q_u64,
     };
-
-    use super::K;
 
     #[target_feature(enable = "sha3")]
     #[inline]
@@ -142,6 +164,198 @@ mod aarch64_sha512 {
             vst1q_u64(state[4..6].as_mut_ptr(), ef);
             vst1q_u64(state[6..8].as_mut_ptr(), gh);
         }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod x86_64_sha512 {
+    use core::arch::x86_64::{
+        __m128i, _mm256_loadu_si256, _mm256_set_epi8, _mm256_shuffle_epi8, _mm256_storeu_si256,
+        _mm_add_epi64, _mm_loadu_si128, _mm_or_si128, _mm_set_epi8, _mm_shuffle_epi8,
+        _mm_slli_epi64, _mm_srli_epi64, _mm_storeu_si128, _mm_xor_si128,
+    };
+    use zeroize::Zeroize;
+
+    use super::super::K;
+
+    #[inline]
+    pub(super) fn supported() -> bool {
+        #[cfg(feature = "std")]
+        {
+            std::arch::is_x86_feature_detected!("sse2")
+                && std::arch::is_x86_feature_detected!("ssse3")
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            cfg!(all(target_feature = "sse2", target_feature = "ssse3"))
+        }
+    }
+
+    #[inline]
+    fn avx2_supported() -> bool {
+        #[cfg(feature = "std")]
+        {
+            std::arch::is_x86_feature_detected!("avx2")
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            cfg!(target_feature = "avx2")
+        }
+    }
+
+    pub(super) fn compress(state: &mut [u64; 8], blocks: &[u8]) {
+        if avx2_supported() {
+            // SAFETY: `avx2_supported()` verified AVX2, which implies SSSE3 and SSE2.
+            unsafe { compress_avx2(state, blocks) };
+        } else {
+            // SAFETY: `supported()` verified SSSE3 and SSE2.
+            unsafe { compress_ssse3(state, blocks) };
+        }
+    }
+
+    #[target_feature(enable = "ssse3,sse2")]
+    fn compress_ssse3(state: &mut [u64; 8], blocks: &[u8]) {
+        for chunk in blocks.as_chunks::<128>().0 {
+            let mut w = [0u64; 80];
+            load_be_ssse3(&mut w, chunk);
+            extend(&mut w);
+            compress_state(state, &w);
+            w.zeroize();
+        }
+    }
+
+    #[target_feature(enable = "avx2,ssse3,sse2")]
+    fn compress_avx2(state: &mut [u64; 8], blocks: &[u8]) {
+        for chunk in blocks.as_chunks::<128>().0 {
+            let mut w = [0u64; 80];
+            load_be_avx2(&mut w, chunk);
+            extend(&mut w);
+            compress_state(state, &w);
+            w.zeroize();
+        }
+    }
+
+    /// Byte-swap two big-endian `u64`s. Output byte 0 is input byte 7.
+    #[target_feature(enable = "ssse3")]
+    fn bswap2(bytes: *const u8) -> __m128i {
+        // SAFETY: `bytes` points at 16 readable bytes inside a 128-byte block.
+        let raw = unsafe { _mm_loadu_si128(bytes.cast()) };
+        let mask = _mm_set_epi8(8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7);
+        _mm_shuffle_epi8(raw, mask)
+    }
+
+    #[target_feature(enable = "ssse3,sse2")]
+    fn load_be_ssse3(w: &mut [u64; 80], chunk: &[u8; 128]) {
+        for i in 0..8 {
+            // SAFETY: `chunk` is 128 bytes and `i * 16` stays inside it.
+            let v = unsafe { bswap2(chunk.as_ptr().add(i * 16)) };
+            // SAFETY: `w` has 80 `u64`s; the store covers words `2i` and `2i+1` with `i < 8`.
+            unsafe { _mm_storeu_si128(w.as_mut_ptr().add(i * 2).cast(), v) };
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    fn load_be_avx2(w: &mut [u64; 80], chunk: &[u8; 128]) {
+        // Same per-lane mask as `bswap2`, duplicated across the two 128-bit lanes.
+        let mask = _mm256_set_epi8(
+            8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0,
+            1, 2, 3, 4, 5, 6, 7,
+        );
+        for i in 0..4 {
+            // SAFETY: `chunk` is 128 bytes and `i * 32` stays inside it. `w` holds the
+            // 16 big-endian message words at indices `4i..4i+4`.
+            unsafe {
+                let raw = _mm256_loadu_si256(chunk.as_ptr().add(i * 32).cast());
+                let v = _mm256_shuffle_epi8(raw, mask);
+                _mm256_storeu_si256(w.as_mut_ptr().add(i * 4).cast(), v);
+            }
+        }
+    }
+
+    #[target_feature(enable = "sse2")]
+    fn sigma0(x: __m128i) -> __m128i {
+        // ROTR1 ^ ROTR8 ^ SHR7
+        _mm_xor_si128(
+            _mm_xor_si128(
+                _mm_or_si128(_mm_srli_epi64::<1>(x), _mm_slli_epi64::<63>(x)),
+                _mm_or_si128(_mm_srli_epi64::<8>(x), _mm_slli_epi64::<56>(x)),
+            ),
+            _mm_srli_epi64::<7>(x),
+        )
+    }
+
+    #[target_feature(enable = "sse2")]
+    fn sigma1(x: __m128i) -> __m128i {
+        // ROTR19 ^ ROTR61 ^ SHR6
+        _mm_xor_si128(
+            _mm_xor_si128(
+                _mm_or_si128(_mm_srli_epi64::<19>(x), _mm_slli_epi64::<45>(x)),
+                _mm_or_si128(_mm_srli_epi64::<61>(x), _mm_slli_epi64::<3>(x)),
+            ),
+            _mm_srli_epi64::<6>(x),
+        )
+    }
+
+    /// Extend `W[16..80]` two words at a time. `σ1(W[i-2])` limits one stream
+    /// to this width.
+    #[target_feature(enable = "sse2")]
+    fn extend(w: &mut [u64; 80]) {
+        let mut i = 16;
+        while i < 80 {
+            // SAFETY: `i` is even and in `16..80`, so each load of two `u64`s
+            // starts at an index in `0..78` and the store lands in `16..78`.
+            unsafe {
+                let w_im2 = _mm_loadu_si128(w.as_ptr().add(i - 2).cast());
+                let w_im15 = _mm_loadu_si128(w.as_ptr().add(i - 15).cast());
+                let w_im7 = _mm_loadu_si128(w.as_ptr().add(i - 7).cast());
+                let w_im16 = _mm_loadu_si128(w.as_ptr().add(i - 16).cast());
+                let sum = _mm_add_epi64(
+                    _mm_add_epi64(sigma1(w_im2), w_im7),
+                    _mm_add_epi64(sigma0(w_im15), w_im16),
+                );
+                _mm_storeu_si128(w.as_mut_ptr().add(i).cast(), sum);
+            }
+            i += 2;
+        }
+    }
+
+    #[target_feature(enable = "sse2")]
+    fn compress_state(state: &mut [u64; 8], w: &[u64; 80]) {
+        let mut a = state[0];
+        let mut b = state[1];
+        let mut c = state[2];
+        let mut d = state[3];
+        let mut e = state[4];
+        let mut f = state[5];
+        let mut g = state[6];
+        let mut h = state[7];
+
+        for i in 0..80 {
+            let t1 = h
+                .wrapping_add(e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41))
+                .wrapping_add((e & f) ^ (!e & g))
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let t2 = (a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39))
+                .wrapping_add((a & b) ^ (a & c) ^ (b & c));
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(h);
     }
 }
 

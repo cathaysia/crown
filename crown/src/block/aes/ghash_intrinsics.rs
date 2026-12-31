@@ -96,61 +96,129 @@ mod aarch64_pmull {
         }
     }
 
-    /// Computes `(y0 + x^64 y1) * (h0 + x^64 h1) mod (x^128 + x^7 + x^2 + x + 1)`.
+    /// Unreduced Karatsuba product, 256 bits, little-endian polynomial.
+    #[derive(Clone, Copy)]
+    struct Wide {
+        z0: u64,
+        z1: u64,
+        z2: u64,
+        z3: u64,
+    }
+
     #[target_feature(enable = "aes")]
     #[inline]
-    fn mul_reduce(y0: u64, y1: u64, h0: u64, h1: u64, h2: u64) -> (u64, u64) {
+    fn mul_wide(y0: u64, y1: u64, h0: u64, h1: u64, h2: u64) -> Wide {
         let p0 = vmull_p64(y0, h0);
         let p2 = vmull_p64(y1, h1);
         let p1 = vmull_p64(y0 ^ y1, h2) ^ p0 ^ p2;
+        Wide {
+            z0: p0 as u64,
+            z1: ((p0 >> 64) as u64) ^ (p1 as u64),
+            z2: ((p1 >> 64) as u64) ^ (p2 as u64),
+            z3: (p2 >> 64) as u64,
+        }
+    }
 
-        let mut z0 = p0 as u64;
-        let mut z1 = ((p0 >> 64) as u64) ^ (p1 as u64);
-        let mut z2 = ((p1 >> 64) as u64) ^ (p2 as u64);
-        let z3 = (p2 >> 64) as u64;
+    #[target_feature(enable = "aes")]
+    #[inline]
+    fn xor_wide(a: Wide, b: Wide) -> Wide {
+        Wide {
+            z0: a.z0 ^ b.z0,
+            z1: a.z1 ^ b.z1,
+            z2: a.z2 ^ b.z2,
+            z3: a.z3 ^ b.z3,
+        }
+    }
 
-        // Fold x^192 * z3 = x^64 * (x^7 + x^2 + x + 1) * z3 into (z1, z2).
+    /// Fold a 256-bit product modulo `x^128 + x^7 + x^2 + x + 1`.
+    ///
+    /// Reduction is XOR-linear, so several unreduced products can be summed
+    /// before a single call.
+    #[target_feature(enable = "aes")]
+    #[inline]
+    fn reduce_wide(p: Wide) -> (u64, u64) {
+        let mut z0 = p.z0;
+        let mut z1 = p.z1;
+        let mut z2 = p.z2;
+        let z3 = p.z3;
+
         let r3 = vmull_p64(z3, GHASH_POLY);
         z1 ^= r3 as u64;
         z2 ^= (r3 >> 64) as u64;
 
-        // Fold x^128 * z2 = (x^7 + x^2 + x + 1) * z2 into (z0, z1).
         let r2 = vmull_p64(z2, GHASH_POLY);
         z0 ^= r2 as u64;
         z1 ^= (r2 >> 64) as u64;
-
         (z0, z1)
     }
 
     #[target_feature(enable = "aes")]
+    #[inline]
+    fn mul_reduce(y0: u64, y1: u64, h0: u64, h1: u64, h2: u64) -> (u64, u64) {
+        reduce_wide(mul_wide(y0, y1, h0, h1, h2))
+    }
+
+    #[target_feature(enable = "aes")]
+    #[inline]
+    fn absorb_block(y0: &mut u64, y1: &mut u64, b0: u64, b1: u64, h0: u64, h1: u64, h2: u64) {
+        *y0 ^= b0;
+        *y1 ^= b1;
+        (*y0, *y1) = mul_reduce(*y0, *y1, h0, h1, h2);
+    }
+
+    #[target_feature(enable = "aes")]
     pub(super) fn ghash_absorb(state: &mut [u8; 16], h: &[u8; 16], inputs: &[&[u8]]) {
-        let (mut h0, mut h1) = load_poly(h);
-        let mut h2 = h0 ^ h1;
+        let (h0, h1) = load_poly(h);
+        let hx = h0 ^ h1;
+        let (h2_0, h2_1) = mul_reduce(h0, h1, h0, h1, hx);
+        let h2x = h2_0 ^ h2_1;
+        let (h3_0, h3_1) = mul_reduce(h2_0, h2_1, h0, h1, hx);
+        let h3x = h3_0 ^ h3_1;
+        let (h4_0, h4_1) = mul_reduce(h2_0, h2_1, h2_0, h2_1, h2x);
+        let h4x = h4_0 ^ h4_1;
+
         let (mut y0, mut y1) = load_poly(state);
 
         for &input in inputs {
-            let (chunks, rem) = input.as_chunks::<16>();
+            let mut rest = input;
+            while rest.len() >= 64 {
+                let (c0_0, c0_1) = load_poly(rest[..16].try_into().unwrap());
+                let (c1_0, c1_1) = load_poly(rest[16..32].try_into().unwrap());
+                let (c2_0, c2_1) = load_poly(rest[32..48].try_into().unwrap());
+                let (c3_0, c3_1) = load_poly(rest[48..64].try_into().unwrap());
+                // (Y ⊕ C0)·H^4 ⊕ C1·H^3 ⊕ C2·H^2 ⊕ C3·H, one delayed reduction.
+                let acc = xor_wide(
+                    xor_wide(
+                        mul_wide(y0 ^ c0_0, y1 ^ c0_1, h4_0, h4_1, h4x),
+                        mul_wide(c1_0, c1_1, h3_0, h3_1, h3x),
+                    ),
+                    xor_wide(
+                        mul_wide(c2_0, c2_1, h2_0, h2_1, h2x),
+                        mul_wide(c3_0, c3_1, h0, h1, hx),
+                    ),
+                );
+                (y0, y1) = reduce_wide(acc);
+                rest = &rest[64..];
+            }
+            let (chunks, rem) = rest.as_chunks::<16>();
             for chunk in chunks {
                 let (b0, b1) = load_poly(chunk);
-                y0 ^= b0;
-                y1 ^= b1;
-                (y0, y1) = mul_reduce(y0, y1, h0, h1, h2);
+                absorb_block(&mut y0, &mut y1, b0, b1, h0, h1, hx);
             }
             if !rem.is_empty() {
                 let mut partial = [0u8; 16];
                 partial[..rem.len()].copy_from_slice(rem);
                 let (b0, b1) = load_poly(&partial);
                 partial.zeroize();
-                y0 ^= b0;
-                y1 ^= b1;
-                (y0, y1) = mul_reduce(y0, y1, h0, h1, h2);
+                absorb_block(&mut y0, &mut y1, b0, b1, h0, h1, hx);
             }
         }
 
         store_poly(state, y0, y1);
-        h0.zeroize();
-        h1.zeroize();
-        h2.zeroize();
+        let mut powers = [
+            h0, h1, hx, h2_0, h2_1, h2x, h3_0, h3_1, h3x, h4_0, h4_1, h4x,
+        ];
+        powers.zeroize();
         y0.zeroize();
         y1.zeroize();
     }
@@ -160,8 +228,8 @@ mod aarch64_pmull {
 mod x86_64_clmul {
     use core::arch::x86_64::{
         __m128i, _mm_clmulepi64_si128, _mm_loadu_si128, _mm_or_si128, _mm_set_epi64x, _mm_set_epi8,
-        _mm_shuffle_epi32, _mm_shuffle_epi8, _mm_slli_epi64, _mm_slli_si128, _mm_srli_epi64,
-        _mm_srli_si128, _mm_storeu_si128, _mm_xor_si128,
+        _mm_setzero_si128, _mm_shuffle_epi32, _mm_shuffle_epi8, _mm_slli_epi64, _mm_slli_si128,
+        _mm_srli_epi64, _mm_srli_si128, _mm_storeu_si128, _mm_xor_si128,
     };
     use zeroize::Zeroize;
 
@@ -179,24 +247,39 @@ mod x86_64_clmul {
         unsafe { _mm_storeu_si128(block.as_mut_ptr().cast::<__m128i>(), v) }
     }
 
-    /// Reflected GF(2^128) multiplication and two-step Montgomery reduction
-    /// modulo `P*(x) = x^128 + x^127 + x^126 + x^121 + 1`.
     #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
     #[inline]
-    fn mul_reduce(x: __m128i, h: __m128i, h_xor: __m128i, poly: __m128i) -> __m128i {
-        // Karatsuba 128x128 carryless product (lo, hi).
+    fn karatsuba(v: __m128i) -> __m128i {
+        _mm_xor_si128(v, _mm_shuffle_epi32::<0x4E>(v))
+    }
+
+    /// Unreduced reflected product `(lo, hi)` before the 1-bit shift.
+    #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
+    #[inline]
+    fn mul_wide(x: __m128i, h: __m128i, h_xor: __m128i) -> (__m128i, __m128i) {
         let p0 = _mm_clmulepi64_si128::<0x00>(x, h);
         let p2 = _mm_clmulepi64_si128::<0x11>(x, h);
-        let x_xor = _mm_xor_si128(x, _mm_shuffle_epi32::<0x4E>(x));
+        let x_xor = karatsuba(x);
         let mid = _mm_xor_si128(
             _mm_xor_si128(_mm_clmulepi64_si128::<0x00>(x_xor, h_xor), p0),
             p2,
         );
         let lo = _mm_xor_si128(p0, _mm_slli_si128::<8>(mid));
         let hi = _mm_xor_si128(p2, _mm_srli_si128::<8>(mid));
+        (lo, hi)
+    }
 
-        // Multiply the 255-bit reflected product by z (1-bit left shift) so
-        // z * x_tilde * h_tilde = q_tilde * P* + z^128 * out_tilde.
+    #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
+    #[inline]
+    fn xor_wide(a: (__m128i, __m128i), b: (__m128i, __m128i)) -> (__m128i, __m128i) {
+        (_mm_xor_si128(a.0, b.0), _mm_xor_si128(a.1, b.1))
+    }
+
+    /// 1-bit reflected shift and Montgomery reduction. XOR-linear, so four
+    /// unreduced products may be summed first.
+    #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
+    #[inline]
+    fn reduce_wide(lo: __m128i, hi: __m128i, poly: __m128i) -> __m128i {
         let lo_carry = _mm_srli_epi64::<63>(lo);
         let hi_carry = _mm_srli_epi64::<63>(hi);
         let t_lo = _mm_or_si128(_mm_slli_epi64::<1>(lo), _mm_slli_si128::<8>(lo_carry));
@@ -204,9 +287,6 @@ mod x86_64_clmul {
             _mm_slli_epi64::<1>(hi),
             _mm_or_si128(_mm_srli_si128::<8>(lo_carry), _mm_slli_si128::<8>(hi_carry)),
         );
-
-        // Two-step Montgomery reduction using P*(z) = 1 + z^64 * K + z^128
-        // where K = z^63 + z^62 + z^57 = 0xc200_0000_0000_0000.
         let p = _mm_clmulepi64_si128::<0x10>(t_lo, poly);
         let v = _mm_xor_si128(_mm_shuffle_epi32::<0x4E>(t_lo), p);
         let q = _mm_clmulepi64_si128::<0x10>(v, poly);
@@ -214,30 +294,66 @@ mod x86_64_clmul {
     }
 
     #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
+    #[inline]
+    fn mul_reduce(x: __m128i, h: __m128i, h_xor: __m128i, poly: __m128i) -> __m128i {
+        let (lo, hi) = mul_wide(x, h, h_xor);
+        reduce_wide(lo, hi, poly)
+    }
+
+    #[target_feature(enable = "pclmulqdq,ssse3,sse2")]
     pub(super) fn ghash_absorb(state: &mut [u8; 16], h: &[u8; 16], inputs: &[&[u8]]) {
         let bswap = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
         let poly = _mm_set_epi64x(0xc200_0000_0000_0000u64 as i64, 0);
 
-        let h_vec = _mm_shuffle_epi8(load_128(h), bswap);
-        let h_xor = _mm_xor_si128(h_vec, _mm_shuffle_epi32::<0x4E>(h_vec));
+        let h1 = _mm_shuffle_epi8(load_128(h), bswap);
+        let h1x = karatsuba(h1);
+        let h2 = mul_reduce(h1, h1, h1x, poly);
+        let h2x = karatsuba(h2);
+        let h3 = mul_reduce(h2, h1, h1x, poly);
+        let h3x = karatsuba(h3);
+        let h4 = mul_reduce(h2, h2, h2x, poly);
+        let h4x = karatsuba(h4);
         let mut y = _mm_shuffle_epi8(load_128(state), bswap);
 
         for &input in inputs {
-            let (chunks, rem) = input.as_chunks::<16>();
+            let mut rest = input;
+            while rest.len() >= 64 {
+                let c0 = _mm_shuffle_epi8(load_128(rest[..16].try_into().unwrap()), bswap);
+                let c1 = _mm_shuffle_epi8(load_128(rest[16..32].try_into().unwrap()), bswap);
+                let c2 = _mm_shuffle_epi8(load_128(rest[32..48].try_into().unwrap()), bswap);
+                let c3 = _mm_shuffle_epi8(load_128(rest[48..64].try_into().unwrap()), bswap);
+                let (lo, hi) = xor_wide(
+                    xor_wide(
+                        mul_wide(_mm_xor_si128(y, c0), h4, h4x),
+                        mul_wide(c1, h3, h3x),
+                    ),
+                    xor_wide(mul_wide(c2, h2, h2x), mul_wide(c3, h1, h1x)),
+                );
+                y = reduce_wide(lo, hi, poly);
+                rest = &rest[64..];
+            }
+            let (chunks, rem) = rest.as_chunks::<16>();
             for chunk in chunks {
                 let blk = _mm_shuffle_epi8(load_128(chunk), bswap);
-                y = mul_reduce(_mm_xor_si128(y, blk), h_vec, h_xor, poly);
+                y = mul_reduce(_mm_xor_si128(y, blk), h1, h1x, poly);
             }
             if !rem.is_empty() {
                 let mut partial = [0u8; 16];
                 partial[..rem.len()].copy_from_slice(rem);
                 let blk = _mm_shuffle_epi8(load_128(&partial), bswap);
                 partial.zeroize();
-                y = mul_reduce(_mm_xor_si128(y, blk), h_vec, h_xor, poly);
+                y = mul_reduce(_mm_xor_si128(y, blk), h1, h1x, poly);
             }
         }
 
         store_128(state, _mm_shuffle_epi8(y, bswap));
+        let mut powers = [y, h1, h1x, h2, h2x, h3, h3x, h4, h4x];
+        let mut spill = [0u8; 16];
+        for v in &mut powers {
+            store_128(&mut spill, *v);
+            *v = _mm_setzero_si128();
+            spill.zeroize();
+        }
     }
 }
 
@@ -297,7 +413,8 @@ mod tests {
             [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01],
             decode_hex_16("66e94bd4ef8a2c3b884cfa59ca342b2e"),
         ];
-        let lengths = [0usize, 1, 15, 16, 17, 31, 32, 33, 64, 100, 1024];
+        let mut lengths: alloc::vec::Vec<usize> = (0..=512).collect();
+        lengths.push(1024);
 
         for h in &keys {
             for &len in &lengths {

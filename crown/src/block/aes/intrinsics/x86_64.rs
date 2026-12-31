@@ -348,3 +348,142 @@ pub(super) fn ctr_xor_blocks(
         mask.zeroize();
     }
 }
+
+#[target_feature(enable = "aes,sse2")]
+fn xor_store(dst: &mut [u8], ks: __m128i) {
+    let x = _mm_xor_si128(load_block(dst), ks);
+    store_block(dst, x);
+}
+
+#[target_feature(enable = "aes,sse2")]
+fn gcm_inc32(counter: &mut [u8; 16]) {
+    let next = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]])
+        .wrapping_add(1)
+        .to_be_bytes();
+    counter[12..16].copy_from_slice(&next);
+}
+
+#[target_feature(enable = "aes,sse2")]
+fn take_counter(counter: &mut [u8; 16]) -> __m128i {
+    let block = load_block(counter);
+    gcm_inc32(counter);
+    block
+}
+
+#[target_feature(enable = "aes,sse2")]
+fn load_enc_keys(keys: &[[u8; 16]; 15], rounds: usize) -> [__m128i; 15] {
+    let mut rk = [_mm_setzero_si128(); 15];
+    for i in 0..=rounds {
+        rk[i] = load_block(&keys[i]);
+    }
+    rk
+}
+
+#[target_feature(enable = "aes,sse2")]
+fn encrypt_1x_rk(rk: &[__m128i; 15], rounds: usize, s: __m128i) -> __m128i {
+    let mut s = _mm_xor_si128(s, rk[0]);
+    for r in 1..rounds {
+        s = _mm_aesenc_si128(s, rk[r]);
+    }
+    _mm_aesenclast_si128(s, rk[rounds])
+}
+
+#[target_feature(enable = "aes,sse2")]
+fn encrypt_4x_rk(
+    rk: &[__m128i; 15],
+    rounds: usize,
+    s0: __m128i,
+    s1: __m128i,
+    s2: __m128i,
+    s3: __m128i,
+) -> (__m128i, __m128i, __m128i, __m128i) {
+    let mut s0 = _mm_xor_si128(s0, rk[0]);
+    let mut s1 = _mm_xor_si128(s1, rk[0]);
+    let mut s2 = _mm_xor_si128(s2, rk[0]);
+    let mut s3 = _mm_xor_si128(s3, rk[0]);
+    for r in 1..rounds {
+        let kr = rk[r];
+        s0 = _mm_aesenc_si128(s0, kr);
+        s1 = _mm_aesenc_si128(s1, kr);
+        s2 = _mm_aesenc_si128(s2, kr);
+        s3 = _mm_aesenc_si128(s3, kr);
+    }
+    let kl = rk[rounds];
+    (
+        _mm_aesenclast_si128(s0, kl),
+        _mm_aesenclast_si128(s1, kl),
+        _mm_aesenclast_si128(s2, kl),
+        _mm_aesenclast_si128(s3, kl),
+    )
+}
+
+/// AES-CTR with a 32-bit big-endian counter (GCM, not the 128-bit `ctr` mode).
+///
+/// Round keys are loaded once into XMM registers. 128-byte chunks encrypt
+/// eight blocks and 64-byte chunks encrypt four.
+#[target_feature(enable = "aes,sse2")]
+pub(super) fn gcm_ctr32_xor(key: &AesIntrinsicsKey, inout: &mut [u8], counter: &mut [u8; 16]) {
+    let rounds = key.rounds as usize;
+    let mut rk = load_enc_keys(&key.enc, rounds);
+    let mut offset = 0;
+
+    while offset + 128 <= inout.len() {
+        let (k0, k1, k2, k3) = encrypt_4x_rk(
+            &rk,
+            rounds,
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+        );
+        let (k4, k5, k6, k7) = encrypt_4x_rk(
+            &rk,
+            rounds,
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+        );
+        let chunk = &mut inout[offset..offset + 128];
+        xor_store(&mut chunk[0..16], k0);
+        xor_store(&mut chunk[16..32], k1);
+        xor_store(&mut chunk[32..48], k2);
+        xor_store(&mut chunk[48..64], k3);
+        xor_store(&mut chunk[64..80], k4);
+        xor_store(&mut chunk[80..96], k5);
+        xor_store(&mut chunk[96..112], k6);
+        xor_store(&mut chunk[112..128], k7);
+        offset += 128;
+    }
+
+    while offset + 64 <= inout.len() {
+        let (k0, k1, k2, k3) = encrypt_4x_rk(
+            &rk,
+            rounds,
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+        );
+        let chunk = &mut inout[offset..offset + 64];
+        xor_store(&mut chunk[0..16], k0);
+        xor_store(&mut chunk[16..32], k1);
+        xor_store(&mut chunk[32..48], k2);
+        xor_store(&mut chunk[48..64], k3);
+        offset += 64;
+    }
+
+    while offset + 16 <= inout.len() {
+        let ks = encrypt_1x_rk(&rk, rounds, take_counter(counter));
+        let chunk = &mut inout[offset..offset + 16];
+        xor_store(chunk, ks);
+        offset += 16;
+    }
+
+    let mut spill = [0u8; 16];
+    for lane in &mut rk {
+        store_block(&mut spill, *lane);
+        *lane = _mm_setzero_si128();
+        spill.zeroize();
+    }
+}
