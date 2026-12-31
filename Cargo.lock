@@ -609,7 +609,9 @@ version = "0.35.0"
 dependencies = [
  "cbindgen",
  "crown",
+ "subtle",
  "toml 0.9.8",
+ "zeroize",
 ]
 
 [[package]]
@@ -632,6 +634,7 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "web-sys",
+ "zeroize",
 ]
 
 [[package]]

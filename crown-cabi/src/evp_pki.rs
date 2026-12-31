@@ -288,14 +288,14 @@ pub unsafe extern "C" fn certificate_verify(
         else {
             return -1;
         };
-        let Some(sm2_id) = (unsafe { optional_slice(sm2_id, sm2_id_len) }) else {
+        // SAFETY: `(NULL, 0)` is the default SM2 ID; a non-null pointer is an explicit ID, even when empty.
+        let Ok(sm2_id) = (unsafe { optional_bytes(sm2_id, sm2_id_len) }) else {
             return -1;
         };
         let now = if check_time != 0 { Some(now) } else { None };
-        let result = if sm2_id.is_empty() {
-            certificate.0.verify(&issuer.0, now)
-        } else {
-            certificate.0.verify_with_sm2_id(&issuer.0, now, sm2_id)
+        let result = match sm2_id {
+            None => certificate.0.verify(&issuer.0, now),
+            Some(sm2_id) => certificate.0.verify_with_sm2_id(&issuer.0, now, sm2_id),
         };
         match result {
             Ok(()) => 1,
@@ -382,13 +382,13 @@ pub unsafe extern "C" fn csr_verify_signature(
         let Some(csr) = (unsafe { ref_from_ptr(csr) }) else {
             return -1;
         };
-        let Some(sm2_id) = (unsafe { optional_slice(sm2_id, sm2_id_len) }) else {
+        // SAFETY: `(NULL, 0)` selects the GM/T default; a non-null pointer is an explicit ID.
+        let Ok(sm2_id) = (unsafe { optional_bytes(sm2_id, sm2_id_len) }) else {
             return -1;
         };
-        let result = if sm2_id.is_empty() {
-            csr.0.verify_signature()
-        } else {
-            csr.0.verify_signature_with_sm2_id(sm2_id)
+        let result = match sm2_id {
+            None => csr.0.verify_signature(),
+            Some(sm2_id) => csr.0.verify_signature_with_sm2_id(sm2_id),
         };
         crypto_result(result)
     })
@@ -459,14 +459,15 @@ pub unsafe extern "C" fn crl_verify_signature(
         else {
             return -1;
         };
-        let Some(sm2_id) = (unsafe { optional_slice(sm2_id, sm2_id_len) }) else {
+        // SAFETY: `(NULL, 0)` selects the GM/T default; a non-null pointer is an explicit ID.
+        let Ok(sm2_id) = (unsafe { optional_bytes(sm2_id, sm2_id_len) }) else {
             return -1;
         };
-        let result = if sm2_id.is_empty() {
-            crl.0.verify_signature(issuer.0.public_key())
-        } else {
-            crl.0
-                .verify_signature_with_sm2_id(issuer.0.public_key(), sm2_id)
+        let result = match sm2_id {
+            None => crl.0.verify_signature(issuer.0.public_key()),
+            Some(sm2_id) => crl
+                .0
+                .verify_signature_with_sm2_id(issuer.0.public_key(), sm2_id),
         };
         crypto_result(result)
     })
@@ -617,24 +618,22 @@ pub unsafe extern "C" fn pkcs7_verify(
         let Some(pkcs7) = (unsafe { ref_from_ptr(pkcs7) }) else {
             return -1;
         };
-        let Some(detached) = (unsafe { optional_slice(detached, detached_len) }) else {
-            return -1;
-        };
-        let Some(sm2_id) = (unsafe { optional_slice(sm2_id, sm2_id_len) }) else {
+        // SAFETY: `(NULL, 0)` means attached content / default SM2 ID.
+        // A non-null pointer is explicit, including a zero-length payload or empty ID.
+        let (Ok(detached), Ok(sm2_id)) = (unsafe {
+            (
+                optional_bytes(detached, detached_len),
+                optional_bytes(sm2_id, sm2_id_len),
+            )
+        }) else {
             return -1;
         };
         let InnerPkcs7::SignedData(data) = &pkcs7.0 else {
             return -1;
         };
-        let detached = if detached.is_empty() {
-            None
-        } else {
-            Some(detached)
-        };
-        let result = if sm2_id.is_empty() {
-            data.verify(detached)
-        } else {
-            data.verify_with_sm2_id(detached, sm2_id)
+        let result = match sm2_id {
+            None => data.verify(detached),
+            Some(sm2_id) => data.verify_with_sm2_id(detached, sm2_id),
         };
         match result {
             Ok(()) => 1,
@@ -828,7 +827,10 @@ pub unsafe extern "C" fn pkcs12_bag_private_key(
             return -1;
         };
         match pkcs12.bags.get(index).map(|bag| &bag.bag) {
-            Some(Bag::Key(info)) => unsafe { write_buffer(&info.encode(), out, out_len) },
+            Some(Bag::Key(info)) => {
+                let encoded = zeroize::Zeroizing::new(info.encode());
+                unsafe { write_buffer(&encoded, out, out_len) }
+            }
             _ => -1,
         }
     })
@@ -862,7 +864,10 @@ pub unsafe extern "C" fn pkcs8_decrypt(
             return -1;
         };
         match crown::x509::pbe::decrypt_private_key(&encrypted, password) {
-            Ok(info) => unsafe { write_buffer(&info.encode(), out, out_len) },
+            Ok(info) => {
+                let encoded = zeroize::Zeroizing::new(info.encode());
+                unsafe { write_buffer(&encoded, out, out_len) }
+            }
             Err(_) => -1,
         }
     })
@@ -939,8 +944,8 @@ pub unsafe extern "C" fn pkcs8_public_key_info(
     })
 }
 
-/// The algorithm OID (dotted string) of a public key, e.g.
-/// `"1.2.840.113549.1.1.1"` for RSA.
+/// A short algorithm name for a public key, for example `"rsaEncryption"`
+/// for RSA, `"id-ecPublicKey"` for EC, or a dotted OID for unknown keys.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn public_key_algorithm(
     data: *const u8,
@@ -998,7 +1003,7 @@ pub unsafe extern "C" fn public_key_bits(data: *const u8, len: usize) -> i64 {
             return -1;
         };
         match &spki.public_key {
-            PublicKey::Rsa(key) => key.size() as i64 * 8,
+            PublicKey::Rsa(key) => key.bit_len() as i64,
             PublicKey::Ec(key) => match key.curve() {
                 CurveId::P256 => 256,
                 CurveId::P384 => 384,
@@ -1086,7 +1091,7 @@ pub unsafe extern "C" fn certificate_store_add_trusted(
 ) -> i32 {
     crate::ffi_catch(move || {
         let (Some(store), Some(certificate)) =
-            (unsafe { (store.as_mut(), ref_from_ptr(certificate)) })
+            (unsafe { (ref_from_ptr_mut(store), ref_from_ptr(certificate)) })
         else {
             return -1;
         };
@@ -1103,7 +1108,7 @@ pub unsafe extern "C" fn certificate_store_add_untrusted(
 ) -> i32 {
     crate::ffi_catch(move || {
         let (Some(store), Some(certificate)) =
-            (unsafe { (store.as_mut(), ref_from_ptr(certificate)) })
+            (unsafe { (ref_from_ptr_mut(store), ref_from_ptr(certificate)) })
         else {
             return -1;
         };
@@ -1120,7 +1125,8 @@ pub unsafe extern "C" fn certificate_store_add_crl(
     crl_len: usize,
 ) -> i32 {
     crate::ffi_catch(move || {
-        let Some(store) = (unsafe { store.as_mut() }) else {
+        // SAFETY: `store` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(store) = (unsafe { ref_from_ptr_mut(store) }) else {
             return -1;
         };
         let Some(data) = (unsafe { slice_from_raw_parts(crl, crl_len) }) else {
@@ -1260,7 +1266,10 @@ pub unsafe extern "C" fn cms_decrypt(
             return -1;
         };
         match enveloped.decrypt_with_key(&private_key, &certificate.0) {
-            Ok(plaintext) => unsafe { write_buffer(&plaintext, out, out_len) },
+            Ok(plaintext) => {
+                let plaintext = zeroize::Zeroizing::new(plaintext);
+                unsafe { write_buffer(&plaintext, out, out_len) }
+            }
             Err(_) => -1,
         }
     })
@@ -1292,7 +1301,10 @@ pub unsafe extern "C" fn cms_decrypt_password(
             return -1;
         };
         match enveloped.decrypt_with_password(password) {
-            Ok(plaintext) => unsafe { write_buffer(&plaintext, out, out_len) },
+            Ok(plaintext) => {
+                let plaintext = zeroize::Zeroizing::new(plaintext);
+                unsafe { write_buffer(&plaintext, out, out_len) }
+            }
             Err(_) => -1,
         }
     })
@@ -1584,7 +1596,11 @@ pub unsafe extern "C" fn cmp_message_parse(data: *const u8, len: usize) -> *mut 
         let Some(data) = (unsafe { slice_from_raw_parts(data, len) }) else {
             return std::ptr::null_mut();
         };
-        match crown::pki::cmp::PkiMessage::parse(data) {
+        let parsed = match core::str::from_utf8(data) {
+            Ok(text) if text.contains("-----BEGIN") => crown::pki::cmp::PkiMessage::from_pem(text),
+            _ => crown::pki::cmp::PkiMessage::parse(data),
+        };
+        match parsed {
             Ok(message) => Box::into_raw(Box::new(CmpMessage(message))),
             Err(_) => std::ptr::null_mut(),
         }
@@ -1720,6 +1736,13 @@ pub unsafe extern "C" fn cmp_message_verify_signature(message: *const CmpMessage
         };
         crypto_result(message.0.verify_signature())
     })
+}
+
+/// NUL-terminated crown version string (`"0.35.0"`).
+#[unsafe(no_mangle)]
+pub extern "C" fn crown_version() -> *const std::os::raw::c_char {
+    static VERSION: &[u8] = b"0.35.0\0";
+    VERSION.as_ptr().cast()
 }
 
 #[cfg(test)]
@@ -1873,5 +1896,16 @@ mod tests {
             assert_eq!(cmp_message_verify_signature(tampered_cmp), 0);
             cmp_message_free(tampered_cmp);
         }
+    }
+}
+
+#[cfg(test)]
+mod hygiene_tests {
+    use super::*;
+
+    #[test]
+    fn version_string_is_nul_terminated() {
+        let version = unsafe { std::ffi::CStr::from_ptr(crown_version()) };
+        assert_eq!(version.to_str().unwrap(), "0.35.0");
     }
 }

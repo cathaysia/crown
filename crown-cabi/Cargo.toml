@@ -12,7 +12,7 @@ repository.workspace = true
 publish = false
 
 [lib]
-crate-type = ["staticlib"]
+crate-type = ["staticlib", "rlib"]
 name = "crown"
 
 [features]
@@ -23,6 +23,8 @@ asm-experimental = ["asm", "crown/asm-experimental"]
 
 [dependencies]
 crown = { workspace = true, features = ["legacy", "unstable"] }
+subtle = { version = "2.4", default-features = false }
+zeroize = { version = "1.8", features = ["alloc"] }
 
 [build-dependencies]
 cbindgen = "0.29"

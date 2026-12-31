@@ -6,6 +6,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct AeadCipher AeadCipher;
 
 /**
@@ -1397,8 +1401,8 @@ int32_t pkcs8_encrypt(const uint8_t *data,
 int32_t pkcs8_public_key_info(const uint8_t *data, uintptr_t len, uint8_t *out, uintptr_t *out_len);
 
 /**
- * The algorithm OID (dotted string) of a public key, e.g.
- * `"1.2.840.113549.1.1.1"` for RSA.
+ * A short algorithm name for a public key, for example "rsaEncryption"
+ * for RSA, "id-ecPublicKey" for EC, or a dotted OID for unknown keys.
  */
 int32_t public_key_algorithm(const uint8_t *data, uintptr_t len, uint8_t *out, uintptr_t *out_len);
 
@@ -1793,6 +1797,17 @@ int32_t ed25519_verify(const uint8_t *public_,
                        uintptr_t msg_len,
                        const uint8_t *sig,
                        uintptr_t sig_len);
+
+/**
+ * Strict Ed25519 verification. Same ABI as `ed25519_verify`, but rejects
+ * non-canonical and small-order points.
+ */
+int32_t ed25519_verify_strict(const uint8_t *public_,
+                              uintptr_t public_len,
+                              const uint8_t *msg,
+                              uintptr_t msg_len,
+                              const uint8_t *sig,
+                              uintptr_t sig_len);
 
 struct StreamCipher *stream_cipher_new_aes_cfb(const uint8_t *key,
                                                uintptr_t key_len,
@@ -2537,5 +2552,14 @@ int32_t crown_rsa_verify_digest(const struct RsaKeyHandle *key,
                                 uintptr_t digest_len,
                                 const uint8_t *sig,
                                 uintptr_t sig_len);
+
+/**
+ * NUL-terminated crown version string ("0.35.0").
+ */
+const char *crown_version(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif  /* crown_H */

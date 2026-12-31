@@ -108,10 +108,11 @@ where
 /// When `ptr` is non-null, it must point to a live, properly aligned `T` that
 /// is not mutated concurrently for lifetime `'a`.
 pub(crate) unsafe fn ref_from_ptr<'a, T>(ptr: *const T) -> Option<&'a T> {
-    if ptr.is_null() {
+    if ptr.is_null() || !ptr.is_aligned() {
         None
     } else {
-        // SAFETY: caller guarantees `ptr` is valid, aligned, and readable for `'a`.
+        // SAFETY: caller guarantees `ptr` is valid and readable for `'a`.
+        // Null and misaligned pointers are rejected above.
         unsafe { Some(&*ptr) }
     }
 }
@@ -122,11 +123,39 @@ pub(crate) unsafe fn ref_from_ptr<'a, T>(ptr: *const T) -> Option<&'a T> {
 /// When `ptr` is non-null, it must point to a live, properly aligned, uniquely
 /// borrowed `T` for lifetime `'a`.
 pub(crate) unsafe fn ref_from_ptr_mut<'a, T>(ptr: *mut T) -> Option<&'a mut T> {
-    if ptr.is_null() {
+    if ptr.is_null() || !ptr.is_aligned() {
         None
     } else {
-        // SAFETY: caller guarantees `ptr` is valid, aligned, and uniquely borrowed for `'a`.
+        // SAFETY: caller guarantees `ptr` is valid and uniquely borrowed for `'a`.
+        // Null and misaligned pointers are rejected above.
         unsafe { Some(&mut *ptr) }
+    }
+}
+
+/// Distinguish an omitted buffer from an explicit one.
+///
+/// - `(NULL, 0)` is `Ok(None)` (argument omitted: no detached payload, default SM2 ID).
+/// - `(non-null, len)` is `Ok(Some(slice))`, including an explicit empty slice when `len == 0`.
+/// - `(NULL, len > 0)` and `len > isize::MAX` are `Err(())`.
+///
+/// # Safety
+/// When `ptr` is non-null and `len <= isize::MAX`, `ptr` must be valid for reading
+/// `len` initialized bytes for lifetime `'a`.
+pub(crate) unsafe fn optional_bytes<'a>(
+    ptr: *const u8,
+    len: usize,
+) -> Result<Option<&'a [u8]>, ()> {
+    if ptr.is_null() {
+        if len == 0 {
+            Ok(None)
+        } else {
+            Err(())
+        }
+    } else if len > isize::MAX as usize || !ptr.is_aligned() {
+        Err(())
+    } else {
+        // SAFETY: caller guarantees `ptr` is valid for `len` initialized bytes.
+        Ok(Some(unsafe { std::slice::from_raw_parts(ptr, len) }))
     }
 }
 
