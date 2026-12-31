@@ -48,9 +48,23 @@ pub fn load_der_payload(path: &str) -> anyhow::Result<Vec<u8>> {
 
 /// Write `data` to `path`, or to stdout when no path is given.
 pub fn write_output(path: Option<&str>, data: &[u8]) -> anyhow::Result<()> {
+    write_bytes(path, data, false)
+}
+
+/// Write secret material (`0600` on Unix) to `path`, or to stdout when no path is given.
+pub fn write_secret_output(path: Option<&str>, data: &[u8]) -> anyhow::Result<()> {
+    write_bytes(path, data, true)
+}
+
+/// Write secret material to `path` with mode `0600` on Unix, without a status line.
+pub fn write_secret_file(path: &str, data: &[u8]) -> anyhow::Result<()> {
+    write_path(path, data, true)
+}
+
+fn write_bytes(path: Option<&str>, data: &[u8], secret: bool) -> anyhow::Result<()> {
     match path {
         Some(path) => {
-            std::fs::write(path, data).with_context(|| format!("failed to write {path}"))?;
+            write_path(path, data, secret)?;
             println!("wrote {path} ({} bytes)", data.len());
         }
         None => {
@@ -58,6 +72,23 @@ pub fn write_output(path: Option<&str>, data: &[u8]) -> anyhow::Result<()> {
             std::io::stdout().write_all(data)?;
         }
     }
+    Ok(())
+}
+
+fn write_path(path: &str, data: &[u8], secret: bool) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if secret {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("failed to write {path}"))?;
+    file.write_all(data)
+        .with_context(|| format!("failed to write {path}"))?;
     Ok(())
 }
 

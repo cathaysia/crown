@@ -17,26 +17,31 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
         srtp_label,
     } = args;
 
-    let password_bytes = password.as_bytes();
+    let password_bytes = zeroize::Zeroizing::new(password.into_bytes());
     let salt_bytes = salt.as_bytes();
-    let secret_bytes: Vec<u8> = match &secret {
+    let secret_bytes = zeroize::Zeroizing::new(match &secret {
         Some(s) => hex::decode(s)?,
         None => password_bytes.to_vec(),
-    };
+    });
 
     let derived_key = match algorithm {
         crate::args::KdfAlgorithm::Pbkdf2 => crown::password::pbkdf2::key(
-            password_bytes,
+            &password_bytes,
             salt_bytes,
             iterations,
             length,
             crown::hash::sha256::new256,
         ),
-        crate::args::KdfAlgorithm::Scrypt => {
-            crown::password::scrypt::key(password_bytes, salt_bytes, 14, 8, 1, length)?
-        }
+        crate::args::KdfAlgorithm::Scrypt => crown::password::scrypt::key(
+            &password_bytes,
+            salt_bytes,
+            scrypt_n(iterations)?,
+            8,
+            1,
+            length,
+        )?,
         crate::args::KdfAlgorithm::Argon2 => crown::password::argon2::id_key(
-            password_bytes,
+            &password_bytes,
             salt_bytes,
             iterations,
             65536,
@@ -47,7 +52,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
             let mut output = vec![0u8; length];
             crown::kdf::hkdf::derive(
                 crown::hash::sha256::new256,
-                password_bytes,
+                &password_bytes,
                 salt_bytes,
                 &[],
                 &mut output,
@@ -55,12 +60,12 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
             output
         }
         crate::args::KdfAlgorithm::Bcrypt => {
-            let cost = (iterations as f64).log2().round() as u32;
-            crown::password::bcrypt::generate_from_password(password_bytes, cost)?
+            let cost = bcrypt_cost(iterations)?;
+            crown::password::bcrypt::generate_from_password(&password_bytes, cost)?
         }
         crate::args::KdfAlgorithm::Pbkdf1 => crown::legacy::kdf::pbkdf1::derive(
             crown::envelope::EvpHash::new_sha256,
-            password_bytes,
+            &password_bytes,
             salt_bytes,
             iterations as u64,
             length,
@@ -98,7 +103,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
         }
         crate::args::KdfAlgorithm::Pkcs12Kdf => crown::hazmat::kdf::pkcs12kdf::derive(
             crown::envelope::EvpHash::new_sha256,
-            password_bytes,
+            &password_bytes,
             salt_bytes,
             id,
             iterations as u64,
@@ -131,7 +136,7 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
             };
             derive(
                 crown::envelope::EvpHash::new_sha256,
-                password_bytes,
+                &password_bytes,
                 cek,
                 salt_bytes,
                 b"",
@@ -182,26 +187,89 @@ pub fn run_kdf(args: ArgsKdf) -> anyhow::Result<()> {
             let (ni, nr) = salt_bytes.split_at(mid);
             seedkey_gen(
                 crown::envelope::EvpHash::new_sha256_hmac,
-                password_bytes,
+                &password_bytes,
                 ni,
                 nr,
             )?
         }
     };
 
-    let output = if hex {
-        hex::encode(&derived_key)
-    } else if base64 {
-        crown::pki::asn1::pem::base64_encode(&derived_key)
-    } else {
-        String::from_utf8_lossy(&derived_key).to_string()
-    };
+    let derived_key = zeroize::Zeroizing::new(derived_key);
+    let output = encode_kdf_output(&derived_key, hex, base64);
 
     if let Some(out_file) = out_file {
-        std::fs::write(out_file, output)?;
+        crate::utils::pki::write_secret_file(&out_file, &output)?;
     } else {
-        println!("{}", output);
+        use std::io::Write;
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(&output)?;
+        if hex || base64 {
+            stdout.write_all(b"\n")?;
+        }
     }
 
     Ok(())
+}
+
+/// `--iterations` is a power-of-two scrypt `N`, or `log2(N)` when it is not.
+fn scrypt_n(iterations: u32) -> anyhow::Result<usize> {
+    if iterations > 1 && iterations.is_power_of_two() {
+        return Ok(iterations as usize);
+    }
+    if (1..32).contains(&iterations) {
+        return Ok(1usize << iterations);
+    }
+    anyhow::bail!("scrypt --iterations must be a power-of-two N (> 1) or log2(N) in 1..=31")
+}
+
+fn bcrypt_cost(iterations: u32) -> anyhow::Result<u32> {
+    if !(4..=31).contains(&iterations) {
+        anyhow::bail!("bcrypt cost (--iterations) must be in 4..=31");
+    }
+    Ok(iterations)
+}
+
+fn encode_kdf_output(derived_key: &[u8], hex_out: bool, base64_out: bool) -> Vec<u8> {
+    if hex_out {
+        hex::encode(derived_key).into_bytes()
+    } else if base64_out {
+        crown::pki::asn1::pem::base64_encode(derived_key).into_bytes()
+    } else {
+        derived_key.to_vec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrypt_iterations_are_n_or_log2_n() {
+        assert_eq!(scrypt_n(4096).unwrap(), 4096);
+        assert_eq!(scrypt_n(14).unwrap(), 1 << 14);
+        assert_eq!(scrypt_n(4).unwrap(), 4);
+        assert!(scrypt_n(0).is_err());
+        assert!(scrypt_n(3).is_ok());
+        assert!(scrypt_n(100).is_err());
+    }
+
+    #[test]
+    fn bcrypt_cost_is_not_log2() {
+        assert_eq!(bcrypt_cost(12).unwrap(), 12);
+        assert!(bcrypt_cost(4096).is_err());
+        assert!(bcrypt_cost(3).is_err());
+        let hash =
+            crown::password::bcrypt::generate_from_password(b"secret", bcrypt_cost(4).unwrap())
+                .unwrap();
+        assert_eq!(crown::password::bcrypt::cost(&hash).unwrap(), 4);
+    }
+
+    #[test]
+    fn raw_kdf_output_preserves_non_utf8_bytes() {
+        assert_eq!(
+            encode_kdf_output(&[0xff, 0x00, 0xfe], false, false),
+            vec![0xff, 0x00, 0xfe]
+        );
+        assert_eq!(encode_kdf_output(&[0xff], true, false), b"ff");
+    }
 }

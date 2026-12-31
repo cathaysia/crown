@@ -66,6 +66,9 @@ pub enum X509Op {
         /// Skip the validity-period check.
         #[clap(long, default_value_t = false)]
         no_check_time: bool,
+        /// DNS hostname or IP literal the leaf certificate must match.
+        #[clap(long)]
+        dns_name: Option<String>,
         /// SM2 identity string (defaults to the GM/T value).
         #[clap(long)]
         sm2_id: Option<String>,

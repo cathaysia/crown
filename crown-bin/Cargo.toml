@@ -33,3 +33,4 @@ libc = "0.2"
 pest = "2.8.2"
 pest_derive = "2.8.2"
 nix = "0.30.1"
+zeroize = { version = "1.8", features = ["alloc"] }

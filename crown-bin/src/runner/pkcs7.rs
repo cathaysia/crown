@@ -142,7 +142,8 @@ pub fn run_pkcs7(args: ArgsPkcs7) -> anyhow::Result<()> {
                 authenticated.verify_with_key(&private_key, &certificate)?
             };
             println!("MAC: OK");
-            pki::write_output(out.as_deref(), &plaintext)?;
+            let plaintext = zeroize::Zeroizing::new(plaintext);
+            pki::write_secret_output(out.as_deref(), &plaintext)?;
         }
         Pkcs7Op::Extract { input, out } => {
             let der = pki::load_der_payload(&input)?;
@@ -306,5 +307,6 @@ fn run_decrypt(
         let certificate = pki::load_certificate(cert)?;
         enveloped.decrypt_with_key(&private_key, &certificate)?
     };
-    pki::write_output(out.as_deref(), &plaintext)
+    let plaintext = zeroize::Zeroizing::new(plaintext);
+    pki::write_secret_output(out.as_deref(), &plaintext)
 }
