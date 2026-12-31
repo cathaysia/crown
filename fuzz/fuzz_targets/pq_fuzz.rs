@@ -159,7 +159,11 @@ fuzz_target!(|action: Action| {
             let mut bytes = sk;
             bytes.resize(ml_dsa::private_key_size(variant), 0);
             if let Ok(sk) = MlDsaPrivateKey::from_bytes(variant, &bytes) {
-                assert_eq!(sk.to_bytes(), bytes, "ml-dsa sk round trip mismatch");
+                assert_eq!(
+                    sk.to_bytes().as_slice(),
+                    bytes.as_slice(),
+                    "ml-dsa sk round trip mismatch"
+                );
                 let _ = sk.public_key();
             }
         }

@@ -100,6 +100,7 @@ const MAGIC: &[u8] = b"mdc2";
 const MARSHALED_SIZE: usize = 4 + CHUNK * 3 + 8 + 1;
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl Marshalable for Mdc2 {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE

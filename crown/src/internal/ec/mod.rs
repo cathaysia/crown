@@ -21,6 +21,29 @@ pub enum CurveId {
     P521,
 }
 
+impl core::fmt::Display for CurveId {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            CurveId::P256 => "P-256",
+            CurveId::P384 => "P-384",
+            CurveId::P521 => "P-521",
+        })
+    }
+}
+
+impl core::str::FromStr for CurveId {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "P-256" | "secp256r1" => Ok(CurveId::P256),
+            "P-384" | "secp384r1" => Ok(CurveId::P384),
+            "P-521" | "secp521r1" => Ok(CurveId::P521),
+            _ => Err("unknown curve"),
+        }
+    }
+}
+
 impl CurveId {
     /// Coordinate / scalar width in bytes (32 for P-256, 48 for P-384, 66 for P-521).
     pub const fn field_bytes(self) -> usize {

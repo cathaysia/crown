@@ -12,6 +12,56 @@ pub enum MlDsaVariant {
     MlDsa87,
 }
 
+impl MlDsaVariant {
+    /// Encoded public key length in bytes (FIPS 204 `pkEncode`).
+    pub const fn public_key_len(self) -> usize {
+        params(self).pk_len
+    }
+
+    /// Encoded private key length in bytes (FIPS 204 `skEncode`).
+    pub const fn private_key_len(self) -> usize {
+        params(self).sk_len
+    }
+
+    /// Encoded signature length in bytes.
+    pub const fn signature_len(self) -> usize {
+        params(self).sig_len
+    }
+
+    /// Algorithm name, for example `"ML-DSA-65"`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MlDsa44 => "ML-DSA-44",
+            Self::MlDsa65 => "ML-DSA-65",
+            Self::MlDsa87 => "ML-DSA-87",
+        }
+    }
+
+    /// Parse an algorithm name such as `"ML-DSA-65"`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ML-DSA-44" => Some(Self::MlDsa44),
+            "ML-DSA-65" => Some(Self::MlDsa65),
+            "ML-DSA-87" => Some(Self::MlDsa87),
+            _ => None,
+        }
+    }
+}
+
+impl core::fmt::Display for MlDsaVariant {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl core::str::FromStr for MlDsaVariant {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_name(s).ok_or("unknown ML-DSA variant")
+    }
+}
+
 /// Shared constants for all ML-DSA parameter sets (FIPS 204 §4).
 pub(crate) const Q: u32 = 8_380_417;
 pub(crate) const Q_MINUS1_DIV2: u32 = (Q - 1) / 2;

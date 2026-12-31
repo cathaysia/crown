@@ -196,6 +196,19 @@ impl<const N: usize, H: Hash<N>> Drop for HMAC<N, H> {
     }
 }
 
+impl<const N: usize, H: Hash<N> + Clone> Clone for HMAC<N, H> {
+    fn clone(&self) -> Self {
+        Self {
+            opad: self.opad.clone(),
+            ipad: self.ipad.clone(),
+            outer: self.outer.clone(),
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<const N: usize, H: Hash<N>> zeroize::ZeroizeOnDrop for HMAC<N, H> {}
+
 /// Convenience function to create a new HMAC instance.
 pub fn new<const N: usize, H, F>(hash_fn: F, key: &[u8]) -> HMAC<N, H>
 where

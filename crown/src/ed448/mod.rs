@@ -185,11 +185,13 @@ impl Ed448Signature {
     }
 
     /// Borrow the raw 114-byte signature.
+    #[must_use]
     pub const fn as_bytes(&self) -> &[u8; SIGNATURE_SIZE] {
         &self.0
     }
 
     /// Copy the raw 114-byte signature.
+    #[must_use]
     pub const fn to_bytes(&self) -> [u8; SIGNATURE_SIZE] {
         self.0
     }
@@ -249,11 +251,13 @@ impl Ed448PublicKey {
     }
 
     /// Borrow the raw 57-byte public key.
+    #[must_use]
     pub const fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
         &self.0
     }
 
     /// Copy the raw 57-byte public key.
+    #[must_use]
     pub const fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
         self.0
     }
@@ -382,12 +386,14 @@ impl Ed448PrivateKey {
     }
 
     /// Export the raw 57-byte secret seed inside a [`Zeroizing`] wrapper.
+    #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<[u8; SECRET_KEY_SIZE]> {
         Zeroizing::new(self.0)
     }
 
     /// Derive the corresponding Ed448 public key:
     /// `A = [clamp(SHAKE256(seed, 114)[0..57])]B`.
+    #[must_use]
     pub fn public_key(&self) -> Ed448PublicKey {
         let (s, _prefix) = expand_seed(&self.0);
         Ed448PublicKey(ge::to_bytes(&ge::scalarmult_base(&s)))
@@ -396,6 +402,7 @@ impl Ed448PrivateKey {
     /// Sign `msg` under `context` (at most 255 octets, may be empty).
     ///
     /// Returns [`CryptoError::InvalidParameter`] if `context.len() > MAX_CONTEXT_SIZE`.
+    #[must_use = "result must be used"]
     pub fn sign(&self, msg: &[u8], context: &[u8]) -> CryptoResult<Ed448Signature> {
         sign_inner(&self.0, msg, context, 0)
     }
@@ -404,6 +411,7 @@ impl Ed448PrivateKey {
     /// (RFC 8032 §5.2, phflag = 1).
     ///
     /// Returns [`CryptoError::InvalidParameter`] if `context.len() > MAX_CONTEXT_SIZE`.
+    #[must_use = "result must be used"]
     pub fn sign_ph(
         &self,
         prehashed: &[u8; PREHASH_SIZE],
@@ -432,6 +440,8 @@ impl Drop for Ed448PrivateKey {
         self.zeroize_secrets();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for Ed448PrivateKey {}
 
 impl From<[u8; SECRET_KEY_SIZE]> for Ed448PrivateKey {
     fn from(bytes: [u8; SECRET_KEY_SIZE]) -> Self {

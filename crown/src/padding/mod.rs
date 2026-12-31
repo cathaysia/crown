@@ -80,7 +80,7 @@ where
 {
     /// Encrypts the input data with padding
     ///
-    /// ```svgbob
+    /// ```text
     /// |<------------ inout ----------->|
     /// +----------------+---------+-----+
     /// |   plaintext    | padding |     |
@@ -140,7 +140,7 @@ where
 {
     /// Decrypts the input data with padding
     ///
-    /// ```svgbob
+    /// ```text
     /// |<------- inout ---------->|
     /// +----------------+---------+
     /// |   plaintext    | padding |

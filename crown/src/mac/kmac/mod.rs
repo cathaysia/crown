@@ -133,6 +133,7 @@ impl Kmac128 {
     }
 
     /// Consume the MAC state and return an `N`-byte KMAC128 tag.
+    #[must_use]
     pub fn finalize_array<const N: usize>(self) -> [u8; N] {
         let mut out = [0u8; N];
         self.finalize_into(&mut out);
@@ -140,6 +141,7 @@ impl Kmac128 {
     }
 
     /// Consume the MAC state and return an `out_len`-byte KMAC128 tag.
+    #[must_use]
     pub fn finalize_vec(self, out_len: usize) -> Vec<u8> {
         let mut out = alloc::vec![0u8; out_len];
         self.finalize_into(&mut out);
@@ -187,6 +189,8 @@ impl Drop for Kmac128 {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for Kmac128 {}
+
 /// KMAC256: cSHAKE256 based KMAC.
 pub struct Kmac256 {
     shake: Shake<64>,
@@ -225,6 +229,7 @@ impl Kmac256 {
     }
 
     /// Consume the MAC state and return an `N`-byte KMAC256 tag.
+    #[must_use]
     pub fn finalize_array<const N: usize>(self) -> [u8; N] {
         let mut out = [0u8; N];
         self.finalize_into(&mut out);
@@ -232,6 +237,7 @@ impl Kmac256 {
     }
 
     /// Consume the MAC state and return an `out_len`-byte KMAC256 tag.
+    #[must_use]
     pub fn finalize_vec(self, out_len: usize) -> Vec<u8> {
         let mut out = alloc::vec![0u8; out_len];
         self.finalize_into(&mut out);
@@ -278,6 +284,8 @@ impl Drop for Kmac256 {
         self.zeroize_secrets();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for Kmac256 {}
 
 #[cfg(test)]
 mod encode_tests {

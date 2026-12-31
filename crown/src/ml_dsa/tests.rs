@@ -146,8 +146,8 @@ fn acvp_keygen_all_variants() {
             b.get("KeyName").unwrap_or("?")
         );
         assert_eq!(
-            sk.to_bytes(),
-            exp_priv,
+            sk.to_bytes().as_slice(),
+            exp_priv.as_slice(),
             "privkey mismatch for {}",
             b.get("KeyName").unwrap_or("?")
         );

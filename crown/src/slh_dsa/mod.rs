@@ -105,6 +105,8 @@ impl Drop for SlhDsaPrivateKey {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for SlhDsaPrivateKey {}
+
 impl SlhDsaPublicKey {
     /// Construct a public key from its `2n`-byte encoding.
     pub fn from_bytes(variant: SlhDsaVariant, bytes: &[u8]) -> CryptoResult<Self> {
@@ -122,11 +124,13 @@ impl SlhDsaPublicKey {
     }
 
     /// Borrow the `2n`-byte encoding `PK.seed || PK.root`.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
     /// The `2n`-byte encoding `PK.seed || PK.root`.
+    #[must_use]
     pub fn to_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -147,6 +151,8 @@ impl SlhDsaPublicKey {
     }
 
     /// Verify an SLH-DSA signature (FIPS 205 Algorithms 24 and 25).
+    ///
+    /// # Errors
     ///
     /// Returns `Ok(())` when the signature is valid,
     /// `Err(CryptoError::AuthenticationFailed)` when verification fails
@@ -250,11 +256,13 @@ impl SlhDsaPrivateKey {
     }
 
     /// Borrow the `4n`-byte encoding `SK.seed || SK.prf || PK.seed || PK.root`.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
     /// The `4n`-byte encoding `SK.seed || SK.prf || PK.seed || PK.root`.
+    #[must_use]
     pub fn to_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -285,6 +293,7 @@ impl SlhDsaPrivateKey {
     }
 
     /// The public key corresponding to this private key.
+    #[must_use]
     pub fn public_key(&self) -> SlhDsaPublicKey {
         let n = self.variant.params().n;
         SlhDsaPublicKey {
@@ -301,6 +310,11 @@ impl SlhDsaPrivateKey {
     ///   matches the parameter set's security category.
     ///
     /// Signing is deterministic: the optional randomness is set to `PK.seed`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::InvalidLength`] when `ctx` is longer than 255 bytes.
+    #[must_use = "result must be used"]
     pub fn sign(&self, message: &[u8], ctx: &[u8], prehash: bool) -> CryptoResult<Vec<u8>> {
         let p = self.variant.params();
         let m_prime = encode_message(p, message, ctx, prehash)?;
@@ -313,6 +327,11 @@ impl SlhDsaPrivateKey {
     ///
     /// Uses pure SLH-DSA message encoding (`prehash = false`). Signatures are
     /// verified with [`SlhDsaPublicKey::verify`] with `prehash = false`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `ctx` is longer than 255 bytes or `rng` fails.
+    #[must_use = "result must be used"]
     pub fn sign_hedged(
         &self,
         msg: &[u8],

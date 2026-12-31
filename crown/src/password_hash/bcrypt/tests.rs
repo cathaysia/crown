@@ -1,6 +1,7 @@
 use super::*;
 
 #[test]
+#[cfg(feature = "getrandom")]
 fn test_bcrypting_is_easy() {
     let pass = b"mypassword";
     let hp = generate_from_password(pass, 0).expect("GenerateFromPassword error");
@@ -250,6 +251,7 @@ fn test_minor_not_required() {
 }
 
 #[test]
+#[cfg(feature = "getrandom")]
 fn rejects_overlong_password_and_suffix_attack() {
     let password = [b'a'; 72];
     let hash = generate_from_password(&password, MIN_COST).expect("hash");

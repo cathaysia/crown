@@ -242,6 +242,8 @@ impl Drop for AsconAead128 {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for AsconAead128 {}
+
 impl AeadUser for AsconAead128 {
     fn nonce_size(&self) -> usize {
         NONCE_SIZE

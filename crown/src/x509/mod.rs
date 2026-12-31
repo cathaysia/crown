@@ -28,7 +28,7 @@
 //!
 //! Full RFC 5280 path validation (chain building, name constraints, policy
 //! processing, CRL/Delta-CRL revocation) lives in [`verify`]; OCSP support in
-//! [`crate::ocsp`], and `check_host`/`check_email`/`check_ip` name matching
+//! [`crate::pki::ocsp`], and `check_host`/`check_email`/`check_ip` name matching
 //! on [`Certificate`].
 
 pub mod ac;

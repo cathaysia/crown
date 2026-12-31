@@ -144,8 +144,14 @@ fn verify_rfc9180_vector(v: &Rfc9180Vector<'_>) {
     for (ctx_hex, len, expected_hex) in v.exports {
         let ctx_bytes = decode_hex(ctx_hex);
         let expected = decode_hex(expected_hex);
-        assert_eq!(sender.export(&ctx_bytes, len).unwrap(), expected);
-        assert_eq!(receiver.export(&ctx_bytes, len).unwrap(), expected);
+        assert_eq!(
+            sender.export(&ctx_bytes, len).unwrap().as_slice(),
+            expected.as_slice()
+        );
+        assert_eq!(
+            receiver.export(&ctx_bytes, len).unwrap().as_slice(),
+            expected.as_slice()
+        );
     }
 }
 
@@ -391,12 +397,30 @@ fn openssl_cross_verified_p384_sha384_aes256gcm() {
     assert_eq!(ct1, expected_ct1);
     assert_eq!(receiver.open(b"Count-1", &ct1).unwrap(), pt);
 
-    assert_eq!(sender.export(b"", 32).unwrap(), expected_exp0);
-    assert_eq!(receiver.export(b"", 32).unwrap(), expected_exp0);
-    assert_eq!(sender.export(&[0x00], 32).unwrap(), expected_exp1);
-    assert_eq!(receiver.export(&[0x00], 32).unwrap(), expected_exp1);
-    assert_eq!(sender.export(b"TestContext", 32).unwrap(), expected_exp2);
-    assert_eq!(receiver.export(b"TestContext", 32).unwrap(), expected_exp2);
+    assert_eq!(
+        sender.export(b"", 32).unwrap().as_slice(),
+        expected_exp0.as_slice()
+    );
+    assert_eq!(
+        receiver.export(b"", 32).unwrap().as_slice(),
+        expected_exp0.as_slice()
+    );
+    assert_eq!(
+        sender.export(&[0x00], 32).unwrap().as_slice(),
+        expected_exp1.as_slice()
+    );
+    assert_eq!(
+        receiver.export(&[0x00], 32).unwrap().as_slice(),
+        expected_exp1.as_slice()
+    );
+    assert_eq!(
+        sender.export(b"TestContext", 32).unwrap().as_slice(),
+        expected_exp2.as_slice()
+    );
+    assert_eq!(
+        receiver.export(b"TestContext", 32).unwrap().as_slice(),
+        expected_exp2.as_slice()
+    );
 }
 
 #[test]

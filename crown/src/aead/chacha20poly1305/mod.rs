@@ -127,6 +127,8 @@ impl Drop for ChaCha20Poly1305 {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for ChaCha20Poly1305 {}
+
 impl AeadUser for ChaCha20Poly1305 {
     fn nonce_size(&self) -> usize {
         Self::NONCE_SIZE

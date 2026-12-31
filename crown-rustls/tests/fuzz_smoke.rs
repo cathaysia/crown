@@ -1102,7 +1102,7 @@ fn private_key_loader_rejects_adversarial_der() {
             ObjectIdentifier::new(oid::OID_ML_DSA_44).unwrap(),
             None,
         ),
-        private_key: mldsa_sk.to_bytes(),
+        private_key: mldsa_sk.to_bytes().to_vec(),
         attributes: None,
         public_key: None,
     }

@@ -61,6 +61,37 @@ pub enum PublicKey {
     },
 }
 
+impl PartialEq for PublicKey {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Rsa(a), Self::Rsa(b)) => a == b,
+            (Self::Ec(a), Self::Ec(b)) => a == b,
+            (Self::Ed25519(a), Self::Ed25519(b)) => a == b,
+            (Self::Ed448(a), Self::Ed448(b)) => a == b,
+            (Self::X25519(a), Self::X25519(b)) => a == b,
+            (Self::X448(a), Self::X448(b)) => a == b,
+            (Self::Sm2(a), Self::Sm2(b)) => a == b,
+            #[cfg(feature = "legacy")]
+            (Self::Dsa(a), Self::Dsa(b)) => a == b,
+            (Self::MlDsa(a), Self::MlDsa(b)) => a == b,
+            (Self::SlhDsa(a), Self::SlhDsa(b)) => a == b,
+            (
+                Self::Unknown {
+                    algorithm: a1,
+                    key: k1,
+                },
+                Self::Unknown {
+                    algorithm: a2,
+                    key: k2,
+                },
+            ) => a1 == a2 && k1 == k2,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for PublicKey {}
+
 impl core::fmt::Debug for PublicKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -92,6 +123,16 @@ pub struct SubjectPublicKeyInfo {
     /// The decoded public key.
     pub public_key: PublicKey,
 }
+
+impl PartialEq for SubjectPublicKeyInfo {
+    fn eq(&self, other: &Self) -> bool {
+        self.algorithm == other.algorithm
+            && self.key == other.key
+            && self.public_key == other.public_key
+    }
+}
+
+impl Eq for SubjectPublicKeyInfo {}
 
 impl core::fmt::Debug for SubjectPublicKeyInfo {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

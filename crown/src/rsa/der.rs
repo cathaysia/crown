@@ -8,7 +8,7 @@
 
 use crate::error::{CryptoError, CryptoResult};
 use alloc::vec::Vec;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The eight PKCS#1 private key components: n, e, d, p, q, dp, dq, qinv.
 pub type RsaPrivateComponents = (
@@ -212,14 +212,14 @@ pub fn rsa_private_key_der(
     dp: &[u8],
     dq: &[u8],
     qinv: &[u8],
-) -> Vec<u8> {
+) -> Zeroizing<Vec<u8>> {
     let mut body = encode_integer(&[0]);
     for part in [n, e, d, p, q, dp, dq, qinv] {
         body.extend(encode_integer(part));
     }
     let out = encode_tlv(0x30, &body);
     body.zeroize();
-    out
+    Zeroizing::new(out)
 }
 
 /// Parses a PKCS#1 `RSAPublicKey` DER structure into big-endian `(n, e)` byte vectors.

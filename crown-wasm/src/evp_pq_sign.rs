@@ -20,7 +20,7 @@ pub fn ml_dsa_keygen(variant: u32, seed: &[u8]) -> Result<Vec<u8>, JsValue> {
     let sk = crown::ml_dsa::MlDsaPrivateKey::from_seed(var, s)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
     let pk = sk.public_key();
-    let secret = zeroize::Zeroizing::new(sk.to_bytes());
+    let secret = sk.to_bytes();
     let mut out = pk.to_bytes();
     out.extend_from_slice(&secret);
     Ok(out)

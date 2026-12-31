@@ -79,6 +79,7 @@ const MAGIC: &[u8] = b"md4";
 const MARSHALED_SIZE: usize = 3 + 4 * 4 + CHUNK + 8 + 8;
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl Marshalable for Md4 {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE
@@ -213,7 +214,7 @@ impl Hash<16> for Md4 {
 
 /// Create a new [Hash] computing the Md4 checksum.
 ///
-/// The Hash also implements [crate::mac::hmac::Marshalable] to marshal and unmarshal
+/// With the `marshal` feature, the hash also implements [crate::mac::hmac::Marshalable] to marshal and unmarshal
 /// the internal state of the hash.
 pub fn new_md4() -> Md4 {
     Md4::new()

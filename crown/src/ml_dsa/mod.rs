@@ -131,6 +131,8 @@ impl Drop for MlDsaPrivateKey {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for MlDsaPrivateKey {}
+
 impl MlDsaPublicKey {
     /// The parameter set this key belongs to.
     pub const fn variant(&self) -> MlDsaVariant {
@@ -138,11 +140,13 @@ impl MlDsaPublicKey {
     }
 
     /// Borrow the raw FIPS 204 `pkEncode` bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
     /// FIPS 204 `pkEncode` output.
+    #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         self.bytes.clone()
     }
@@ -168,6 +172,8 @@ impl MlDsaPublicKey {
 
     /// Verify a pure ML-DSA signature over `message` with context `ctx`
     /// (FIPS 204 Algorithm 3 `ML-DSA.Verify`).
+    ///
+    /// # Errors
     ///
     /// Returns `Ok(())` when valid, `Err(CryptoError::AuthenticationFailed)`
     /// when verification fails, or another error for malformed inputs (such as
@@ -252,9 +258,10 @@ impl MlDsaPrivateKey {
         self.variant
     }
 
-    /// FIPS 204 `skEncode` output.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        self.bytes.clone()
+    /// FIPS 204 `skEncode` output, wrapped so the copy is zeroized on drop.
+    #[must_use]
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(self.bytes.clone())
     }
 
     /// FIPS 204 `skDecode` (length, coefficient-range, and `tr = SHAKE256(pk)` checked).
@@ -274,6 +281,7 @@ impl MlDsaPrivateKey {
     }
 
     /// Derive the matching public key (FIPS 204 `pkEncode`).
+    #[must_use]
     pub fn public_key(&self) -> MlDsaPublicKey {
         let p = lookup_params(self.variant);
         let priv_exp = sign::expand_priv(&p, &self.bytes)
@@ -292,6 +300,11 @@ impl MlDsaPrivateKey {
     ///
     /// `rnd = Some(_)` is hedged signing; `rnd = None` is deterministic
     /// (`rnd = 0^256`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `ctx` is longer than 255 bytes or signing fails.
+    #[must_use = "result must be used"]
     pub fn sign(
         &self,
         message: &[u8],
@@ -304,6 +317,7 @@ impl MlDsaPrivateKey {
 
     /// Sign `msg` with context string `ctx` using FIPS 204 §5.2 hedged signing
     /// (drawing 32 bytes of fresh randomness `rnd` from `rng`).
+    #[must_use = "result must be used"]
     pub fn sign_hedged(
         &self,
         msg: &[u8],
@@ -318,6 +332,7 @@ impl MlDsaPrivateKey {
     /// Sign a FIPS 204 §5.4 HashML-DSA pre-hashed digest `ph` with DER-encoded
     /// hash algorithm OID `oid_der` (`0x06 || len || value`) and context `ctx`:
     /// `M' = 0x01 || len(ctx) || ctx || oid_der || ph`.
+    #[must_use = "result must be used"]
     pub fn sign_prehashed_oid(
         &self,
         oid_der: &[u8],
@@ -331,6 +346,7 @@ impl MlDsaPrivateKey {
 
     /// Sign a FIPS 204 §5.4 HashML-DSA pre-hashed digest `ph` in hedged mode,
     /// drawing 32 bytes of fresh randomness from `rng`.
+    #[must_use = "result must be used"]
     pub fn sign_prehashed_oid_hedged(
         &self,
         oid_der: &[u8],
@@ -346,6 +362,7 @@ impl MlDsaPrivateKey {
     /// Sign a pre-formed message representative `M'` (FIPS 204 Algorithm 7
     /// `ML-DSA.Sign_internal`). This covers OpenSSL's `message-encoding:0`
     /// (HashML-DSA callers build `M'` themselves).
+    #[must_use = "result must be used"]
     pub fn sign_prehashed(&self, m_prime: &[u8], rnd: Option<&[u8; 32]>) -> CryptoResult<Vec<u8>> {
         let p = lookup_params(self.variant);
         let priv_exp = sign::expand_priv(&p, &self.bytes)?;
@@ -357,6 +374,7 @@ impl MlDsaPrivateKey {
 
     /// Sign when the caller already holds the 64-byte message representative μ
     /// (OpenSSL `mu:1` mode): no `tr || M'` hashing is performed.
+    #[must_use = "result must be used"]
     pub fn sign_mu(&self, mu: &[u8], rnd: Option<&[u8; 32]>) -> CryptoResult<Vec<u8>> {
         let p = lookup_params(self.variant);
         let priv_exp = sign::expand_priv(&p, &self.bytes)?;

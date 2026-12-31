@@ -109,6 +109,39 @@ impl MlKemVariant {
     pub const fn shared_secret_len(self) -> usize {
         32
     }
+
+    /// Algorithm name, for example `"ML-KEM-768"`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MlKem512 => "ML-KEM-512",
+            Self::MlKem768 => "ML-KEM-768",
+            Self::MlKem1024 => "ML-KEM-1024",
+        }
+    }
+
+    /// Parse an algorithm name such as `"ML-KEM-768"`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "ML-KEM-512" => Some(Self::MlKem512),
+            "ML-KEM-768" => Some(Self::MlKem768),
+            "ML-KEM-1024" => Some(Self::MlKem1024),
+            _ => None,
+        }
+    }
+}
+
+impl core::fmt::Display for MlKemVariant {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl core::str::FromStr for MlKemVariant {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_name(s).ok_or("unknown ML-KEM variant")
+    }
 }
 
 /// ML-KEM encapsulation (public) key.
@@ -164,13 +197,17 @@ impl Drop for MlKemPrivateKey {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for MlKemPrivateKey {}
+
 impl MlKemPublicKey {
     /// Borrow the serialized encapsulation key (`384·k + 32` bytes).
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
     /// Serialized encapsulation key (`384·k + 32` bytes).
+    #[must_use]
     pub fn to_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -207,6 +244,11 @@ impl MlKemPublicKey {
     ///
     /// Draws a 32-byte message `m` from `rng` and delegates to
     /// [`Self::encapsulate_deterministic`]. Returns `(ciphertext, shared_secret)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `rng` fails.
+    #[must_use = "result must be used"]
     pub fn encapsulate(
         &self,
         rng: &mut impl crate::rng::CryptoRng,
@@ -219,6 +261,11 @@ impl MlKemPublicKey {
     /// Encapsulate to this public key using the 32-byte message `m` as the FO seed.
     ///
     /// Returns `(ciphertext, shared_secret)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if encapsulation fails.
+    #[must_use = "result must be used"]
     pub fn encapsulate_deterministic(
         &self,
         m: &[u8; 32],
@@ -288,11 +335,13 @@ impl MlKemPrivateKey {
     }
 
     /// Borrow the serialized decapsulation key (`768·k + 96` bytes).
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
     /// Serialized decapsulation key (`768·k + 96` bytes).
+    #[must_use]
     pub fn to_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -334,6 +383,7 @@ impl MlKemPrivateKey {
     }
 
     /// Return the encapsulation (public) key embedded in this decapsulation key.
+    #[must_use]
     pub fn public_key(&self) -> MlKemPublicKey {
         let vec_bytes = 384 * self.variant.params().k;
         let pk_len = self.variant.public_key_len();
@@ -347,6 +397,12 @@ impl MlKemPrivateKey {
     ///
     /// Wrong-length ciphertexts are rejected. On re-encryption mismatch the
     /// implicit-rejection secret `J(z ‖ c)` is returned in constant time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::InvalidLength`] when `ct` is not this variant's
+    /// ciphertext length. Implicit rejection itself is not an error.
+    #[must_use = "result must be used"]
     pub fn decapsulate(&self, ct: &[u8]) -> CryptoResult<SharedSecret<32>> {
         let p = self.variant.params();
         if ct.len() != self.variant.ciphertext_len() {

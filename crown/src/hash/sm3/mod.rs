@@ -350,6 +350,7 @@ const MAGIC: &[u8] = b"sm3";
 const MARSHALED_SIZE: usize = 3 + 10 * 4 + Sm3::SM3_LBLOCK * 4 + 8;
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl Marshalable for Sm3 {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE

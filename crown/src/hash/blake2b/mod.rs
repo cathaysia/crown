@@ -46,6 +46,7 @@ impl<const N: usize> Blake2b<N> {
 }
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl<const N: usize> crate::mac::hmac::Marshalable for Blake2b<N> {
     fn marshal_size(&self) -> usize {
         self.0.marshal_size()
@@ -156,6 +157,7 @@ macro_rules! define_blake2b_wrapper {
         }
 
         #[cfg(feature = "marshal")]
+        #[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
         impl crate::mac::hmac::Marshalable for $name {
             fn marshal_size(&self) -> usize {
                 self.0.marshal_size()
@@ -189,7 +191,7 @@ define_blake2b_wrapper! {
 
 /// Create a new [Hash] computing the BLAKE2b-512 checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// With the `marshal` feature, the hash also implements [Marshalable](crate::mac::hmac::Marshalable)
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new512(key: Option<&[u8]>) -> CryptoResult<Blake2b<64>> {
     Blake2b::new(key)
@@ -197,7 +199,7 @@ pub fn new512(key: Option<&[u8]>) -> CryptoResult<Blake2b<64>> {
 
 /// Create a new [Hash] computing the BLAKE2b-384 checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// With the `marshal` feature, the hash also implements [Marshalable](crate::mac::hmac::Marshalable)
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new384(key: Option<&[u8]>) -> CryptoResult<Blake2b<48>> {
     Blake2b::new(key)
@@ -205,7 +207,7 @@ pub fn new384(key: Option<&[u8]>) -> CryptoResult<Blake2b<48>> {
 
 /// Create a new [Hash] computing the BLAKE2b-256 checksum.
 ///
-/// The Hash also implements [Marshalable](crate::mac::hmac::Marshalable)
+/// With the `marshal` feature, the hash also implements [Marshalable](crate::mac::hmac::Marshalable)
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new256(key: Option<&[u8]>) -> CryptoResult<Blake2b<32>> {
     Blake2b::new(key)

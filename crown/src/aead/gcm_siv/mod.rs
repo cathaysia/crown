@@ -17,9 +17,9 @@ use crate::error::{CryptoError, CryptoResult};
 use crate::utils::subtle::constant_time_eq;
 
 use zeroize::{Zeroize, Zeroizing};
-/// AES-128-GCM-SIV tag length.
+/// AES-GCM-SIV tag length.
 pub const TAG_SIZE: usize = 16;
-/// AES-128-GCM-SIV nonce length.
+/// AES-GCM-SIV nonce length.
 pub const NONCE_SIZE: usize = 12;
 
 /// Maximum AAD length in bytes permitted by RFC 8452 (§6): 2^36 bytes.
@@ -299,6 +299,8 @@ impl Drop for AesGcmSiv {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for AesGcmSiv {}
+
 impl AeadUser for AesGcmSiv {
     fn nonce_size(&self) -> usize {
         NONCE_SIZE
@@ -459,7 +461,7 @@ mod tests {
         let aad_buf: [u8; 49] = core::array::from_fn(|i| (i as u8).wrapping_mul(17));
         let pt_buf: [u8; 65] = core::array::from_fn(|i| (i as u8).wrapping_mul(31).wrapping_add(3));
 
-        // AES-128-GCM-SIV
+        // AES-GCM-SIV
         let key128 = [0x5au8; 16];
         let ours128 = AesGcmSiv::new(&key128).unwrap();
         let ref128 = aes_gcm_siv::Aes128GcmSiv::new_from_slice(&key128).unwrap();

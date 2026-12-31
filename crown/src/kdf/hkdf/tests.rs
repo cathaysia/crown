@@ -314,7 +314,7 @@ fn test_hkdf_multi_slice_reuse_and_boundaries() {
 
     // Reusable Hkdf::new must produce identical OKM across repeated expand calls
     // with different info labels (verifying internal HMAC reset between calls).
-    let mut reusable = Hkdf::new(sha256::new256, ikm, salt);
+    let reusable = Hkdf::new(sha256::new256, ikm, salt);
     let mut okm1 = [0u8; 48];
     let mut okm2 = [0u8; 48];
     reusable.expand(info1, &mut okm1).unwrap();

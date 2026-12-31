@@ -15,7 +15,7 @@
 //!   ([`PkiMessage::protect_signature`] / [`PkiMessage::verify_signature`])
 //!   and password-based MAC protection
 //!   ([`PkiMessage::protect_password`] / [`PkiMessage::verify_password`])
-//!   using `id-PasswordBasedMac` with a [`crate::crmf::PbmParameter`].
+//!   using `id-PasswordBasedMac` with a [`crate::pki::crmf::PbmParameter`].
 //!
 //! The protected part is `SEQUENCE { header, body }` exactly as specified in
 //! RFC 4210 section 5.1.3 (extraCerts are *not* covered), which is also what

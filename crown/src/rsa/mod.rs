@@ -61,6 +61,13 @@ pub struct RsaPrivateKey {
     qinv: Option<Bn>,
 }
 
+impl core::hash::Hash for RsaPublicKey {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.n.to_be_bytes().hash(state);
+        self.e.to_be_bytes().hash(state);
+    }
+}
+
 impl core::fmt::Debug for RsaPrivateKey {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("RsaPrivateKey")
@@ -124,6 +131,8 @@ impl Drop for RsaPrivateKey {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for RsaPrivateKey {}
+
 impl RsaPublicKey {
     /// Build from big-endian component bytes.
     pub fn from_components(n: &[u8], e: &[u8]) -> CryptoResult<Self> {
@@ -173,6 +182,15 @@ impl RsaPublicKey {
 
     /// Raw RSA primitive: `m^e mod n`. `m` is big-endian and must be
     /// shorter than the modulus.
+    ///
+    /// # Security
+    ///
+    /// This is textbook RSA. It is not IND-CCA2 and must not be used to
+    /// encrypt messages directly. Prefer [`Self::encrypt_oaep`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `m` is not strictly less than the modulus.
     pub fn encrypt_raw(&self, m: &[u8]) -> CryptoResult<Vec<u8>> {
         let m_bn = Bn::from_be_bytes(m);
         if !m_bn.lt(&self.n) {
@@ -183,23 +201,55 @@ impl RsaPublicKey {
     }
 
     /// PKCS#1 v1.5 encryption (EME-PKCS1-v1_5).
+    ///
+    /// # Security
+    ///
+    /// PKCS#1 v1.5 encryption is padding-oracle fragile. Prefer
+    /// [`Self::encrypt_oaep`] for new protocols.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `msg` is too long for the modulus or the RNG fails.
     pub fn encrypt_pkcs1v15(&self, rng: &mut impl CryptoRng, msg: &[u8]) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(eme_pkcs1_encode(rng, msg, self.size())?);
         self.encrypt_raw(&em)
     }
 
     /// OAEP encryption (EME-OAEP with the given hash and empty label).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `msg` does not fit, the RNG fails, or exponentiation fails.
     pub fn encrypt_oaep(
         &self,
         hash: HashFactory,
         rng: &mut impl CryptoRng,
         msg: &[u8],
     ) -> CryptoResult<Vec<u8>> {
-        let em = Zeroizing::new(eme_oaep_encode(hash, rng, msg, self.size(), &[])?);
+        self.encrypt_oaep_with_label(hash, rng, msg, &[])
+    }
+
+    /// OAEP encryption (EME-OAEP) with an explicit `label` (RFC 8017 §7.1.1).
+    ///
+    /// An empty `label` matches [`Self::encrypt_oaep`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `msg` does not fit, the RNG fails, or exponentiation fails.
+    pub fn encrypt_oaep_with_label(
+        &self,
+        hash: HashFactory,
+        rng: &mut impl CryptoRng,
+        msg: &[u8],
+        label: &[u8],
+    ) -> CryptoResult<Vec<u8>> {
+        let em = Zeroizing::new(eme_oaep_encode(hash, rng, msg, self.size(), label)?);
         self.encrypt_raw(&em)
     }
 
     /// Verify a PKCS#1 v1.5 signature over `msg`.
+    ///
+    /// # Errors
     ///
     /// Returns `Ok(())` on success, `Err(CryptoError::AuthenticationFailed)` on
     /// signature mismatch, invalid length, or invalid padding, and propagates
@@ -215,6 +265,8 @@ impl RsaPublicKey {
     }
 
     /// Verify a PSS signature over `msg` with the given salt length.
+    ///
+    /// # Errors
     ///
     /// Returns `Ok(())` on success, `Err(CryptoError::AuthenticationFailed)` on
     /// signature mismatch, invalid length, invalid padding, or invalid salt,
@@ -338,6 +390,15 @@ impl RsaPrivateKey {
     /// Borrows the corresponding [`RsaPublicKey`].
     pub fn public(&self) -> &RsaPublicKey {
         &self.public
+    }
+
+    /// Borrows the corresponding [`RsaPublicKey`].
+    ///
+    /// Alias of [`Self::public`] so RSA matches the `public_key` naming used
+    /// by the other asymmetric modules.
+    #[must_use]
+    pub fn public_key(&self) -> &RsaPublicKey {
+        self.public()
     }
 
     /// Generate a `bits`-bit key pair with public exponent `e`
@@ -559,6 +620,16 @@ impl RsaPrivateKey {
 
     /// Raw RSA private primitive. Uses CRT with blinding and Bellcore fault
     /// verification when the factors are present, otherwise `d`.
+    ///
+    /// # Security
+    ///
+    /// This is textbook RSA decryption. Do not use it on attacker-controlled
+    /// ciphertexts. Prefer [`Self::decrypt_oaep`] or, for PKCS#1 v1.5 session
+    /// keys, [`Self::decrypt_pkcs1v15_session_key`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `c` is the wrong length or not strictly less than the modulus.
     pub fn decrypt_raw(&self, c: &[u8]) -> CryptoResult<Vec<u8>> {
         self.decrypt_raw_with_blinding(c, None)
     }
@@ -569,6 +640,18 @@ impl RsaPrivateKey {
     }
 
     /// PKCS#1 v1.5 decryption.
+    ///
+    /// # Security
+    ///
+    /// This API returns a distinct error on padding failure and is therefore
+    /// not safe against padding oracles. For session keys, use
+    /// [`Self::decrypt_pkcs1v15_session_key`], which applies implicit rejection.
+    /// Prefer [`Self::decrypt_oaep`] for new protocols.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::DecryptionFailed`]
+    /// when the padding is invalid.
     pub fn decrypt_pkcs1v15(&self, ct: &[u8]) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(self.decrypt_raw_with_blinding(ct, None)?);
         eme_pkcs1_decode(&em)
@@ -646,24 +729,67 @@ impl RsaPrivateKey {
     }
 
     /// OAEP decryption with the given hash and empty label.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ciphertext length, padding, or label hash does not match.
     pub fn decrypt_oaep(&self, hash: HashFactory, ct: &[u8]) -> CryptoResult<Vec<u8>> {
+        self.decrypt_oaep_with_label(hash, ct, &[])
+    }
+
+    /// OAEP decryption with an explicit `label` (RFC 8017 §7.1.2).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ciphertext length, padding, or label hash does not match.
+    pub fn decrypt_oaep_with_label(
+        &self,
+        hash: HashFactory,
+        ct: &[u8],
+        label: &[u8],
+    ) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(self.decrypt_raw_with_blinding(ct, None)?);
-        eme_oaep_decode(hash, &em, &[])
+        eme_oaep_decode(hash, &em, label)
     }
 
     /// OAEP decryption with the given hash, empty label, and fresh randomized
     /// blinding from `rng`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ciphertext length, padding, or label hash does not match.
     pub fn decrypt_oaep_blinded(
         &self,
         hash: HashFactory,
         ct: &[u8],
         rng: &mut impl CryptoRng,
     ) -> CryptoResult<Vec<u8>> {
+        self.decrypt_oaep_with_label_blinded(hash, ct, &[], rng)
+    }
+
+    /// OAEP decryption with an explicit `label` and fresh randomized blinding.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ciphertext length, padding, or label hash does not match.
+    pub fn decrypt_oaep_with_label_blinded(
+        &self,
+        hash: HashFactory,
+        ct: &[u8],
+        label: &[u8],
+        rng: &mut impl CryptoRng,
+    ) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(self.decrypt_raw_with_blinding(ct, Some(rng))?);
-        eme_oaep_decode(hash, &em, &[])
+        eme_oaep_decode(hash, &em, label)
     }
 
     /// PKCS#1 v1.5 signature over `msg` (EMSA-PKCS1-v1_5).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the encoded digest does not fit the modulus or
+    /// exponentiation fails.
+    #[must_use = "result must be used"]
     pub fn sign_pkcs1v15(&self, hash: HashFactory, msg: &[u8]) -> CryptoResult<Vec<u8>> {
         let em = Zeroizing::new(emsa_pkcs1_encode(hash, msg, self.public.size())?);
         self.decrypt_raw_with_blinding(&em, None)
@@ -671,6 +797,12 @@ impl RsaPrivateKey {
 
     /// PKCS#1 v1.5 signature over `msg` with fresh randomized blinding from
     /// `rng`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the encoded digest does not fit the modulus, the RNG
+    /// fails, or exponentiation fails.
+    #[must_use = "result must be used"]
     pub fn sign_pkcs1v15_blinded(
         &self,
         hash: HashFactory,
@@ -682,6 +814,12 @@ impl RsaPrivateKey {
     }
 
     /// PSS signature over `msg` with the given salt length.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the message, salt, or digest does not fit, the RNG
+    /// fails, or exponentiation fails.
+    #[must_use = "result must be used"]
     pub fn sign_pss(
         &self,
         hash: HashFactory,

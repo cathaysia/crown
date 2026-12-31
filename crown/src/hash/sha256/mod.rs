@@ -118,6 +118,7 @@ impl<const N: usize, const IS_224: bool> Sha256Core<N, IS_224> {
 }
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl<const N: usize, const IS_224: bool> Marshalable for Sha256Core<N, IS_224> {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE
@@ -294,6 +295,7 @@ macro_rules! define_sha256_wrapper {
         }
 
         #[cfg(feature = "marshal")]
+        #[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
         impl Marshalable for $name {
             fn marshal_size(&self) -> usize {
                 self.0.marshal_size()
@@ -327,7 +329,7 @@ define_sha256_wrapper! {
 
 /// Create a new [Hash] computing the SHA-256 checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new256() -> Sha256 {
     Sha256::new()
@@ -342,7 +344,7 @@ impl Sha256 {
 
 /// Create a new [Hash] computing the SHA-224 checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new224() -> Sha224 {
     Sha224::new()
@@ -354,7 +356,7 @@ pub fn new224() -> Sha224 {
 /// 192 bits (the SHA-256/192 of RFC 8554), matching OpenSSL's
 /// `SHA2-256-192`.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new256_192() -> Sha256_192 {
     Sha256_192::new()

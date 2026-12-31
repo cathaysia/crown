@@ -216,6 +216,7 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
 
     /// Finalize the current message, return its authentication tag, and reset
     /// the streaming state so the same keyed CMAC instance can be reused.
+    #[must_use]
     pub fn finalize_reset(&mut self) -> [u8; BLOCK_SIZE] {
         Self::finalize_block(
             &self.cipher,
@@ -269,6 +270,8 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Drop for Cmac<T, BLOCK_SIZE> {
         self.zeroize_secrets();
     }
 }
+
+impl<T: BlockCipher, const BLOCK_SIZE: usize> zeroize::ZeroizeOnDrop for Cmac<T, BLOCK_SIZE> {}
 
 /// Compute the CMAC of `msg` under the keyed `cipher`.
 pub fn sum<T: BlockCipher, const BLOCK_SIZE: usize>(

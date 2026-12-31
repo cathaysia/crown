@@ -126,6 +126,7 @@ impl HpkePublicKey {
     }
 
     /// Borrow the raw serialized public key bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
@@ -163,6 +164,7 @@ impl HpkePrivateKey {
     }
 
     /// Borrow the raw private key bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -191,6 +193,8 @@ impl Drop for HpkePrivateKey {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for HpkePrivateKey {}
+
 impl Debug for HpkePrivateKey {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.debug_struct("HpkePrivateKey")
@@ -212,10 +216,24 @@ impl SharedSecret {
     }
 
     /// Borrow the shared secret bytes.
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    /// Borrow the shared secret as a byte slice.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes
+    }
 }
+
+impl PartialEq for SharedSecret {
+    fn eq(&self, other: &Self) -> bool {
+        crate::utils::subtle::constant_time_eq(&self.bytes, &other.bytes)
+    }
+}
+
+impl Eq for SharedSecret {}
 
 impl AsRef<[u8]> for SharedSecret {
     fn as_ref(&self) -> &[u8] {
@@ -228,6 +246,8 @@ impl Drop for SharedSecret {
         self.bytes.zeroize();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for SharedSecret {}
 
 impl Debug for SharedSecret {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {

@@ -96,7 +96,7 @@ impl Sha1 {
         digest
     }
 
-    /// Computes the same result as [`Self::sum`] in constant time, appending the digest to `input`.
+    /// Computes the same result as [`Hash::sum`] in constant time, appending the digest to `input`.
     #[cfg(feature = "alloc")]
     #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     #[must_use]

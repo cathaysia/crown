@@ -124,11 +124,13 @@ impl X25519PublicKey {
     }
 
     /// Borrow the raw 32-byte public key.
+    #[must_use]
     pub const fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
         &self.0
     }
 
     /// Copy the raw 32-byte public key.
+    #[must_use]
     pub const fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
         self.0
     }
@@ -215,11 +217,13 @@ impl X25519PrivateKey {
     }
 
     /// Export the raw 32-byte private key inside a [`Zeroizing`] wrapper.
+    #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<[u8; PRIVATE_KEY_SIZE]> {
         Zeroizing::new(self.0)
     }
 
     /// Derive the corresponding X25519 public key (`X25519(self, 9)`).
+    #[must_use]
     pub fn public_key(&self) -> X25519PublicKey {
         let mut out = [0u8; PUBLIC_KEY_SIZE];
         scalar_mult(&mut out, &self.0, &BASE_POINT);
@@ -230,6 +234,7 @@ impl X25519PrivateKey {
     ///
     /// Returns an error if the shared secret is all zeros (low-order peer
     /// public key), matching OpenSSL's `X25519()`.
+    #[must_use = "result must be used"]
     pub fn diffie_hellman(
         &self,
         peer: &X25519PublicKey,
@@ -263,6 +268,8 @@ impl Drop for X25519PrivateKey {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for X25519PrivateKey {}
+
 impl From<[u8; PRIVATE_KEY_SIZE]> for X25519PrivateKey {
     fn from(bytes: [u8; PRIVATE_KEY_SIZE]) -> Self {
         Self(bytes)
@@ -274,6 +281,83 @@ impl TryFrom<&[u8]> for X25519PrivateKey {
 
     fn try_from(bytes: &[u8]) -> CryptoResult<Self> {
         Self::from_slice(bytes)
+    }
+}
+
+/// Single-use X25519 ephemeral secret.
+///
+/// [`Self::diffie_hellman`] consumes `self`, so the scalar cannot be reused
+/// accidentally. The type is not [`Clone`]. The scalar is zeroized on [`Drop`].
+pub struct X25519EphemeralSecret(X25519PrivateKey);
+
+impl X25519EphemeralSecret {
+    /// Generate a fresh ephemeral secret from `rng`.
+    pub fn generate(rng: &mut impl CryptoRng) -> CryptoResult<Self> {
+        Ok(Self(X25519PrivateKey::generate(rng)?))
+    }
+
+    /// Derive the corresponding public key without consuming the secret.
+    #[must_use]
+    pub fn public_key(&self) -> X25519PublicKey {
+        self.0.public_key()
+    }
+
+    /// Compute the shared secret with `peer`, consuming this ephemeral secret.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `peer` is a low-order public key.
+    #[must_use = "result must be used"]
+    pub fn diffie_hellman(
+        self,
+        peer: &X25519PublicKey,
+    ) -> CryptoResult<SharedSecret<SHARED_SECRET_SIZE>> {
+        self.0.diffie_hellman(peer)
+    }
+}
+
+impl core::fmt::Debug for X25519EphemeralSecret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("X25519EphemeralSecret")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for X25519EphemeralSecret {
+    fn drop(&mut self) {
+        self.0.zeroize_secrets();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for X25519EphemeralSecret {}
+
+#[cfg(test)]
+mod ephemeral_tests {
+    use super::*;
+
+    struct IncRng(u8);
+
+    impl CryptoRng for IncRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+            for b in out.iter_mut() {
+                *b = self.0;
+                self.0 = self.0.wrapping_add(17);
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ephemeral_agrees_with_static_key() {
+        let mut rng_a = IncRng(3);
+        let mut rng_b = IncRng(9);
+        let a = X25519EphemeralSecret::generate(&mut rng_a).unwrap();
+        let b = X25519PrivateKey::generate(&mut rng_b).unwrap();
+        let a_pub = a.public_key();
+        let b_pub = b.public_key();
+        let ss_a = a.diffie_hellman(&b_pub).unwrap();
+        let ss_b = b.diffie_hellman(&a_pub).unwrap();
+        assert_eq!(ss_a.as_slice(), ss_b.as_slice());
     }
 }
 

@@ -26,9 +26,6 @@ pub const GCM_MINIMUM_TAG_SIZE: usize = 12; // NIST SP 800-38D recommends tags w
 const GCM_MAX_PLAINTEXT_LEN: u64 = ((1u64 << 32) - 2) * GCM_BLOCK_SIZE as u64;
 
 impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> Gcm<NONCE_SIZE, TAG_SIZE> {
-    const _NONCE_ASSERT: () = assert!(NONCE_SIZE != 0);
-    const _TAG_ASSERT: () = assert!(TAG_SIZE >= GCM_MINIMUM_TAG_SIZE);
-
     pub fn from_key(key: &[u8]) -> CryptoResult<Self> {
         Self::new(Aes::new(key)?)
     }
