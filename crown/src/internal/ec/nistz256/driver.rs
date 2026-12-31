@@ -105,7 +105,7 @@ fn p256_inv_mont(z_m: &Fe) -> Fe {
 
 /// Montgomery Jacobian to affine plain-domain limbs `(x, y, infinity)`.
 fn from_jac_limbs(j: &Jac) -> (Fe, Fe, bool) {
-    let z_m: Fe = [j[8], j[9], j[10], j[11]];
+    let mut z_m: Fe = [j[8], j[9], j[10], j[11]];
     let z_plain = Zeroizing::new(asm::from_mont(&z_m));
     let z_m_zero = (z_m[0] | z_m[1] | z_m[2] | z_m[3]).ct_eq(&0u64);
     let z_p_zero = (z_plain[0] | z_plain[1] | z_plain[2] | z_plain[3]).ct_eq(&0u64);
@@ -124,6 +124,7 @@ fn from_jac_limbs(j: &Jac) -> (Fe, Fe, bool) {
         x[i] = u64::conditional_select(&x[i], &0u64, is_inf);
         y[i] = u64::conditional_select(&y[i], &0u64, is_inf);
     }
+    z_m.zeroize();
     (*x, *y, bool::from(is_inf))
 }
 
@@ -224,9 +225,10 @@ pub(crate) fn mul_limbs(px: &Fe, py: &Fe, infinity: bool, k: &Fe) -> (Fe, Fe, bo
     wvalue = booth_recode_w5(wvalue);
     let mut r = Zeroizing::new([0u64; 12]);
     asm::gather_w5(&mut r, &table.0, (wvalue >> 1) as i32);
-    let ry: Fe = [r[4], r[5], r[6], r[7]];
+    let mut ry: Fe = [r[4], r[5], r[6], r[7]];
     let neg_y = Zeroizing::new(asm::neg(&ry));
     copy_conditional(&mut r[4..8], neg_y.as_slice(), (wvalue & 1) as u64);
+    ry.zeroize();
 
     while index >= 5 {
         // The first window was already folded in above (idx == 255).
@@ -238,9 +240,10 @@ pub(crate) fn mul_limbs(px: &Fe, py: &Fe, infinity: bool, k: &Fe) -> (Fe, Fe, bo
             wvalue = booth_recode_w5(wvalue);
             let mut t = Zeroizing::new([0u64; 12]);
             asm::gather_w5(&mut t, &table.0, (wvalue >> 1) as i32);
-            let ty: Fe = [t[4], t[5], t[6], t[7]];
+            let mut ty: Fe = [t[4], t[5], t[6], t[7]];
             let neg_y = Zeroizing::new(asm::neg(&ty));
             copy_conditional(&mut t[4..8], neg_y.as_slice(), (wvalue & 1) as u64);
+            ty.zeroize();
             *r = asm::point_add(&r, &t);
         }
 
@@ -255,9 +258,10 @@ pub(crate) fn mul_limbs(px: &Fe, py: &Fe, infinity: bool, k: &Fe) -> (Fe, Fe, bo
     wvalue = booth_recode_w5(wvalue);
     let mut t = Zeroizing::new([0u64; 12]);
     asm::gather_w5(&mut t, &table.0, (wvalue >> 1) as i32);
-    let ty: Fe = [t[4], t[5], t[6], t[7]];
+    let mut ty: Fe = [t[4], t[5], t[6], t[7]];
     let neg_y = Zeroizing::new(asm::neg(&ty));
     copy_conditional(&mut t[4..8], neg_y.as_slice(), (wvalue & 1) as u64);
+    ty.zeroize();
     *r = asm::point_add(&r, &t);
 
     from_jac_limbs(&r)
@@ -304,9 +308,10 @@ pub(crate) fn mul_base_limbs(k: &Fe) -> (Fe, Fe, bool) {
     let mut first = Zeroizing::new([0u64; 8]);
     asm::gather_w7(&mut first, row(0), (wvalue >> 1) as i32);
     p[0..8].copy_from_slice(first.as_slice());
-    let py: Fe = [p[4], p[5], p[6], p[7]];
+    let mut py: Fe = [p[4], p[5], p[6], p[7]];
     let neg_y = Zeroizing::new(asm::neg(&py));
     copy_conditional(&mut p[4..8], neg_y.as_slice(), (wvalue & 1) as u64);
+    py.zeroize();
     // Affine infinity is (0, 0); Jacobian infinity is Z = 0. Use one as Z
     // for the live point, zero for infinity.
     let one = [1u64, 0, 0, 0];
@@ -314,7 +319,7 @@ pub(crate) fn mul_base_limbs(k: &Fe) -> (Fe, Fe, bool) {
     let infty = p[0..8].iter().fold(0u64, |acc, &limb| acc | limb);
     // All ones when the gathered point is not the implicit infinity, zero
     // when it is (constant time).
-    let mask = !((infty == 0) as u64).wrapping_neg();
+    let mask = u64::conditional_select(&u64::MAX, &0, infty.ct_eq(&0));
     for (i, &limb) in one_m.iter().enumerate() {
         p[8 + i] = limb & mask;
     }
@@ -329,9 +334,10 @@ pub(crate) fn mul_base_limbs(k: &Fe) -> (Fe, Fe, bool) {
         wvalue = booth_recode_w7(wvalue);
         let mut t = Zeroizing::new([0u64; 8]);
         asm::gather_w7(&mut t, row(i), (wvalue >> 1) as i32);
-        let ty: Fe = [t[4], t[5], t[6], t[7]];
+        let mut ty: Fe = [t[4], t[5], t[6], t[7]];
         let neg_y = Zeroizing::new(asm::neg(&ty));
         copy_conditional(&mut t[4..8], neg_y.as_slice(), (wvalue & 1) as u64);
+        ty.zeroize();
         *p = asm::point_add_affine(&p, &t);
     }
     from_jac_limbs(&p)

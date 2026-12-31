@@ -278,15 +278,60 @@ impl RsaPrivateKey {
         if d.is_zero() {
             return Err(CryptoError::InvalidKey("rsa: zero private exponent"));
         }
+        // `d` is a secret exponent modulo `n` (or `lambda(n)`). A value that
+        // does not fit in `n` is not a valid PKCS#1 private exponent and would
+        // also make fixed-width blinding serialization fail open.
+        if d.bit_len() > public.n.bit_len() || !d.lt(&public.n) {
+            return Err(CryptoError::InvalidKey(
+                "rsa: private exponent out of range",
+            ));
+        }
+        let crt_in = [p, q, dp, dq, qinv];
+        let crt_count = crt_in.iter().filter(|part| part.is_some()).count();
+        if crt_count != 0 && crt_count != 5 {
+            return Err(CryptoError::InvalidKey("rsa: partial CRT parameters"));
+        }
         let opt = |v: Option<&[u8]>| v.map(Bn::from_be_bytes);
+        let p = opt(p);
+        let q = opt(q);
+        let dp = opt(dp);
+        let dq = opt(dq);
+        let qinv = opt(qinv);
+        if let (Some(p), Some(q), Some(dp), Some(dq), Some(qinv)) = (&p, &q, &dp, &dq, &qinv) {
+            let n_bits = public.n.bit_len();
+            if p.bit_len() > n_bits
+                || q.bit_len() > n_bits
+                || dp.bit_len() > n_bits
+                || dq.bit_len() > n_bits
+                || qinv.bit_len() > n_bits
+            {
+                return Err(CryptoError::InvalidKey(
+                    "rsa: CRT parameter exceeds modulus",
+                ));
+            }
+            // Both primes are odd and strictly greater than 1. `p < q` is
+            // allowed (CRT recombination reduces `m2 mod p` in constant time).
+            if !p.is_odd() || p.is_zero() || p.is_one() || !q.is_odd() || q.is_zero() || q.is_one()
+            {
+                return Err(CryptoError::InvalidKey(
+                    "rsa: CRT primes must be odd and greater than 1",
+                ));
+            }
+            if p.mul(q) != public.n {
+                return Err(CryptoError::InvalidKey("rsa: p*q != n"));
+            }
+            if !dp.lt(p) || !dq.lt(q) || !qinv.lt(p) {
+                return Err(CryptoError::InvalidKey("rsa: CRT exponent out of range"));
+            }
+        }
         Ok(RsaPrivateKey {
             public,
             d,
-            p: opt(p),
-            q: opt(q),
-            dp: opt(dp),
-            dq: opt(dq),
-            qinv: opt(qinv),
+            p,
+            q,
+            dp,
+            dq,
+            qinv,
         })
     }
 
@@ -312,38 +357,45 @@ impl RsaPrivateKey {
         let half = bits / 2;
         let e_bn = Bn::from_u64(e);
 
-        let p = Zeroizing::new(prime::generate_prime(half, e, rng)?);
-        // FIPS 186-4 B.3.3: |p - q| must be large.
-        let q = loop {
-            let q = Zeroizing::new(prime::generate_prime(half, e, rng)?);
-            let (lo, hi) = if p.lt(&q) { (&*p, &*q) } else { (&*q, &*p) };
-            let diff = Zeroizing::new(hi.sub(lo)?);
-            if diff.bit_len() >= half - 100 {
-                break q;
+        // FIPS 186-4 B.3.3: |p - q| > 2^(nlen/2 - 100) and d > 2^(nlen/2).
+        // `bit_len(diff) > half - 100` is the strict distance check; a short
+        // private exponent restarts prime generation.
+        loop {
+            let p = Zeroizing::new(prime::generate_prime(half, e, rng)?);
+            let q = loop {
+                let q = Zeroizing::new(prime::generate_prime(half, e, rng)?);
+                let (lo, hi) = if p.lt(&q) { (&*p, &*q) } else { (&*q, &*p) };
+                let diff = Zeroizing::new(hi.sub(lo)?);
+                if diff.bit_len() > half - 100 {
+                    break q;
+                }
+            };
+
+            // Keep p > q like OpenSSL's key generator.
+            let (mut p, mut q) = if p.lt(&q) { (q, p) } else { (p, q) };
+
+            let n = p.mul(&q);
+            let p1 = Zeroizing::new(p.sub(&Bn::one())?);
+            let q1 = Zeroizing::new(q.sub(&Bn::one())?);
+            let phi = Zeroizing::new(p1.mul(&q1));
+            let mut d = Zeroizing::new(e_bn.mod_inverse(&phi)?);
+            if d.bit_len() <= bits / 2 {
+                continue;
             }
-        };
+            let mut dp = Zeroizing::new(d.modulus(&p1));
+            let mut dq = Zeroizing::new(d.modulus(&q1));
+            let mut qinv = Zeroizing::new(q.mod_inverse(&p)?);
 
-        // Keep p > q like OpenSSL's key generator.
-        let (mut p, mut q) = if p.lt(&q) { (q, p) } else { (p, q) };
-
-        let n = p.mul(&q);
-        let p1 = Zeroizing::new(p.sub(&Bn::one())?);
-        let q1 = Zeroizing::new(q.sub(&Bn::one())?);
-        let phi = Zeroizing::new(p1.mul(&q1));
-        let mut d = Zeroizing::new(e_bn.mod_inverse(&phi)?);
-        let mut dp = Zeroizing::new(d.modulus(&p1));
-        let mut dq = Zeroizing::new(d.modulus(&q1));
-        let mut qinv = Zeroizing::new(q.mod_inverse(&p)?);
-
-        Ok(RsaPrivateKey {
-            public: RsaPublicKey { n, e: e_bn },
-            d: core::mem::replace(&mut *d, Bn::zero()),
-            p: Some(core::mem::replace(&mut *p, Bn::zero())),
-            q: Some(core::mem::replace(&mut *q, Bn::zero())),
-            dp: Some(core::mem::replace(&mut *dp, Bn::zero())),
-            dq: Some(core::mem::replace(&mut *dq, Bn::zero())),
-            qinv: Some(core::mem::replace(&mut *qinv, Bn::zero())),
-        })
+            return Ok(RsaPrivateKey {
+                public: RsaPublicKey { n, e: e_bn },
+                d: core::mem::replace(&mut *d, Bn::zero()),
+                p: Some(core::mem::replace(&mut *p, Bn::zero())),
+                q: Some(core::mem::replace(&mut *q, Bn::zero())),
+                dp: Some(core::mem::replace(&mut *dp, Bn::zero())),
+                dq: Some(core::mem::replace(&mut *dq, Bn::zero())),
+                qinv: Some(core::mem::replace(&mut *qinv, Bn::zero())),
+            });
+        }
     }
 
     /// Derive an invertible blinding factor `(r, r^-1 mod n)` with `1 < r < n`.
@@ -377,7 +429,10 @@ impl RsaPrivateKey {
         // Deterministic blinding via HMAC-SHA256 keyed with private key material.
         const DOMAIN: &[u8] = b"crown-rsa-blind-v1";
         const MAX_ATTEMPTS: u32 = 256;
-        let d_bytes = Zeroizing::new(self.d.to_be_bytes());
+        // Fixed-width serialization: `to_be_bytes()` drops leading zero limbs
+        // and would leak how small `d` is. `k` is the public modulus length,
+        // and `d < n` guarantees the exponent fits.
+        let d_bytes = Zeroizing::new(self.d.to_be_bytes_padded_ct(k)?);
         let mut mac = crate::mac::hmac::new(crate::hash::sha256::new256, &d_bytes);
         let mut buf = Zeroizing::new(alloc::vec![0u8; k]);
 

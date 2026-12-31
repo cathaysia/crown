@@ -236,7 +236,11 @@ mod asm_tests {
         for _ in 0..6 {
             inv = inv.wrapping_mul(2u64.wrapping_sub(n_lo.wrapping_mul(inv)));
         }
-        let got = super::asm::mul_mont(&a, &b, &n, inv.wrapping_neg()).unwrap();
+        let mut got = super::asm::mul_mont(&a, &b, &n, inv.wrapping_neg()).unwrap();
+        // Assembly keeps a fixed limb width; compare the numeric value.
+        while got.last() == Some(&0) {
+            got.pop();
+        }
         let bn_a = Bn { limbs: a.to_vec() };
         let bn_b = Bn { limbs: b.to_vec() };
         let bn_n = Bn { limbs: n.to_vec() };

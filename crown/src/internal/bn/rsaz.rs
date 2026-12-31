@@ -366,38 +366,54 @@ pub fn avx2_eligible() -> bool {
 
 use crate::internal::bn::{Bn, Montgomery};
 use alloc::vec::Vec;
+use subtle::{ConditionallySelectable, ConstantTimeEq, ConstantTimeLess};
+use zeroize::Zeroize;
 
 /// 64-byte aligned scratch storage for the scatter tables.
 #[repr(align(64))]
 struct Aligned<const N: usize>([u64; N]);
 
 /// Widen `v` to `num` limbs.
+///
+/// Scans a fixed `num` slots and selects zeros past `v.limbs.len()`, so a short
+/// secret exponent is not distinguished by a `.zip()` trip count.
 fn pad(v: &Bn, num: usize) -> Vec<u64> {
     let mut out = alloc::vec![0u64; num];
-    for (slot, &limb) in out.iter_mut().zip(v.limbs.iter()) {
-        *slot = limb;
+    let zero_slice = [0u64; 1];
+    let actual_len = v.limbs.len();
+    let (slice, last_idx) = if actual_len == 0 {
+        (&zero_slice[..], 0usize)
+    } else {
+        (&v.limbs[..], actual_len - 1)
+    };
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let clamped = idx.min(last_idx);
+        let in_bounds = (idx as u64).ct_lt(&(actual_len as u64));
+        *slot = u64::conditional_select(&0u64, &slice[clamped], in_bounds);
     }
     out
 }
 
-/// Conditional subtract of `m` once, for results below `2*m`.
+/// Subtract `m` once when `v >= m`, for results below `2*m`.
+///
+/// Always performs the subtraction and a word-wise select. There is no
+/// early-exit comparison and no branch on the predicate.
 fn reduce_once(v: &mut [u64], m: &[u64]) {
-    let mut ge = true;
-    for (a, b) in v.iter().zip(m.iter()).rev() {
-        if a != b {
-            ge = a > b;
-            break;
-        }
+    debug_assert_eq!(v.len(), m.len());
+    let mut diff = alloc::vec![0u64; v.len()];
+    let mut borrow = 0u64;
+    for i in 0..v.len() {
+        let (d1, b1) = v[i].overflowing_sub(m[i]);
+        let (d2, b2) = d1.overflowing_sub(borrow);
+        diff[i] = d2;
+        borrow = u64::from(b1) | u64::from(b2);
     }
-    if ge {
-        let mut borrow = 0u64;
-        for (a, &b) in v.iter_mut().zip(m.iter()) {
-            let (d1, b1) = a.overflowing_sub(b);
-            let (d2, b2) = d1.overflowing_sub(borrow);
-            *a = d2;
-            borrow = (b1 as u64) | (b2 as u64);
-        }
+    // `v < m` iff the subtraction borrowed. `v >= m` selects the difference.
+    let ge = borrow.ct_eq(&0);
+    for i in 0..v.len() {
+        v[i] = u64::conditional_select(&v[i], &diff[i], ge);
     }
+    diff.zeroize();
 }
 
 /// RSAZ-backed `a^e mod n` returned in Montgomery form, matching
@@ -414,15 +430,15 @@ pub(crate) fn mod_exp(mont: &Montgomery, a_mont: &Bn, e: &Bn) -> Option<Bn> {
     if num == LIMBS_1024 && !avx2_eligible() {
         return None;
     }
-    if e.is_zero() {
-        return Some(mont.to_mont(&Bn::one()));
-    }
+    // A zero exponent is a real input (a^0 = 1). Running it through the same
+    // windowed permutation as every other exponent keeps the limb count and
+    // the control flow independent of `e`.
     // RSAZ takes the base in the normal domain.
-    let a_norm = mont.from_mont(a_mont);
-    let base = pad(&a_norm, num);
-    let exponent = pad(e, num);
-    let m = pad(&mont.n, num);
-    let rr = pad(&mont.r2, num);
+    let mut a_norm = mont.from_mont(a_mont);
+    let mut base = pad(&a_norm, num);
+    let mut exponent = pad(e, num);
+    let mut m = pad(&mont.n, num);
+    let mut rr = pad(&mont.r2, num);
     let n0 = mont.n0;
     let normal: Vec<u64> = if num == LIMBS_512 {
         let mut b = [0u64; LIMBS_512];
@@ -433,7 +449,14 @@ pub(crate) fn mod_exp(mont: &Montgomery, a_mont: &Bn, e: &Bn) -> Option<Bn> {
         x.copy_from_slice(&exponent);
         md.copy_from_slice(&m);
         r.copy_from_slice(&rr);
-        mod_exp_512(&b, &x, &md, n0, &r).to_vec()
+        let mut produced = mod_exp_512(&b, &x, &md, n0, &r);
+        let out = produced.to_vec();
+        produced.zeroize();
+        b.zeroize();
+        x.zeroize();
+        md.zeroize();
+        r.zeroize();
+        out
     } else {
         let mut b = [0u64; LIMBS_1024];
         let mut x = [0u64; LIMBS_1024];
@@ -443,14 +466,29 @@ pub(crate) fn mod_exp(mont: &Montgomery, a_mont: &Bn, e: &Bn) -> Option<Bn> {
         x.copy_from_slice(&exponent);
         md.copy_from_slice(&m);
         r.copy_from_slice(&rr);
-        mod_exp_1024(&b, &x, &md, n0, &r).to_vec()
+        let mut produced = mod_exp_1024(&b, &x, &md, n0, &r);
+        let out = produced.to_vec();
+        produced.zeroize();
+        b.zeroize();
+        x.zeroize();
+        md.zeroize();
+        r.zeroize();
+        out
     };
+    // `reduce_once` already folded the single conditional subtraction, so the
+    // value is in `[0, n)`. Re-enter Montgomery form at a fixed limb width
+    // (no `normalize`, no `lt` branch on the secret result).
     let mut result = Bn { limbs: normal };
-    result.normalize();
-    if !result.lt(&mont.n) {
-        result = result.sub(&mont.n).unwrap_or(result);
-    }
-    Some(mont.to_mont(&result))
+    let mut limbs = alloc::vec![0u64; num];
+    mont.to_mont_limbs_ct(&result, &mut limbs);
+    let out = Bn { limbs };
+    result.zeroize();
+    a_norm.zeroize();
+    base.zeroize();
+    exponent.zeroize();
+    m.zeroize();
+    rr.zeroize();
+    Some(out)
 }
 
 /// `RSAZ_512_mod_exp` (R = 2^512).
@@ -527,10 +565,17 @@ fn mod_exp_512(
         );
     }
 
-    let t_owned = temp;
+    let mut t_owned = temp;
     mul_by_one_512(&mut temp, &t_owned, m, n0);
+    t_owned.zeroize();
     reduce_once(&mut temp, m);
-    temp
+    let out = temp;
+    temp.zeroize();
+    table.0.zeroize();
+    a_inv.zeroize();
+    bytes.zeroize();
+    minus_m.zeroize();
+    out
 }
 
 /// `RSAZ_1024_mod_exp_avx2` (AMM R = 2^1044, redundant 29-bit digits).
@@ -702,5 +747,16 @@ fn mod_exp_1024(
     let mut normal = [0u64; LIMBS_1024];
     red2norm_1024(&mut normal, &result);
     reduce_once(&mut normal, m);
-    normal
+    let out = normal;
+    normal.zeroize();
+    result.zeroize();
+    a_inv.zeroize();
+    table.0.zeroize();
+    bytes.zeroize();
+    m_red.zeroize();
+    a_red.zeroize();
+    r2_red.zeroize();
+    one.zeroize();
+    two80.zeroize();
+    out
 }

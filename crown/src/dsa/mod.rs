@@ -61,6 +61,13 @@ impl DsaParams {
     }
 
     pub(crate) fn from_bn(p: Bn, q: Bn, g: Bn) -> CryptoResult<Self> {
+        // Cap untrusted SPKI parameters. A multi-megabyte `p` is rejected
+        // before any exponentiation (unbounded DSA parameter DoS).
+        if p.bit_len() > 16_384 || q.bit_len() > 16_384 {
+            return Err(CryptoError::InvalidParameter(
+                "dsa: parameters exceed 16384 bits",
+            ));
+        }
         if !p.is_odd() || p.bit_len() < 2 {
             return Err(CryptoError::InvalidParameter("dsa: invalid modulus p"));
         }
@@ -607,6 +614,15 @@ mod tests {
         assert_eq!(
             DsaParams::from_components(&[23], &[11], &[23]).unwrap_err(),
             CryptoError::InvalidParameter("dsa: invalid generator g")
+        );
+
+        // 16385-bit modulus: one bit above the SPKI cap.
+        let mut huge_p = alloc::vec![0u8; 2049];
+        huge_p[0] = 0x01;
+        huge_p[2048] = 0x03;
+        assert_eq!(
+            DsaParams::from_components(&huge_p, &[3], &[2]).unwrap_err(),
+            CryptoError::InvalidParameter("dsa: parameters exceed 16384 bits")
         );
     }
 

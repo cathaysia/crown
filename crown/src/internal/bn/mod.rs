@@ -25,7 +25,7 @@ use zeroize::Zeroize;
 
 /// An unsigned arbitrary-precision integer, little-endian 64-bit limbs
 /// with no trailing zero limbs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Bn {
     pub(crate) limbs: Vec<u64>,
 }
@@ -36,15 +36,34 @@ impl zeroize::Zeroize for Bn {
     }
 }
 
-/// Ordering by numeric magnitude: normalized numbers compare by limb
-/// count first, then from the most significant limb.
+impl Drop for Bn {
+    fn drop(&mut self) {
+        self.limbs.resize(self.limbs.capacity(), 0);
+        self.limbs.zeroize();
+    }
+}
+
+impl PartialEq for Bn {
+    fn eq(&self, other: &Self) -> bool {
+        let a = self.significant_len();
+        let b = other.significant_len();
+        a == b && self.limbs[..a] == other.limbs[..b]
+    }
+}
+
+impl Eq for Bn {}
+
+/// Ordering by numeric magnitude, ignoring leading zero limbs so fixed-width
+/// constant-time results compare equal to their normalized form.
 impl Ord for Bn {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
         use core::cmp::Ordering;
-        if self.limbs.len() != other.limbs.len() {
-            return self.limbs.len().cmp(&other.limbs.len());
+        let a = self.significant_len();
+        let b = other.significant_len();
+        if a != b {
+            return a.cmp(&b);
         }
-        for i in (0..self.limbs.len()).rev() {
+        for i in (0..a).rev() {
             match self.limbs[i].cmp(&other.limbs[i]) {
                 Ordering::Equal => continue,
                 o => return o,
@@ -225,9 +244,9 @@ impl Bn {
         a_buf.zeroize();
         b_buf.zeroize();
 
-        let mut res = Bn { limbs: out };
-        res.normalize();
-        res
+        // Keep the fixed width, including a leading zero limb. Trimming it
+        // would leak the magnitude of secret CRT intermediates (`m2 + h*q`).
+        Bn { limbs: out }
     }
 
     /// Serialize into the minimal big-endian byte string (empty for zero).
@@ -237,17 +256,31 @@ impl Bn {
         out
     }
 
+    /// Number of limbs after ignoring leading zeros. Not constant-time.
+    fn significant_len(&self) -> usize {
+        let mut n = self.limbs.len();
+        while n > 0 && self.limbs[n - 1] == 0 {
+            n -= 1;
+        }
+        n
+    }
+
     /// Write the minimal big-endian encoding into `out`, which must be
     /// exactly `byte_len()` bytes long.
     fn write_be_bytes(&self, out: &mut [u8]) {
+        let n = self.significant_len();
+        if n == 0 {
+            return;
+        }
         let mut off = 0;
-        for (i, limb) in self.limbs.iter().enumerate().rev() {
-            let bytes = limb.to_be_bytes();
-            if i == self.limbs.len() - 1 {
+        for i in (0..n).rev() {
+            let bytes = self.limbs[i].to_be_bytes();
+            if i == n - 1 {
                 // most significant limb: strip leading zero bytes
                 let first = bytes.iter().position(|b| *b != 0).unwrap_or(7);
-                out[off..off + (8 - first)].copy_from_slice(&bytes[first..]);
-                off += 8 - first;
+                let take = 8 - first;
+                out[off..off + take].copy_from_slice(&bytes[first..]);
+                off += take;
             } else {
                 out[off..off + 8].copy_from_slice(&bytes);
                 off += 8;
@@ -256,19 +289,20 @@ impl Bn {
     }
 
     pub fn byte_len(&self) -> usize {
-        if self.limbs.is_empty() {
+        let n = self.significant_len();
+        if n == 0 {
             return 0;
         }
-        (self.limbs.len() - 1) * 8
-            + ((64 - self.limbs.last().unwrap().leading_zeros()) as usize).div_ceil(8)
+        (n - 1) * 8 + ((64 - self.limbs[n - 1].leading_zeros()) as usize).div_ceil(8)
     }
 
     /// Bit length (0 for zero).
     pub fn bit_len(&self) -> usize {
-        if self.limbs.is_empty() {
+        let n = self.significant_len();
+        if n == 0 {
             return 0;
         }
-        (self.limbs.len() * 64) - self.limbs.last().unwrap().leading_zeros() as usize
+        (n * 64) - self.limbs[n - 1].leading_zeros() as usize
     }
 
     pub fn bit(&self, i: usize) -> bool {
@@ -280,11 +314,11 @@ impl Bn {
     }
 
     pub fn is_zero(&self) -> bool {
-        self.limbs.is_empty()
+        self.significant_len() == 0
     }
 
     pub fn is_one(&self) -> bool {
-        self.limbs.len() == 1 && self.limbs[0] == 1
+        self.significant_len() == 1 && self.limbs[0] == 1
     }
 
     pub fn is_odd(&self) -> bool {
@@ -876,12 +910,8 @@ impl Bn {
         let s = modulus.limbs.len();
         let mut a = alloc::vec![0u64; s];
         let mut b = alloc::vec![0u64; s];
-        for (dst, &src) in a.iter_mut().zip(self.limbs.iter()) {
-            *dst = src;
-        }
-        for (dst, &src) in b.iter_mut().zip(other.limbs.iter()) {
-            *dst = src;
-        }
+        copy_limbs_ct(&self.limbs, &mut a);
+        copy_limbs_ct(&other.limbs, &mut b);
 
         let mut diff = alloc::vec![0u64; s];
         let mut borrow = 0u64;
@@ -909,9 +939,8 @@ impl Bn {
         b.zeroize();
         plus_m.zeroize();
 
-        let mut res = Bn { limbs: diff };
-        res.normalize();
-        res
+        // Fixed width `s`: dropping leading zero limbs leaks the secret difference.
+        Bn { limbs: diff }
     }
 
     /// Modular exponentiation for any modulus: square-and-multiply via
@@ -938,6 +967,22 @@ impl Bn {
             }
         }
         Ok(result)
+    }
+}
+
+/// Copy `src` into `dst` in `dst.len()` iterations, independent of `src.len()`.
+fn copy_limbs_ct(src: &[u64], dst: &mut [u64]) {
+    let zero_slice = [0u64; 1];
+    let actual_len = src.len();
+    let (slice, last_idx) = if actual_len == 0 {
+        (&zero_slice[..], 0usize)
+    } else {
+        (src, actual_len - 1)
+    };
+    for (idx, slot) in dst.iter_mut().enumerate() {
+        let clamped = idx.min(last_idx);
+        let in_bounds = (idx as u64).ct_lt(&(actual_len as u64));
+        *slot = u64::conditional_select(&0u64, &slice[clamped], in_bounds);
     }
 }
 
@@ -1040,6 +1085,21 @@ impl core::fmt::Debug for Montgomery {
         f.debug_struct("Montgomery")
             .field("limbs", &self.limbs)
             .finish()
+    }
+}
+
+impl Zeroize for Montgomery {
+    fn zeroize(&mut self) {
+        self.n.zeroize();
+        self.n0.zeroize();
+        self.r2.zeroize();
+        self.limbs.zeroize();
+    }
+}
+
+impl Drop for Montgomery {
+    fn drop(&mut self) {
+        self.zeroize();
     }
 }
 
@@ -1304,55 +1364,51 @@ impl Montgomery {
 
     /// Constant-time conversion into Montgomery form (`a * R mod n`) into a
     /// fixed-width `self.limbs` slice, without calling `divrem`.
-    fn to_mont_limbs_ct(&self, a: &Bn, out: &mut [u64]) {
+    ///
+    /// Always uses Horner evaluation in base `R = 2^(64*s)`, including when
+    /// `a` fits in one chunk (`m2 mod p` with `p < q`, or `g^k mod q`). There
+    /// is no secret-length branch and no variable-time division. Each chunk is
+    /// loaded with a fixed `s`-limb scan.
+    pub(crate) fn to_mont_limbs_ct(&self, a: &Bn, out: &mut [u64]) {
         let s = self.limbs;
         debug_assert_eq!(out.len(), s);
+        debug_assert!(s > 0);
 
         let mut r2 = alloc::vec![0u64; s];
-        for j in 0..s {
-            r2[j] = self.r2.limbs.get(j).copied().unwrap_or(0);
-        }
+        copy_limbs_ct(&self.r2.limbs, &mut r2);
         let mut scratch = alloc::vec![0u64; 2 * s + 1];
         let mut diff = alloc::vec![0u64; s];
         let mut chunk = alloc::vec![0u64; s];
+        let mut acc = alloc::vec![0u64; s];
+        let mut shifted = alloc::vec![0u64; s];
+        let mut term = alloc::vec![0u64; s];
 
-        if a.limbs.len() <= s {
-            for j in 0..s {
-                chunk[j] = a.limbs.get(j).copied().unwrap_or(0);
-            }
-            // r2 < n and chunk < R => CIOS output < n + r2 < 2n.
-            self.mont_mul_limbs_ct(&r2, &chunk, out, &mut scratch, &mut diff);
-        } else {
-            // Horner evaluation in base R = 2^(64*s):
-            // a = sum_{c} A_c * R^c  =>  a * R mod n without divrem.
-            let chunks = a.limbs.len().div_ceil(s);
-            let mut acc = alloc::vec![0u64; s];
-            let mut shifted = alloc::vec![0u64; s];
-            let mut term = alloc::vec![0u64; s];
-
-            let top_start = (chunks - 1) * s;
-            for j in 0..s {
-                chunk[j] = a.limbs.get(top_start + j).copied().unwrap_or(0);
-            }
-            self.mont_mul_limbs_ct(&r2, &chunk, &mut acc, &mut scratch, &mut diff);
-
-            for c in (0..chunks - 1).rev() {
-                self.mont_mul_limbs_ct(&acc, &r2, &mut shifted, &mut scratch, &mut diff);
-                let start = c * s;
-                chunk.copy_from_slice(&a.limbs[start..start + s]);
-                self.mont_mul_limbs_ct(&r2, &chunk, &mut term, &mut scratch, &mut diff);
-                add_mod_limbs_ct(&shifted, &term, &self.n.limbs, &mut acc, &mut diff);
-            }
-            out.copy_from_slice(&acc);
-            acc.zeroize();
-            shifted.zeroize();
-            term.zeroize();
+        let chunks = a.limbs.len().div_ceil(s).max(1);
+        let top_start = (chunks - 1) * s;
+        for j in 0..s {
+            chunk[j] = a.limbs.get(top_start + j).copied().unwrap_or(0);
         }
+        // r2 < n and chunk < R => CIOS output < 2n, then one CT subtraction.
+        self.mont_mul_limbs_ct(&r2, &chunk, &mut acc, &mut scratch, &mut diff);
+
+        for c in (0..chunks - 1).rev() {
+            self.mont_mul_limbs_ct(&acc, &r2, &mut shifted, &mut scratch, &mut diff);
+            let start = c * s;
+            for j in 0..s {
+                chunk[j] = a.limbs.get(start + j).copied().unwrap_or(0);
+            }
+            self.mont_mul_limbs_ct(&r2, &chunk, &mut term, &mut scratch, &mut diff);
+            add_mod_limbs_ct(&shifted, &term, &self.n.limbs, &mut acc, &mut diff);
+        }
+        out.copy_from_slice(&acc);
 
         r2.zeroize();
         scratch.zeroize();
         diff.zeroize();
         chunk.zeroize();
+        acc.zeroize();
+        shifted.zeroize();
+        term.zeroize();
     }
 
     /// Constant-time conversion into Montgomery form (`a * R mod n`).
@@ -1384,9 +1440,7 @@ impl Montgomery {
         let mut one = alloc::vec![0u64; s];
         let mut scratch = alloc::vec![0u64; 2 * s + 1];
         let mut diff = alloc::vec![0u64; s];
-        for (dst, &src) in ap.iter_mut().zip(a.limbs.iter()) {
-            *dst = src;
-        }
+        copy_limbs_ct(&a.limbs, &mut ap);
         one[0] = 1;
 
         self.mont_mul_core(&ap, &one, &mut scratch);
@@ -1513,16 +1567,12 @@ impl Montgomery {
         let bits = self.n.bit_len().max(e.bit_len());
         let e_limbs_len = bits.div_ceil(64);
         let mut e_padded = alloc::vec![0u64; e_limbs_len];
-        for (dst, &src) in e_padded.iter_mut().zip(e.limbs.iter()) {
-            *dst = src;
-        }
+        copy_limbs_ct(&e.limbs, &mut e_padded);
 
         let mut scratch = alloc::vec![0u64; 2 * s + 1];
         let mut diff = alloc::vec![0u64; s];
         let mut base = alloc::vec![0u64; s];
-        for (dst, &src) in base.iter_mut().zip(a_mont.limbs.iter()) {
-            *dst = src;
-        }
+        copy_limbs_ct(&a_mont.limbs, &mut base);
         let mut one_m = self.to_mont(&Bn::one());
 
         // 4-bit window table of precomputed powers a^0..a^15 in Montgomery form.
@@ -1680,9 +1730,7 @@ impl Montgomery {
         let bits = self.n.bit_len().max(e.bit_len());
         let e_limbs_len = bits.div_ceil(64);
         let mut e_padded = alloc::vec![0u64; e_limbs_len];
-        for (dst, &src) in e_padded.iter_mut().zip(e.limbs.iter()) {
-            *dst = src;
-        }
+        copy_limbs_ct(&e.limbs, &mut e_padded);
         let bit = |b: usize| -> usize { ((e_padded[b / 64] >> (b % 64)) & 1) as usize };
 
         let mut bi = bits as i64 - 1;

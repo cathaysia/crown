@@ -175,9 +175,8 @@ pub fn mul_mont_gather5(
         )
     };
     if ok == 1 {
-        while rp.last() == Some(&0) {
-            rp.pop();
-        }
+        // Keep the fixed `num`-limb width. Trimming leading zeros here leaks
+        // the magnitude of secret Montgomery intermediates inside pow_consttime.
         Some(rp)
     } else {
         None
@@ -213,9 +212,8 @@ pub fn power5(ap: &[u64], tbl: &[u64], n: &[u64], n0: u64, pwr: usize) -> Option
         )
     };
     if ok == 1 {
-        while rp.last() == Some(&0) {
-            rp.pop();
-        }
+        // Keep the fixed `num`-limb width. Trimming leading zeros here leaks
+        // the magnitude of secret Montgomery intermediates inside pow_consttime.
         Some(rp)
     } else {
         None
@@ -250,9 +248,8 @@ pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
         )
     };
     if ok == 1 {
-        while rp.last() == Some(&0) {
-            rp.pop();
-        }
+        // Keep the fixed `num`-limb width. Trimming leading zeros here leaks
+        // the magnitude of secret Montgomery intermediates inside pow_consttime.
         Some(rp)
     } else {
         None
@@ -283,11 +280,8 @@ pub fn mul_mont(a: &[u64], b: &[u64], n: &[u64], n0: u64) -> Option<Vec<u64>> {
         )
     };
     if ok == 1 {
-        // The routine writes exactly `num` limbs, including a possible
-        // leading (high) zero limb; normalize for Bn equality.
-        while rp.last() == Some(&0) {
-            rp.pop();
-        }
+        // Keep the fixed `num`-limb width. Trimming leading zeros here leaks
+        // the magnitude of secret Montgomery intermediates inside pow_consttime.
         Some(rp)
     } else {
         None
