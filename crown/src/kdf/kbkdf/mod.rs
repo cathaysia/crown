@@ -74,8 +74,11 @@ fn validate(mode: Mode, fi: &FixedInput<'_>, h: usize, out_len: usize) -> Crypto
             crate::error::ParameterError::InvalidLength,
         ));
     }
-    // Fail if the output is too long for the counter width.
-    if mode == Mode::Counter && out_len / h >= (1usize << fi.r) {
+    // Counter mode emits counters `1..=ceil(out_len / h)`. An r-bit
+    // counter holds at most `2^r - 1`, so `ceil(out_len / h) >= 2^r`
+    // does not fit. The bound is evaluated in `u64`: `1usize << 32`
+    // panics on 32-bit targets, and `r = 32` is the default width.
+    if mode == Mode::Counter && (out_len.div_ceil(h) as u64) >= (1u64 << fi.r) {
         return Err(CryptoError::InvalidParameter(
             crate::error::ParameterError::InvalidLength,
         ));

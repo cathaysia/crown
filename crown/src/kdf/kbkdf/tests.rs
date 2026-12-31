@@ -132,3 +132,48 @@ fn rejects_invalid_parameters() {
         derive_cmac::<Aes, 16>(Aes::new(&[0u8; 16]).unwrap(), Mode::Counter, &bad_r, 16).is_err()
     );
 }
+
+// 8-bit counters run `1..=255`. `255 * h` fits; one more byte needs
+// counter 256 and must be rejected (integer division used to accept it).
+#[test]
+fn counter_r8_boundary() {
+    let h = 16usize;
+    let fi = fixed_input(&[]);
+    assert!(
+        derive_cmac::<Aes, 16>(Aes::new(&[0u8; 16]).unwrap(), Mode::Counter, &fi, 255 * h).is_ok()
+    );
+    assert!(derive_cmac::<Aes, 16>(
+        Aes::new(&[0u8; 16]).unwrap(),
+        Mode::Counter,
+        &fi,
+        255 * h + 1
+    )
+    .is_err());
+    assert!(
+        derive_cmac::<Aes, 16>(Aes::new(&[0u8; 16]).unwrap(), Mode::Counter, &fi, 256 * h).is_err()
+    );
+}
+
+// r = 32 is the SP 800-108 default. The width check must not overflow and
+// the derived bytes must match HMAC-SHA256 counter mode (independently
+// recomputed: K_i = HMAC(KI, [i]_32 || Label || 0x00 || Context || [L]_32)).
+#[test]
+fn counter_r32_hmac_sha256() {
+    let fi = FixedInput {
+        label: b"label",
+        context: b"context",
+        iv: &[],
+        use_l: true,
+        use_separator: true,
+        r: 32,
+    };
+    let out = derive_hmac(
+        EvpHash::new_sha256_hmac,
+        Mode::Counter,
+        &hex_to_bytes("00112233445566778899aabbccddeeff"),
+        &fi,
+        16,
+    )
+    .unwrap();
+    assert_eq!(out, hex_to_bytes("dec93ec72bb3b18665d41f998e3d4401"));
+}
