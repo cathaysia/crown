@@ -556,7 +556,7 @@ impl TryFrom<&[u8]> for Ed25519PrivateKey {
 /// a cryptographically secure RNG), and the accumulated cofactorless equation
 /// is verified:
 ///
-/// `[sum(z_i * S_i mod L)]B == sum([z_i]R_i) + sum([(z_i * k_i mod L)]A_i)`.
+/// `[sum(z_i * S_i mod L)]B == sum([z_i]R_i) + sum([z_i]([k_i]A_i))`.
 ///
 /// Returns `Ok(())` for an empty batch and delegates single-item batches to
 /// [`Ed25519PublicKey::verify_strict`].
@@ -577,7 +577,6 @@ pub fn verify_batch(
     let mut a_sum = ge::P3::identity();
     let mut z_bytes = Zeroizing::new([0u8; 16]);
     let mut z_scalar = Zeroizing::new([0u8; 32]);
-    let mut zk = Zeroizing::new([0u8; 32]);
     let mut k = Zeroizing::new([0u8; 32]);
 
     for &(pk, sig, msg) in items {
@@ -603,13 +602,18 @@ pub fn verify_batch(
         let h = sha512(&[r_enc, &pk.0, msg]);
         *k = sc::reduce_wide(&h);
 
-        // s_sum = (s_sum + z_i * S_i) mod L
+        // s_sum = (s_sum + z_i * S_i) mod L. B has prime order L, so
+        // [z_i * S_i]B = [z_i * S_i mod L]B.
         *s_sum = sc::muladd(&z_scalar, s, &s_sum);
         // r_sum += [z_i]R_i
         r_sum = ge::add(&r_sum, &ge::scalarmult_128(&r_point, &z_bytes));
-        // a_sum += [(z_i * k_i mod L)]A_i
-        *zk = sc::muladd(&z_scalar, &k, &[0u8; 32]);
-        a_sum = ge::add(&a_sum, &ge::scalarmult(&a_point, &zk));
+        // a_sum += [z_i]([k_i]A_i). Reducing z_i*k_i mod L would multiply the
+        // torsion component of a mixed-order A_i by (z_i*k_i mod L) instead of
+        // z_i*k_i. gcd(L, 8) = 1, so that shift disagrees with verify_strict.
+        // z_i is odd, hence invertible mod 8, and the composition preserves
+        // torsion exactly: [z_i](R_i + [k_i]A_i - [S_i]B).
+        let ka = ge::scalarmult(&a_point, &k);
+        a_sum = ge::add(&a_sum, &ge::scalarmult_128(&ka, &z_bytes));
     }
 
     let lhs = ge::to_bytes(&ge::scalarmult_base(&s_sum));

@@ -6,6 +6,7 @@
 //! Scalars are little-endian 32-byte strings, as in the ed25519 wire format.
 
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+use zeroize::Zeroize;
 
 /// The group order, little-endian.
 pub const L: [u8; 32] = [
@@ -49,24 +50,27 @@ pub fn reduce_wide(wide: &[u8; 64]) -> [u8; 32] {
         let ge = ct_ge_l(&acc);
         ct_sub_l(&mut acc, ge);
     }
-    acc
+    let out = acc;
+    acc.zeroize();
+    out
 }
 
 /// Multiply two 256-bit little-endian integers into 64 little-endian bytes
 /// with fixed-iteration constant-time carry propagation.
 fn mul_wide(a: &[u8; 32], b: &[u8; 32]) -> [u8; 64] {
-    let a_limbs: [u64; 4] =
+    let mut a_limbs: [u64; 4] =
         core::array::from_fn(|i| u64::from_le_bytes(a[i * 8..i * 8 + 8].try_into().unwrap()));
-    let b_limbs: [u64; 4] =
+    let mut b_limbs: [u64; 4] =
         core::array::from_fn(|i| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()));
 
     let mut r = [0u64; 8];
     for i in 0..4 {
         let mut carry = 0u128;
         for j in 0..4 {
-            let t = (a_limbs[i] as u128) * (b_limbs[j] as u128) + (r[i + j] as u128) + carry;
+            let mut t = (a_limbs[i] as u128) * (b_limbs[j] as u128) + (r[i + j] as u128) + carry;
             r[i + j] = t as u64;
             carry = t >> 64;
+            t.zeroize();
         }
         // r[i + 4] is always zero before row `i` finishes, and carry < 2^64.
         r[i + 4] = carry as u64;
@@ -76,6 +80,9 @@ fn mul_wide(a: &[u8; 32], b: &[u8; 32]) -> [u8; 64] {
     for i in 0..8 {
         out[i * 8..i * 8 + 8].copy_from_slice(&r[i].to_le_bytes());
     }
+    a_limbs.zeroize();
+    b_limbs.zeroize();
+    r.zeroize();
     out
 }
 
@@ -97,7 +104,9 @@ fn add_wide(wide: &mut [u8; 64], addend: &[u8; 32]) {
 pub fn muladd(a: &[u8; 32], b: &[u8; 32], c: &[u8; 32]) -> [u8; 32] {
     let mut wide = mul_wide(a, b);
     add_wide(&mut wide, c);
-    reduce_wide(&wide)
+    let out = reduce_wide(&wide);
+    wide.zeroize();
+    out
 }
 
 /// 1 if `s` is a canonical scalar (< L), 0 otherwise (variable time; the

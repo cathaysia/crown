@@ -10,6 +10,7 @@ use crate::internal::curve448::fe;
 use crate::internal::curve448::fe::Fe;
 use crate::utils::subtle::constant_time_eq;
 use subtle::{ConditionallySelectable, ConstantTimeEq};
+use zeroize::Zeroize;
 
 /// Field prime `p = 2^448 - 2^224 - 1` as 56 little-endian bytes:
 /// bytes `0..28` are `0xff`, byte `28` is `0xfe`, bytes `29..56` are `0xff`.
@@ -47,6 +48,15 @@ pub struct P3 {
     pub y: Fe,
     pub z: Fe,
     pub t: Fe,
+}
+
+impl Zeroize for P3 {
+    fn zeroize(&mut self) {
+        self.x.zeroize();
+        self.y.zeroize();
+        self.z.zeroize();
+        self.t.zeroize();
+    }
 }
 
 impl P3 {
@@ -247,10 +257,14 @@ fn scalarmult_bytes(p: &P3, scalar: &[u8]) -> P3 {
         for _ in 0..4 {
             r = dbl(&r);
         }
-        let t = ct_select_table(&table, nibble);
+        let mut t = ct_select_table(&table, nibble);
         r = add(&r, &t);
+        t.zeroize();
     }
-    r
+    table.zeroize();
+    let out = r;
+    r.zeroize();
+    out
 }
 
 /// Constant-time scalar multiplication with 4-bit windows over the

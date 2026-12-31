@@ -29,6 +29,7 @@ use crate::sm2::sample_k;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
 const C3_LEN: usize = 32;
@@ -58,7 +59,11 @@ fn kdf_mask(x2: &[u8; 32], y2: &[u8; 32], msg_len: usize) -> CryptoResult<Option
         off += take;
         counter = counter.checked_add(1).ok_or(CryptoError::CounterOverflow)?;
     }
-    if mask.iter().all(|&b| b == 0) {
+    let mut acc = 0u8;
+    for &b in mask.iter() {
+        acc |= b;
+    }
+    if bool::from(acc.ct_eq(&0)) {
         return Ok(None);
     }
     Ok(Some(core::mem::take(&mut *mask)))

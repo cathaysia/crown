@@ -257,7 +257,7 @@ impl MlDsaPrivateKey {
         self.bytes.clone()
     }
 
-    /// FIPS 204 `skDecode` (length and coefficient-range checked).
+    /// FIPS 204 `skDecode` (length, coefficient-range, and `tr = SHAKE256(pk)` checked).
     pub fn from_bytes(variant: MlDsaVariant, bytes: &[u8]) -> CryptoResult<Self> {
         let p = lookup_params(variant);
         if bytes.len() != p.sk_len {
@@ -266,7 +266,7 @@ impl MlDsaPrivateKey {
                 actual: bytes.len(),
             });
         }
-        sign::expand_priv(&p, bytes)?;
+        sign::validate_priv(&p, bytes)?;
         Ok(MlDsaPrivateKey {
             variant,
             bytes: bytes.to_vec(),

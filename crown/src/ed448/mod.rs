@@ -457,7 +457,7 @@ impl TryFrom<&[u8]> for Ed448PrivateKey {
 /// `rng` (which must be a cryptographically secure RNG), and the accumulated
 /// cofactorless equation is verified:
 ///
-/// `[sum(z_i * S_i mod L)]B == sum([z_i]R_i) + sum([(z_i * k_i mod L)]A_i)`.
+/// `[sum(z_i * S_i mod L)]B == sum([z_i]R_i) + sum([z_i]([k_i]A_i))`.
 ///
 /// Returns `Ok(())` for an empty batch and delegates single-item batches to
 /// [`Ed448PublicKey::verify_strict`].
@@ -479,7 +479,6 @@ pub fn verify_batch(
     let mut a_sum = ge::P3::identity();
     let mut z_bytes = Zeroizing::new([0u8; 16]);
     let mut z_scalar = Zeroizing::new([0u8; 57]);
-    let mut zk = Zeroizing::new([0u8; 57]);
     let mut k = Zeroizing::new([0u8; 57]);
 
     for &(pk, sig, msg, context) in items {
@@ -509,13 +508,17 @@ pub fn verify_batch(
         let hash = shake256(&[b"SigEd448", &dom_len, context, r_enc, &pk.0, msg]);
         *k = sc::reduce_wide(&hash);
 
-        // s_sum = (s_sum + z_i * S_i) mod L
+        // s_sum = (s_sum + z_i * S_i) mod L. B has prime order L, so
+        // [z_i * S_i]B = [z_i * S_i mod L]B.
         *s_sum = sc::muladd(&z_scalar, s, &s_sum);
         // r_sum += [z_i]R_i
         r_sum = ge::add(&r_sum, &ge::scalarmult_128(&r_point, &z_bytes));
-        // a_sum += [(z_i * k_i mod L)]A_i
-        *zk = sc::muladd(&z_scalar, &k, &[0u8; 57]);
-        a_sum = ge::add(&a_sum, &ge::scalarmult(&a_point, &zk));
+        // a_sum += [z_i]([k_i]A_i). Reducing z_i*k_i mod L corrupts the torsion
+        // component of a mixed-order A_i because gcd(L, 4) = 1. z_i is odd, so
+        // [z_i] is invertible on the torsion subgroup and the composition
+        // matches verify_strict: [z_i](R_i + [k_i]A_i - [S_i]B).
+        let ka = ge::scalarmult(&a_point, &k);
+        a_sum = ge::add(&a_sum, &ge::scalarmult_128(&ka, &z_bytes));
     }
 
     let lhs = ge::to_bytes(&ge::scalarmult_base(&s_sum));
