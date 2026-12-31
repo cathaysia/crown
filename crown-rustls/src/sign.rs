@@ -180,6 +180,11 @@ impl RsaSigningKey {
             .expect_end()
             .map_err(|_| Error::General("trailing data after PKCS#1 RSA private key".into()))?;
 
+        if !crown::x509::keys::rsa_crt_components_consistent(n, e, d, p, q, dp, dq, qinv) {
+            return Err(Error::General(
+                "inconsistent PKCS#1 RSA CRT components".into(),
+            ));
+        }
         let rsa = RsaPrivateKey::from_components(
             n,
             e,

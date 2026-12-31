@@ -12,7 +12,7 @@
 //!   AES-256-GCM, AES-128-GCM, and ChaCha20-Poly1305.
 //! - **Post-quantum hybrid & classical key exchange**: `X25519MLKEM768` (preferred default),
 //!   `SECP256R1MLKEM768`, `SECP384R1MLKEM1024`, `X25519`, `SECP256R1`, `SECP384R1`,
-//!   `MLKEM768`, and `MLKEM1024`.
+//!   `MLKEM768`, `MLKEM1024`, and `SECP521R1`.
 //! - **Signing & verification**: Ed25519, ECDSA (P-256/P-384/P-521), RSA (PSS & PKCS#1 v1.5,
 //!   2048–8192 bits), and ML-DSA (44/65/87) from PKCS#8, SEC1, and PKCS#1 DER keys.
 //! - **HPKE (RFC 9180 / ECH)**: [`hpke`] module implementing `rustls::crypto::hpke::Hpke`
@@ -117,7 +117,7 @@ pub mod cipher_suite {
 
 /// All key exchange groups supported by `crown-rustls`.
 pub mod kx_group {
-    pub use crate::kx::{SECP256R1, SECP384R1, X25519};
+    pub use crate::kx::{SECP256R1, SECP384R1, SECP521R1, X25519};
     pub use crate::pq::{
         MLKEM1024, MLKEM768, SECP256R1MLKEM768, SECP384R1MLKEM1024, X25519MLKEM768,
     };
@@ -148,6 +148,7 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     kx_group::X25519,
     kx_group::SECP256R1,
     kx_group::SECP384R1,
+    kx_group::SECP521R1,
     kx_group::MLKEM768,
     kx_group::MLKEM1024,
 ];

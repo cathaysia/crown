@@ -24,6 +24,12 @@ pub static SECP384R1: &dyn SupportedKxGroup = &EcdheGroup {
     curve_id: CurveId::P384,
 };
 
+/// Ephemeral ECDH on secp521r1 (NIST P-521).
+pub static SECP521R1: &dyn SupportedKxGroup = &EcdheGroup {
+    name: NamedGroup::secp521r1,
+    curve_id: CurveId::P521,
+};
+
 struct X25519Group;
 
 impl fmt::Debug for X25519Group {
@@ -159,10 +165,14 @@ mod tests {
         assert_eq!(format!("{X25519:?}"), "X25519");
         assert_eq!(format!("{SECP256R1:?}"), "secp256r1");
         assert_eq!(format!("{SECP384R1:?}"), "secp384r1");
+        assert_eq!(format!("{SECP521R1:?}"), "secp521r1");
 
-        for (group, pub_len, secret_len) in
-            [(X25519, 32, 32), (SECP256R1, 65, 32), (SECP384R1, 97, 48)]
-        {
+        for (group, pub_len, secret_len) in [
+            (X25519, 32, 32),
+            (SECP256R1, 65, 32),
+            (SECP384R1, 97, 48),
+            (SECP521R1, 133, 66),
+        ] {
             let client = group.start().unwrap();
             assert_eq!(client.pub_key().len(), pub_len);
             let server = group.start_and_complete(client.pub_key()).unwrap();
