@@ -78,7 +78,7 @@ impl AesSiv {
     /// S2V over the associated data and the (already CTR-processed on open)
     /// plaintext; returns the synthetic IV. Mirrors `siv128_do_s2v_p`.
     fn s2v(&self, aads: &[&[u8]], data: &[u8]) -> [u8; BLOCK_SIZE] {
-        let mut d = self.cmac(&[&[0u8; BLOCK_SIZE]]);
+        let mut d = zeroize::Zeroizing::new(self.cmac(&[&[0u8; BLOCK_SIZE]]));
 
         for ad in aads {
             dbl(&mut d);
@@ -92,23 +92,23 @@ impl AesSiv {
             // CMAC over everything except the last block, then the last
             // block XORed with the running value.
             let (head, tail) = data.split_at(data.len() - BLOCK_SIZE);
-            let mut last = [0u8; BLOCK_SIZE];
+            let mut last = zeroize::Zeroizing::new([0u8; BLOCK_SIZE]);
             last.copy_from_slice(tail);
             for (l, dd) in last.iter_mut().zip(d.iter()) {
                 *l ^= dd;
             }
-            self.cmac(&[head, &last])
+            self.cmac(&[head, &last[..]])
         } else {
             // Padded short message: 0x80 followed by zeros, XORed with the
             // doubled running value.
             dbl(&mut d);
-            let mut block = [0u8; BLOCK_SIZE];
+            let mut block = zeroize::Zeroizing::new([0u8; BLOCK_SIZE]);
             block[..data.len()].copy_from_slice(data);
             block[data.len()] = 0x80;
             for (b, dd) in block.iter_mut().zip(d.iter()) {
                 *b ^= dd;
             }
-            self.cmac(&[&block])
+            self.cmac(&[&block[..]])
         }
     }
 
@@ -127,6 +127,13 @@ impl AesSiv {
         inout: &mut [u8],
         aads: &[&[u8]],
     ) -> CryptoResult<[u8; BLOCK_SIZE]> {
+        // RFC 5297 §2.4 limits S2V to 126 components. The plaintext is a
+        // separate input, so the associated-data vector itself stops at 126.
+        if aads.len() > 126 {
+            return Err(CryptoError::InvalidParameter(
+                "aes-siv: at most 126 associated data components",
+            ));
+        }
         let tag = self.s2v(aads, inout);
         self.ctr(&tag, inout)?;
         Ok(tag)
@@ -141,13 +148,18 @@ impl AesSiv {
                 actual: tag.len(),
             });
         }
-        let mut expected = [0u8; BLOCK_SIZE];
+        if aads.len() > 126 {
+            return Err(CryptoError::InvalidParameter(
+                "aes-siv: at most 126 associated data components",
+            ));
+        }
+        let mut expected = zeroize::Zeroizing::new([0u8; BLOCK_SIZE]);
         expected.copy_from_slice(tag);
 
         self.ctr(&expected, inout)?;
-        let computed = self.s2v(aads, inout);
+        let computed = zeroize::Zeroizing::new(self.s2v(aads, inout));
 
-        if !constant_time_eq(&computed, &expected) {
+        if !constant_time_eq(&computed[..], &expected[..]) {
             inout.zeroize();
             return Err(CryptoError::AuthenticationFailed);
         }
@@ -201,5 +213,25 @@ mod zeroize_tests {
             assert!(siv.mac.is_state_zeroized());
             assert!(siv.mac.cipher_ref().is_zeroized());
         }
+    }
+
+    #[test]
+    fn rejects_more_than_126_associated_data_components() {
+        let siv = AesSiv::new(&[0x11u8; 32]).unwrap();
+        let ad = [0u8; 1];
+        let aads: [&[u8]; 127] = [&ad; 127];
+        let mut buf = [0u8; 4];
+        assert_eq!(
+            siv.seal_in_place(&mut buf, &aads),
+            Err(CryptoError::InvalidParameter(
+                "aes-siv: at most 126 associated data components"
+            ))
+        );
+        assert_eq!(
+            siv.open_in_place(&mut buf, &[0u8; 16], &aads),
+            Err(CryptoError::InvalidParameter(
+                "aes-siv: at most 126 associated data components"
+            ))
+        );
     }
 }

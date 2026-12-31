@@ -105,7 +105,7 @@ fn num_bytes(radix: u32, num_digits: usize) -> usize {
     if num_digits == 0 {
         return 0;
     }
-    let mut le: Vec<u32> = Vec::new();
+    let mut le: Vec<u32> = Vec::with_capacity(num_digits);
     let max_digit = radix - 1;
     for _ in 0..num_digits {
         let mut carry = max_digit;
@@ -161,7 +161,8 @@ fn prf_expand(aes: &Aes, r: &[u8; 16], d: usize) -> CryptoResult<Zeroizing<Vec<u
 /// Big-endian bytes → little-endian digits in `radix`, truncated to `m`
 /// (i.e. reduced modulo `radix^m`).
 fn bytes_to_digits_mod(bytes: &[u8], radix: u32, m: usize) -> Zeroizing<Vec<u32>> {
-    let mut digits: Zeroizing<Vec<u32>> = Zeroizing::new(Vec::new());
+    let mut digits: Zeroizing<Vec<u32>> =
+        Zeroizing::new(Vec::with_capacity(m.max(bytes.len().saturating_mul(8))));
     for &byte in bytes {
         let mut carry = byte as u32;
         for d in digits.iter_mut() {
@@ -186,7 +187,8 @@ fn digits_to_bytes_be(digits_be: &[u32], radix: u32, b: usize) -> Zeroizing<Vec<
     // Horner: value = ((msd * radix + next) * radix + …). Digits are
     // consumed most-significant first, so the running total lives in
     // little-endian base 256.
-    let mut le: Zeroizing<Vec<u32>> = Zeroizing::new(vec![0]);
+    let mut le: Zeroizing<Vec<u32>> = Zeroizing::new(Vec::with_capacity(b.max(1)));
+    le.push(0);
     for &d in digits_be {
         let mut carry = d;
         for x in le.iter_mut() {
@@ -210,33 +212,32 @@ fn digits_to_bytes_be(digits_be: &[u32], radix: u32, b: usize) -> Zeroizing<Vec<
 /// `(a + y) mod radix^m`, both little-endian digits of length `m`.
 fn mod_add(a: &[u32], y: &[u32], radix: u32) -> Vec<u32> {
     debug_assert_eq!(a.len(), y.len());
-    let mut out = vec![0u32; a.len()];
+    let mut out = Vec::with_capacity(a.len());
     let mut carry = 0u32;
     for i in 0..a.len() {
         let s = a[i] + y[i] + carry;
-        out[i] = s % radix;
-        carry = s / radix;
+        // s < 2*radix, so the quotient is 0 or 1. Select without a branch.
+        let (wrapped, overflow) = s.overflowing_sub(radix);
+        let q = u32::from(!overflow);
+        let mask = q.wrapping_sub(1);
+        out.push((s & mask) | (wrapped & !mask));
+        carry = q;
     }
-    // Discarding the final carry subtracts radix^m.
     out
 }
 
 /// `(a - y) mod radix^m`, both little-endian digits of length `m`.
 fn mod_sub(a: &[u32], y: &[u32], radix: u32) -> Vec<u32> {
     debug_assert_eq!(a.len(), y.len());
-    let mut out = vec![0u32; a.len()];
-    let mut borrow = 0i32;
+    let mut out = Vec::with_capacity(a.len());
+    let mut borrow = 0u32;
     for i in 0..a.len() {
-        let mut diff = a[i] as i32 - y[i] as i32 - borrow;
-        if diff < 0 {
-            diff += radix as i32;
-            borrow = 1;
-        } else {
-            borrow = 0;
-        }
-        out[i] = diff as u32;
+        let sub = u64::from(y[i]) + u64::from(borrow);
+        let underflow = u32::from(u64::from(a[i]) < sub);
+        let raw = a[i].wrapping_sub(y[i]).wrapping_sub(borrow);
+        out.push(raw.wrapping_add(underflow.wrapping_mul(radix)));
+        borrow = underflow;
     }
-    // Ignoring the final borrow adds radix^m.
     out
 }
 

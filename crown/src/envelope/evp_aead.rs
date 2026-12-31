@@ -187,17 +187,14 @@ impl EvpAeadCipher {
                 nonce: &[u8],
                 additional_data: &[u8],
             ) -> CryptoResult<()> {
-                let mut aads = [&[][..]; 2];
-                let mut n = 0;
-                if !nonce.is_empty() {
-                    aads[n] = nonce;
-                    n += 1;
+                if nonce.is_empty() && additional_data.is_empty() {
+                    self.0.open_in_place(inout, tag, &[])
+                } else {
+                    // Keep empty components. Dropping them makes
+                    // (nonce=X, aad="") collide with (nonce="", aad=X).
+                    let aads = [additional_data, nonce];
+                    self.0.open_in_place(inout, tag, &aads)
                 }
-                if !additional_data.is_empty() {
-                    aads[n] = additional_data;
-                    n += 1;
-                }
-                self.0.open_in_place(inout, tag, &aads[..n])
             }
 
             fn seal_in_place_separate_tag(
@@ -206,17 +203,12 @@ impl EvpAeadCipher {
                 nonce: &[u8],
                 additional_data: &[u8],
             ) -> CryptoResult<Vec<u8>> {
-                let mut aads = [&[][..]; 2];
-                let mut n = 0;
-                if !nonce.is_empty() {
-                    aads[n] = nonce;
-                    n += 1;
-                }
-                if !additional_data.is_empty() {
-                    aads[n] = additional_data;
-                    n += 1;
-                }
-                let tag = self.0.seal_in_place(inout, &aads[..n])?;
+                let tag = if nonce.is_empty() && additional_data.is_empty() {
+                    self.0.seal_in_place(inout, &[])?
+                } else {
+                    let aads = [additional_data, nonce];
+                    self.0.seal_in_place(inout, &aads)?
+                };
                 Ok(tag.to_vec())
             }
         }
@@ -337,11 +329,12 @@ mod tests {
         type SivCase<'a> = (&'a [u8], &'a [u8], &'a [&'a [u8]]);
         let nonce: &[u8] = b"siv-envelope-nonce";
         let aad: &[u8] = b"siv-envelope-aad";
+        let empty: &[u8] = b"";
         let cases: &[SivCase<'_>] = &[
             (&[], &[], &[]),
-            (nonce, &[], &[nonce]),
-            (&[], aad, &[aad]),
-            (nonce, aad, &[nonce, aad]),
+            (nonce, &[], &[empty, nonce]),
+            (&[], aad, &[aad, empty]),
+            (nonce, aad, &[aad, nonce]),
         ];
         let plaintexts: [&[u8]; 2] = [&[], b"aes-siv envelope boundary payload"];
 
@@ -392,5 +385,24 @@ mod tests {
             })
         );
         assert_eq!(short_tag_buf, ct);
+    }
+
+    #[test]
+    fn aes_siv_empty_nonce_and_empty_aad_do_not_collide() {
+        let key = [0x42u8; 32];
+        let evp = EvpAeadCipher::new_aes_siv(&key).unwrap();
+        let pt = b"domain-separation-payload";
+        let mut as_nonce = pt.to_vec();
+        let mut as_aad = pt.to_vec();
+        let tag_nonce = evp
+            .seal_in_place_separate_tag(&mut as_nonce, b"X", b"")
+            .unwrap();
+        let tag_aad = evp
+            .seal_in_place_separate_tag(&mut as_aad, b"", b"X")
+            .unwrap();
+        assert!(
+            as_nonce != as_aad || tag_nonce != tag_aad,
+            "(nonce=X, aad=empty) must not match (nonce=empty, aad=X)"
+        );
     }
 }

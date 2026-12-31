@@ -264,7 +264,6 @@ fn validates_parameters() {
         Block8.to_eax::<8>(12),
         Err(CryptoError::UnsupportedBlockSize(8))
     ));
-
     let cipher = Aes::new(&[0; 16]).unwrap().to_eax::<16>(12).unwrap();
     assert!(matches!(
         cipher.seal_in_place_separate_tag(&mut [], &[0; 11], &[]),

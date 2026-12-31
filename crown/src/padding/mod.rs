@@ -14,6 +14,7 @@ use crate::{
     error::{CryptoError, CryptoResult},
     modes::{BlockDecryptor, BlockEncryptor, BlockModeUser},
 };
+use zeroize::Zeroize;
 
 /// Block padding and unpadding strategy for block-aligned cipher modes.
 pub trait Padding: Send + Sync {
@@ -160,7 +161,13 @@ where
         let start = inout.len() - bs;
         let end = inout.len();
 
-        let new_array = self.padding.unpad(&inout[start..end])?;
+        let new_array = match self.padding.unpad(&inout[start..end]) {
+            Ok(unpadded) => unpadded,
+            Err(err) => {
+                inout.zeroize();
+                return Err(err);
+            }
+        };
         let len = new_array.len();
 
         Ok(start + len)

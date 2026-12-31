@@ -177,6 +177,9 @@ pub fn key_wrap_padded(c: &Aes, pt: &[u8]) -> CryptoResult<Vec<u8>> {
     if pt.is_empty() {
         return Err(CryptoError::InvalidLength);
     }
+    if pt.len() > u32::MAX as usize {
+        return Err(CryptoError::MessageTooLarge);
+    }
     let mli = pt.len() as u32;
     let padded_len = pt.len().div_ceil(8) * 8;
     let mut padded = Zeroizing::new(vec![0u8; padded_len]);
@@ -225,6 +228,9 @@ pub fn key_unwrap_padded(c: &Aes, ct: &[u8]) -> CryptoResult<Vec<u8>> {
 pub fn key_wrap_padded_inv(c: &Aes, pt: &[u8]) -> CryptoResult<Vec<u8>> {
     if pt.is_empty() {
         return Err(CryptoError::InvalidLength);
+    }
+    if pt.len() > u32::MAX as usize {
+        return Err(CryptoError::MessageTooLarge);
     }
     let mli = pt.len() as u32;
     let padded_len = pt.len().div_ceil(8) * 8;

@@ -9,7 +9,7 @@ use crate::{
     error::{CryptoError, CryptoResult},
     utils::subtle::constant_time_eq,
 };
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 const EAX_BLOCK_SIZE: usize = 16;
 
@@ -71,7 +71,6 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxCipher<B, TAG_SIZE> {
                 actual: TAG_SIZE,
             });
         }
-
         let mut subkey1 = [0u8; EAX_BLOCK_SIZE];
         cipher.encrypt_block(&mut subkey1)?;
         Self::double(&mut subkey1);
@@ -108,8 +107,8 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxCipher<B, TAG_SIZE> {
     }
 
     fn omac(&self, domain: u8, data: &[u8]) -> CryptoResult<[u8; EAX_BLOCK_SIZE]> {
-        let mut state = [0u8; EAX_BLOCK_SIZE];
-        let mut domain_block = [0u8; EAX_BLOCK_SIZE];
+        let mut state = Zeroizing::new([0u8; EAX_BLOCK_SIZE]);
+        let mut domain_block = Zeroizing::new([0u8; EAX_BLOCK_SIZE]);
         domain_block[EAX_BLOCK_SIZE - 1] = domain;
 
         if data.is_empty() {
@@ -117,7 +116,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxCipher<B, TAG_SIZE> {
                 domain_block[i] ^= self.subkey1[i];
             }
             self.mac_block(&mut state, &domain_block)?;
-            return Ok(state);
+            return Ok(*state);
         }
 
         self.mac_block(&mut state, &domain_block)?;
@@ -130,12 +129,12 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxCipher<B, TAG_SIZE> {
         };
 
         for chunk in data[..last_block_start].as_chunks::<EAX_BLOCK_SIZE>().0 {
-            let mut block = [0u8; EAX_BLOCK_SIZE];
+            let mut block = Zeroizing::new([0u8; EAX_BLOCK_SIZE]);
             block.copy_from_slice(chunk);
             self.mac_block(&mut state, &block)?;
         }
 
-        let mut last_block = [0u8; EAX_BLOCK_SIZE];
+        let mut last_block = Zeroizing::new([0u8; EAX_BLOCK_SIZE]);
         let tail = &data[last_block_start..];
         last_block[..tail.len()].copy_from_slice(tail);
         if complete_last_block {
@@ -150,7 +149,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxCipher<B, TAG_SIZE> {
         }
         self.mac_block(&mut state, &last_block)?;
 
-        Ok(state)
+        Ok(*state)
     }
 
     fn tag(
@@ -159,8 +158,8 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxCipher<B, TAG_SIZE> {
         ciphertext: &[u8],
         additional_data: &[u8],
     ) -> CryptoResult<[u8; TAG_SIZE]> {
-        let header_tag = self.omac(1, additional_data)?;
-        let message_tag = self.omac(2, ciphertext)?;
+        let header_tag = Zeroizing::new(self.omac(1, additional_data)?);
+        let message_tag = Zeroizing::new(self.omac(2, ciphertext)?);
         let mut tag = [0u8; TAG_SIZE];
 
         for i in 0..TAG_SIZE {
@@ -186,8 +185,8 @@ impl<B: BlockCipher, const TAG_SIZE: usize> EaxCipher<B, TAG_SIZE> {
     ) -> CryptoResult<()> {
         let mut counter = *initial_counter;
         for chunk in inout.chunks_mut(EAX_BLOCK_SIZE) {
-            let mut mask = counter;
-            self.cipher.encrypt_block(&mut mask)?;
+            let mut mask = Zeroizing::new(counter);
+            self.cipher.encrypt_block(&mut mask[..])?;
             for i in 0..chunk.len() {
                 chunk[i] ^= mask[i];
             }
@@ -227,7 +226,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize> Aead<TAG_SIZE> for EaxCipher<B, TAG_
     ) -> CryptoResult<[u8; TAG_SIZE]> {
         self.validate_nonce(nonce)?;
 
-        let nonce_tag = self.omac(0, nonce)?;
+        let nonce_tag = Zeroizing::new(self.omac(0, nonce)?);
         self.apply_ctr(inout, &nonce_tag)?;
         self.tag(&nonce_tag, inout, additional_data)
     }
@@ -247,9 +246,9 @@ impl<B: BlockCipher, const TAG_SIZE: usize> Aead<TAG_SIZE> for EaxCipher<B, TAG_
             });
         }
 
-        let nonce_tag = self.omac(0, nonce)?;
-        let expected_tag = self.tag(&nonce_tag, inout, additional_data)?;
-        if !constant_time_eq(&expected_tag, tag) {
+        let nonce_tag = Zeroizing::new(self.omac(0, nonce)?);
+        let expected_tag = Zeroizing::new(self.tag(&nonce_tag, inout, additional_data)?);
+        if !constant_time_eq(&expected_tag[..], tag) {
             return Err(CryptoError::AuthenticationFailed);
         }
 
