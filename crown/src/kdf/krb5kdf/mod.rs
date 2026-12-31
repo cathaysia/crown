@@ -113,20 +113,27 @@ fn n_fold(block: &mut [u8], constant: &[u8]) {
 
     // Spread the rotated constant bytes, adding with ones'-complement
     // carries from the last position to the first.
+    //
+    // RFC 3961 §5.1 / OpenSSL `n_fold`: `rbyte = l - rotbits/8` is signed.
+    // For a 1-byte constant, `rotbits/8` exceeds `l` and the index is
+    // negative; both `rbyte` and `rbyte - 1` then wrap modulo
+    // `constant.len()`. A zero bit-shift consumes only `constant[rbyte]`
+    // (the previous byte is shifted out of the low 8 bits). Subtracting in
+    // `usize` underflows on those short constants.
+    let k = constant.len();
     let mut carry = 0u32;
     for l in (0..lcm).rev() {
         let b = l % blocksize;
-        let rotbits = 13 * (l / constant.len());
-        let rbyte = l - rotbits / 8;
-        let rshift = rotbits & 0x07;
-        // The rotated byte value; when rshift == 0 the high term shifts out
-        // entirely, and rbyte is at least 1 whenever it contributes.
-        let v = (if rshift == 0 {
-            0
+        let rotbits = 13 * (l / k);
+        let rbyte = l as isize - (rotbits / 8) as isize;
+        let rshift = (rotbits & 0x07) as u32;
+        let idx = rbyte.rem_euclid(k as isize) as usize;
+        let v = if rshift == 0 {
+            constant[idx] as u32
         } else {
-            (constant[(rbyte - 1) % constant.len()] as u32) << (8 - rshift)
-        } | (constant[rbyte % constant.len()] as u32) >> rshift)
-            & 0xff;
+            let prev = (rbyte - 1).rem_euclid(k as isize) as usize;
+            ((constant[prev] as u32) << (8 - rshift) | (constant[idx] as u32) >> rshift) & 0xff
+        };
         let sum = v + carry + block[b] as u32;
         block[b] = sum as u8;
         carry = sum >> 8;

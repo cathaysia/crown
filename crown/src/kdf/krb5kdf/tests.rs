@@ -82,3 +82,70 @@ fn rejects_invalid_parameters() {
     assert!(derive(&cipher, 16, &[0u8; 17]).is_err());
     assert!(derive(&cipher, 0, &[1u8]).is_err());
 }
+
+fn fold(n: usize, constant: &[u8]) -> alloc::vec::Vec<u8> {
+    let mut block = alloc::vec![0u8; n];
+    n_fold(&mut block, constant);
+    block
+}
+
+// RFC 3961 Appendix A.1 known answers, including the 1-byte and 2-byte
+// constants that used to underflow `rbyte` in `n_fold`.
+#[test]
+fn nfold_rfc3961_appendix_a1() {
+    let cases: &[(usize, &str, &str)] = &[
+        (8, "012345", "be072631276b1955"),
+        (7, "password", "78a07b6caf85fa"),
+        (8, "Rough Consensus, and Running Code", "bb6ed30870b7f0e0"),
+        (21, "password", "59e4a8ca7c0385c3c37b3f6d2000247cb6e6bd5b3e"),
+        (
+            24,
+            "MASSACHVSETTS INSTITVTE OF TECHNOLOGY",
+            "db3b0d8f0b061e603282b308a50841229ad798fab9540c1b",
+        ),
+        (21, "Q", "518a54a215a8452a518a54a215a8452a518a54a215"),
+        (21, "ba", "fb25d531ae8974499f52fd92ea9857c4ba24cf297e"),
+        (8, "kerberos", "6b65726265726f73"),
+        (16, "kerberos", "6b65726265726f737b9b5b2b93132b93"),
+        (21, "kerberos", "8372c236344e5f1550cd0747e15d62ca7a5a3bcea4"),
+        (
+            32,
+            "kerberos",
+            "6b65726265726f737b9b5b2b93132b935c9bdcdad95c9899c4cae4dee6d6cae4",
+        ),
+        // 64-fold and 128-fold of 1-byte, 2-byte and 3-byte inputs.
+        (8, "Q", "518a54a215a8452a"),
+        (16, "Q", "518a54a215a8452a518a54a215a8452a"),
+        (8, "ba", "6261130b9858c2c4"),
+        (16, "ba", "6261130b9858c2c41626b13089854c2c"),
+        (8, "abc", "2bd7b75ada4e4b76"),
+        (16, "abc", "ebd5b55eca6e3b75ad57b25ace9debd5"),
+    ];
+
+    for (n, constant, expected) in cases {
+        assert_eq!(
+            fold(*n, constant.as_bytes()),
+            hex_to_bytes(expected),
+            "{n}-fold({constant:?})"
+        );
+    }
+}
+
+// Every accepted constant length, including 1 byte, must derive without
+// panicking. `constant.len() == block_size` takes the memcpy fast path.
+#[test]
+fn derive_accepts_every_constant_length() {
+    let aes = Aes::new(&[0x11u8; 16]).unwrap();
+    for len in 1..=16 {
+        let constant = alloc::vec![b'Q'; len];
+        let out = derive(&aes, 16, &constant).unwrap();
+        assert_eq!(out.len(), 16, "aes constant len {len}");
+    }
+
+    let des = TripleDes::new(&[0x22u8; 24]).unwrap();
+    for len in 1..=8 {
+        let constant = alloc::vec![b'Q'; len];
+        let out = derive(&des, 24, &constant).unwrap();
+        assert_eq!(out.len(), 24, "des constant len {len}");
+    }
+}
