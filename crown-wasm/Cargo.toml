@@ -18,6 +18,7 @@ crate-type = ["cdylib", "rlib"]
 crown = { path = "../crown", default-features = false, features = [
   "std",
   "password",
+  "pqc",
   "pki",
   "legacy",
 ] }

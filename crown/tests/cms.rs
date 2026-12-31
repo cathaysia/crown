@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! CMS integration tests: OpenSSL-generated fixtures and crown-built
 //! `EnvelopedData`/`EncryptedData`/`DigestedData` artifacts.
 //!

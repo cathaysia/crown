@@ -41,7 +41,7 @@ Try Crown online without installation — encrypt, decrypt, hash and more in you
 
 ## Feature Flags
 
-`default = ["std", "password", "marshal", "asymmetric", "pqc", "pki", "asm"]`
+`default = ["std", "asm"]`. That is the fast symmetric, hash, AEAD, MAC, KDF, and RNG core. Passwords, marshaling, classical asymmetric cryptography, post-quantum algorithms, and PKI are opt-in. Enable them together with `features = ["full"]`.
 
 | Feature | Default | Implies | Description |
 |---|---|---|---|
@@ -49,11 +49,12 @@ Try Crown online without installation — encrypt, decrypt, hash and more in you
 | `alloc` | via `std` | — | Heap-allocated APIs (`envelope`, `rng::drbg`, `rsa`, `ed448`, `hpke`, `mac::kmac`, `hazmat::{dh, kdf, modes::{cts, ff1, kw}}`, etc.) |
 | `getrandom` | via `std` | — | OS CSPRNG (`crown::rng::{OsRng, fill_os_random}` and OS-seeded DRBGs) |
 | `rand-core` | No | — | `rand_core` 0.9 trait interoperability (`RandCoreAdapter` and RNG/DRBG traits) |
-| `password` | Yes | `alloc` | Password hashing (`crown::password::{argon2, scrypt, pbkdf2, bcrypt}`) and `crown::hazmat::pbes2` |
-| `marshal` | Yes | — | Hash state serialization and deserialization (`Marshalable`) |
-| `asymmetric` | Yes | — | Classical asymmetric cryptography (`ed25519`, `x25519`, `ecdsa`, `ecdh`, `sm2`, `x448` without `alloc`; plus `rsa`, `ed448`, `hpke`, `hazmat::dh`, and `legacy::dsa` with `alloc`) |
-| `pqc` | Yes | `alloc` | Post-quantum cryptography (`ml_kem`, `ml_dsa`, `slh_dsa`) |
-| `pki` | Yes | `alloc`, `asymmetric`, `pqc` | `x509` and `pki::{asn1, pkcs7, pkcs12, cms, ocsp, cmp, crmf, ts}` |
+| `password` | No | `alloc` | Password hashing (`crown::password::{argon2, scrypt, pbkdf2, bcrypt}`) and `crown::hazmat::pbes2` |
+| `marshal` | No | — | Hash state serialization and deserialization (`Marshalable`) |
+| `asymmetric` | No | — | Classical asymmetric cryptography (`ed25519`, `x25519`, `ecdsa`, `ecdh`, `sm2`, `x448` without `alloc`; plus `rsa`, `ed448`, `hpke`, `hazmat::dh`, and `legacy::dsa` with `alloc`) |
+| `pqc` | No | `alloc` | Post-quantum cryptography (`ml_kem`, `ml_dsa`, `slh_dsa`) |
+| `pki` | No | `alloc`, `asymmetric` | `x509` and `pki::{asn1, pkcs7, pkcs12, cms, ocsp, cmp, crmf, ts}`. Does **not** enable `pqc`; ML-DSA and SLH-DSA certificates also need `pqc` |
+| `full` | No | `std`, `password`, `marshal`, `asymmetric`, `pqc`, `pki`, `asm` | Full modern cryptography suite |
 | `platform-cert` | No | `std`, `pki` | OS certificate verification & system root store loading (`x509::Store::system`, modeled after Go `crypto/x509.SystemCertPool`) |
 | `asm` | Yes | — | Vetted hardware acceleration: cross-OS `core::arch` SIMD intrinsics + Tier-1 ELF `x86_64`/`aarch64` assembly (see matrix below) |
 | `asm-experimental` | No | `asm` | Experimental assembly backends (Montgomery/RSAZ `bn`, `ec`/`nistz256`, `ed25519`/`x25519`, `ml_dsa` NTT, `sm3`, `sm4`, `xts_avx512`, and `riscv64` assembly) |
@@ -67,6 +68,15 @@ Disable default features to pull in only pure-Rust symmetric primitives, AEADs (
 [dependencies]
 crown = { version = "0.35", default-features = false }
 ```
+
+The full suite (passwords, asymmetric cryptography, post-quantum, and PKI) is one feature:
+
+```toml
+[dependencies]
+crown = { version = "0.35", features = ["full"] }
+```
+
+PKI without post-quantum algorithms is `features = ["pki"]` (`pki` implies `alloc` and `asymmetric`, not `pqc`).
 
 ```rust
 use crown::aead::{Aead, ChaCha20Poly1305};

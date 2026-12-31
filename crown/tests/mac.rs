@@ -1,3 +1,4 @@
+#![cfg(feature = "alloc")]
 //! Golden vectors for the MAC family from the vendored wycheproof and
 //! pyca/cryptography trees: CMAC, GMAC, KMAC, SipHash, Poly1305 and the HMAC
 //! variants that have no wycheproof v0 file.

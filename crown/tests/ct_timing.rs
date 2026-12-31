@@ -1,4 +1,9 @@
-#![cfg(all(feature = "std", feature = "asymmetric", feature = "pqc"))]
+#![cfg(all(
+    feature = "std",
+    feature = "asymmetric",
+    feature = "pqc",
+    feature = "unstable"
+))]
 //! Constant-time Welch's t-test timing regression harness (dudect style).
 //!
 //! Implements Reparaz, Balasch, and Verbauwhede's *dudect* statistical timing

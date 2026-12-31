@@ -1,3 +1,9 @@
+#![cfg(all(
+    feature = "asymmetric",
+    feature = "alloc",
+    feature = "legacy",
+    feature = "unstable"
+))]
 //! Golden-vector gate for asymmetric algorithms: X448, Ed448/Ed448ph,
 //! ECDH (RFC 5903), ECDSA (RFC 6979), DSA (RFC 6979 A.2.2), SM2 (GM/T),
 //! and finite-field DH (MODP-2048).

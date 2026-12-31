@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! Name-matching gate for `Certificate::check_host` / `check_email` /
 //! `check_ip`.
 //!

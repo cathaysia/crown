@@ -20,9 +20,10 @@ default = ["asm"]
 cbindgen = []
 asm = ["crown/asm"]
 asm-experimental = ["asm", "crown/asm-experimental"]
+platform-cert = ["crown/platform-cert"]
 
 [dependencies]
-crown = { workspace = true, features = ["legacy", "unstable"] }
+crown = { workspace = true, features = ["full", "legacy", "unstable"] }
 subtle = { version = "2.4", default-features = false }
 zeroize = { version = "1.8", features = ["alloc"] }
 

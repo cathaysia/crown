@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! CMP integration tests: OpenSSL-generated fixtures and crown-built
 //! messages.
 //!

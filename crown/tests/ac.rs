@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! Attribute certificate (RFC 5755) fixtures copied from the OpenSSL tree.
 
 use crown::error::CryptoError;

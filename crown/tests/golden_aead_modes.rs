@@ -1,3 +1,4 @@
+#![cfg(feature = "alloc")]
 //! Golden-vector gate for AEAD / modes algorithms added after the original
 //! wycheproof suite: AES-GCM-SIV, Ascon-AEAD128, AES Key Wrap (RFC 3394/5649),
 //! Ciphertext Stealing, FF1 (NIST SP 800-38G), and DESX.

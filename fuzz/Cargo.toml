@@ -17,7 +17,7 @@ zeroize = { version = "1.8", features = ["alloc"] }
 
 [dependencies.crown]
 path = "../crown"
-features = ["std", "alloc", "password", "legacy", "unstable", "asm-experimental"]
+features = ["std", "alloc", "password", "marshal", "asymmetric", "pqc", "pki", "legacy", "unstable", "asm-experimental"]
 
 [dependencies.crown-rustls]
 path = "../crown-rustls"

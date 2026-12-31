@@ -46,6 +46,10 @@
 //! configuration), the `envelope` module *(feature `alloc`)* provides
 //! type-erased dispatch wrappers (`EvpHash`, `EvpXof`, `EvpMac`, `EvpAeadCipher`).
 //!
+//! Default features are `std` and `asm` (the fast symmetric, hash, AEAD, MAC,
+//! KDF, and RNG core). Enable `full` for passwords, marshaling, classical
+//! asymmetric cryptography, post-quantum algorithms, and PKI together.
+//!
 //! ## 📚 Library Structure
 //!
 //! ### Core Foundations & Recommended Symmetric Modules (always available)
@@ -64,7 +68,7 @@
 //! - **`password`** *(feature `password`)* — Password hashing (`argon2`, `scrypt`, `pbkdf2`, `bcrypt`)
 //! - **Asymmetric cryptography** *(feature `asymmetric`)* — `ed25519`, `x25519`, `ed448`, `ecdsa`, `ecdh`, `sm2`, `x448` (zero-`alloc`), plus `rsa`, `hpke` (with `alloc`)
 //! - **Post-quantum cryptography** *(feature `pqc`)* — `ml_kem`, `ml_dsa`, `slh_dsa`
-//! - **PKI & Certificates** *(feature `pki`)* — `x509` at the crate root, plus `pki` (`asn1`, `pkcs7`, `pkcs12`, `cms`, `ocsp`, `cmp`, `crmf`, `ts`)
+//! - **PKI & Certificates** *(feature `pki`; does not enable `pqc`)* — `x509` at the crate root, plus `pki` (`asn1`, `pkcs7`, `pkcs12`, `cms`, `ocsp`, `cmp`, `crmf`, `ts`). ML-DSA and SLH-DSA certificates also need `pqc`
 //!
 //! ### Hazardous & Legacy Tiers
 //!
