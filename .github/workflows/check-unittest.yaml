@@ -88,13 +88,16 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly
+          components: llvm-tools-preview
       - name: Install cargo-tarpaulin
         uses: taiki-e/install-action@v2.87.1
         with:
           tool: cargo-tarpaulin
       - name: Run code coverage
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: "1"
         run: |
-          cargo tarpaulin -p crown --timeout 300 --out Html Xml --features "std,alloc,getrandom,rand-core,password,marshal,asymmetric,pqc,pki,platform-cert,asm,asm-experimental,unstable,legacy"
+          cargo tarpaulin -p crown --engine llvm --timeout 900 --out Html Xml --features "std,alloc,getrandom,rand-core,password,marshal,asymmetric,pqc,pki,platform-cert,asm,asm-experimental,unstable,legacy"
       - name: Generate Coverage Summary
         uses: irongut/CodeCoverageSummary@v1.3.0
         with:
