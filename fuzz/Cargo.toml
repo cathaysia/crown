@@ -15,7 +15,7 @@ arbitrary = { version = "1.3", features = ["derive"] }
 
 [dependencies.crown]
 path = "../crown"
-features = ["std", "alloc", "password", "legacy", "unstable"]
+features = ["std", "alloc", "password", "legacy", "unstable", "asm-experimental"]
 
 [dependencies.crown-rustls]
 path = "../crown-rustls"

@@ -87,6 +87,7 @@ jobs:
       - name: run the aarch64 assembly tests under qemu
         run: |
           CPU=max scripts/check-aarch64.sh --lib
+          CPU=max scripts/check-aarch64.sh --test wycheproof_extended
           CPU=cortex-a72 scripts/check-aarch64.sh --lib
 
   # The riscv64 assembly modules (frozen OpenSSL perlasm output, see
@@ -139,3 +140,27 @@ jobs:
       - name: run the riscv64 assembly tests under qemu (baseline)
         run: |
           CPU=rv64 CAPS= scripts/check-riscv64.sh --lib
+
+  # Big-endian execution. Linux x86_64 CI skips the portable `core::arch` paths
+  # behind `crown_x86_64_asm`, and every other emulator here is little-endian,
+  # so s390x under qemu-user is what actually runs the byte-swap branches.
+  check-unitest-s390x:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: setup env
+        run: |
+          sudo apt update -y
+          sudo apt install build-essential gcc cpp libclang-dev gcc-s390x-linux-gnu qemu-user-binfmt -y
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+          targets: s390x-unknown-linux-gnu
+      - name: run big-endian unit tests under qemu
+        run: |
+          export CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_LINKER=s390x-linux-gnu-gcc
+          export CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER="qemu-s390x -L /usr/s390x-linux-gnu"
+          cargo test -p crown --target s390x-unknown-linux-gnu --lib --features "platform-cert,legacy"
