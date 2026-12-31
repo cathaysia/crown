@@ -69,7 +69,16 @@ pub(crate) fn sm2_curve() -> Curve {
 }
 
 /// Streaming pure-stack `ZA = SM3(ENTL || ID || a || b || xG || yG || xA || yA)`.
-pub(crate) fn compute_za_on(c: &StaticCurve, id: &[u8], pub_key: &AffinePoint) -> [u8; 32] {
+pub(crate) fn compute_za_on(
+    c: &StaticCurve,
+    id: &[u8],
+    pub_key: &AffinePoint,
+) -> CryptoResult<[u8; 32]> {
+    // ENTL is a 16-bit bit-length. `id.len() > 8191` would overflow `u16`
+    // (`8192 * 8 == 65536`) and silently truncate the identity binding.
+    if id.len() > 8191 {
+        return Err(CryptoError::InvalidLength);
+    }
     debug_assert!(pub_key.infinity || field::is_on_curve(c, pub_key));
     let mut h = crate::hash::sm3::new_sm3();
     let entl = (id.len() * 8) as u16;
@@ -80,7 +89,7 @@ pub(crate) fn compute_za_on(c: &StaticCurve, id: &[u8], pub_key: &AffinePoint) -
         field::to_be_bytes_padded(val, &mut coord);
         h.update(&coord);
     }
-    h.finalize()
+    Ok(h.finalize())
 }
 
 /// Streaming pure-stack `e = SM3(ZA || M)` as a 4-limb integer.
@@ -140,7 +149,10 @@ impl Sm2Signature {
                 "sm2: signature component is zero",
             ));
         }
-        if r_trim.len() > MAX_FIELD_BYTES || s_trim.len() > MAX_FIELD_BYTES {
+        // SM2-P-256 scalars are 32 bytes. `MAX_FIELD_BYTES` (66) is the
+        // cross-curve ceiling and would accept a component that cannot be a
+        // valid SM2 signature integer.
+        if r_trim.len() > 32 || s_trim.len() > 32 {
             return Err(CryptoError::InvalidSignature(
                 "sm2: signature component too large",
             ));
@@ -249,9 +261,13 @@ impl core::fmt::Debug for Sm2PublicKey {
 }
 
 impl Sm2PublicKey {
-    /// Decode a canonical uncompressed SEC1 public key (`0x04 || x || y`) on SM2-P-256.
+    /// Decode a canonical SEC1 public key on SM2-P-256.
+    ///
+    /// Accepts uncompressed (`0x04 || x || y`, 65 bytes) and compressed
+    /// (`0x02`/`0x03 || x`, 33 bytes) encodings. Infinity, non-canonical
+    /// coordinates, and off-curve points are rejected.
     pub fn from_sec1_bytes(bytes: &[u8]) -> CryptoResult<Self> {
-        let point = field::decode_strict_uncompressed(&field::SM2, bytes)?;
+        let point = field::decode_strict_sec1(&field::SM2, bytes)?;
         Ok(Self { point })
     }
 
@@ -287,7 +303,7 @@ impl Sm2PublicKey {
     }
 
     /// `ZA = SM3(ENTL || ID || a || b || xG || yG || xA || yA)` over SM2-P-256.
-    pub fn compute_za(&self, id: &[u8]) -> [u8; 32] {
+    pub fn compute_za(&self, id: &[u8]) -> CryptoResult<[u8; 32]> {
         compute_za_on(&field::SM2, id, &self.point)
     }
 
@@ -304,7 +320,7 @@ impl Sm2PublicKey {
         ) {
             return Err(CryptoError::AuthenticationFailed);
         }
-        let za = compute_za_on(c, id, &self.point);
+        let za = compute_za_on(c, id, &self.point)?;
         let e = field::sc_reduce_limbs(&digest_e(&za, msg), &c.scalar);
         let t = field::sc_add(&sig.r, &sig.s, c);
         if bool::from(field::limbs_is_zero(&t, ns)) {
@@ -464,7 +480,13 @@ impl Sm2PrivateKey {
         one_plus_d.zeroize();
 
         let pub_key = field::scalar_mul_base(c, &self.d);
-        let za = compute_za_on(c, id, &pub_key);
+        let za = match compute_za_on(c, id, &pub_key) {
+            Ok(za) => za,
+            Err(err) => {
+                inv.zeroize();
+                return Err(err);
+            }
+        };
         let e = field::sc_reduce_limbs(&digest_e(&za, msg), &c.scalar);
 
         for _ in 0..128 {
@@ -694,13 +716,58 @@ mod tests {
         );
         let sk = Sm2PrivateKey::from_bytes(&d_bytes).unwrap();
         let pk = sk.public_key();
-        let za = pk.compute_za(DEFAULT_ID);
+        let za = pk.compute_za(DEFAULT_ID).unwrap();
         let mut expect = [0u8; 32];
         decode_hex_stack(
             "B2E14C5C79C6DF5B85F4FE7ED8DB7A262B9DA7E07CCB0EA9F4747B8CCDA8A4F3",
             &mut expect,
         );
         assert_eq!(za, expect, "ZA");
+
+        // ENTL is a u16 bit length: 8191 bytes is the maximum, 8192 overflows.
+        let id_max = [0u8; 8191];
+        assert!(pk.compute_za(&id_max).is_ok());
+        let id_over = [0u8; 8192];
+        assert_eq!(
+            pk.compute_za(&id_over).unwrap_err(),
+            CryptoError::InvalidLength
+        );
+        assert_eq!(
+            pk.verify(
+                b"m",
+                &id_over,
+                &Sm2Signature::from_limbs(field::limbs_one(), field::limbs_one()).unwrap()
+            )
+            .unwrap_err(),
+            CryptoError::InvalidLength
+        );
+    }
+
+    #[test]
+    fn compressed_sec1_roundtrip() {
+        let mut d_bytes = [0u8; 32];
+        decode_hex_stack(
+            "3945208F7B2144B13F36E38AC6D39F95889393692860B51A42FB81EF4DF7C5B8",
+            &mut d_bytes,
+        );
+        let pk = Sm2PrivateKey::from_bytes(&d_bytes).unwrap().public_key();
+        let mut uncompressed = [0u8; 65];
+        assert_eq!(pk.to_sec1_into(&mut uncompressed).unwrap(), 65);
+        let y_odd = bool::from(field::limbs_is_odd(&pk.affine_point().y));
+        let mut compressed = [0u8; 33];
+        compressed[0] = if y_odd { 0x03 } else { 0x02 };
+        compressed[1..].copy_from_slice(&uncompressed[1..33]);
+        assert_eq!(Sm2PublicKey::from_sec1_bytes(&compressed).unwrap(), pk);
+        compressed[0] ^= 0x01;
+        assert_ne!(Sm2PublicKey::from_sec1_bytes(&compressed).unwrap(), pk);
+        // A 65-byte buffer tagged 0x02 is not a compressed point.
+        let mut wide = [0u8; 65];
+        wide[0] = 0x02;
+        wide[1..].copy_from_slice(&uncompressed[1..]);
+        assert_eq!(
+            Sm2PublicKey::from_sec1_bytes(&wide).unwrap_err(),
+            CryptoError::InvalidKey("ec: bad point encoding")
+        );
     }
 
     struct StagedRng {
@@ -809,7 +876,7 @@ mod tests {
         let sk = Sm2PrivateKey::from_limbs(d).unwrap();
         let pk = sk.public_key();
         let msg = b"sm2 wrap-around regression message";
-        let za = pk.compute_za(DEFAULT_ID);
+        let za = pk.compute_za(DEFAULT_ID).unwrap();
         let e = field::sc_reduce_limbs(&digest_e(&za, msg), &c.scalar);
         let inv_ref = field::sc_inv_ct(&field::sc_add(&d, &field::limbs_one(), c), c);
 
@@ -949,7 +1016,7 @@ mod tests {
 
         assert_eq!(
             Sm2PublicKey::from_sec1_bytes(&[]).unwrap_err(),
-            CryptoError::InvalidKey("ec: bad point encoding")
+            CryptoError::InvalidKey("ec: empty point encoding")
         );
         assert_eq!(
             Sm2PublicKey::from_sec1_bytes(&[0x00]).unwrap_err(),
@@ -1034,6 +1101,10 @@ mod tests {
         assert_eq!(
             Sm2Signature::from_components(&[1], &[0; 32]).unwrap_err(),
             CryptoError::InvalidSignature("sm2: signature component is zero")
+        );
+        assert_eq!(
+            Sm2Signature::from_components(&[1u8; 33], &[1]).unwrap_err(),
+            CryptoError::InvalidSignature("sm2: signature component too large")
         );
         assert_eq!(
             Sm2Signature::from_fixed_bytes(&[1u8; 63]).unwrap_err(),

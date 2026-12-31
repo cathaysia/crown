@@ -700,6 +700,7 @@ fn k_pke_encrypt(ek: &[u8], m: &[u8; 32], r: &[u8; 32], p: &Params) -> Vec<u8> {
             p.du,
             &mut ct[i * 32 * p.du as usize..(i + 1) * 32 * p.du as usize],
         );
+        c.zeroize();
     }
     let off = 32 * p.du as usize * k;
     let mut c = zero();
@@ -707,6 +708,11 @@ fn k_pke_encrypt(ek: &[u8], m: &[u8; 32], r: &[u8; 32], p: &Params) -> Vec<u8> {
         c[j] = compress(v[j], p.dv);
     }
     encode_poly(&c, p.dv, &mut ct[off..]);
+    c.zeroize();
+    for poly in &mut u {
+        poly.zeroize();
+    }
+    v.zeroize();
     ct
 }
 

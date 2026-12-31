@@ -305,8 +305,8 @@ pub(crate) fn key_agree_on_into(
     field::to_be_bytes_padded(&u.y, &mut *yu);
     u.zeroize();
 
-    let za = compute_za_on(c, input.id, input.static_pub);
-    let zb = compute_za_on(c, input.peer_id, input.peer_static_pub);
+    let za = compute_za_on(c, input.id, input.static_pub)?;
+    let zb = compute_za_on(c, input.peer_id, input.peer_static_pub)?;
     let (z_first, z_second) = if input.is_initiator {
         (&za, &zb)
     } else {
@@ -684,8 +684,8 @@ mod tests {
             let x_bar_b = reduce_x_bar(&r_b_pub.x);
             let t_b_ref = field::sc_add(&d_b, &field::sc_mul(&x_bar_b, &r_b, c), c);
             let u_ref = field::scalar_mul_base(c, &field::sc_mul(&t_a_ref, &t_b_ref, c));
-            let za = compute_za_on(c, b"alice", &p_a);
-            let zb = compute_za_on(c, b"bob", &p_b);
+            let za = compute_za_on(c, b"alice", &p_a).unwrap();
+            let zb = compute_za_on(c, b"bob", &p_b).unwrap();
             let mut z_ref = [0u8; 128];
             field::to_be_bytes_padded(&u_ref.x, &mut z_ref[0..32]);
             field::to_be_bytes_padded(&u_ref.y, &mut z_ref[32..64]);

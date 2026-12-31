@@ -516,8 +516,11 @@ pub(crate) fn encode_prehashed_oid(oid_der: &[u8], ph: &[u8], ctx: &[u8]) -> Cry
     Ok(out)
 }
 
-/// Parse an encoded private key into expanded form (also derives `tr` by
-/// recomputing the public key — see FIPS 204 Algorithm 25).
+/// Parse an encoded private key into expanded form.
+///
+/// Coefficient bounds are enforced by FIPS 204 Algorithm 25 `skDecode`. The
+/// embedded `tr` is returned as stored; [`validate_priv`] checks
+/// `tr == SHAKE256(pk, 64)`.
 pub(crate) fn expand_priv(p: &Params, sk: &[u8]) -> CryptoResult<ExpandedPriv> {
     let (rho, k_seed, tr, s1, s2, t0) = sk_decode(sk, p.eta, p.l, p.k)
         .ok_or(CryptoError::InvalidKey("ml-dsa invalid private key"))?;
@@ -529,6 +532,24 @@ pub(crate) fn expand_priv(p: &Params, sk: &[u8]) -> CryptoResult<ExpandedPriv> {
         s2,
         t0,
     })
+}
+
+/// Reject a private key whose embedded `tr` is not `SHAKE256(pk, 64)` for the
+/// public key recomputed from `(rho, s1, s2)` (FIPS 204 `pkEncode`).
+pub(crate) fn validate_priv(p: &Params, sk: &[u8]) -> CryptoResult<()> {
+    let expanded = expand_priv(p, sk)?;
+    let (t1, mut t0_check) = public_from_private(p, &expanded.rho, &expanded.s1, &expanded.s2);
+    zeroize_polys(&mut t0_check);
+    let pk = pk_encode(&expanded.rho, &t1);
+    let mut tr = [0u8; TR_BYTES];
+    shake256_xof(&[&pk], &mut tr);
+    let ok = constant_time_eq(&tr, &expanded.tr);
+    tr.zeroize();
+    if ok {
+        Ok(())
+    } else {
+        Err(CryptoError::InvalidKey("ml-dsa private key tr mismatch"))
+    }
 }
 
 /// Parse an encoded public key into expanded form; `tr = SHAKE256(pk, 64)`.

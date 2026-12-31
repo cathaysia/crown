@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 
 use crate::core::{ExtendableOutput, Update, XofReader};
 use crate::hash::sha3::{new_shake128, new_shake256};
+use zeroize::{Zeroize, Zeroizing};
 
 use super::ntt::{mod_sub, ntt};
 use super::params::{ETA_4, GAMMA1_19, N, PRIV_SEED_BYTES, Q, RHO_BYTES, RHO_PRIME_BYTES};
@@ -90,6 +91,7 @@ fn rej_bounded_poly(eta: u32, seed: &[u8]) -> Poly {
                     out.coeff[j] = c;
                     j += 1;
                     if j >= N {
+                        block.zeroize();
                         return out;
                     }
                 }
@@ -133,6 +135,7 @@ pub(crate) fn expand_s(
     };
     let s1: Vec<Poly> = (0..l).map(|_| next()).collect();
     let s2: Vec<Poly> = (0..k).map(|_| next()).collect();
+    derived.zeroize();
     (s1, s2)
 }
 
@@ -145,7 +148,7 @@ pub(crate) fn expand_mask(seed: &[u8], gamma1: u32) -> Poly {
     } else {
         32 * 18
     };
-    let mut buf = vec![0u8; buf_len];
+    let mut buf = Zeroizing::new(vec![0u8; buf_len]);
     let mut shake = new_shake256();
     shake.update(seed);
     shake.finalize_xof().squeeze(&mut buf);
@@ -198,14 +201,16 @@ pub(crate) fn expand_mask_vector(
 ) -> Vec<Poly> {
     let mut derived = [0u8; RHO_PRIME_BYTES + 2];
     derived[..RHO_PRIME_BYTES].copy_from_slice(rho_prime);
-    (0..l)
+    let out: Vec<Poly> = (0..l)
         .map(|i| {
             let index = kappa + i as u32;
             derived[RHO_PRIME_BYTES] = (index & 0xff) as u8;
             derived[RHO_PRIME_BYTES + 1] = ((index >> 8) & 0xff) as u8;
             expand_mask(&derived, gamma1)
         })
-        .collect()
+        .collect();
+    derived.zeroize();
+    out
 }
 
 /// FIPS 204 Algorithm 29 `SampleInBall`: polynomial with `tau` coefficients

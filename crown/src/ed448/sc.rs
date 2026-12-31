@@ -6,6 +6,7 @@
 //! bit by bit with a conditional subtract, mirroring [`crate::ed25519::sc`].
 
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+use zeroize::Zeroize;
 
 /// The group order `L`, little-endian (57 bytes).
 pub const L: [u8; 57] = [
@@ -51,7 +52,9 @@ pub fn reduce_wide(wide: &[u8; 114]) -> [u8; 57] {
         let ge = ct_ge_l(&acc);
         ct_sub_l(&mut acc, ge);
     }
-    acc
+    let out = acc;
+    acc.zeroize();
+    out
 }
 
 /// Multiply two 57-byte little-endian integers into 114 little-endian bytes
@@ -61,14 +64,17 @@ fn mul_wide(a: &[u8; 57], b: &[u8; 57]) -> [u8; 114] {
     for i in 0..57 {
         let mut carry = 0u16;
         for j in 0..57 {
-            let t = r[i + j] as u16 + (a[i] as u16) * (b[j] as u16) + carry;
+            let mut t = r[i + j] as u16 + (a[i] as u16) * (b[j] as u16) + carry;
             r[i + j] = t as u8;
             carry = t >> 8;
+            t.zeroize();
         }
         // r[i + 57] is always zero before row `i` finishes, and carry < 2^8.
         r[i + 57] = carry as u8;
     }
-    r
+    let out = r;
+    r.zeroize();
+    out
 }
 
 fn add_wide(wide: &mut [u8; 114], addend: &[u8; 57]) {
@@ -89,7 +95,9 @@ fn add_wide(wide: &mut [u8; 114], addend: &[u8; 57]) {
 pub fn muladd(a: &[u8; 57], b: &[u8; 57], c: &[u8; 57]) -> [u8; 57] {
     let mut wide = mul_wide(a, b);
     add_wide(&mut wide, c);
-    reduce_wide(&wide)
+    let out = reduce_wide(&wide);
+    wide.zeroize();
+    out
 }
 
 /// 1 if `s` is a canonical scalar (`s < L`), 0 otherwise (variable time;

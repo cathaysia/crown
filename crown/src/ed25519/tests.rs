@@ -1811,3 +1811,112 @@ mod asm_tests {
         let _ = asm::fe64_eligible();
     }
 }
+
+/// Mixed-order `A = [a]B + T_2` must agree with `verify_strict` for every
+/// random batch weight. Reducing `z*k` mod `L` flips the order-2 component
+/// whenever `z*k` and `z*k mod L` have different parity (`L` is odd), so a
+/// mod-`L` batch both accepts forgeries and rejects valid signatures about
+/// half the time.
+#[test]
+fn verify_batch_matches_verify_strict_on_mixed_order_torsion() {
+    let t2 = ge::from_bytes_canonical(&to32(SMALL_ORDER_POINTS[1].0)).unwrap();
+    let mut acc = ge::P3::identity();
+    acc = ge::add(&acc, &t2);
+    assert!(!acc.is_identity());
+    acc = ge::add(&acc, &t2);
+    assert!(acc.is_identity(), "T_2 must have order 2");
+
+    let secret = Ed25519PrivateKey::from_bytes(to32(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    ));
+    let a_scalar = clamped_scalar_from_secret(&secret);
+    let mixed_a = ge::add(&ge::scalarmult_base(&a_scalar), &t2);
+    assert!(!mixed_a.is_small_order());
+    let mixed_pk = Ed25519PublicKey::from_bytes(ge::to_bytes(&mixed_a));
+
+    let mut r_scalar = [0u8; 32];
+    r_scalar[0] = 9;
+    let r_pt = ge::scalarmult_base(&r_scalar);
+    assert!(!r_pt.is_small_order());
+    let r_bytes = ge::to_bytes(&r_pt);
+
+    let mut valid = None;
+    let mut forged = None;
+    let mut valid_b = None;
+    for ctr in 0u32..4096 {
+        let msg = ctr.to_le_bytes();
+        let k = sc::reduce_wide(&sha512(&[&r_bytes, mixed_pk.as_bytes(), &msg]));
+        let s = sc::muladd(&k, &a_scalar, &r_scalar);
+        let mut sig_bytes = [0u8; SIGNATURE_SIZE];
+        sig_bytes[..32].copy_from_slice(&r_bytes);
+        sig_bytes[32..].copy_from_slice(&s);
+        let sig = Ed25519Signature::from_bytes(sig_bytes);
+        if k[0] & 1 == 0 {
+            assert_eq!(mixed_pk.verify_strict(&msg, &sig), Ok(()));
+            if valid.is_none() {
+                valid = Some((sig, msg));
+            } else if valid_b.is_none() && valid.as_ref().is_some_and(|(_, seen)| *seen != msg) {
+                valid_b = Some((sig, msg));
+            }
+        } else if forged.is_none() {
+            assert_eq!(
+                mixed_pk.verify_strict(&msg, &sig),
+                Err(CryptoError::AuthenticationFailed)
+            );
+            forged = Some((sig, msg));
+        }
+        if valid.is_some() && valid_b.is_some() && forged.is_some() {
+            break;
+        }
+    }
+    let (valid_sig, valid_msg) = valid.expect("even k");
+    let (valid_sig_b, valid_msg_b) = valid_b.expect("second even k");
+    let (forged_sig, forged_msg) = forged.expect("odd k");
+
+    let honest = Ed25519PrivateKey::from_bytes(to32(
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+    ));
+    let honest_pk = honest.public_key();
+    let honest_msg = b"batch companion";
+    let honest_sig = honest.sign(honest_msg);
+
+    let batches: [&[(&Ed25519PublicKey, &Ed25519Signature, &[u8])]; 4] = [
+        &[
+            (&honest_pk, &honest_sig, honest_msg.as_slice()),
+            (&mixed_pk, &valid_sig, valid_msg.as_slice()),
+        ],
+        &[
+            (&mixed_pk, &valid_sig, valid_msg.as_slice()),
+            (&mixed_pk, &valid_sig_b, valid_msg_b.as_slice()),
+        ],
+        &[
+            (&honest_pk, &honest_sig, honest_msg.as_slice()),
+            (&mixed_pk, &forged_sig, forged_msg.as_slice()),
+        ],
+        &[
+            (&mixed_pk, &valid_sig, valid_msg.as_slice()),
+            (&mixed_pk, &forged_sig, forged_msg.as_slice()),
+        ],
+    ];
+    let expect_ok = [true, true, false, false];
+
+    for seed in 0..24u64 {
+        for (batch, ok) in batches.iter().zip(expect_ok) {
+            let mut rng = TestRng::new(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x0ed2_5519);
+            let got = verify_batch(batch, &mut rng);
+            let strict_ok = batch
+                .iter()
+                .all(|(pk, sig, msg)| pk.verify_strict(msg, sig).is_ok());
+            assert_eq!(ok, strict_ok);
+            if strict_ok {
+                assert_eq!(got, Ok(()), "seed {seed} valid mixed-order batch");
+            } else {
+                assert_eq!(
+                    got,
+                    Err(CryptoError::AuthenticationFailed),
+                    "seed {seed} forged mixed-order batch"
+                );
+            }
+        }
+    }
+}

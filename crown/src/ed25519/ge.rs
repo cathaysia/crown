@@ -9,6 +9,7 @@ use crate::utils::subtle::constant_time_eq;
 #[cfg(feature = "std")]
 use alloc::boxed::Box;
 use subtle::{ConditionallySelectable, ConstantTimeEq};
+use zeroize::Zeroize;
 
 /// d = -121665/121666 as 51-bit limbs.
 pub const D: Fe = [
@@ -42,6 +43,15 @@ pub struct P3 {
     pub y: Fe,
     pub z: Fe,
     pub t: Fe,
+}
+
+impl Zeroize for P3 {
+    fn zeroize(&mut self) {
+        self.x.zeroize();
+        self.y.zeroize();
+        self.z.zeroize();
+        self.t.zeroize();
+    }
 }
 
 impl P3 {
@@ -231,10 +241,13 @@ pub fn scalarmult_base(scalar: &[u8; 32]) -> P3 {
         for w in (0..64).rev() {
             let byte = scalar[w / 2];
             let nibble = if w % 2 == 0 { byte & 0x0f } else { byte >> 4 };
-            let entry = ct_select_table(&table[w], nibble);
+            let mut entry = ct_select_table(&table[w], nibble);
             r = add(&r, &entry);
+            entry.zeroize();
         }
-        r
+        let out = r;
+        r.zeroize();
+        out
     }
     #[cfg(not(feature = "std"))]
     {
@@ -287,10 +300,14 @@ fn scalarmult_bytes(p: &P3, scalar: &[u8]) -> P3 {
         for _ in 0..4 {
             r = dbl(&r);
         }
-        let t = ct_select_table(&table, nibble);
+        let mut t = ct_select_table(&table, nibble);
         r = add(&r, &t);
+        t.zeroize();
     }
-    r
+    table.zeroize();
+    let out = r;
+    r.zeroize();
+    out
 }
 
 /// Constant-time scalar multiplication with 4-bit windows.

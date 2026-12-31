@@ -1436,3 +1436,117 @@ fn private_key_debug_is_redacted_and_zeroize_clears_bytes() {
     assert_eq!(sk.0, [0u8; SECRET_KEY_SIZE]);
     assert_ne!(sk, sk_clone);
 }
+
+/// Mixed-order `A = [a]B + T_2` must agree with `verify_strict` for every
+/// random batch weight. Reducing `z*k` mod `L` moves the order-2 component
+/// whenever `z*k` and `z*k mod L` differ mod 2 (`L` is odd).
+#[test]
+fn verify_batch_matches_verify_strict_on_mixed_order_torsion() {
+    let t2_enc = small_order_points()[1].0;
+    let t2 = ge::from_bytes_canonical(&t2_enc).unwrap();
+    let mut acc = ge::add(&ge::P3::identity(), &t2);
+    assert!(!acc.is_identity());
+    acc = ge::add(&acc, &t2);
+    assert!(acc.is_identity(), "T_2 must have order 2");
+
+    let secret = [0x42u8; SECRET_KEY_SIZE];
+    let (a_scalar, _) = expand_seed(&secret);
+    let mixed_a = ge::add(&ge::scalarmult_base(&a_scalar), &t2);
+    assert!(!mixed_a.is_small_order());
+    let mixed_pk = Ed448PublicKey::from_bytes(ge::to_bytes(&mixed_a));
+
+    let mut r_scalar = [0u8; 57];
+    r_scalar[0] = 9;
+    let r_pt = ge::scalarmult_base(&r_scalar);
+    assert!(!r_pt.is_small_order());
+    let r_bytes = ge::to_bytes(&r_pt);
+    let ctx = b"";
+    let dom_len = dom4_len_byte(0, ctx);
+
+    let mut valid = None;
+    let mut valid_b = None;
+    let mut forged = None;
+    for ctr in 0u32..4096 {
+        let msg = ctr.to_le_bytes();
+        let k = sc::reduce_wide(&shake256(&[
+            b"SigEd448",
+            &dom_len,
+            ctx,
+            &r_bytes,
+            mixed_pk.as_bytes(),
+            &msg,
+        ]));
+        let s = sc::muladd(&k, &a_scalar, &r_scalar);
+        let mut sig_bytes = [0u8; SIGNATURE_SIZE];
+        sig_bytes[..57].copy_from_slice(&r_bytes);
+        sig_bytes[57..].copy_from_slice(&s);
+        let sig = Ed448Signature::from_bytes(sig_bytes);
+        if k[0] & 1 == 0 {
+            assert_eq!(mixed_pk.verify_strict(&msg, ctx, &sig), Ok(()));
+            if valid.is_none() {
+                valid = Some((sig, msg));
+            } else if valid_b.is_none() {
+                valid_b = Some((sig, msg));
+            }
+        } else if forged.is_none() {
+            assert_eq!(
+                mixed_pk.verify_strict(&msg, ctx, &sig),
+                Err(CryptoError::AuthenticationFailed)
+            );
+            forged = Some((sig, msg));
+        }
+        if valid.is_some() && valid_b.is_some() && forged.is_some() {
+            break;
+        }
+    }
+    let (valid_sig, valid_msg) = valid.expect("even k");
+    let (valid_sig_b, valid_msg_b) = valid_b.expect("second even k");
+    let (forged_sig, forged_msg) = forged.expect("odd k");
+
+    let honest = Ed448PrivateKey::from_bytes([0x55u8; SECRET_KEY_SIZE]);
+    let honest_pk = honest.public_key();
+    let honest_msg = b"ed448 batch companion";
+    let honest_sig = honest.sign(honest_msg, ctx).unwrap();
+
+    type Item<'a> = (&'a Ed448PublicKey, &'a Ed448Signature, &'a [u8], &'a [u8]);
+    let valid_with_honest: [Item<'_>; 2] = [
+        (&honest_pk, &honest_sig, honest_msg, ctx),
+        (&mixed_pk, &valid_sig, valid_msg.as_slice(), ctx),
+    ];
+    let two_valid: [Item<'_>; 2] = [
+        (&mixed_pk, &valid_sig, valid_msg.as_slice(), ctx),
+        (&mixed_pk, &valid_sig_b, valid_msg_b.as_slice(), ctx),
+    ];
+    let forged_with_honest: [Item<'_>; 2] = [
+        (&honest_pk, &honest_sig, honest_msg, ctx),
+        (&mixed_pk, &forged_sig, forged_msg.as_slice(), ctx),
+    ];
+    let mixed_pair: [Item<'_>; 2] = [
+        (&mixed_pk, &valid_sig, valid_msg.as_slice(), ctx),
+        (&mixed_pk, &forged_sig, forged_msg.as_slice(), ctx),
+    ];
+
+    for seed in 0..12u64 {
+        let mut rng = TestRng::new(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x0448);
+        assert_eq!(
+            verify_batch(&valid_with_honest, &mut rng),
+            Ok(()),
+            "seed {seed}"
+        );
+        assert_eq!(
+            verify_batch(&two_valid, &mut TestRng::new(seed ^ 0x1111)),
+            Ok(()),
+            "seed {seed}"
+        );
+        assert_eq!(
+            verify_batch(&forged_with_honest, &mut TestRng::new(seed ^ 0x2222)),
+            Err(CryptoError::AuthenticationFailed),
+            "seed {seed}"
+        );
+        assert_eq!(
+            verify_batch(&mixed_pair, &mut TestRng::new(seed ^ 0x3333)),
+            Err(CryptoError::AuthenticationFailed),
+            "seed {seed}"
+        );
+    }
+}

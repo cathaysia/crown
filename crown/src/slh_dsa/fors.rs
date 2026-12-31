@@ -6,6 +6,7 @@
 use super::adrs::{Adrs, TYPE_FORS_PRF, TYPE_FORS_ROOTS};
 use super::hash;
 use super::params::{Params, MAX_N};
+use zeroize::Zeroize;
 
 /// FIPS 205 Algorithm 4 `base_2b`.
 ///
@@ -59,6 +60,7 @@ fn fors_node(
         adrs.set_tree_height(0);
         adrs.set_tree_index(node_id);
         hash::f(p, pk_seed, adrs, &sk[..n], out);
+        sk.zeroize();
     } else {
         let mut lnode = [0u8; MAX_N];
         let mut rnode = [0u8; MAX_N];
