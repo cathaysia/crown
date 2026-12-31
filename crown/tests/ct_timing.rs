@@ -31,6 +31,7 @@ use crown::aead::Aead;
 use crown::core::Update;
 use crown::ecdsa::{CurveId, EcdsaPrivateKey, EcdsaSignature};
 use crown::ed25519::{self, Ed25519PrivateKey, Ed25519Signature};
+use crown::envelope::EvpHash;
 use crown::error::{CryptoError, CryptoResult};
 use crown::hazmat::block::aes::Aes;
 use crown::hazmat::block::BlockCipher;
@@ -443,8 +444,10 @@ struct Rsa1024CrtExpCase {
 }
 
 /// Directly exercises the 1024-bit CRT half exponentiation `base^exp mod p`
-/// (`Bn::mod_pow_odd_consttime`), contrasting an extreme low-Hamming-weight
-/// secret exponent (`2^1023 + 1`, 2 set bits) against random 1024-bit exponents.
+/// (`Bn::mod_pow_odd_consttime`), contrasting a short exponent (16 bytes, two
+/// limbs, so the 1024-bit view is leading-zero limbs) against a full 16-limb
+/// exponent. A fixture that only varies Hamming weight inside a fixed limb
+/// count misses a `limbs.len()` leak.
 struct Rsa1024CrtExpFixture {
     p: Bn,
     classes: [Vec<Rsa1024CrtExpCase>; 2],
@@ -457,11 +460,6 @@ impl Rsa1024CrtExpFixture {
         let p = Bn::from_be_bytes(&p_bytes);
         assert_eq!(p.bit_len(), 1024, "expected 1024-bit RSA-2048 CRT prime");
 
-        let mut low_hw_exp = [0u8; 128];
-        low_hw_exp[0] = 0x80;
-        low_hw_exp[127] = 0x01;
-        let exp0 = Bn::from_be_bytes(&low_hw_exp);
-
         let mut rng = SplitMix64::new(0x0204_8003);
         let mut c0 = Vec::with_capacity(pool);
         let mut c1 = Vec::with_capacity(pool);
@@ -471,6 +469,12 @@ impl Rsa1024CrtExpFixture {
             base_bytes[0] &= 0x3f; // strictly < p
             let base = Bn::from_be_bytes(&base_bytes);
 
+            // Class 0: 16-byte exponent. Parsed, this is two limbs, not sixteen.
+            let mut exp0_bytes = [0u8; 16];
+            rng.fill_bytes(&mut exp0_bytes);
+            exp0_bytes[0] |= 0x80;
+            exp0_bytes[15] |= 1;
+
             let mut exp1_bytes = [0u8; 128];
             rng.fill_bytes(&mut exp1_bytes);
             exp1_bytes[0] = (exp1_bytes[0] & 0x3f) | 0x40; // < p, full 16 limbs
@@ -478,7 +482,7 @@ impl Rsa1024CrtExpFixture {
 
             c0.push(Rsa1024CrtExpCase {
                 base: base.clone(),
-                exp: exp0.clone(),
+                exp: Bn::from_be_bytes(&exp0_bytes),
             });
             c1.push(Rsa1024CrtExpCase {
                 base,
@@ -503,12 +507,24 @@ impl Rsa1024CrtExpFixture {
     }
 }
 
-/// Exercises RSA-2048 CRT PKCS#1 v1.5 decryption across two invalid-padding
-/// classes (wrong `00 02` header vs valid `00 02` header with short PS < 8)
-/// sharing one key and identical error return path (Marvin / Bleichenbacher).
+struct Rsa2048OracleCase {
+    pkcs1_ct: Vec<u8>,
+    oaep_ct: Vec<u8>,
+    /// Session key recovered on the valid class. The invalid class must leave
+    /// the caller buffer untouched.
+    session_key: Vec<u8>,
+    oaep_msg: Vec<u8>,
+    valid: bool,
+}
+
+/// RSA-2048 CRT decryption oracle: valid PKCS#1 v1.5 session-key padding and
+/// valid OAEP versus invalid padding on both, sharing one key.
+///
+/// Session-key rejection returns `Ok` and leaves the fallback buffer
+/// unchanged (implicit rejection). OAEP rejection returns `Err`.
 struct Rsa2048Pkcs1OracleFixture {
     key: RsaPrivateKey,
-    classes: [Vec<Vec<u8>>; 2],
+    classes: [Vec<Rsa2048OracleCase>; 2],
 }
 
 impl Rsa2048Pkcs1OracleFixture {
@@ -532,25 +548,54 @@ impl Rsa2048Pkcs1OracleFixture {
         let mut c0 = Vec::with_capacity(pool);
         let mut c1 = Vec::with_capacity(pool);
         for _ in 0..pool {
-            // Class 0: invalid header (0x01 0x02 ...), strictly < n.
-            let mut em0 = vec![0u8; 256];
-            rng.fill_bytes(&mut em0);
-            em0[0] = 0x01;
-            em0[1] = 0x02;
-            c0.push(key.public().encrypt_raw(&em0).unwrap());
-
-            // Class 1: valid 0x00 0x02 header, but 0x00 separator too early (idx 5 < 10).
-            let mut em1 = vec![0u8; 256];
-            rng.fill_bytes(&mut em1);
-            em1[0] = 0x00;
-            em1[1] = 0x02;
-            for b in &mut em1[2..5] {
+            let session_len = 32;
+            let mut session = vec![0u8; session_len];
+            rng.fill_bytes(&mut session);
+            // sep_pos = k - session_len - 1 = 223, PS is em[2..223] (221 bytes).
+            let mut em_ok = vec![0u8; 256];
+            em_ok[0] = 0x00;
+            em_ok[1] = 0x02;
+            rng.fill_bytes(&mut em_ok[2..223]);
+            for b in &mut em_ok[2..223] {
                 if *b == 0 {
                     *b = 0xff;
                 }
             }
-            em1[5] = 0x00;
-            c1.push(key.public().encrypt_raw(&em1).unwrap());
+            em_ok[223] = 0x00;
+            em_ok[224..].copy_from_slice(&session);
+            let pkcs1_ok = key.public().encrypt_raw(&em_ok).unwrap();
+
+            let mut oaep_msg = vec![0u8; 16];
+            rng.fill_bytes(&mut oaep_msg);
+            let oaep_ok = key
+                .public()
+                .encrypt_oaep(EvpHash::new_sha256, &mut rng, &oaep_msg)
+                .unwrap();
+            c0.push(Rsa2048OracleCase {
+                pkcs1_ct: pkcs1_ok,
+                oaep_ct: oaep_ok,
+                session_key: session,
+                oaep_msg,
+                valid: true,
+            });
+
+            // Invalid PKCS#1 header and a raw block that is not OAEP.
+            let mut em_bad = vec![0u8; 256];
+            rng.fill_bytes(&mut em_bad);
+            em_bad[0] = 0x00;
+            em_bad[1] = 0x01;
+            let pkcs1_bad = key.public().encrypt_raw(&em_bad).unwrap();
+            let mut raw = vec![0u8; 256];
+            rng.fill_bytes(&mut raw);
+            raw[0] = 0x00;
+            let oaep_bad = key.public().encrypt_raw(&raw).unwrap();
+            c1.push(Rsa2048OracleCase {
+                pkcs1_ct: pkcs1_bad,
+                oaep_ct: oaep_bad,
+                session_key: Vec::new(),
+                oaep_msg: Vec::new(),
+                valid: false,
+            });
         }
 
         Self {
@@ -559,14 +604,34 @@ impl Rsa2048Pkcs1OracleFixture {
         }
     }
 
-    fn exec_once(&self, class: usize, idx: usize, rng: &mut impl CryptoRng) -> bool {
+    /// Returns `(session_key_ok, oaep_ok)` for the class's expected behavior.
+    fn exec_once(&self, class: usize, idx: usize, rng: &mut impl CryptoRng) -> (bool, bool) {
         let pool = &self.classes[class];
-        let ct = pool[idx % pool.len()].as_slice();
-        black_box(
-            self.key
-                .decrypt_pkcs1v15_blinded(black_box(ct), rng)
-                .is_err(),
-        )
+        let case = &pool[idx % pool.len()];
+        let fallback = vec![0xa5u8; 32];
+        let mut buf = fallback.clone();
+        let session_res = self.key.decrypt_pkcs1v15_session_key_blinded(
+            black_box(case.pkcs1_ct.as_slice()),
+            &mut buf,
+            rng,
+        );
+        let session_ok = if case.valid {
+            session_res.is_ok() && buf == case.session_key
+        } else {
+            // Implicit rejection: Ok, and the fallback key is left unchanged.
+            session_res.is_ok() && buf == fallback
+        };
+        let oaep_res = self.key.decrypt_oaep_blinded(
+            EvpHash::new_sha256,
+            black_box(case.oaep_ct.as_slice()),
+            rng,
+        );
+        let oaep_ok = if case.valid {
+            oaep_res.ok().as_deref() == Some(case.oaep_msg.as_slice())
+        } else {
+            oaep_res.is_err()
+        };
+        (black_box(session_ok), black_box(oaep_ok))
     }
 }
 
@@ -933,8 +998,13 @@ fn smoke_test_all_ct_fixtures() {
 
     let rsa_oracle = Rsa2048Pkcs1OracleFixture::new(2);
     let mut blind_rng = SplitMix64::new(0x0b11_d004);
-    assert!(rsa_oracle.exec_once(0, 0, &mut blind_rng));
-    assert!(rsa_oracle.exec_once(1, 0, &mut blind_rng));
+    let (session_ok, oaep_ok) = rsa_oracle.exec_once(0, 0, &mut blind_rng);
+    assert!(session_ok && oaep_ok, "valid PKCS#1 session key and OAEP");
+    let (session_ok, oaep_ok) = rsa_oracle.exec_once(1, 0, &mut blind_rng);
+    assert!(
+        session_ok && oaep_ok,
+        "invalid padding: session key unchanged, OAEP rejected"
+    );
 
     // 4. ECDSA P-256 sign (and verify both classes)
     let ecdsa_fix = EcdsaP256Fixture::new(2);

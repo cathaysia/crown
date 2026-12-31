@@ -1,8 +1,14 @@
 //! Minimal DER support for PKCS#1 RSAPublicKey/RSAPrivateKey structures
 //! (RFC 8017), enough to interoperate with OpenSSL's `rsa_asn1.c` encoders.
+//!
+//! The parser enforces DER's minimal encodings: no negative or empty
+//! INTEGERs, no redundant leading `0x00`, no non-minimal length forms, and
+//! no trailing bytes inside or after a SEQUENCE. Buffers that hold private
+//! key material are zeroized when dropped on the error path.
 
 use crate::error::{CryptoError, CryptoResult};
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 /// The eight PKCS#1 private key components: n, e, d, p, q, dp, dq, qinv.
 pub type RsaPrivateComponents = (
@@ -15,6 +21,26 @@ pub type RsaPrivateComponents = (
     Vec<u8>,
     Vec<u8>,
 );
+
+/// Heap bytes that are wiped on drop. Success paths take the vector out
+/// with [`Scrub::into_vec`] so only the abandoned copy is cleared.
+struct Scrub(Vec<u8>);
+
+impl Drop for Scrub {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Scrub {
+    fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    fn into_vec(mut self) -> Vec<u8> {
+        core::mem::take(&mut self.0)
+    }
+}
 
 fn encode_len(len: usize) -> Vec<u8> {
     if len < 0x80 {
@@ -61,7 +87,9 @@ pub fn encode_integer(magnitude: &[u8]) -> Vec<u8> {
         v.push(0x00);
     }
     v.extend_from_slice(content);
-    encode_tlv(0x02, &v)
+    let out = encode_tlv(0x02, &v);
+    v.zeroize();
+    out
 }
 
 /// A minimal recursive DER parser.
@@ -82,6 +110,10 @@ impl<'a> Parser<'a> {
     }
 
     /// Read one TLV; returns `(tag, content)`.
+    ///
+    /// Rejects indefinite lengths and non-minimal length encodings (long form
+    /// for a value that fits in short form, or a length whose leading byte is
+    /// zero).
     pub fn next_tlv(&mut self) -> CryptoResult<(u8, &'a [u8])> {
         if self.data.len() < 2 {
             return Err(CryptoError::Asn1Error("der: truncated"));
@@ -92,12 +124,20 @@ impl<'a> Parser<'a> {
             (1, b1)
         } else {
             let n = b1 & 0x7f;
-            if n == 0 || n > 4 || self.data.len() < 1 + 1 + n {
+            if n == 0 || n > 4 || self.data.len() < 2 + n {
                 return Err(CryptoError::Asn1Error("der: bad length"));
+            }
+            // DER forbids a leading 0x00 in the length (non-minimal long form).
+            if self.data[2] == 0 {
+                return Err(CryptoError::Asn1Error("der: non-minimal length"));
             }
             let mut v = 0usize;
             for i in 0..n {
                 v = (v << 8) | self.data[2 + i] as usize;
+            }
+            // Long form is illegal when the short form would have fit.
+            if v < 0x80 {
+                return Err(CryptoError::Asn1Error("der: non-minimal length"));
             }
             (1 + n, v)
         };
@@ -128,16 +168,27 @@ impl<'a> Parser<'a> {
     }
 
     /// Read a TLV with the given tag and return its content.
+    ///
+    /// INTEGER contents (`expect == 0x02`) must be non-empty, non-negative,
+    /// and minimal: a leading `0x00` is accepted only when the next byte has
+    /// its high bit set.
     pub fn read_integer_of_tag(&mut self, expect: u8) -> CryptoResult<Vec<u8>> {
         let (tag, content) = self.next_tlv()?;
         if tag != expect {
             return Err(CryptoError::Asn1Error("der: unexpected tag"));
         }
-        let mut v = content;
-        while expect == 0x02 && v.len() > 1 && v[0] == 0x00 && v[1] & 0x80 == 0 {
-            v = &v[1..];
+        if expect == 0x02 {
+            if content.is_empty() {
+                return Err(CryptoError::Asn1Error("der: empty integer"));
+            }
+            if content[0] & 0x80 != 0 {
+                return Err(CryptoError::Asn1Error("der: negative integer"));
+            }
+            if content.len() > 1 && content[0] == 0x00 && content[1] & 0x80 == 0 {
+                return Err(CryptoError::Asn1Error("der: non-minimal integer"));
+            }
         }
-        Ok(v.to_vec())
+        Ok(content.to_vec())
     }
 }
 
@@ -145,7 +196,9 @@ impl<'a> Parser<'a> {
 pub fn rsa_public_key_der(n: &[u8], e: &[u8]) -> Vec<u8> {
     let mut body = encode_integer(n);
     body.extend(encode_integer(e));
-    encode_tlv(0x30, &body)
+    let out = encode_tlv(0x30, &body);
+    body.zeroize();
+    out
 }
 
 /// RSAPrivateKey ::= SEQUENCE { version, n, e, d, p, q, dp, dq, qinv }
@@ -164,47 +217,59 @@ pub fn rsa_private_key_der(
     for part in [n, e, d, p, q, dp, dq, qinv] {
         body.extend(encode_integer(part));
     }
-    encode_tlv(0x30, &body)
+    let out = encode_tlv(0x30, &body);
+    body.zeroize();
+    out
 }
 
 /// Parses a PKCS#1 `RSAPublicKey` DER structure into big-endian `(n, e)` byte vectors.
 pub fn parse_rsa_public_key(der: &[u8]) -> CryptoResult<(Vec<u8>, Vec<u8>)> {
     let mut top = Parser::new(der);
     let mut seq = top.read_sequence()?;
+    if !top.is_empty() {
+        return Err(CryptoError::Asn1Error("der: trailing data"));
+    }
     let n = seq.read_integer()?;
     let e = seq.read_integer()?;
+    if !seq.is_empty() {
+        return Err(CryptoError::Asn1Error("der: trailing data"));
+    }
     Ok((n, e))
 }
 
 /// Parses a PKCS#1 `RSAPrivateKey` DER structure into big-endian `(n, e, d, p, q, dp, dq, qinv)` byte vectors.
 #[allow(clippy::type_complexity)]
-pub fn parse_rsa_private_key(
-    der: &[u8],
-) -> CryptoResult<(
-    Vec<u8>,
-    Vec<u8>,
-    Vec<u8>,
-    Vec<u8>,
-    Vec<u8>,
-    Vec<u8>,
-    Vec<u8>,
-    Vec<u8>,
-)> {
+pub fn parse_rsa_private_key(der: &[u8]) -> CryptoResult<RsaPrivateComponents> {
     let mut top = Parser::new(der);
     let mut seq = top.read_sequence()?;
-    let version = seq.read_integer()?;
-    if version != [0] {
+    if !top.is_empty() {
+        return Err(CryptoError::Asn1Error("der: trailing data"));
+    }
+    let version = Scrub::new(seq.read_integer()?);
+    if version.0 != [0] {
         return Err(CryptoError::Asn1Error("der: unsupported rsa key version"));
     }
-    let n = seq.read_integer()?;
-    let e = seq.read_integer()?;
-    let d = seq.read_integer()?;
-    let p = seq.read_integer()?;
-    let q = seq.read_integer()?;
-    let dp = seq.read_integer()?;
-    let dq = seq.read_integer()?;
-    let qinv = seq.read_integer()?;
-    Ok((n, e, d, p, q, dp, dq, qinv))
+    let n = Scrub::new(seq.read_integer()?);
+    let e = Scrub::new(seq.read_integer()?);
+    let d = Scrub::new(seq.read_integer()?);
+    let p = Scrub::new(seq.read_integer()?);
+    let q = Scrub::new(seq.read_integer()?);
+    let dp = Scrub::new(seq.read_integer()?);
+    let dq = Scrub::new(seq.read_integer()?);
+    let qinv = Scrub::new(seq.read_integer()?);
+    if !seq.is_empty() {
+        return Err(CryptoError::Asn1Error("der: trailing data"));
+    }
+    Ok((
+        n.into_vec(),
+        e.into_vec(),
+        d.into_vec(),
+        p.into_vec(),
+        q.into_vec(),
+        dp.into_vec(),
+        dq.into_vec(),
+        qinv.into_vec(),
+    ))
 }
 
 /// Unwrap a PKCS#8 PrivateKeyInfo (RFC 5958) carrying an RSA key and
@@ -214,11 +279,18 @@ pub fn parse_rsa_private_key(
 ///     version INTEGER (0),
 ///     privateKeyAlgorithm AlgorithmIdentifier (rsaEncryption),
 ///     privateKey OCTET STRING }  -- contains RSAPrivateKey
+///
+/// `AlgorithmIdentifier` may omit parameters or carry a DER NULL, which is
+/// how OpenSSL encodes `rsaEncryption`. Any other parameter, or bytes after
+/// the octet string, is rejected.
 pub fn parse_pkcs8_rsa_private_key(der: &[u8]) -> CryptoResult<RsaPrivateComponents> {
     let mut top = Parser::new(der);
     let mut seq = top.read_sequence()?;
-    let version = seq.read_integer()?;
-    if version != [0] {
+    if !top.is_empty() {
+        return Err(CryptoError::Asn1Error("der: trailing data"));
+    }
+    let version = Scrub::new(seq.read_integer()?);
+    if version.0 != [0] {
         return Err(CryptoError::Asn1Error("der: unsupported pkcs8 version"));
     }
     let (tag, alg) = seq.next_tlv()?;
@@ -231,9 +303,18 @@ pub fn parse_pkcs8_rsa_private_key(der: &[u8]) -> CryptoResult<RsaPrivateCompone
     if oid != [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01] {
         return Err(CryptoError::Asn1Error("der: not an rsa key"));
     }
+    if !alg_parser.is_empty() {
+        let (ptag, params) = alg_parser.next_tlv()?;
+        if ptag != 0x05 || !params.is_empty() || !alg_parser.is_empty() {
+            return Err(CryptoError::Asn1Error("der: bad algorithm parameters"));
+        }
+    }
     let (tag, key) = seq.next_tlv()?;
     if tag != 0x04 {
         return Err(CryptoError::Asn1Error("der: expected octet string"));
+    }
+    if !seq.is_empty() {
+        return Err(CryptoError::Asn1Error("der: trailing data"));
     }
     parse_rsa_private_key(key)
 }
