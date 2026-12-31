@@ -22,13 +22,7 @@ exclude = [
 ]
 
 [package.metadata.docs.rs]
-features = [
-  "full",
-  "platform-cert",
-  "rand-core",
-  "legacy",
-  "document-features",
-]
+features = ["full", "platform-cert", "rand-core", "legacy", "document-features"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]

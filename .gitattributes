@@ -1,2 +1,3 @@
 crown/asm/** linguist-generated=true
 *.pem text eol=lf
+crown/tests/data/** -text
