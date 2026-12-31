@@ -8,6 +8,7 @@ use crate::{
     core::Update,
     hash::{Hash, HashUser},
 };
+use zeroize::Zeroize;
 
 #[cfg(test)]
 mod test;
@@ -386,10 +387,11 @@ impl Marshalable for Sm3 {
         let nh = r.get_u32_be();
         let mut data = [0u32; Self::SM3_LBLOCK];
         r.get_u32_slice_be(&mut data);
-        let num = r.get_u64_be() as usize;
-        if num >= Self::SM3_CBLOCK {
+        let num_u64 = r.get_u64_be();
+        if num_u64 >= Self::SM3_CBLOCK as u64 {
             return Err(CryptoError::InvalidHashState);
         }
+        let num = num_u64 as usize;
         self.a = a;
         self.b = b_val;
         self.c = c;
@@ -408,7 +410,18 @@ impl Marshalable for Sm3 {
 
 impl HashUser for Sm3 {
     fn reset(&mut self) {
-        *self = Sm3::new();
+        self.data.zeroize();
+        self.a = SM3_A;
+        self.b = SM3_B;
+        self.c = SM3_C;
+        self.d = SM3_D;
+        self.e = SM3_E;
+        self.f = SM3_F;
+        self.g = SM3_G;
+        self.h = SM3_H;
+        self.nl = 0;
+        self.nh = 0;
+        self.num = 0;
     }
 
     fn size(&self) -> usize {
@@ -426,12 +439,9 @@ impl Update for Sm3 {
         let mut input_offset = 0;
         let mut remaining = len;
 
-        let old_nl = self.nl;
-        self.nl = self.nl.wrapping_add((len as u32) << 3);
-        if self.nl < old_nl {
-            self.nh = self.nh.wrapping_add(1);
-        }
-        self.nh = self.nh.wrapping_add((len as u32) >> 29);
+        let (nl, nh) = accumulate_bits(self.nl, self.nh, len as u64);
+        self.nl = nl;
+        self.nh = nh;
 
         if self.num != 0 {
             let space = Self::SM3_CBLOCK - self.num;
@@ -478,6 +488,39 @@ impl Update for Sm3 {
             self.num = remaining;
         }
     }
+}
+
+impl Drop for Sm3 {
+    fn drop(&mut self) {
+        self.a.zeroize();
+        self.b.zeroize();
+        self.c.zeroize();
+        self.d.zeroize();
+        self.e.zeroize();
+        self.f.zeroize();
+        self.g.zeroize();
+        self.h.zeroize();
+        self.nl.zeroize();
+        self.nh.zeroize();
+        self.data.zeroize();
+        self.num.zeroize();
+    }
+}
+
+/// Add `len` bytes to the SM3 64-bit bit-counter `(nh, nl)`.
+///
+/// The low half uses wrapping 32-bit arithmetic. Bits at and above 2^32 come
+/// from `len >> 29` (byte length times 8, shifted by 32), which must be taken
+/// from the full `u64` length — casting to `u32` first drops carries at 4 GiB.
+fn accumulate_bits(nl: u32, nh: u32, len: u64) -> (u32, u32) {
+    let old_nl = nl;
+    let nl = nl.wrapping_add((len as u32).wrapping_shl(3));
+    let mut nh = nh;
+    if nl < old_nl {
+        nh = nh.wrapping_add(1);
+    }
+    nh = nh.wrapping_add((len >> 29) as u32);
+    (nl, nh)
 }
 
 impl Hash<32> for Sm3 {
@@ -543,4 +586,55 @@ pub fn sum_sm3(input: &[u8]) -> [u8; 32] {
     let mut x = new_sm3();
     x.update(input);
     x.finalize()
+}
+
+#[cfg(test)]
+mod length_tests {
+    use super::*;
+
+    #[test]
+    fn sm3_bit_length_carry_above_4gib() {
+        // 2^32 + 5 bytes -> bits = 2^35 + 40.
+        let (nl, nh) = accumulate_bits(0, 0, (1u64 << 32) + 5);
+        assert_eq!((nl, nh), (40, 8));
+
+        // 2^29 bytes == 2^32 bits exactly (the boundary the old `u32` shift dropped).
+        let (nl, nh) = accumulate_bits(0, 0, 1u64 << 29);
+        assert_eq!((nl, nh), (0, 1));
+
+        // Low-word wrap plus the high half of a 512 MiB + 1 byte message.
+        let (nl, nh) = accumulate_bits(0xffff_fff8, 3, 0x2000_0001);
+        assert_eq!((nl, nh), (0, 5));
+    }
+
+    #[test]
+    fn reset_scrubs_partial_block() {
+        let mut h = Sm3::new();
+        h.update(b"secret-partial");
+        assert!(h.data.iter().any(|&w| w != 0));
+        h.reset();
+        assert_eq!(h.data, [0u32; Sm3::SM3_LBLOCK]);
+        assert_eq!(h.num, 0);
+        assert_eq!(h.sum(), Sm3::new().sum());
+    }
+}
+
+#[cfg(all(test, feature = "marshal"))]
+mod marshal_validation_tests {
+    use super::*;
+
+    #[test]
+    fn unmarshal_rejects_num_with_high_bits() {
+        let mut d = Sm3::new();
+        d.update(b"abc");
+        let mut buf = [0u8; MARSHALED_SIZE];
+        d.marshal_into(&mut buf).unwrap();
+        let num_off = buf.len() - 8;
+        buf[num_off..].copy_from_slice(&((1u64 << 32) | 3).to_be_bytes());
+        let mut restored = Sm3::new();
+        assert_eq!(
+            restored.unmarshal_binary(&buf),
+            Err(CryptoError::InvalidHashState)
+        );
+    }
 }

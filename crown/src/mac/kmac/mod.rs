@@ -6,10 +6,10 @@
 //! KMAC(K, X, L, S) = cSHAKE(bytepad(encode_string(K), rate) || X || right_encode(L), L, "KMAC", S)
 //! ```
 //!
-//! Only the key is length-encoded, so the message can be streamed; the tag
-//! length is appended with `right_encode` right before squeezing. The XOF
-//! variants (`KMAC128_XOF`/`KMAC256_XOF`) omit the length encoding and
-//! produce an arbitrary number of output bytes.
+//! Only the key is length-encoded, so the message can be streamed. Fixed-length
+//! KMAC appends `right_encode(L)` before squeezing. The XOF variants
+//! (`KMACXOF128` / `KMACXOF256`, SP 800-185 §4.3.1–4.3.2) append
+//! `right_encode(0)` instead, domain-separating them from fixed-length KMAC.
 //!
 //! Reference: <https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-185.pdf>
 
@@ -174,7 +174,9 @@ impl Update for Kmac128 {
 impl ExtendableOutput for Kmac128 {
     type Reader = ShakeReader;
 
-    fn finalize_xof(self) -> ShakeReader {
+    fn finalize_xof(mut self) -> ShakeReader {
+        // SP 800-185 §4.3.1: KMACXOF128 absorbs right_encode(0) = [0x00, 0x01].
+        self.shake.update(&right_encode(0));
         self.shake.d.clone().into_reader()
     }
 }
@@ -264,7 +266,9 @@ impl Update for Kmac256 {
 impl ExtendableOutput for Kmac256 {
     type Reader = ShakeReader;
 
-    fn finalize_xof(self) -> ShakeReader {
+    fn finalize_xof(mut self) -> ShakeReader {
+        // SP 800-185 §4.3.2: KMACXOF256 absorbs right_encode(0) = [0x00, 0x01].
+        self.shake.update(&right_encode(0));
         self.shake.d.clone().into_reader()
     }
 }
@@ -291,6 +295,7 @@ mod encode_tests {
 
     #[test]
     fn right_encode_matches_sp800_185() {
+        assert_eq!(right_encode(0), [0x00, 0x01]);
         assert_eq!(right_encode(256), [0x01, 0x00, 0x02]);
     }
 
@@ -311,7 +316,9 @@ mod encode_tests {
         mac128.zeroize_secrets();
         assert!(mac128.shake.init_block.is_empty());
         let mut squeezed = [0u8; 32];
-        mac128.finalize_xof().squeeze(&mut squeezed);
+        // Compare the cleared sponge itself. `Kmac128::finalize_xof` also
+        // absorbs `right_encode(0)`, which is not part of the reset state.
+        crate::core::ExtendableOutput::finalize_xof(mac128.shake.clone()).squeeze(&mut squeezed);
         let mut expected = [0u8; 32];
         crate::hash::sha3::new_keccak_kmac128()
             .finalize_xof()
@@ -323,7 +330,7 @@ mod encode_tests {
         mac256.zeroize_secrets();
         assert!(mac256.shake.init_block.is_empty());
         let mut squeezed = [0u8; 64];
-        mac256.finalize_xof().squeeze(&mut squeezed);
+        crate::core::ExtendableOutput::finalize_xof(mac256.shake.clone()).squeeze(&mut squeezed);
         let mut expected = [0u8; 64];
         crate::hash::sha3::new_keccak_kmac256()
             .finalize_xof()

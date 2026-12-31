@@ -24,6 +24,7 @@ use crate::{
     core::Update,
     hash::{Hash, HashUser},
 };
+use zeroize::Zeroize;
 
 #[cfg(test)]
 mod tests;
@@ -133,7 +134,7 @@ impl Marshalable for Md5 {
 
 impl Update for Md5 {
     fn update(&mut self, mut p: &[u8]) {
-        self.len += p.len() as u64;
+        self.len = self.len.wrapping_add(p.len() as u64);
 
         if self.nx > 0 {
             let n = (Md5::BLOCK_SIZE - self.nx).min(p.len());
@@ -166,6 +167,7 @@ impl HashUser for Md5 {
         self.s[1] = INIT1;
         self.s[2] = INIT2;
         self.s[3] = INIT3;
+        self.x.zeroize();
         self.nx = 0;
         self.len = 0;
     }
@@ -176,6 +178,15 @@ impl HashUser for Md5 {
 
     fn block_size(&self) -> usize {
         Md5::BLOCK_SIZE
+    }
+}
+
+impl Drop for Md5 {
+    fn drop(&mut self) {
+        self.s.zeroize();
+        self.x.zeroize();
+        self.nx.zeroize();
+        self.len.zeroize();
     }
 }
 

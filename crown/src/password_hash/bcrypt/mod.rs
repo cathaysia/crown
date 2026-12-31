@@ -9,7 +9,6 @@ use base64::*;
 mod tests;
 
 use alloc::format;
-use alloc::vec;
 use alloc::vec::Vec;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -142,27 +141,44 @@ impl Hashed {
     }
 
     fn decode_version(&mut self, sbytes: &[u8]) -> CryptoResult<usize> {
-        if sbytes[0] != b'$' {
-            return Err(CryptoError::InvalidHashPrefix(sbytes[0]));
+        if sbytes.is_empty() || sbytes[0] != b'$' {
+            return Err(CryptoError::InvalidHashPrefix(
+                sbytes.first().copied().unwrap_or(0),
+            ));
+        }
+        if sbytes.len() < 4 {
+            return Err(CryptoError::HashTooShort);
         }
         if sbytes[1] > MAJOR_VERSION {
             return Err(CryptoError::HashVersionTooNew(sbytes[1]));
         }
-        self.major = sbytes[1];
-        let mut n = 3;
-        if sbytes[2] != b'$' {
-            self.minor = sbytes[2];
-            n += 1;
+        if sbytes[1] != MAJOR_VERSION {
+            return Err(CryptoError::InvalidHashPrefix(sbytes[1]));
         }
-        Ok(n)
+        self.major = MAJOR_VERSION;
+        if sbytes[2] == b'$' {
+            self.minor = 0;
+            return Ok(3);
+        }
+        if !matches!(sbytes[2], b'a' | b'b' | b'x' | b'y') {
+            return Err(CryptoError::InvalidHashPrefix(sbytes[2]));
+        }
+        if sbytes[3] != b'$' {
+            return Err(CryptoError::InvalidHashPrefix(sbytes[3]));
+        }
+        self.minor = sbytes[2];
+        Ok(4)
     }
 
     fn decode_cost(&mut self, sbytes: &[u8]) -> CryptoResult<usize> {
-        let cost_str =
-            core::str::from_utf8(&sbytes[0..2]).map_err(|_| CryptoError::InvalidCost(0))?;
-        let cost = cost_str
-            .parse::<u32>()
-            .map_err(|_| CryptoError::InvalidCost(0))?;
+        if sbytes.len() < 3
+            || sbytes[2] != b'$'
+            || !sbytes[0].is_ascii_digit()
+            || !sbytes[1].is_ascii_digit()
+        {
+            return Err(CryptoError::InvalidCost(0));
+        }
+        let cost = u32::from(sbytes[0] - b'0') * 10 + u32::from(sbytes[1] - b'0');
         check_cost(cost)?;
         self.cost = cost;
         Ok(3)
@@ -182,6 +198,12 @@ pub fn generate_from_password(password: &[u8], cost: u32) -> Result<Vec<u8>, Cry
 
 /// Compare a bcrypt hashed password with its possible plaintext equivalent
 pub fn compare_hash_and_password(hashed_password: &[u8], password: &[u8]) -> CryptoResult<()> {
+    // bcrypt only mixes the first 72 bytes and then a NUL. Rejecting longer
+    // passwords (the same limit as `generate_from_password`) stops `P` from
+    // verifying as `P || extra`.
+    if password.len() > 72 {
+        return Err(CryptoError::PasswordTooLong);
+    }
     let p = new_from_hash(hashed_password)?;
 
     let other_hash = bcrypt(password, p.cost, &p.salt)?;
@@ -239,17 +261,25 @@ fn new_from_hash(hashed_secret: &[u8]) -> Result<Hashed, CryptoError> {
 
     let mut p = Hashed::new();
     let n = p.decode_version(hashed_secret)?;
-    let hashed_secret = &hashed_secret[n..];
+    // `$2$cc$` + 22 + 31 = 59; `$2a$cc$` + 22 + 31 = 60. Anything else is
+    // truncated or has trailing garbage.
+    let expected = if p.minor == 0 { 59 } else { 60 };
+    if hashed_secret.len() < expected {
+        return Err(CryptoError::HashTooShort);
+    }
+    if hashed_secret.len() != expected {
+        return Err(CryptoError::InvalidParameter("bcrypt: trailing garbage"));
+    }
 
+    let hashed_secret = &hashed_secret[n..];
     let n = p.decode_cost(hashed_secret)?;
     let hashed_secret = &hashed_secret[n..];
+    if hashed_secret.len() != ENCODED_SALT_SIZE + ENCODED_HASH_SIZE {
+        return Err(CryptoError::InvalidParameter("bcrypt: invalid hash length"));
+    }
 
-    p.salt = vec![0u8; ENCODED_SALT_SIZE + 2];
-    p.salt[..ENCODED_SALT_SIZE].copy_from_slice(&hashed_secret[..ENCODED_SALT_SIZE]);
-    p.salt.truncate(ENCODED_SALT_SIZE);
-
-    let hashed_secret = &hashed_secret[ENCODED_SALT_SIZE..];
-    p.hash = hashed_secret.to_vec();
+    p.salt = hashed_secret[..ENCODED_SALT_SIZE].to_vec();
+    p.hash = hashed_secret[ENCODED_SALT_SIZE..].to_vec();
 
     Ok(p)
 }
@@ -324,8 +354,8 @@ mod zeroize_tests {
         let hash_len = h.hash.len();
         let salt_len = h.salt.len();
         h.zeroize();
-        assert_eq!(h.hash, vec![0u8; hash_len]);
-        assert_eq!(h.salt, vec![0u8; salt_len]);
+        assert_eq!(h.hash, alloc::vec![0u8; hash_len]);
+        assert_eq!(h.salt, alloc::vec![0u8; salt_len]);
         assert_eq!(h.cost, 0);
         assert_eq!(h.major, 0);
         assert_eq!(h.minor, 0);

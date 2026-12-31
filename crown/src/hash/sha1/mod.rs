@@ -22,6 +22,7 @@ use crate::{
     core::Update,
     hash::{Hash, HashUser},
 };
+use zeroize::Zeroize;
 
 const CHUNK: usize = 64;
 const INIT0: u32 = 0x67452301;
@@ -170,7 +171,7 @@ impl Sha1 {
 
 impl Update for Sha1 {
     fn update(&mut self, mut p: &[u8]) {
-        self.len += p.len() as u64;
+        self.len = self.len.wrapping_add(p.len() as u64);
 
         if self.nx > 0 {
             let n = core::cmp::min(CHUNK - self.nx, p.len());
@@ -206,6 +207,7 @@ impl HashUser for Sha1 {
         self.h[2] = INIT2;
         self.h[3] = INIT3;
         self.h[4] = INIT4;
+        self.x.zeroize();
         self.nx = 0;
         self.len = 0;
     }
@@ -216,6 +218,15 @@ impl HashUser for Sha1 {
 
     fn block_size(&self) -> usize {
         Sha1::BLOCK_SIZE
+    }
+}
+
+impl Drop for Sha1 {
+    fn drop(&mut self) {
+        self.h.zeroize();
+        self.x.zeroize();
+        self.nx.zeroize();
+        self.len.zeroize();
     }
 }
 

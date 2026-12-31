@@ -108,7 +108,7 @@ fn streaming_matches_oneshot() {
 }
 
 #[test]
-fn xof_omits_length_encoding() {
+fn xof128_absorbs_right_encode_zero() {
     // KMAC128_XOF(K, 00010203, S="My Tagged Application") — arbitrary output
     // without right_encode(L).
     let s = b"My Tagged Application";
@@ -119,22 +119,27 @@ fn xof_omits_length_encoding() {
     assert_eq!(
         &out,
         &hex_to_bytes(
-            "396369E8217C7FBF76093CF74CBB1EDB15369E7F4FBBB42B4DB28C63AF3696C9\
-             6F06E41CC53F2BEC0F7376905DD923A8959DB5921625C99E357D486C8199C6E4"
+            "31A44527B4ED9F5C6101D11DE6D26F0620AA5C341DEF41299657FE9DF1A3B16C\
+             FFCB48C7620CCD67D1C83224186892CEF2F2A99278D5CFDDE10E48BDC89718C2"
         )[..]
     );
+
+    let mut fixed = Kmac128::new(&sample_key(), s).unwrap();
+    fixed.update(&[0x00, 0x01, 0x02, 0x03]);
+    let fixed_tag: [u8; 64] = fixed.finalize_array();
+    assert_ne!(out, fixed_tag);
 }
 
 #[test]
-fn xof256_omits_length_encoding() {
+fn xof256_absorbs_right_encode_zero() {
     // KMAC256 XOF(K, 00010203, S="My Tagged Application") — arbitrary output
     // without right_encode(L). Cross-checked against OpenSSL `keccak-kmac-256`.
     let key = sample_key();
     let msg = [0x00, 0x01, 0x02, 0x03];
     let s = b"My Tagged Application";
     let expected_kat = hex_to_bytes(
-        "299394E50F635A1427E97BD48CBB8B0D12C54ABF743D52271BC5716518BCC622\
-         89C0C087D3E35D4D898BD21EEB19463092E86250C64E14DD25DEF4D746472E21",
+        "1755133F1534752AAD0748F2C706FB5C784512CAB835CD15676B16C0C6647FA9\
+         6FAA7AF634A0BF8FF6DF39374FA00FAD9A39E322A7C92065A64EB1FB0801EB2B",
     );
 
     let mut mac = Kmac256::new(&key, s).unwrap();
@@ -172,7 +177,7 @@ fn xof256_omits_length_encoding() {
     assert_eq!(stream_long, oneshot_long);
     assert_eq!(&oneshot_long[..64], &expected_kat[..]);
 
-    // XOF omits right_encode(L), so it must differ from finalize_array::<64>().
+    // right_encode(0) differs from right_encode(512), so XOF != fixed 64-byte KMAC.
     let mut fixed = Kmac256::new(&key, s).unwrap();
     fixed.update(&msg);
     let fixed_tag: [u8; 64] = fixed.finalize_array();
