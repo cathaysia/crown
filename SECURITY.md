@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes are applied to the `master` branch and released on the current `0.x` minor release line (`0.35.x`). Older minor releases are not backported.
+Security fixes are applied to the `master` branch and released on the current `0.x` minor release line (`0.36.x`). Older minor releases are not backported.
 
 | Version | Supported |
 | --- | --- |
-| `0.35.x` (`master`) | Yes |
-| `< 0.35.0` | No |
+| `0.36.x` (`master`) | Yes |
+| `< 0.36.0` | No |
 
 ## Reporting a Vulnerability
 
@@ -57,7 +57,7 @@ Within its design, the workspace applies the following defense-in-depth engineer
 
 ### What 0.x guarantees today
 
-- Security fixes land on `master` and ship in the current minor line (`0.35.x`).
+- Security fixes land on `master` and ship in the current minor line (`0.36.x`).
 - Older minors are not supported and are not backported. See the table at the top of this file.
 - There is no long-term support branch.
 

@@ -51,6 +51,10 @@
           "path": "crown-wasm/jsr.json",
           "type": "json",
           "jsonpath": "$.version"
+        },
+        {
+          "path": "crown-cabi/include/crown.h",
+          "type": "generic"
         }
       ]
     }

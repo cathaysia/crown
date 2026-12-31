@@ -2076,10 +2076,10 @@ pub unsafe extern "C" fn crown_certificate_store_verify_ex(
     })
 }
 
-/// NUL-terminated crown version string (`"0.35.0"`).
+/// NUL-terminated crown version string matching `CARGO_PKG_VERSION`.
 #[unsafe(no_mangle)]
 pub extern "C" fn crown_version() -> *const std::os::raw::c_char {
-    static VERSION: &[u8] = b"0.35.0\0";
+    static VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
     VERSION.as_ptr().cast()
 }
 
@@ -2254,7 +2254,7 @@ mod hygiene_tests {
     #[test]
     fn version_string_is_nul_terminated() {
         let version = unsafe { std::ffi::CStr::from_ptr(crown_version()) };
-        assert_eq!(version.to_str().unwrap(), "0.35.0");
+        assert_eq!(version.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
     }
 }
 

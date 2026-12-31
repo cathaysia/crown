@@ -66,14 +66,14 @@ Disable default features to pull in only pure-Rust symmetric primitives, AEADs (
 
 ```toml
 [dependencies]
-crown = { version = "0.35", default-features = false }
+crown = { version = "0.36", default-features = false }
 ```
 
 The full suite (passwords, asymmetric cryptography, post-quantum, and PKI) is one feature:
 
 ```toml
 [dependencies]
-crown = { version = "0.35", features = ["full"] }
+crown = { version = "0.36", features = ["full"] }
 ```
 
 PKI without post-quantum algorithms is `features = ["pki"]` (`pki` implies `alloc` and `asymmetric`, not `pqc`).
