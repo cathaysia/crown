@@ -121,6 +121,11 @@ jobs:
 
   miri:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [core, sym-pqc-bn, ec-edwards-pki]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -130,64 +135,43 @@ jobs:
         with:
           toolchain: nightly
           components: miri,rust-src
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2.87.1
+        with:
+          tool: cargo-nextest
       - name: Run Miri memory-model & aliasing verification
         env:
           MIRIFLAGS: "-Zmiri-strict-provenance"
           RUSTUP_TOOLCHAIN: nightly
         run: |
+          set -euo pipefail
           cargo +nightly miri setup
-          cargo +nightly miri test -p crown --no-default-features --lib base64
-          cargo +nightly miri test -p crown --no-default-features --lib padding
-          cargo +nightly miri test -p crown --no-default-features --lib siphash
-          cargo +nightly miri test -p crown --no-default-features --lib chacha20poly1305
-          cargo +nightly miri test -p crown --no-default-features --lib ascon
-          cargo +nightly miri test -p crown --no-default-features --lib auto_trait_tests
-          cargo +nightly miri test -p crown --no-default-features -F "alloc,password" --lib pbes2
-          cargo +nightly miri test -p crown --no-default-features -F alloc --lib envelope
-          cargo +nightly miri test -p crown --no-default-features -F "alloc,asymmetric,pqc,pki" --lib -- \
-            --skip drbg_max_request_size_and_min_entropy_validation \
-            pki::asn1::tests \
-            rsa::tests::eme_pkcs1_decode_valid_and_invalid \
-            rsa::tests::verify_propagates_hash_factory_errors \
-            ecdsa::tests::verify_prehash_rejects_corrupted_digest \
-            ecdh::tests::cross_curve_mismatch_rejected \
-            ecdh::tests::reject_invalid_scalars_and_points \
-            ed25519::tests::rejects_tampering \
-            x25519::tests::clamp_shape \
-            x25519::tests::low_order_peer_returns_error \
-            x448::tests::clamp_shape \
-            x448::tests::zero_output_is_err \
-            ed448::tests::rfc8032_ed448_blank \
-            sm2::tests::za_known_value \
-            x509::tests::algorithm_identifier_mapping \
-            x509::tests::extension_value_parsing_errors_are_reported \
-            pkcs7::tests::content_info_roundtrip \
-            pkcs7::tests::certs_only_pkcs7_parses \
-            pkcs12::tests::certs_only_pfx_parses \
-            cms::cipher::tests::gcm_tag_is_appended \
-            cms::recipient::tests::recipient_identifier_round_trips \
-            internal::bn::tests::add_sub_mul_roundtrip \
-            internal::bn::tests::ct_in_range_1_to_cases \
-            internal::bn::tests::add_mod_consttime_cases \
-            internal::ec::field::tests::stack_der_sig_codec_roundtrip_and_rejects_malformed \
-            internal::ec::field::tests::sc_reduce_be_bytes_short_exact_and_overlong \
-            internal::ec::bn_ec::tests::roundtrip_bytes \
-            ml_kem::tests::decap_rejects_wrong_length \
-            ml_kem::zeroize_tests \
-            aead::gcm::tests \
-            aead::gcm_siv::tests::rfc8452 \
-            modes::kw::tests \
-            modes::cts::tests \
-            modes::xts::zeroize_tests \
-            modes::cbc::zeroize_tests \
-            modes::ctr::zeroize_tests \
-            rng::drbg::tests \
-            mac::cmac::tests \
-            mac::hidden::gmac::tests::empty_message \
-            mac::hidden::poly1305::zeroize_tests \
-            mac::hmac::imp::zeroize_tests \
-            mac::kmac::encode_tests \
-            mac::kmac::tests::sp800_185_sample_1_kmac128
+          # Shared exclusion: the 64KiB DRBG request check is far too slow under Miri.
+          skip='not test(drbg_max_request_size_and_min_entropy_validation)'
+          case "${{ matrix.shard }}" in
+            core)
+              # Same no_std/no-asm feature set as the previous base64/padding/siphash/
+              # chacha20poly1305/ascon/auto_trait, pbes2, and envelope invocations.
+              filter="$skip and (test(utils::base64) or test(padding) or test(siphash) or test(chacha20poly1305) or test(ascon) or test(auto_trait_tests) or test(pbes2) or test(envelope))"
+              cargo +nightly miri nextest run -p crown --lib --no-default-features --features alloc,password --no-tests=fail -E "$filter"
+              ;;
+            sym-pqc-bn)
+              # Shorter symmetric, PQC, bignum, and PKI checks, plus the multi-minute
+              # ECDSA / cross-curve / P-384 tests (one each per core).
+              filter="$skip and (test(pki::asn1::tests) or test(rsa::tests::eme_pkcs1_decode_valid_and_invalid) or test(rsa::tests::verify_propagates_hash_factory_errors) or test(ecdsa::tests::verify_prehash_rejects_corrupted_digest) or test(ecdh::tests::cross_curve_mismatch_rejected) or test(=ecdh::tests::reject_invalid_scalars_and_points_p384) or test(ed25519::tests::rejects_tampering) or test(x25519::tests::clamp_shape) or test(x25519::tests::low_order_peer_returns_error) or test(x448::tests::clamp_shape) or test(x448::tests::zero_output_is_err) or test(sm2::tests::za_known_value) or test(x509::tests::algorithm_identifier_mapping) or test(x509::tests::extension_value_parsing_errors_are_reported) or test(pkcs7::tests::content_info_roundtrip) or test(pkcs7::tests::certs_only_pkcs7_parses) or test(cms::cipher::tests::gcm_tag_is_appended) or test(cms::recipient::tests::recipient_identifier_round_trips) or test(internal::bn::tests::add_sub_mul_roundtrip) or test(internal::bn::tests::ct_in_range_1_to_cases) or test(internal::bn::tests::add_mod_consttime_cases) or test(internal::ec::field::tests::stack_der_sig_codec_roundtrip_and_rejects_malformed) or test(internal::ec::field::tests::sc_reduce_be_bytes_short_exact_and_overlong) or test(internal::ec::bn_ec::tests::roundtrip_bytes) or test(ml_kem::tests::decap_rejects_wrong_length) or test(ml_kem::zeroize_tests) or test(aead::gcm::tests) or test(aead::gcm_siv::tests::rfc8452) or test(modes::kw::tests) or test(modes::cts::tests) or test(modes::xts::zeroize_tests) or test(modes::cbc::zeroize_tests) or test(modes::ctr::zeroize_tests) or test(rng::drbg::tests) or test(mac::cmac::tests) or test(mac::hidden::gmac::tests::empty_message) or test(mac::hidden::poly1305::zeroize_tests) or test(mac::hmac::imp::zeroize_tests) or test(mac::kmac::encode_tests) or test(mac::kmac::tests::sp800_185_sample_1_kmac128))"
+              cargo +nightly miri nextest run -p crown --lib --no-default-features --features alloc,asymmetric,pqc,pki --no-tests=fail -E "$filter"
+              ;;
+            ec-edwards-pki)
+              # P-521 and the split Ed448 blank vector each need their own core.
+              # PKCS#12 uses the 2-iteration round-trip instead of the 2048-iteration fixture.
+              filter="$skip and (test(=ecdh::tests::reject_invalid_scalars_and_points_p256) or test(=ecdh::tests::reject_invalid_scalars_and_points_p521) or test(=ed448::tests::rfc8032_ed448_blank_sign) or test(=ed448::tests::rfc8032_ed448_blank_verify) or test(=ed448::tests::rfc8032_ed448_blank_verify_strict) or test(=pki::pkcs12::tests::certs_only_pfx_low_iter_roundtrip))"
+              cargo +nightly miri nextest run -p crown --lib --no-default-features --features alloc,asymmetric,pqc,pki --no-tests=fail -E "$filter"
+              ;;
+            *)
+              echo "unknown miri shard: ${{ matrix.shard }}" >&2
+              exit 1
+              ;;
+          esac
 
   sanitizers:
     runs-on: ubuntu-latest
