@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! Integration tests for the OCSP (RFC 6960) module.
 //!
 //! The `ocsp_*` fixtures were generated with the vendored OpenSSL 3.5.8 CLI

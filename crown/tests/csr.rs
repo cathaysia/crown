@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! PKCS#10 `extensionRequest` gate: parsing the requested extensions out of an
 //! OpenSSL-generated CSR and carrying them into an issued certificate.
 //!

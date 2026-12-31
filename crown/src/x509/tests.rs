@@ -38,7 +38,9 @@ const EC_PEM: &str = include_str!("../../tests/data/pki/ec.pem");
 const ED_PEM: &str = include_str!("../../tests/data/pki/ed.pem");
 const SM2_PEM: &str = include_str!("../../tests/data/pki/sm2.pem");
 const SM2_STDID_PEM: &str = include_str!("../../tests/data/pki/sm2_stdid.pem");
+#[cfg(feature = "pqc")]
 const MLDSA_PEM: &str = include_str!("../../tests/data/pki/mldsa.pem");
+#[cfg(feature = "pqc")]
 const SLHDSA_PEM: &str = include_str!("../../tests/data/pki/slhdsa.pem");
 const CRL_PEM: &str = include_str!("../../tests/data/pki/crl.pem");
 const POLICIES_PEM: &str = include_str!("../../tests/data/pki/policies.pem");
@@ -49,6 +51,7 @@ const RSA_PKCS8_3DES_PEM: &str = include_str!("../../tests/data/pki/rsa_pkcs8_3d
 const EC_PKCS8_PEM: &str = include_str!("../../tests/data/pki/ec_pkcs8.pem");
 const ED_PKCS8_PEM: &str = include_str!("../../tests/data/pki/ed_pkcs8.pem");
 const SM2_PKCS8_PEM: &str = include_str!("../../tests/data/pki/sm2_pkcs8.pem");
+#[cfg(feature = "pqc")]
 const MLDSA_PKCS8_PEM: &str = include_str!("../../tests/data/pki/mldsa_pkcs8.pem");
 const EC_PKCS8_PBES2_PEM: &str = include_str!("../../tests/data/pki/ec_pkcs8_pbes2.pem");
 
@@ -147,13 +150,11 @@ fn rsa_chain_parses_and_verifies() {
 
 #[test]
 fn self_signed_algorithms_verify() {
-    let cases: [(&str, &str); 5] = [
-        ("ec", EC_PEM),
-        ("ed", ED_PEM),
-        ("sm2-stdid", SM2_STDID_PEM),
-        ("mldsa", MLDSA_PEM),
-        ("slhdsa", SLHDSA_PEM),
-    ];
+    #[allow(unused_mut)]
+    let mut cases = alloc::vec![("ec", EC_PEM), ("ed", ED_PEM), ("sm2-stdid", SM2_STDID_PEM),];
+    #[cfg(feature = "pqc")]
+    cases.extend([("mldsa", MLDSA_PEM), ("slhdsa", SLHDSA_PEM)]);
+    let expected = cases.len();
     let mut checked = 0;
     for (name, pem_text) in cases {
         let certificate = cert(pem_text);
@@ -172,7 +173,7 @@ fn self_signed_algorithms_verify() {
         );
         checked += 1;
     }
-    assert!(checked >= 5, "only {checked} algorithms verified");
+    assert_eq!(checked, expected, "only {checked} algorithms verified");
 
     // OpenSSL's provider CLI signs SM2 with an empty ID unless `distid` is
     // set, so that fixture verifies only through the explicit-ID API; the
@@ -305,12 +306,15 @@ fn pkcs8_keys_decode_to_matching_public_keys() {
             .unwrap(),
         cert(LEAF_PEM).public_key().to_algorithm_and_key().unwrap()
     );
-    let cases: [(&str, &str, &str); 4] = [
+    #[allow(unused_mut)]
+    let mut cases = alloc::vec![
         ("ec", EC_PKCS8_PEM, EC_PEM),
         ("ed", ED_PKCS8_PEM, ED_PEM),
         ("sm2", SM2_PKCS8_PEM, SM2_PEM),
-        ("mldsa", MLDSA_PKCS8_PEM, MLDSA_PEM),
     ];
+    #[cfg(feature = "pqc")]
+    cases.push(("mldsa", MLDSA_PKCS8_PEM, MLDSA_PEM));
+    let expected = cases.len();
     let mut checked = 0;
     for (name, key_pem, cert_pem) in cases {
         let key = private_key(key_pem);
@@ -322,7 +326,7 @@ fn pkcs8_keys_decode_to_matching_public_keys() {
         );
         checked += 1;
     }
-    assert!(checked >= 4, "only {checked} key pairs checked");
+    assert_eq!(checked, expected, "only {checked} key pairs checked");
 }
 
 #[test]
@@ -476,7 +480,8 @@ fn certificate_builder_signs_and_parses() {
 fn signing_algorithms_roundtrip() {
     let mut rng = TestRng(99);
     let message = b"crown x509 signing test";
-    let cases: [(PrivateKey, SignatureAlgorithm); 6] = [
+    #[allow(unused_mut)]
+    let mut cases = alloc::vec![
         (
             private_key(RSA_PKCS8_PEM),
             SignatureAlgorithm::RsaPkcs1v15(Hash::Sha256),
@@ -494,11 +499,13 @@ fn signing_algorithms_roundtrip() {
         ),
         (private_key(ED_PKCS8_PEM), SignatureAlgorithm::Ed25519),
         (private_key(SM2_PKCS8_PEM), SignatureAlgorithm::Sm2),
-        (
-            private_key(MLDSA_PKCS8_PEM),
-            SignatureAlgorithm::MlDsa(crate::ml_dsa::MlDsaVariant::MlDsa65),
-        ),
     ];
+    #[cfg(feature = "pqc")]
+    cases.push((
+        private_key(MLDSA_PKCS8_PEM),
+        SignatureAlgorithm::MlDsa(crate::ml_dsa::MlDsaVariant::MlDsa65),
+    ));
+    let expected = cases.len();
     let mut checked = 0;
     for (key, algorithm) in cases {
         let signature = key.sign(algorithm, message, &mut rng).unwrap();
@@ -517,7 +524,10 @@ fn signing_algorithms_roundtrip() {
         );
         checked += 1;
     }
-    assert!(checked >= 6, "only {checked} signature algorithms verified");
+    assert_eq!(
+        checked, expected,
+        "only {checked} signature algorithms verified"
+    );
 }
 
 #[test]
@@ -550,7 +560,9 @@ fn algorithm_identifier_mapping() {
         SignatureAlgorithm::Sm2,
         #[cfg(feature = "legacy")]
         SignatureAlgorithm::Dsa(Hash::Sha256),
+        #[cfg(feature = "pqc")]
         SignatureAlgorithm::MlDsa(crate::ml_dsa::MlDsaVariant::MlDsa44),
+        #[cfg(feature = "pqc")]
         SignatureAlgorithm::SlhDsa(crate::slh_dsa::SlhDsaVariant::Sha2_128f),
     ] {
         let identifier = algorithm.to_identifier();
@@ -1087,6 +1099,7 @@ fn system_roots_on_disk_loader_and_system_store_isolation() {
     use crate::asn1::oid::{self, ObjectIdentifier};
     use crate::asn1::time::Asn1Time;
     use crate::ed25519::Ed25519PrivateKey;
+    #[cfg(feature = "pqc")]
     use crate::ml_dsa::{MlDsaPrivateKey, MlDsaVariant};
     use crate::x509::extensions::{BasicConstraints, Extension};
     use crate::x509::{
@@ -1180,6 +1193,9 @@ fn system_roots_on_disk_loader_and_system_store_isolation() {
 
     // Verify `Store::system()` loads cleanly, isolates mutations across clones,
     // and supports custom post-quantum ML-DSA-65 roots appended on top of system roots.
+    #[cfg(all(target_os = "linux", not(feature = "pqc")))]
+    let sys_store = Store::system().unwrap();
+    #[cfg(feature = "pqc")]
     let mut sys_store = Store::system().unwrap();
     #[cfg(target_os = "linux")]
     if std::path::Path::new("/etc/ssl/certs/ca-certificates.crt").exists() {
@@ -1187,67 +1203,72 @@ fn system_roots_on_disk_loader_and_system_store_isolation() {
         assert!(sys_store.trusted_certificates().len() >= 10);
     }
 
-    let pqc_ca_sk =
-        PrivateKey::MlDsa(MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &[0x77; 32]).unwrap());
-    let pqc_ca_spki =
-        SubjectPublicKeyInfo::from_public_key(&pqc_ca_sk.public_key().unwrap()).unwrap();
-    let pqc_ca_dn = Name::from_common_name("Crown PQC Enterprise Root");
-    let pqc_ca = CertificateBuilder::new(
-        pqc_ca_dn.clone(),
-        pqc_ca_spki,
-        SignatureAlgorithm::MlDsa(MlDsaVariant::MlDsa65),
-    )
-    .serial(alloc::vec![0x71])
-    .validity(
-        Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap(),
-        Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap(),
-    )
-    .issuer(pqc_ca_dn.clone())
-    .extension(Extension::new(
-        ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).unwrap(),
-        true,
-        BasicConstraints {
-            ca: true,
-            path_len: None,
-        }
-        .encode(),
-    ))
-    .sign(&pqc_ca_sk, &mut rng)
-    .unwrap();
+    #[cfg(feature = "pqc")]
+    {
+        let pqc_ca_sk = PrivateKey::MlDsa(
+            MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &[0x77; 32]).unwrap(),
+        );
+        let pqc_ca_spki =
+            SubjectPublicKeyInfo::from_public_key(&pqc_ca_sk.public_key().unwrap()).unwrap();
+        let pqc_ca_dn = Name::from_common_name("Crown PQC Enterprise Root");
+        let pqc_ca = CertificateBuilder::new(
+            pqc_ca_dn.clone(),
+            pqc_ca_spki,
+            SignatureAlgorithm::MlDsa(MlDsaVariant::MlDsa65),
+        )
+        .serial(alloc::vec![0x71])
+        .validity(
+            Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap(),
+            Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap(),
+        )
+        .issuer(pqc_ca_dn.clone())
+        .extension(Extension::new(
+            ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).unwrap(),
+            true,
+            BasicConstraints {
+                ca: true,
+                path_len: None,
+            }
+            .encode(),
+        ))
+        .sign(&pqc_ca_sk, &mut rng)
+        .unwrap();
 
-    let pqc_leaf_sk =
-        PrivateKey::MlDsa(MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &[0x78; 32]).unwrap());
-    let pqc_leaf_spki =
-        SubjectPublicKeyInfo::from_public_key(&pqc_leaf_sk.public_key().unwrap()).unwrap();
-    let pqc_leaf = CertificateBuilder::new(
-        Name::from_common_name("pqc.crown.internal"),
-        pqc_leaf_spki,
-        SignatureAlgorithm::MlDsa(MlDsaVariant::MlDsa65),
-    )
-    .serial(alloc::vec![0x72])
-    .validity(
-        Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap(),
-        Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap(),
-    )
-    .issuer(pqc_ca_dn)
-    .sign(&pqc_ca_sk, &mut rng)
-    .unwrap();
+        let pqc_leaf_sk = PrivateKey::MlDsa(
+            MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa65, &[0x78; 32]).unwrap(),
+        );
+        let pqc_leaf_spki =
+            SubjectPublicKeyInfo::from_public_key(&pqc_leaf_sk.public_key().unwrap()).unwrap();
+        let pqc_leaf = CertificateBuilder::new(
+            Name::from_common_name("pqc.crown.internal"),
+            pqc_leaf_spki,
+            SignatureAlgorithm::MlDsa(MlDsaVariant::MlDsa65),
+        )
+        .serial(alloc::vec![0x72])
+        .validity(
+            Asn1Time::new(2025, 1, 1, 0, 0, 0, true).unwrap(),
+            Asn1Time::new(2035, 1, 1, 0, 0, 0, true).unwrap(),
+        )
+        .issuer(pqc_ca_dn)
+        .sign(&pqc_ca_sk, &mut rng)
+        .unwrap();
 
-    // Without adding pqc_ca, system store rejects the unknown PQC leaf.
-    assert_eq!(
-        verify_certificate(&sys_store, &pqc_leaf, &opts).unwrap_err(),
-        VerifyError::UnableToGetIssuerCertificateLocally
-    );
+        // Without adding pqc_ca, system store rejects the unknown PQC leaf.
+        assert_eq!(
+            verify_certificate(&sys_store, &pqc_leaf, &opts).unwrap_err(),
+            VerifyError::UnableToGetIssuerCertificateLocally
+        );
 
-    // Adding pqc_ca to `sys_store` enables verification without mutating fresh `Store::system()` copies.
-    sys_store.add_trusted_certificate(pqc_ca);
-    assert!(verify_certificate(&sys_store, &pqc_leaf, &opts).is_ok());
+        // Adding pqc_ca to `sys_store` enables verification without mutating fresh `Store::system()` copies.
+        sys_store.add_trusted_certificate(pqc_ca);
+        assert!(verify_certificate(&sys_store, &pqc_leaf, &opts).is_ok());
 
-    let fresh_sys_store = Store::system().unwrap();
-    assert_eq!(
-        verify_certificate(&fresh_sys_store, &pqc_leaf, &opts).unwrap_err(),
-        VerifyError::UnableToGetIssuerCertificateLocally
-    );
+        let fresh_sys_store = Store::system().unwrap();
+        assert_eq!(
+            verify_certificate(&fresh_sys_store, &pqc_leaf, &opts).unwrap_err(),
+            VerifyError::UnableToGetIssuerCertificateLocally
+        );
+    }
 }
 
 #[cfg(feature = "platform-cert")]

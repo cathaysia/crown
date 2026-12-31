@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! Golden-vector gate for the PKI modules (`x509`, `pkcs7`, `pkcs12`).
 //!
 //! The vectors come from the pyca/cryptography tree

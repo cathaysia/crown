@@ -7,8 +7,10 @@
 //!   additional input, and reseeding, alongside behavioral property checks.
 //! - PBES2 tests verify roundtrip encryption/decryption and wrong-password rejection.
 
+#[cfg(all(feature = "password", feature = "alloc"))]
 use crown::hazmat::pbes2::{pbes2_decrypt, pbes2_encrypt, HashId, Pbes2Cipher, Pbes2Kdf};
 use crown::otp::{hotp, totp};
+#[cfg(feature = "alloc")]
 use crown::rng::drbg::{HashDrbg, HmacDrbg};
 
 // HOTP — RFC 4226 Appendix D (SHA-1, 6 digits, counters 0..9)
@@ -79,6 +81,7 @@ struct DrbgReseedKat {
     expected: &'static str,
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn test_nist_cavp_hmac_drbg_sha256() {
     // Official NIST SP 800-90A CAVP vectors (drbgtestvectors.zip / OpenSSL evprand.txt),
@@ -210,6 +213,7 @@ fn test_nist_cavp_hmac_drbg_sha256() {
     assert_eq!(checked, 8);
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn test_nist_cavp_hash_drbg_sha256() {
     // Official NIST SP 800-90A CAVP vectors (drbgtestvectors.zip / OpenSSL evprand.txt),
@@ -322,6 +326,7 @@ fn test_nist_cavp_hash_drbg_sha256() {
     assert_eq!(checked, 6);
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn test_nist_cavp_hash_drbg_sha256_generate_additional_input() {
     // Official NIST SP 800-90A CAVP vectors exercising non-empty additional_input
@@ -363,6 +368,7 @@ fn test_nist_cavp_hash_drbg_sha256_generate_additional_input() {
     }
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn test_golden_drbg() {
     let mut checked = 0usize;
@@ -460,6 +466,7 @@ fn test_golden_drbg() {
 // PBES2 — roundtrip AES-128-CBC / AES-256-CBC / 3DES-CBC + wrong-password
 // reject. In-module tests are roundtrip-only (no published ciphertext vector).
 
+#[cfg(all(feature = "password", feature = "alloc"))]
 #[test]
 fn test_golden_pbes2() {
     fn kdf_sha256(iter: u32) -> Pbes2Kdf {

@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! RFC 3161 timestamping integration tests.
 //!
 //! Fixtures under `tests/data/pki/ts_*` were produced with the vendored

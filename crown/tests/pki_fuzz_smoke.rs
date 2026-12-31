@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! Deterministic smoke-fuzz tests for ASN.1 and all PKI parsers.
 //!
 //! Feeds adversarial crafted inputs (deep nesting, BER indefinite lengths,

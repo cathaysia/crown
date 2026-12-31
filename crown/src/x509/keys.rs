@@ -16,9 +16,11 @@ use crate::internal::bn::Bn;
 #[cfg(test)]
 use crate::internal::ec;
 pub use crate::internal::ec::CurveId;
+#[cfg(feature = "pqc")]
 use crate::ml_dsa::{MlDsaPrivateKey, MlDsaPublicKey, MlDsaVariant};
 use crate::rng::CryptoRng;
 use crate::rsa::{RsaPrivateKey, RsaPublicKey};
+#[cfg(feature = "pqc")]
 use crate::slh_dsa::{SlhDsaPrivateKey, SlhDsaPublicKey, SlhDsaVariant};
 use crate::sm2::{Sm2PrivateKey, Sm2PublicKey};
 use crate::x25519::{X25519PrivateKey, X25519PublicKey};
@@ -49,8 +51,12 @@ pub enum PublicKey {
     #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
     Dsa(DsaPublicKey),
     /// ML-DSA public key.
+    #[cfg(feature = "pqc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "pqc")))]
     MlDsa(MlDsaPublicKey),
     /// SLH-DSA public key.
+    #[cfg(feature = "pqc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "pqc")))]
     SlhDsa(SlhDsaPublicKey),
     /// An algorithm crown does not implement.
     Unknown {
@@ -73,7 +79,9 @@ impl PartialEq for PublicKey {
             (Self::Sm2(a), Self::Sm2(b)) => a == b,
             #[cfg(feature = "legacy")]
             (Self::Dsa(a), Self::Dsa(b)) => a == b,
+            #[cfg(feature = "pqc")]
             (Self::MlDsa(a), Self::MlDsa(b)) => a == b,
+            #[cfg(feature = "pqc")]
             (Self::SlhDsa(a), Self::SlhDsa(b)) => a == b,
             (
                 Self::Unknown {
@@ -104,7 +112,9 @@ impl core::fmt::Debug for PublicKey {
             PublicKey::Sm2(_) => f.write_str("PublicKey::Sm2"),
             #[cfg(feature = "legacy")]
             PublicKey::Dsa(_) => f.write_str("PublicKey::Dsa"),
+            #[cfg(feature = "pqc")]
             PublicKey::MlDsa(key) => write!(f, "PublicKey::MlDsa({:?})", key.variant()),
+            #[cfg(feature = "pqc")]
             PublicKey::SlhDsa(key) => write!(f, "PublicKey::SlhDsa({:?})", key.variant()),
             PublicKey::Unknown { algorithm, .. } => {
                 write!(f, "PublicKey::Unknown({})", algorithm.oid)
@@ -267,10 +277,12 @@ impl PublicKey {
             reader.expect_end()?;
             return Ok(PublicKey::Dsa(DsaPublicKey::from_bytes(params, y_bytes)?));
         }
+        #[cfg(feature = "pqc")]
         if let Some(variant) = ml_dsa_from_oid(&algorithm.oid) {
             let key = MlDsaPublicKey::from_bytes(variant, key)?;
             return Ok(PublicKey::MlDsa(key));
         }
+        #[cfg(feature = "pqc")]
         if let Some(variant) = slh_dsa_from_oid(&algorithm.oid) {
             let key = SlhDsaPublicKey::from_bytes(variant, key)?;
             return Ok(PublicKey::SlhDsa(key));
@@ -336,6 +348,7 @@ impl PublicKey {
                     der::integer(&key.y_bytes()),
                 ))
             }
+            #[cfg(feature = "pqc")]
             PublicKey::MlDsa(key) => Ok((
                 AlgorithmIdentifier::new(
                     ObjectIdentifier::from_static(ml_dsa_oid(key.variant())),
@@ -343,6 +356,7 @@ impl PublicKey {
                 ),
                 key.to_bytes(),
             )),
+            #[cfg(feature = "pqc")]
             PublicKey::SlhDsa(key) => Ok((
                 AlgorithmIdentifier::new(
                     ObjectIdentifier::from_static(slh_dsa_oid(key.variant())),
@@ -380,8 +394,12 @@ pub enum PrivateKey {
     #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
     Dsa(DsaPrivateKey),
     /// ML-DSA private key.
+    #[cfg(feature = "pqc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "pqc")))]
     MlDsa(MlDsaPrivateKey),
     /// SLH-DSA private key.
+    #[cfg(feature = "pqc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "pqc")))]
     SlhDsa(SlhDsaPrivateKey),
 }
 
@@ -397,7 +415,9 @@ impl core::fmt::Debug for PrivateKey {
             PrivateKey::Sm2(_) => f.write_str("PrivateKey::Sm2"),
             #[cfg(feature = "legacy")]
             PrivateKey::Dsa(_) => f.write_str("PrivateKey::Dsa"),
+            #[cfg(feature = "pqc")]
             PrivateKey::MlDsa(key) => write!(f, "PrivateKey::MlDsa({:?})", key.variant()),
+            #[cfg(feature = "pqc")]
             PrivateKey::SlhDsa(key) => write!(f, "PrivateKey::SlhDsa({:?})", key.variant()),
         }
     }
@@ -416,7 +436,9 @@ impl PrivateKey {
             PrivateKey::Sm2(key) => Ok(PublicKey::Sm2(key.public_key())),
             #[cfg(feature = "legacy")]
             PrivateKey::Dsa(key) => Ok(PublicKey::Dsa(key.public_key())),
+            #[cfg(feature = "pqc")]
             PrivateKey::MlDsa(key) => Ok(PublicKey::MlDsa(key.public_key())),
+            #[cfg(feature = "pqc")]
             PrivateKey::SlhDsa(key) => Ok(PublicKey::SlhDsa(key.public_key())),
         }
     }
@@ -466,9 +488,11 @@ impl PrivateKey {
                 ))?;
                 Ok(key.sign(digest, msg, rng)?.to_der())
             }
+            #[cfg(feature = "pqc")]
             (Alg::MlDsa(variant), PrivateKey::MlDsa(key)) if key.variant() == variant => {
                 key.sign(msg, b"", None)
             }
+            #[cfg(feature = "pqc")]
             (Alg::SlhDsa(variant), PrivateKey::SlhDsa(key)) if key.variant() == variant => {
                 key.sign(msg, b"", false)
             }
@@ -631,12 +655,14 @@ impl PrivateKeyInfo {
             }
             return Ok(PrivateKey::Dsa(DsaPrivateKey::from_bytes(params, x_bytes)?));
         }
+        #[cfg(feature = "pqc")]
         if let Some(variant) = ml_dsa_from_oid(oid) {
             return Ok(PrivateKey::MlDsa(decode_ml_dsa_private_key(
                 variant,
                 &self.private_key,
             )?));
         }
+        #[cfg(feature = "pqc")]
         if let Some(variant) = slh_dsa_from_oid(oid) {
             let key = if self.private_key.len() == variant.private_key_len() {
                 SlhDsaPrivateKey::from_bytes(variant, &self.private_key)?
@@ -856,6 +882,7 @@ pub(crate) fn parse_dsa_params(der: &[u8]) -> CryptoResult<DsaParams> {
 ///
 /// Accepts the bare FIPS 204 encoding, the 32-byte seed, and the OpenSSL
 /// wrapper `SEQUENCE { OCTET STRING seed, OCTET STRING expanded-key }`.
+#[cfg(feature = "pqc")]
 fn decode_ml_dsa_private_key(variant: MlDsaVariant, bytes: &[u8]) -> CryptoResult<MlDsaPrivateKey> {
     if let Ok(seed) = <&[u8; 32]>::try_from(bytes) {
         return MlDsaPrivateKey::from_seed(variant, seed);
@@ -920,6 +947,7 @@ pub(crate) fn curve_id_to_oid(curve: CurveId) -> &'static [u64] {
 }
 
 /// The OID of an ML-DSA parameter set.
+#[cfg(feature = "pqc")]
 pub(crate) fn ml_dsa_oid(variant: MlDsaVariant) -> &'static [u64] {
     match variant {
         MlDsaVariant::MlDsa44 => oid::OID_ML_DSA_44,
@@ -929,6 +957,7 @@ pub(crate) fn ml_dsa_oid(variant: MlDsaVariant) -> &'static [u64] {
 }
 
 /// Look up an ML-DSA parameter set by OID.
+#[cfg(feature = "pqc")]
 pub(crate) fn ml_dsa_from_oid(oid: &ObjectIdentifier) -> Option<MlDsaVariant> {
     [
         MlDsaVariant::MlDsa44,
@@ -940,6 +969,7 @@ pub(crate) fn ml_dsa_from_oid(oid: &ObjectIdentifier) -> Option<MlDsaVariant> {
 }
 
 /// The OID of an SLH-DSA parameter set.
+#[cfg(feature = "pqc")]
 pub(crate) fn slh_dsa_oid(variant: SlhDsaVariant) -> &'static [u64] {
     match variant {
         SlhDsaVariant::Sha2_128s => oid::OID_SLH_DSA_SHA2_128S,
@@ -958,6 +988,7 @@ pub(crate) fn slh_dsa_oid(variant: SlhDsaVariant) -> &'static [u64] {
 }
 
 /// Look up an SLH-DSA parameter set by OID.
+#[cfg(feature = "pqc")]
 pub(crate) fn slh_dsa_from_oid(oid: &ObjectIdentifier) -> Option<SlhDsaVariant> {
     SlhDsaVariant::all()
         .iter()
@@ -1010,17 +1041,21 @@ mod zeroize_tests {
             assert_eq!(format!("{:?}", PrivateKey::Dsa(dsa_sk)), "PrivateKey::Dsa");
         }
 
-        let ml_sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &[0x61u8; 32]).unwrap();
-        assert_eq!(
-            format!("{:?}", PrivateKey::MlDsa(ml_sk)),
-            "PrivateKey::MlDsa(MlDsa44)"
-        );
+        #[cfg(feature = "pqc")]
+        {
+            let ml_sk = MlDsaPrivateKey::from_seed(MlDsaVariant::MlDsa44, &[0x61u8; 32]).unwrap();
+            assert_eq!(
+                format!("{:?}", PrivateKey::MlDsa(ml_sk)),
+                "PrivateKey::MlDsa(MlDsa44)"
+            );
 
-        let slh_sk = SlhDsaPrivateKey::from_seed(SlhDsaVariant::Sha2_128f, &[0x62u8; 48]).unwrap();
-        assert_eq!(
-            format!("{:?}", PrivateKey::SlhDsa(slh_sk)),
-            "PrivateKey::SlhDsa(Sha2_128f)"
-        );
+            let slh_sk =
+                SlhDsaPrivateKey::from_seed(SlhDsaVariant::Sha2_128f, &[0x62u8; 48]).unwrap();
+            assert_eq!(
+                format!("{:?}", PrivateKey::SlhDsa(slh_sk)),
+                "PrivateKey::SlhDsa(Sha2_128f)"
+            );
+        }
     }
 
     #[test]

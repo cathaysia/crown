@@ -7,10 +7,23 @@
 
 use crown::aead::Aead;
 use crown::core::{ExtendableOutput, Update, XofReader};
+#[cfg(all(
+    feature = "std",
+    any(feature = "password", all(feature = "legacy", feature = "asymmetric"))
+))]
 use crown::envelope::EvpAeadCipher;
 use crown::error::CryptoError;
+#[cfg(any(
+    all(feature = "std", feature = "asymmetric", feature = "password"),
+    all(feature = "legacy", feature = "std", feature = "asymmetric")
+))]
 use crown::hazmat::block::BlockCipher;
+#[cfg(any(
+    all(feature = "std", feature = "asymmetric", feature = "password"),
+    all(feature = "legacy", feature = "std", feature = "asymmetric")
+))]
 use crown::hazmat::stream::StreamCipher;
+#[cfg(feature = "alloc")]
 use crown::mac::Mac;
 
 fn assert_aead_roundtrip_and_tamper<const N: usize, C: Aead<N>>(
@@ -56,6 +69,10 @@ fn assert_aead_roundtrip_and_tamper<const N: usize, C: Aead<N>>(
     assert_eq!(ct.as_slice(), plaintext);
 }
 
+#[cfg(all(
+    feature = "std",
+    any(feature = "password", all(feature = "legacy", feature = "asymmetric"))
+))]
 fn assert_evp_aead_roundtrip_and_tamper(
     cipher: &EvpAeadCipher,
     nonce: &[u8],
@@ -82,6 +99,10 @@ fn assert_evp_aead_roundtrip_and_tamper(
     assert_eq!(ct.as_slice(), plaintext);
 }
 
+#[cfg(any(
+    all(feature = "std", feature = "asymmetric", feature = "password"),
+    all(feature = "legacy", feature = "std", feature = "asymmetric")
+))]
 fn assert_block_roundtrip(cipher: &impl BlockCipher, expected_bs: usize) {
     assert_eq!(cipher.block_size(), expected_bs);
     let pt: Vec<u8> = (0..expected_bs)
@@ -94,6 +115,10 @@ fn assert_block_roundtrip(cipher: &impl BlockCipher, expected_bs: usize) {
     assert_eq!(buf, pt);
 }
 
+#[cfg(any(
+    all(feature = "std", feature = "asymmetric", feature = "password"),
+    all(feature = "legacy", feature = "std", feature = "asymmetric")
+))]
 fn assert_stream_roundtrip<S: StreamCipher>(mut enc: S, mut dec: S) {
     let pt = *b"stream-roundtrip";
     let mut buf = pt;
@@ -103,6 +128,7 @@ fn assert_stream_roundtrip<S: StreamCipher>(mut enc: S, mut dec: S) {
     assert_eq!(buf, pt);
 }
 
+#[cfg(feature = "alloc")]
 fn assert_mac_verify_and_reject<const N: usize, M: Mac<N>>(make: impl Fn() -> M, msg: &[u8]) {
     let mut mac = make();
     mac.update(msg);
@@ -263,6 +289,7 @@ fn top_level_hash_shortcuts() {
     );
 }
 
+#[cfg(feature = "alloc")]
 #[test]
 fn top_level_mac_and_kdf_shortcuts() {
     use crown::hash::Sha256;
@@ -333,6 +360,7 @@ fn top_level_mac_and_kdf_shortcuts() {
     assert_eq!(okm1, okm2);
 }
 
+#[cfg(all(feature = "std", feature = "password", feature = "pki"))]
 #[test]
 fn top_level_rng_password_pki_and_envelope() {
     use crown::envelope::{EvpAeadCipher, EvpHash, EvpMac, EvpXof, HashFactory, HmacFactory};
@@ -458,6 +486,7 @@ fn top_level_rng_password_pki_and_envelope() {
     assert_evp_aead_roundtrip_and_tamper(&eaead, &[0x22u8; 12], b"aad", b"hello-evp-gcm");
 }
 
+#[cfg(all(feature = "std", feature = "asymmetric", feature = "password"))]
 #[test]
 fn hazmat_tier_surface_and_extensions() {
     use crown::envelope::{EvpHash, EvpMac};
@@ -812,7 +841,7 @@ fn hazmat_tier_surface_and_extensions() {
     assert_eq!(s_a.len(), 256);
 }
 
-#[cfg(feature = "legacy")]
+#[cfg(all(feature = "legacy", feature = "std", feature = "asymmetric"))]
 #[test]
 fn legacy_tier_surface_and_extensions() {
     use crown::envelope::EvpHash;

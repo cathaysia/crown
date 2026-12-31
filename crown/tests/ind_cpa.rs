@@ -1,3 +1,4 @@
+#![cfg(feature = "alloc")]
 mod wycheproof;
 
 use crown::hazmat::envelope::EvpBlockCipher;

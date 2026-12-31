@@ -35,6 +35,10 @@ compile.
 | `alloc` | `alloc` | `envelope` type erasure, DRBG, KMAC, RSA, Ed448, HPKE, PQC, PKI, heap KDFs |
 | `std` | `std` | Implies `alloc` and `getrandom`: `OsRng`, OS-seeded DRBGs, `std::io` adapters |
 | `platform-cert` | OS | Implies `std` + `pki`. See below |
+| `default` | `std` + `asm` | Fast symmetric, hash, AEAD, MAC, HKDF, and RNG core |
+| `full` | modern suite | `std`, `password`, `marshal`, `asymmetric`, `pqc`, `pki`, `asm` |
+| `pki` | PKI codecs | Implies `alloc` + `asymmetric`. Does **not** enable `pqc`; ML-DSA and SLH-DSA certificates need `pqc` as well |
+
 
 `CryptoError` is `Copy`, `Eq`, and `core::error::Error` in every feature
 set. Payloads are `'static` strings, integers, or `core::str::Utf8Error`.
@@ -62,7 +66,7 @@ CMS `CompressedData` is absent (no compression backend).
   `Security.framework` or `crypt32.dll` unless those environment variables
   override the roots. Extra anchors added to that store, and chains the OS
   rejects, fall through to the pure-Rust RFC 5280 checks (including custom
-  and PQC roots).
+  and PQC roots (ML-DSA / SLH-DSA roots also need the `pqc` feature).
 
 ## Hardware dispatch
 
@@ -132,9 +136,9 @@ architectures are pure Rust.
 | Crate | Role |
 |---|---|
 | [`crown-rustls`](../crown-rustls) | `rustls` 0.23 `CryptoProvider`. TLS 1.3 plus `tls12`. Default key exchange starts at `X25519MLKEM768`. `SECP521R1` is on `ALL_KX_GROUPS`, not on `DEFAULT_KX_GROUPS`. Verifiers are `crown::x509`. HPKE covers P-256/384/521 and X25519 |
-| [`crown-cabi`](../crown-cabi) | C static library (`crate-type = ["staticlib"]`, link name `crown`). `cbindgen` header. Default feature `asm`; the Rust dependency enables `legacy` and `unstable` |
-| [`crown-wasm`](../crown-wasm) | `wasm-bindgen` `cdylib` for the playground. `std`, `password`, `pki`, and `legacy`; `asm` is off |
-| [`crown-bin`](../crown-bin) | `crown` CLI (hash, AEAD, KDF, X.509, PKCS#7, PKCS#12, OCSP, …) |
+| [`crown-cabi`](../crown-cabi) | C static library (`crate-type = ["staticlib"]`, link name `crown`). `cbindgen` header. Default feature `asm`; optional `platform-cert`. The Rust dependency enables `full`, `legacy`, and `unstable` |
+| [`crown-wasm`](../crown-wasm) | `wasm-bindgen` `cdylib` for the playground. `std`, `password`, `pqc`, `pki`, and `legacy`; `asm` is off |
+| [`crown-bin`](../crown-bin) | `crown` CLI (hash, AEAD, KDF, X.509, PKCS#7, PKCS#12, OCSP, …). Depends on `full` and `legacy` |
 | [`ssh/`](../ssh) | Out-of-workspace CMake project. libssh2 `libssh2-1.11.1` with a crown-cabi crypto backend (`crown-ssh`) |
 
 Workspace version is `0.35.0`. MSRV is Rust `1.95`.

@@ -1,3 +1,4 @@
+#![cfg(feature = "alloc")]
 //! Golden vectors for the KDF family from the pyca/cryptography tree: HKDF,
 //! PBKDF2, scrypt, Argon2id and ANS X9.63.
 
@@ -23,6 +24,7 @@ fn hash_of(name: &str) -> Option<fn() -> CryptoResult<EvpHash>> {
 
 /// `PASSWORD`/`SALT` are plain text in the PBKDF2 and scrypt files; hex
 /// everywhere else. The RFC 6070 file spells embedded NUL bytes as `\0`.
+#[cfg(feature = "password")]
 fn field_or_text(v: &Vector, names: &[&str]) -> Option<Vec<u8>> {
     if let Some(bytes) = v.field(names) {
         return Some(bytes.to_vec());
@@ -30,6 +32,7 @@ fn field_or_text(v: &Vector, names: &[&str]) -> Option<Vec<u8>> {
     v.raw_field(names).map(unescape)
 }
 
+#[cfg(feature = "password")]
 fn unescape(s: &str) -> Vec<u8> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -120,8 +123,10 @@ fn test_pyca_hkdf() {
 /// RFC 6070 includes a 16,777,216-iteration vector that exceeds `cargo tarpaulin`'s
 /// 120s timeout in unoptimized builds without SHA-1 assembly; it is covered by
 /// `test_pyca_pbkdf2_high_iterations`.
+#[cfg(feature = "password")]
 const PBKDF2_FAST_MAX_ITERATIONS: u64 = 100_000;
 
+#[cfg(feature = "password")]
 fn check_pyca_pbkdf2(include: impl Fn(u64) -> bool) -> usize {
     use crown::password::pbkdf2;
 
@@ -159,12 +164,14 @@ fn check_pyca_pbkdf2(include: impl Fn(u64) -> bool) -> usize {
     checked
 }
 
+#[cfg(feature = "password")]
 #[test]
 fn test_pyca_pbkdf2() {
     let checked = check_pyca_pbkdf2(|iterations| iterations <= PBKDF2_FAST_MAX_ITERATIONS);
     assert!(checked >= 5, "only {checked} PBKDF2 vectors were verified");
 }
 
+#[cfg(feature = "password")]
 #[test]
 #[ignore = "16,777,216 PBKDF2-SHA1 iterations; slow in debug builds (run with --release -- --ignored)"]
 fn test_pyca_pbkdf2_high_iterations() {
@@ -175,6 +182,7 @@ fn test_pyca_pbkdf2_high_iterations() {
     );
 }
 
+#[cfg(feature = "password")]
 #[test]
 fn test_pyca_scrypt() {
     use crown::password::scrypt;
@@ -218,6 +226,7 @@ fn test_pyca_scrypt() {
     assert!(checked >= 3, "only {checked} scrypt vectors were verified");
 }
 
+#[cfg(feature = "password")]
 #[test]
 fn test_pyca_argon2id() {
     use crown::password::argon2;

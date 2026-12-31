@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! RFC 5280 path-validation gate.
 //!
 //! The fixtures under `tests/data/pki/verify/` were generated with the

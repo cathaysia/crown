@@ -1,3 +1,4 @@
+#![cfg(all(feature = "pki", feature = "pqc", feature = "password"))]
 //! Extended Wycheproof test vector suites covering:
 //! - ECDSA (P-256/P-384/P-521, DER and IEEE P1363)
 //! - ECDH (P-256/P-384/P-521, raw SEC1 EC points and DER SubjectPublicKeyInfo)

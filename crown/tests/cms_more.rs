@@ -1,3 +1,4 @@
+#![cfg(feature = "pki")]
 //! Golden tests for the CMS additions: `AuthenticatedData` and the
 //! multi-signer `SignedData` builder, cross-checked with the OpenSSL 3.5.8
 //! CLI where the CLI supports the structure.

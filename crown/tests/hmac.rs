@@ -1,3 +1,4 @@
+#![cfg(feature = "alloc")]
 use crown::hazmat::envelope::EvpHashHazmatExt;
 #[cfg(feature = "legacy")]
 use crown::legacy::envelope::EvpHashLegacyExt;

@@ -1,3 +1,4 @@
+#![cfg(feature = "alloc")]
 mod utils;
 
 use crown::hazmat::envelope::EvpAeadHazmatExt;

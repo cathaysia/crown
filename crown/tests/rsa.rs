@@ -1,3 +1,4 @@
+#![cfg(all(feature = "asymmetric", feature = "alloc"))]
 //! Golden vectors for the asymmetric primitives: RSA (PKCS#1 v1.5 verify and
 //! decrypt, PSS verify, OAEP decrypt) from wycheproof, and Ed25519 from
 //! wycheproof plus pyca/cryptography's `sign.input`.

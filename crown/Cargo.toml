@@ -23,22 +23,18 @@ exclude = [
 
 [package.metadata.docs.rs]
 features = [
-  "std",
-  "password",
-  "marshal",
-  "asymmetric",
-  "pqc",
-  "pki",
+  "full",
   "platform-cert",
   "rand-core",
-  "asm",
   "legacy",
   "document-features",
 ]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
-default = ["std", "password", "marshal", "asymmetric", "pqc", "pki", "asm"]
+default = ["std", "asm"]
+## Enable the full modern cryptography suite (`std`, `password`, `marshal`, `asymmetric`, `pqc`, `pki`, `asm`)
+full = ["std", "password", "marshal", "asymmetric", "pqc", "pki", "asm"]
 ## Enable std (includes OS CSPRNG via `getrandom`)
 std = ["alloc", "getrandom"]
 ## Enable alloc (heap-allocated APIs: `envelope`, `rng::drbg`, `rsa`, `hpke`, `mac::kmac`, `hazmat::dh`, `hazmat::kdf`, `hazmat::modes::{cts, ff1, kw}`, etc.)
@@ -55,8 +51,8 @@ marshal = []
 asymmetric = []
 ## Enable post-quantum cryptography (`ml_kem`, `ml_dsa`, `slh_dsa`)
 pqc = ["alloc"]
-## Enable PKI and ASN.1 stack (`x509` and `pki::{asn1, pkcs7, pkcs12, cms, ocsp, cmp, crmf, ts}`)
-pki = ["alloc", "asymmetric", "pqc"]
+## Enable PKI and ASN.1 stack (`x509` and `pki::{asn1, pkcs7, pkcs12, cms, ocsp, cmp, crmf, ts}`). ML-DSA and SLH-DSA keys require `pqc`.
+pki = ["alloc", "asymmetric"]
 ## Enable OS certificate verification and system root store loading (`x509::Store::system`), modeled after Go's `crypto/x509.SystemCertPool`.
 platform-cert = ["std", "pki"]
 ## Enable vetted hardware acceleration (cross-OS `core::arch` SIMD intrinsics on `x86_64`/`aarch64`, plus Tier-1 ELF assembly on Linux/Android/BSD `x86_64` and Linux/Android `aarch64`).
@@ -78,15 +74,12 @@ subtle = { version = "2.4", default-features = false }
 zeroize = { version = "1.8", default-features = false }
 
 [dev-dependencies]
-crown = { path = '.', default-features = false, features = [
-  "std",
-  "password",
-  "marshal",
-  "asymmetric",
-  "pqc",
-  "pki",
-  "unstable",
-] }
+# Cargo unifies this dev-dependency into `cargo test` / `--benches`, even with
+# `--no-default-features`. `std` keeps the existing `vec!`/`std` unit tests
+# building; `unstable` exposes `internal` and `utils` to benches and integration
+# tests. Do not add `password`, `asymmetric`, `pqc`, or `pki` here — `cargo check`
+# ignores dev-dependencies, and `cargo test` must stay on the slim default.
+crown = { path = ".", default-features = false, features = ["std", "unstable"] }
 rand = "0.9"
 criterion = { version = "0.7", features = ["html_reports"] }
 md5 = "0.8.0"
@@ -193,10 +186,12 @@ harness = false
 [[bench]]
 name = "bn"
 harness = false
+required-features = ["asymmetric"]
 
 [[bench]]
 name = "rsa"
 harness = false
+required-features = ["asymmetric", "alloc"]
 
 [[bench]]
 name = "modes"
@@ -209,14 +204,17 @@ harness = false
 [[bench]]
 name = "kdf"
 harness = false
+required-features = ["password"]
 
 [[bench]]
 name = "ec"
 harness = false
+required-features = ["asymmetric"]
 
 [[bench]]
 name = "ed25519"
 harness = false
+required-features = ["asymmetric"]
 
 [[bench]]
 name = "hash2"
@@ -225,26 +223,32 @@ harness = false
 [[bench]]
 name = "pq"
 harness = false
+required-features = ["pqc"]
 
 [[bench]]
 name = "ec2"
 harness = false
+required-features = ["asymmetric"]
 
 [[bench]]
 name = "pq2"
 harness = false
+required-features = ["pqc"]
 
 [[bench]]
 name = "ed448_x448"
 harness = false
+required-features = ["asymmetric"]
 
 [[bench]]
 name = "sm2"
 harness = false
+required-features = ["asymmetric"]
 
 [[bench]]
 name = "dsa_dh"
 harness = false
+required-features = ["asymmetric", "alloc"]
 
 [[bench]]
 name = "mac"

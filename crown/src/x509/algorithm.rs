@@ -13,7 +13,9 @@ use crate::ed448::Ed448Signature;
 use crate::envelope::EvpHash;
 use crate::envelope::HashFactory;
 use crate::error::{CryptoError, CryptoResult};
+#[cfg(feature = "pqc")]
 use crate::ml_dsa::MlDsaVariant;
+#[cfg(feature = "pqc")]
 use crate::slh_dsa::SlhDsaVariant;
 use crate::sm2::Sm2Signature;
 
@@ -287,8 +289,12 @@ pub enum SignatureAlgorithm {
     #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
     Dsa(Hash),
     /// ML-DSA.
+    #[cfg(feature = "pqc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "pqc")))]
     MlDsa(MlDsaVariant),
     /// SLH-DSA.
+    #[cfg(feature = "pqc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "pqc")))]
     SlhDsa(SlhDsaVariant),
 }
 
@@ -370,18 +376,21 @@ impl SignatureAlgorithm {
         if alg.oid.matches(oid::OID_SM2_WITH_SM3) {
             return Ok(SignatureAlgorithm::Sm2);
         }
-        for variant in [
-            MlDsaVariant::MlDsa44,
-            MlDsaVariant::MlDsa65,
-            MlDsaVariant::MlDsa87,
-        ] {
-            if alg.oid.matches(ml_dsa_oid(variant)) {
-                return Ok(SignatureAlgorithm::MlDsa(variant));
+        #[cfg(feature = "pqc")]
+        {
+            for variant in [
+                MlDsaVariant::MlDsa44,
+                MlDsaVariant::MlDsa65,
+                MlDsaVariant::MlDsa87,
+            ] {
+                if alg.oid.matches(ml_dsa_oid(variant)) {
+                    return Ok(SignatureAlgorithm::MlDsa(variant));
+                }
             }
-        }
-        for variant in SlhDsaVariant::all() {
-            if alg.oid.matches(slh_dsa_oid(*variant)) {
-                return Ok(SignatureAlgorithm::SlhDsa(*variant));
+            for variant in SlhDsaVariant::all() {
+                if alg.oid.matches(slh_dsa_oid(*variant)) {
+                    return Ok(SignatureAlgorithm::SlhDsa(*variant));
+                }
             }
         }
         Err(CryptoError::UnsupportedOperation(
@@ -503,9 +512,11 @@ impl SignatureAlgorithm {
                 }),
                 None,
             ),
+            #[cfg(feature = "pqc")]
             SignatureAlgorithm::MlDsa(variant) => {
                 AlgorithmIdentifier::new(ObjectIdentifier::from_static(ml_dsa_oid(variant)), None)
             }
+            #[cfg(feature = "pqc")]
             SignatureAlgorithm::SlhDsa(variant) => {
                 AlgorithmIdentifier::new(ObjectIdentifier::from_static(slh_dsa_oid(variant)), None)
             }
@@ -521,10 +532,9 @@ impl SignatureAlgorithm {
             #[cfg(feature = "legacy")]
             SignatureAlgorithm::Dsa(hash) => Some(hash),
             SignatureAlgorithm::Sm2 => Some(Hash::Sm3),
-            SignatureAlgorithm::Ed25519
-            | SignatureAlgorithm::Ed448
-            | SignatureAlgorithm::MlDsa(_)
-            | SignatureAlgorithm::SlhDsa(_) => None,
+            SignatureAlgorithm::Ed25519 | SignatureAlgorithm::Ed448 => None,
+            #[cfg(feature = "pqc")]
+            SignatureAlgorithm::MlDsa(_) | SignatureAlgorithm::SlhDsa(_) => None,
         }
     }
 
@@ -593,12 +603,14 @@ impl SignatureAlgorithm {
                 let sig = DsaSignature::from_der(sig)?;
                 public.verify(digest, msg, &sig)
             }
+            #[cfg(feature = "pqc")]
             (SignatureAlgorithm::MlDsa(variant), PublicKey::MlDsa(key)) => {
                 if key.variant() != variant {
                     return Err(CryptoError::AuthenticationFailed);
                 }
                 key.verify(msg, b"", sig)
             }
+            #[cfg(feature = "pqc")]
             (SignatureAlgorithm::SlhDsa(variant), PublicKey::SlhDsa(key)) => {
                 if key.variant() != variant {
                     return Err(CryptoError::AuthenticationFailed);
@@ -725,6 +737,7 @@ pub(crate) fn encode_ecdsa_signature(
 }
 
 /// The OID of an ML-DSA parameter set.
+#[cfg(feature = "pqc")]
 const fn ml_dsa_oid(variant: MlDsaVariant) -> &'static [u64] {
     match variant {
         MlDsaVariant::MlDsa44 => oid::OID_ML_DSA_44,
@@ -734,6 +747,7 @@ const fn ml_dsa_oid(variant: MlDsaVariant) -> &'static [u64] {
 }
 
 /// The OID of an SLH-DSA parameter set.
+#[cfg(feature = "pqc")]
 const fn slh_dsa_oid(variant: SlhDsaVariant) -> &'static [u64] {
     match variant {
         SlhDsaVariant::Sha2_128s => oid::OID_SLH_DSA_SHA2_128S,
