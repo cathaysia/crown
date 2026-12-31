@@ -117,7 +117,10 @@ pub unsafe extern "C" fn crown_cbc_crypt(c: *mut CbcHandle, data: *mut u8, len: 
         };
         match result {
             Ok(()) => 0,
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }

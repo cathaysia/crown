@@ -48,13 +48,13 @@ int _libssh2_crown_random(unsigned char *buf, size_t len) {
 static struct Hash *crown_hash_new(int alg, const unsigned char *key, size_t key_len) {
     switch(alg) {
         case SSH2_CROWN_SHA1:
-            return key ? hash_new_sha1_hmac(key, key_len) : hash_new_sha1();
+            return key ? crown_hash_new_sha1_hmac(key, key_len) : crown_hash_new_sha1();
         case SSH2_CROWN_SHA256:
-            return key ? hash_new_sha256_hmac(key, key_len) : hash_new_sha256();
+            return key ? crown_hash_new_sha256_hmac(key, key_len) : crown_hash_new_sha256();
         case SSH2_CROWN_SHA384:
-            return key ? hash_new_sha384_hmac(key, key_len) : hash_new_sha384();
+            return key ? crown_hash_new_sha384_hmac(key, key_len) : crown_hash_new_sha384();
         case SSH2_CROWN_SHA512:
-            return key ? hash_new_sha512_hmac(key, key_len) : hash_new_sha512();
+            return key ? crown_hash_new_sha512_hmac(key, key_len) : crown_hash_new_sha512();
         default:
             return NULL;
     }
@@ -89,8 +89,8 @@ int _crown_hash_update(struct ssh2_crown_hash_ctx *ctx, const void *data, size_t
     if(datalen && !data)
         return 0;
 
-    /* hash_write() returns the number of bytes consumed. */
-    return hash_write(ctx->h, (const uint8_t *)data, datalen) ==
+    /* crown_hash_write() returns the number of bytes consumed. */
+    return crown_hash_write(ctx->h, (const uint8_t *)data, datalen) ==
                    (int)datalen
                ? 1
                : 0;
@@ -103,12 +103,12 @@ int _crown_hash_final(struct ssh2_crown_hash_ctx *ctx, void *digest, size_t dige
     if(!ctx || !ctx->h || !digest)
         return 0;
 
-    size = hash_size(ctx->h);
+    size = crown_hash_size(ctx->h);
     if(!size || (digest_len && digest_len < size))
         return 0;
 
-    ret = hash_sum(ctx->h, (uint8_t *)digest, size) > 0 ? 1 : 0;
-    hash_free(ctx->h);
+    ret = crown_hash_sum(ctx->h, (uint8_t *)digest, size) > 0 ? 1 : 0;
+    crown_hash_free(ctx->h);
     ctx->h = NULL;
     return ret;
 }
@@ -127,7 +127,7 @@ int _crown_hash_one_shot(int alg, const void *data, size_t datalen, void *digest
         return 1;
 
     if(!_crown_hash_update(&ctx, data, datalen)) {
-        hash_free(ctx.h);
+        crown_hash_free(ctx.h);
         return 1;
     }
     return _crown_hash_final(&ctx, digest, size) ? 0 : 1;
@@ -171,7 +171,7 @@ int _libssh2_hmac_final(libssh2_hmac_ctx *ctx, void *data) {
 
 void _libssh2_hmac_cleanup(libssh2_hmac_ctx *ctx) {
     if(ctx && ctx->h) {
-        hash_free(ctx->h);
+        crown_hash_free(ctx->h);
         ctx->h = NULL;
     }
 }
@@ -218,7 +218,7 @@ int _libssh2_cipher_init(_libssh2_cipher_ctx *ctx, _libssh2_cipher_type(algo), u
         case SSH2_CROWN_CIPHER_AES256CTR:
             /* CTR is its own inverse: a single transform covers both
              * directions and keeps the counter state across calls. */
-            ctx->cipher = stream_cipher_new_aes_ctr(secret, key_len, iv, 16);
+            ctx->cipher = crown_stream_cipher_new_aes_ctr(secret, key_len, iv, 16);
             break;
         case SSH2_CROWN_CIPHER_AES128CBC:
         case SSH2_CROWN_CIPHER_AES192CBC:
@@ -244,7 +244,7 @@ int _libssh2_cipher_crypt(_libssh2_cipher_ctx *ctx, _libssh2_cipher_type(algo), 
         case SSH2_CROWN_CIPHER_AES128CTR:
         case SSH2_CROWN_CIPHER_AES192CTR:
         case SSH2_CROWN_CIPHER_AES256CTR:
-            if(stream_cipher_encrypt(ctx->cipher, block, blocksize))
+            if(crown_stream_cipher_encrypt(ctx->cipher, block, blocksize))
                 return -1;
             return 0;
         case SSH2_CROWN_CIPHER_AES128CBC:
@@ -264,7 +264,7 @@ void _libssh2_cipher_dtor(_libssh2_cipher_ctx *ctx) {
         case SSH2_CROWN_CIPHER_AES128CTR:
         case SSH2_CROWN_CIPHER_AES192CTR:
         case SSH2_CROWN_CIPHER_AES256CTR:
-            stream_cipher_free(ctx->cipher);
+            crown_stream_cipher_free(ctx->cipher);
             break;
         case SSH2_CROWN_CIPHER_AES128CBC:
         case SSH2_CROWN_CIPHER_AES192CBC:
@@ -434,7 +434,7 @@ int _libssh2_ed25519_sign(libssh2_ed25519_ctx *ctx, LIBSSH2_SESSION *session, ui
     if(!sig)
         return -1;
 
-    if(ed25519_sign(ctx->private_key, LIBSSH2_ED25519_KEY_LEN, message, message_len, sig)) {
+    if(crown_ed25519_sign(ctx->private_key, LIBSSH2_ED25519_KEY_LEN, message, message_len, sig)) {
         LIBSSH2_FREE(session, sig);
         return -1;
     }
@@ -448,7 +448,7 @@ int _libssh2_ed25519_verify(libssh2_ed25519_ctx *ctx, const uint8_t *s, size_t s
     if(!ctx || !s || s_len != LIBSSH2_ED25519_SIG_LEN)
         return -1;
 
-    return ed25519_verify(ctx->public_key, LIBSSH2_ED25519_KEY_LEN, m, m_len, s, s_len) == 1 ? 0 : -1;
+    return crown_ed25519_verify(ctx->public_key, LIBSSH2_ED25519_KEY_LEN, m, m_len, s, s_len) == 1 ? 0 : -1;
 }
 
 void _libssh2_ed25519_free(libssh2_ed25519_ctx *ctx) {
@@ -615,15 +615,15 @@ static int crown_ecdsa_digest(uint32_t curve, const unsigned char *data, size_t 
 
     switch(curve) {
         case 0:
-            hash = hash_new_sha256();
+            hash = crown_hash_new_sha256();
             *out_len = 32;
             break;
         case 1:
-            hash = hash_new_sha384();
+            hash = crown_hash_new_sha384();
             *out_len = 48;
             break;
         case 2:
-            hash = hash_new_sha512();
+            hash = crown_hash_new_sha512();
             *out_len = 64;
             break;
         default:
@@ -631,15 +631,15 @@ static int crown_ecdsa_digest(uint32_t curve, const unsigned char *data, size_t 
     }
     if(!hash)
         return -1;
-    if(data_len && hash_write(hash, data, data_len) != (int)data_len) {
-        hash_free(hash);
+    if(data_len && crown_hash_write(hash, data, data_len) != (int)data_len) {
+        crown_hash_free(hash);
         return -1;
     }
-    if(hash_sum(hash, out, *out_len) <= 0) {
-        hash_free(hash);
+    if(crown_hash_sum(hash, out, *out_len) <= 0) {
+        crown_hash_free(hash);
         return -1;
     }
-    hash_free(hash);
+    crown_hash_free(hash);
     return 0;
 }
 
@@ -765,31 +765,31 @@ static int crown_hash_by_digest_len(size_t digest_len, const unsigned char *data
 
     switch(digest_len) {
         case 20:
-            hash = hash_new_sha1();
+            hash = crown_hash_new_sha1();
             break;
         case 32:
-            hash = hash_new_sha256();
+            hash = crown_hash_new_sha256();
             break;
         case 48:
-            hash = hash_new_sha384();
+            hash = crown_hash_new_sha384();
             break;
         case 64:
-            hash = hash_new_sha512();
+            hash = crown_hash_new_sha512();
             break;
         default:
             return -1;
     }
     if(!hash)
         return -1;
-    if(data_len && hash_write(hash, data, data_len) != (int)data_len) {
-        hash_free(hash);
+    if(data_len && crown_hash_write(hash, data, data_len) != (int)data_len) {
+        crown_hash_free(hash);
         return -1;
     }
-    if(hash_sum(hash, out, digest_len) <= 0) {
-        hash_free(hash);
+    if(crown_hash_sum(hash, out, digest_len) <= 0) {
+        crown_hash_free(hash);
         return -1;
     }
-    hash_free(hash);
+    crown_hash_free(hash);
     return 0;
 }
 

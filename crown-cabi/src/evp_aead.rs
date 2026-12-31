@@ -116,7 +116,7 @@ crate::ffi_catch(move || {
 
                     match EvpAeadCipher::$evp_gcm(key_slice) {
                         Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                        Err(_) => std::ptr::null_mut(),
+                        Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                     }
                 }
             })
@@ -144,7 +144,7 @@ crate::ffi_catch(move || {
 
                     match result {
                         Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                        Err(_) => std::ptr::null_mut(),
+                        Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                     }
                 }
             })
@@ -168,7 +168,7 @@ crate::ffi_catch(move || {
 
                     match result {
                         Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                        Err(_) => std::ptr::null_mut(),
+                        Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                     }
                 }
             })
@@ -192,7 +192,7 @@ crate::ffi_catch(move || {
 
                     match result {
                         Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                        Err(_) => std::ptr::null_mut(),
+                        Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                     }
                 }
             })
@@ -215,7 +215,7 @@ crate::ffi_catch(move || {
 
                     match EvpAeadCipher::$revp_gcm(key_slice, rounds_opt) {
                         Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                        Err(_) => std::ptr::null_mut(),
+                        Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                     }
                 }
             })
@@ -241,7 +241,7 @@ crate::ffi_catch(move || {
 
                     match result {
                         Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                        Err(_) => std::ptr::null_mut(),
+                        Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                     }
                 }
             })
@@ -267,7 +267,7 @@ crate::ffi_catch(move || {
 
                     match result {
                         Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                        Err(_) => std::ptr::null_mut(),
+                        Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                     }
                 }
             })
@@ -279,7 +279,7 @@ crate::ffi_catch(move || {
     };
     (@special chacha20_poly1305) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn aead_cipher_new_chacha20_poly1305(
+        pub unsafe extern "C" fn crown_aead_cipher_new_chacha20_poly1305(
             key: *const u8,
             key_len: usize,
         ) -> *mut Self {
@@ -292,7 +292,7 @@ crate::ffi_catch(move || {
 
                 match EvpAeadCipher::new_chacha20_poly1305(key_slice) {
                     Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                    Err(_) => std::ptr::null_mut(),
+                    Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                 }
             }
         })
@@ -300,7 +300,7 @@ crate::ffi_catch(move || {
     };
     (@special xchacha20_poly1305) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn aead_cipher_new_xchacha20_poly1305(
+        pub unsafe extern "C" fn crown_aead_cipher_new_xchacha20_poly1305(
             key: *const u8,
             key_len: usize,
         ) -> *mut Self {
@@ -313,7 +313,7 @@ crate::ffi_catch(move || {
 
                 match EvpAeadCipher::new_xchacha20_poly1305(key_slice) {
                     Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                    Err(_) => std::ptr::null_mut(),
+                    Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                 }
             }
         })
@@ -321,7 +321,7 @@ crate::ffi_catch(move || {
     };
     (@special aes_gcm_siv) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn aead_cipher_new_aes_gcm_siv(
+        pub unsafe extern "C" fn crown_aead_cipher_new_aes_gcm_siv(
             key: *const u8,
             key_len: usize,
         ) -> *mut Self {
@@ -334,7 +334,7 @@ crate::ffi_catch(move || {
 
                 match EvpAeadCipher::new_aes_gcm_siv(key_slice) {
                     Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                    Err(_) => std::ptr::null_mut(),
+                    Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                 }
             }
         })
@@ -342,7 +342,7 @@ crate::ffi_catch(move || {
     };
     (@special ascon_aead128) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn aead_cipher_new_ascon_aead128(
+        pub unsafe extern "C" fn crown_aead_cipher_new_ascon_aead128(
             key: *const u8,
             key_len: usize,
         ) -> *mut Self {
@@ -355,7 +355,7 @@ crate::ffi_catch(move || {
 
                 match EvpAeadCipher::new_ascon_aead128(key_slice) {
                     Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                    Err(_) => std::ptr::null_mut(),
+                    Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                 }
             }
         })
@@ -363,7 +363,7 @@ crate::ffi_catch(move || {
     };
     (@special aes_siv) => {
         #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn aead_cipher_new_aes_siv(
+        pub unsafe extern "C" fn crown_aead_cipher_new_aes_siv(
             key: *const u8,
             key_len: usize,
         ) -> *mut Self {
@@ -376,7 +376,7 @@ crate::ffi_catch(move || {
 
                 match EvpAeadCipher::new_aes_siv(key_slice) {
                     Ok(cipher) => Box::into_raw(Box::new(Self(cipher))),
-                    Err(_) => std::ptr::null_mut(),
+                    Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                 }
             }
         })
@@ -387,18 +387,18 @@ crate::ffi_catch(move || {
 impl AeadCipher {
     impl_aead_cipher!(
         basic: [
-            (aead_cipher_new_aes_gcm, new_aes_gcm, aead_cipher_new_aes_ocb3, new_aes_ocb3, aead_cipher_new_aes_ccm, new_aes_ccm, aead_cipher_new_aes_eax, new_aes_eax),
-            (aead_cipher_new_aria_gcm, new_aria_gcm, aead_cipher_new_aria_ocb3, new_aria_ocb3, aead_cipher_new_aria_ccm, new_aria_ccm, aead_cipher_new_aria_eax, new_aria_eax),
-            (aead_cipher_new_twofish_gcm, new_twofish_gcm, aead_cipher_new_twofish_ocb3, new_twofish_ocb3, aead_cipher_new_twofish_ccm, new_twofish_ccm, aead_cipher_new_twofish_eax, new_twofish_eax),
-            (aead_cipher_new_rc6_gcm, new_rc6_gcm, aead_cipher_new_rc6_ocb3, new_rc6_ocb3, aead_cipher_new_rc6_ccm, new_rc6_ccm, aead_cipher_new_rc6_eax, new_rc6_eax),
-            (aead_cipher_new_sm4_gcm, new_sm4_gcm, aead_cipher_new_sm4_ocb3, new_sm4_ocb3, aead_cipher_new_sm4_ccm, new_sm4_ccm, aead_cipher_new_sm4_eax, new_sm4_eax),
-            (aead_cipher_new_kseed_gcm, new_kseed_gcm, aead_cipher_new_kseed_ocb3, new_kseed_ocb3, aead_cipher_new_kseed_ccm, new_kseed_ccm, aead_cipher_new_kseed_eax, new_kseed_eax),
-            (aead_cipher_new_anubis_gcm, new_anubis_gcm, aead_cipher_new_anubis_ocb3, new_anubis_ocb3, aead_cipher_new_anubis_ccm, new_anubis_ccm, aead_cipher_new_anubis_eax, new_anubis_eax),
-            (aead_cipher_new_noekeon_gcm, new_noekeon_gcm, aead_cipher_new_noekeon_ocb3, new_noekeon_ocb3, aead_cipher_new_noekeon_ccm, new_noekeon_ccm, aead_cipher_new_noekeon_eax, new_noekeon_eax),
-            (aead_cipher_new_serpent_gcm, new_serpent_gcm, aead_cipher_new_serpent_ocb3, new_serpent_ocb3, aead_cipher_new_serpent_ccm, new_serpent_ccm, aead_cipher_new_serpent_eax, new_serpent_eax),
+            (crown_aead_cipher_new_aes_gcm, new_aes_gcm, crown_aead_cipher_new_aes_ocb3, new_aes_ocb3, crown_aead_cipher_new_aes_ccm, new_aes_ccm, crown_aead_cipher_new_aes_eax, new_aes_eax),
+            (crown_aead_cipher_new_aria_gcm, new_aria_gcm, crown_aead_cipher_new_aria_ocb3, new_aria_ocb3, crown_aead_cipher_new_aria_ccm, new_aria_ccm, crown_aead_cipher_new_aria_eax, new_aria_eax),
+            (crown_aead_cipher_new_twofish_gcm, new_twofish_gcm, crown_aead_cipher_new_twofish_ocb3, new_twofish_ocb3, crown_aead_cipher_new_twofish_ccm, new_twofish_ccm, crown_aead_cipher_new_twofish_eax, new_twofish_eax),
+            (crown_aead_cipher_new_rc6_gcm, new_rc6_gcm, crown_aead_cipher_new_rc6_ocb3, new_rc6_ocb3, crown_aead_cipher_new_rc6_ccm, new_rc6_ccm, crown_aead_cipher_new_rc6_eax, new_rc6_eax),
+            (crown_aead_cipher_new_sm4_gcm, new_sm4_gcm, crown_aead_cipher_new_sm4_ocb3, new_sm4_ocb3, crown_aead_cipher_new_sm4_ccm, new_sm4_ccm, crown_aead_cipher_new_sm4_eax, new_sm4_eax),
+            (crown_aead_cipher_new_kseed_gcm, new_kseed_gcm, crown_aead_cipher_new_kseed_ocb3, new_kseed_ocb3, crown_aead_cipher_new_kseed_ccm, new_kseed_ccm, crown_aead_cipher_new_kseed_eax, new_kseed_eax),
+            (crown_aead_cipher_new_anubis_gcm, new_anubis_gcm, crown_aead_cipher_new_anubis_ocb3, new_anubis_ocb3, crown_aead_cipher_new_anubis_ccm, new_anubis_ccm, crown_aead_cipher_new_anubis_eax, new_anubis_eax),
+            (crown_aead_cipher_new_noekeon_gcm, new_noekeon_gcm, crown_aead_cipher_new_noekeon_ocb3, new_noekeon_ocb3, crown_aead_cipher_new_noekeon_ccm, new_noekeon_ccm, crown_aead_cipher_new_noekeon_eax, new_noekeon_eax),
+            (crown_aead_cipher_new_serpent_gcm, new_serpent_gcm, crown_aead_cipher_new_serpent_ocb3, new_serpent_ocb3, crown_aead_cipher_new_serpent_ccm, new_serpent_ccm, crown_aead_cipher_new_serpent_eax, new_serpent_eax),
         ],
         rounds: [
-            (aead_cipher_new_camellia_gcm, new_camellia_gcm, aead_cipher_new_camellia_ccm, new_camellia_ccm, aead_cipher_new_camellia_eax, new_camellia_eax),
+            (crown_aead_cipher_new_camellia_gcm, new_camellia_gcm, crown_aead_cipher_new_camellia_ccm, new_camellia_ccm, crown_aead_cipher_new_camellia_eax, new_camellia_eax),
         ],
         special: [chacha20_poly1305, xchacha20_poly1305, aes_gcm_siv, ascon_aead128, aes_siv],
     );
@@ -406,9 +406,9 @@ impl AeadCipher {
     /// Return the required nonce length in bytes, or `0` if `cipher` is null.
     ///
     /// # Safety
-    /// `cipher` must be null or a valid pointer returned by `aead_cipher_new_*`.
+    /// `cipher` must be null or a valid pointer returned by `crown_aead_cipher_new_*`.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn aead_cipher_nonce_size(cipher: *const Self) -> usize {
+    pub unsafe extern "C" fn crown_aead_cipher_nonce_size(cipher: *const Self) -> usize {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `cipher` is null or a valid `AeadCipher` handle.
             let Some(cipher) = (unsafe { ref_from_ptr(cipher) }) else {
@@ -421,9 +421,9 @@ impl AeadCipher {
     /// Return the authentication tag length in bytes, or `0` if `cipher` is null.
     ///
     /// # Safety
-    /// `cipher` must be null or a valid pointer returned by `aead_cipher_new_*`.
+    /// `cipher` must be null or a valid pointer returned by `crown_aead_cipher_new_*`.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn aead_cipher_tag_size(cipher: *const Self) -> usize {
+    pub unsafe extern "C" fn crown_aead_cipher_tag_size(cipher: *const Self) -> usize {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `cipher` is null or a valid `AeadCipher` handle.
             let Some(cipher) = (unsafe { ref_from_ptr(cipher) }) else {
@@ -436,7 +436,7 @@ impl AeadCipher {
     /// Encrypt `inout` in place and write the detached authentication tag to `tag`.
     ///
     /// Returns the tag length on success, or `-1` on invalid arguments (leaving
-    /// `inout` unmodified if `tag` is null or smaller than `aead_cipher_tag_size`).
+    /// `inout` unmodified if `tag` is null or smaller than `crown_aead_cipher_tag_size`).
     ///
     /// # Safety
     /// - `cipher` must be null or a valid `AeadCipher` handle.
@@ -445,7 +445,7 @@ impl AeadCipher {
     /// - `aad` must be valid for `aad_len` readable bytes (or null when `aad_len == 0`).
     /// - `tag` must be valid for `tag_len` writable bytes and must not overlap `inout`.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn aead_cipher_seal_in_place_separate_tag(
+    pub unsafe extern "C" fn crown_aead_cipher_seal_in_place_separate_tag(
         cipher: *const Self,
         inout: *mut u8,
         inout_len: usize,
@@ -482,7 +482,10 @@ impl AeadCipher {
                 .seal_in_place_separate_tag(inout_slice, nonce_slice, aad_slice)
             {
                 Ok(mac) => mac,
-                Err(_) => return -1,
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    return -1;
+                }
             };
 
             if tag_len < mac.len() || mac.len() > i32::MAX as usize {
@@ -506,7 +509,7 @@ impl AeadCipher {
     /// - `nonce` must be valid for `nonce_len` readable bytes.
     /// - `aad` must be valid for `aad_len` readable bytes (or null when `aad_len == 0`).
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn aead_cipher_open_in_place_separate_tag(
+    pub unsafe extern "C" fn crown_aead_cipher_open_in_place_separate_tag(
         cipher: *const Self,
         inout: *mut u8,
         inout_len: usize,
@@ -547,7 +550,10 @@ impl AeadCipher {
                 aad_slice,
             ) {
                 Ok(_) => 0,
-                Err(_) => -1,
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    -1
+                }
             }
         })
     }
@@ -555,10 +561,10 @@ impl AeadCipher {
     /// Free an `AeadCipher` handle. Passing null is a no-op.
     ///
     /// # Safety
-    /// `cipher` must be null or a pointer returned by `aead_cipher_new_*` that
+    /// `cipher` must be null or a pointer returned by `crown_aead_cipher_new_*` that
     /// has not already been freed.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn aead_cipher_free(cipher: *mut Self) {
+    pub unsafe extern "C" fn crown_aead_cipher_free(cipher: *mut Self) {
         crate::ffi_catch(move || {
             if !cipher.is_null() {
                 // SAFETY: caller transfers unique ownership of a live `AeadCipher`.

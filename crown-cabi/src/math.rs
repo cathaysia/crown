@@ -46,7 +46,10 @@ pub unsafe extern "C" fn crown_random(buf: *mut u8, len: usize) -> i32 {
         };
         match crown::rng::fill_os_random(out) {
             Ok(()) => 0,
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
@@ -180,7 +183,10 @@ pub unsafe extern "C" fn crown_bn_sub(a: *const BnHandle, b: *const BnHandle) ->
         };
         match a.0.sub(&b.0) {
             Ok(v) => Box::into_raw(Box::new(BnHandle(v))),
-            Err(_) => std::ptr::null_mut(),
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                std::ptr::null_mut()
+            }
         }
     })
 }

@@ -25,7 +25,7 @@ fn variant_of(v: u32) -> Option<MlKemVariant> {
 /// - When non-null, `public` and `private` must be valid for writing at least
 ///   `*public_len` and `*private_len` bytes respectively.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ml_kem_keygen(
+pub unsafe extern "C" fn crown_ml_kem_keygen(
     variant: u32,
     seed: *const u8,
     seed_len: usize,
@@ -50,7 +50,10 @@ pub unsafe extern "C" fn ml_kem_keygen(
         };
         let sk = match MlKemPrivateKey::from_seed(var, s) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         let pk = sk.public_key();
         let pkb = pk.to_bytes();
@@ -76,7 +79,7 @@ pub unsafe extern "C" fn ml_kem_keygen(
 /// - When non-null, `ciphertext` must be valid for writing at least `*ciphertext_len` bytes.
 /// - When non-null, `shared` must be valid for writing 32 bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ml_kem_encapsulate(
+pub unsafe extern "C" fn crown_ml_kem_encapsulate(
     variant: u32,
     public: *const u8,
     public_len: usize,
@@ -99,7 +102,10 @@ pub unsafe extern "C" fn ml_kem_encapsulate(
         };
         let pk = match MlKemPublicKey::from_bytes(var, pkb) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         let Some(message) = (unsafe { slice_from_raw_parts(message, message_len) }) else {
             return -1;
@@ -109,7 +115,10 @@ pub unsafe extern "C" fn ml_kem_encapsulate(
         };
         let (ct, ss) = match pk.encapsulate_deterministic(m) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         // SAFETY: `ciphertext_len` is non-null and valid for reading/writing `usize`;
         // `ciphertext` and `shared` are only written when both are non-null and
@@ -136,7 +145,7 @@ pub unsafe extern "C" fn ml_kem_encapsulate(
 /// - `private` and `ciphertext` must be valid for `private_len` and `ciphertext_len` readable bytes.
 /// - `shared` must be valid for writing 32 bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ml_kem_decapsulate(
+pub unsafe extern "C" fn crown_ml_kem_decapsulate(
     variant: u32,
     private: *const u8,
     private_len: usize,
@@ -157,14 +166,20 @@ pub unsafe extern "C" fn ml_kem_decapsulate(
         };
         let sk = match MlKemPrivateKey::from_bytes(var, skb) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         let Some(ct) = (unsafe { slice_from_raw_parts(ciphertext, ciphertext_len) }) else {
             return -1;
         };
         let ss = match sk.decapsulate(ct) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         // SAFETY: `shared` is non-null and caller guarantees at least 32 writable bytes.
         unsafe {

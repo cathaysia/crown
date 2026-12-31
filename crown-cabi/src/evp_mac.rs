@@ -21,7 +21,7 @@ impl Mac {
     /// # Safety
     /// `key` must be valid for `key_len` readable bytes.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn mac_new_siphash(
+    pub unsafe extern "C" fn crown_mac_new_siphash(
         key: *const u8,
         key_len: usize,
         output_len: usize,
@@ -33,7 +33,10 @@ impl Mac {
             };
             match EvpMac::new_siphash(key, output_len) {
                 Ok(m) => Self::boxed(m, output_len),
-                Err(_) => std::ptr::null_mut(),
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    std::ptr::null_mut()
+                }
             }
         })
     }
@@ -44,7 +47,7 @@ impl Mac {
     /// - `key` must be valid for `key_len` readable bytes.
     /// - `custom` must be valid for `custom_len` readable bytes (or null when `custom_len == 0`).
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn mac_new_kmac128(
+    pub unsafe extern "C" fn crown_mac_new_kmac128(
         key: *const u8,
         key_len: usize,
         custom: *const u8,
@@ -64,7 +67,10 @@ impl Mac {
             };
             match EvpMac::new_kmac128(key, custom, output_len) {
                 Ok(m) => Self::boxed(m, output_len),
-                Err(_) => std::ptr::null_mut(),
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    std::ptr::null_mut()
+                }
             }
         })
     }
@@ -75,7 +81,7 @@ impl Mac {
     /// - `key` must be valid for `key_len` readable bytes.
     /// - `custom` must be valid for `custom_len` readable bytes (or null when `custom_len == 0`).
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn mac_new_kmac256(
+    pub unsafe extern "C" fn crown_mac_new_kmac256(
         key: *const u8,
         key_len: usize,
         custom: *const u8,
@@ -95,7 +101,10 @@ impl Mac {
             };
             match EvpMac::new_kmac256(key, custom, output_len) {
                 Ok(m) => Self::boxed(m, output_len),
-                Err(_) => std::ptr::null_mut(),
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    std::ptr::null_mut()
+                }
             }
         })
     }
@@ -105,7 +114,7 @@ impl Mac {
     /// # Safety
     /// `key` must be valid for `key_len` readable bytes.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn mac_new_cmac_aes(key: *const u8, key_len: usize) -> *mut Self {
+    pub unsafe extern "C" fn crown_mac_new_cmac_aes(key: *const u8, key_len: usize) -> *mut Self {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `key` is valid for `key_len` readable bytes.
             let Some(key) = (unsafe { slice_from_raw_parts(key, key_len) }) else {
@@ -113,7 +122,10 @@ impl Mac {
             };
             match EvpMac::new_cmac_aes(key) {
                 Ok(m) => Self::boxed(m, 16),
-                Err(_) => std::ptr::null_mut(),
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    std::ptr::null_mut()
+                }
             }
         })
     }
@@ -123,7 +135,7 @@ impl Mac {
     /// # Safety
     /// `key` and `iv` must be valid for `key_len` and `iv_len` readable bytes.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn mac_new_gmac_aes(
+    pub unsafe extern "C" fn crown_mac_new_gmac_aes(
         key: *const u8,
         key_len: usize,
         iv: *const u8,
@@ -139,7 +151,10 @@ impl Mac {
             };
             match EvpMac::new_gmac_aes(key, iv) {
                 Ok(m) => Self::boxed(m, 16),
-                Err(_) => std::ptr::null_mut(),
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    std::ptr::null_mut()
+                }
             }
         })
     }
@@ -151,7 +166,7 @@ impl Mac {
     /// - `mac` must be null or a uniquely borrowed `Mac` handle.
     /// - `data` must be valid for `len` readable bytes (or null when `len == 0`).
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn mac_write(mac: *mut Self, data: *const u8, len: usize) {
+    pub unsafe extern "C" fn crown_mac_write(mac: *mut Self, data: *const u8, len: usize) {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `mac` is null or a valid uniquely borrowed handle,
             // and `data` is valid for `len` readable bytes when non-null.
@@ -177,7 +192,7 @@ impl Mac {
     /// - `mac` must be null or a uniquely borrowed `Mac` handle.
     /// - `out` must be valid for `out_len` writable bytes.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn mac_sum(mac: *mut Self, out: *mut u8, out_len: usize) -> i32 {
+    pub unsafe extern "C" fn crown_mac_sum(mac: *mut Self, out: *mut u8, out_len: usize) -> i32 {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `mac` is null or a valid uniquely borrowed handle.
             let Some(mac) = (unsafe { ref_from_ptr_mut(mac) }) else {
@@ -205,10 +220,10 @@ impl Mac {
     /// Free a `Mac` handle. Passing null is a no-op.
     ///
     /// # Safety
-    /// `this` must be null or a pointer returned by `mac_new_*` that has not
+    /// `this` must be null or a pointer returned by `crown_mac_new_*` that has not
     /// already been freed.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn mac_free(this: *mut Self) {
+    pub unsafe extern "C" fn crown_mac_free(this: *mut Self) {
         crate::ffi_catch(move || {
             if !this.is_null() {
                 // SAFETY: caller transfers unique ownership of a live `Mac`.

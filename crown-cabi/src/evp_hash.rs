@@ -123,7 +123,7 @@ macro_rules! impl_hash_methods {
 crate::ffi_catch(move || {
                 match EvpHash::$evp_fn() {
                     Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
-                    Err(_) => std::ptr::null_mut(),
+                    Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                 }
             })
 }
@@ -142,7 +142,7 @@ crate::ffi_catch(move || {
 
                     match EvpHash::$evp_hmac_fn(key_slice) {
                         Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
-                        Err(_) => std::ptr::null_mut(),
+                        Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                     }
                 }
             })
@@ -170,7 +170,7 @@ crate::ffi_catch(move || {
 
                     match EvpHash::$evp_xof_hmac_fn(key_slice) {
                         Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
-                        Err(_) => std::ptr::null_mut(),
+                        Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                     }
                 }
             })
@@ -199,7 +199,7 @@ crate::ffi_catch(move || {
 
                     match EvpHash::$evp_var_fn(key_opt, output_len) {
                         Ok(hash) => Box::into_raw(Box::new(Self::from_digest(hash))),
-                        Err(_) => std::ptr::null_mut(),
+                        Err(err) => { crate::set_last_crypto_error(&err); std::ptr::null_mut() },
                     }
                 }
             })
@@ -211,33 +211,33 @@ crate::ffi_catch(move || {
 impl Hash {
     impl_hash_methods!(
         normal: [
-            (hash_new_md2, new_md2, hash_new_md2_hmac, new_md2_hmac),
-            (hash_new_md4, new_md4, hash_new_md4_hmac, new_md4_hmac),
-            (hash_new_md5, new_md5, hash_new_md5_hmac, new_md5_hmac),
-            (hash_new_sha1, new_sha1, hash_new_sha1_hmac, new_sha1_hmac),
-            (hash_new_sha224, new_sha224, hash_new_sha224_hmac, new_sha224_hmac),
-            (hash_new_sha256, new_sha256, hash_new_sha256_hmac, new_sha256_hmac),
-            (hash_new_sha384, new_sha384, hash_new_sha384_hmac, new_sha384_hmac),
-            (hash_new_sha512, new_sha512, hash_new_sha512_hmac, new_sha512_hmac),
-            (hash_new_sha512_224, new_sha512_224, hash_new_sha512_224_hmac, new_sha512_224_hmac),
-            (hash_new_sha512_256, new_sha512_256, hash_new_sha512_256_hmac, new_sha512_256_hmac),
-            (hash_new_sha3_224, new_sha3_224, hash_new_sha3_224_hmac, new_sha3_224_hmac),
-            (hash_new_sha3_256, new_sha3_256, hash_new_sha3_256_hmac, new_sha3_256_hmac),
-            (hash_new_sha3_384, new_sha3_384, hash_new_sha3_384_hmac, new_sha3_384_hmac),
-            (hash_new_sha3_512, new_sha3_512, hash_new_sha3_512_hmac, new_sha3_512_hmac),
-            (hash_new_sm3, new_sm3, hash_new_sm3_hmac, new_sm3_hmac),
-            (hash_new_md5_sha1, new_md5_sha1, hash_new_md5_sha1_hmac, new_md5_sha1_hmac),
-            (hash_new_ripemd160, new_ripemd160, hash_new_ripemd160_hmac, new_ripemd160_hmac),
-            (hash_new_mdc2, new_mdc2, hash_new_mdc2_hmac, new_mdc2_hmac),
-            (hash_new_whirlpool, new_whirlpool, hash_new_whirlpool_hmac, new_whirlpool_hmac),
+            (crown_hash_new_md2, new_md2, crown_hash_new_md2_hmac, new_md2_hmac),
+            (crown_hash_new_md4, new_md4, crown_hash_new_md4_hmac, new_md4_hmac),
+            (crown_hash_new_md5, new_md5, crown_hash_new_md5_hmac, new_md5_hmac),
+            (crown_hash_new_sha1, new_sha1, crown_hash_new_sha1_hmac, new_sha1_hmac),
+            (crown_hash_new_sha224, new_sha224, crown_hash_new_sha224_hmac, new_sha224_hmac),
+            (crown_hash_new_sha256, new_sha256, crown_hash_new_sha256_hmac, new_sha256_hmac),
+            (crown_hash_new_sha384, new_sha384, crown_hash_new_sha384_hmac, new_sha384_hmac),
+            (crown_hash_new_sha512, new_sha512, crown_hash_new_sha512_hmac, new_sha512_hmac),
+            (crown_hash_new_sha512_224, new_sha512_224, crown_hash_new_sha512_224_hmac, new_sha512_224_hmac),
+            (crown_hash_new_sha512_256, new_sha512_256, crown_hash_new_sha512_256_hmac, new_sha512_256_hmac),
+            (crown_hash_new_sha3_224, new_sha3_224, crown_hash_new_sha3_224_hmac, new_sha3_224_hmac),
+            (crown_hash_new_sha3_256, new_sha3_256, crown_hash_new_sha3_256_hmac, new_sha3_256_hmac),
+            (crown_hash_new_sha3_384, new_sha3_384, crown_hash_new_sha3_384_hmac, new_sha3_384_hmac),
+            (crown_hash_new_sha3_512, new_sha3_512, crown_hash_new_sha3_512_hmac, new_sha3_512_hmac),
+            (crown_hash_new_sm3, new_sm3, crown_hash_new_sm3_hmac, new_sm3_hmac),
+            (crown_hash_new_md5_sha1, new_md5_sha1, crown_hash_new_md5_sha1_hmac, new_md5_sha1_hmac),
+            (crown_hash_new_ripemd160, new_ripemd160, crown_hash_new_ripemd160_hmac, new_ripemd160_hmac),
+            (crown_hash_new_mdc2, new_mdc2, crown_hash_new_mdc2_hmac, new_mdc2_hmac),
+            (crown_hash_new_whirlpool, new_whirlpool, crown_hash_new_whirlpool_hmac, new_whirlpool_hmac),
         ],
         xof: [
-            (hash_new_shake128, hash_new_shake128_hmac, new_shake128_hmac, Shake128),
-            (hash_new_shake256, hash_new_shake256_hmac, new_shake256_hmac, Shake256),
+            (crown_hash_new_shake128, crown_hash_new_shake128_hmac, new_shake128_hmac, Shake128),
+            (crown_hash_new_shake256, crown_hash_new_shake256_hmac, new_shake256_hmac, Shake256),
         ],
         variant: [
-            (hash_new_blake2s, new_blake2s),
-            (hash_new_blake2b, new_blake2b),
+            (crown_hash_new_blake2s, new_blake2s),
+            (crown_hash_new_blake2b, new_blake2b),
         ],
     );
 
@@ -251,7 +251,7 @@ impl Hash {
     /// - `hash` must be null or a uniquely borrowed `Hash` handle.
     /// - `data` must be valid for `len` readable bytes (or null when `len == 0`).
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_write(hash: *mut Self, data: *const u8, len: usize) -> i32 {
+    pub unsafe extern "C" fn crown_hash_write(hash: *mut Self, data: *const u8, len: usize) -> i32 {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `hash` is null or a valid uniquely borrowed handle.
             let Some(hash) = (unsafe { ref_from_ptr_mut(hash) }) else {
@@ -289,7 +289,7 @@ impl Hash {
     /// # Safety
     /// `hash` must be null or a uniquely borrowed `Hash` handle.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_flush(hash: *mut Self) -> i32 {
+    pub unsafe extern "C" fn crown_hash_flush(hash: *mut Self) -> i32 {
         crate::ffi_catch(move || {
             if hash.is_null() {
                 return -1;
@@ -307,7 +307,7 @@ impl Hash {
     /// - `hash` must be null or a uniquely borrowed `Hash` handle.
     /// - `buf` must be valid for `len` writable bytes (or null when `len == 0`).
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_read(hash: *mut Self, buf: *mut u8, len: usize) -> i32 {
+    pub unsafe extern "C" fn crown_hash_read(hash: *mut Self, buf: *mut u8, len: usize) -> i32 {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `hash` is null or a valid uniquely borrowed handle.
             let Some(hash) = (unsafe { ref_from_ptr_mut(hash) }) else {
@@ -348,7 +348,11 @@ impl Hash {
     /// - `hash` must be null or a uniquely borrowed `Hash` handle.
     /// - `output` must be valid for `output_len` writable bytes.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_sum(hash: *mut Self, output: *mut u8, output_len: usize) -> i32 {
+    pub unsafe extern "C" fn crown_hash_sum(
+        hash: *mut Self,
+        output: *mut u8,
+        output_len: usize,
+    ) -> i32 {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `hash` is null or a valid uniquely borrowed handle.
             let Some(hash) = (unsafe { ref_from_ptr_mut(hash) }) else {
@@ -377,7 +381,7 @@ impl Hash {
     /// # Safety
     /// `hash` must be null or a uniquely borrowed `Hash` handle.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_reset(hash: *mut Self) {
+    pub unsafe extern "C" fn crown_hash_reset(hash: *mut Self) {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `hash` is null or a valid uniquely borrowed handle.
             let Some(hash) = (unsafe { ref_from_ptr_mut(hash) }) else {
@@ -400,7 +404,7 @@ impl Hash {
     /// # Safety
     /// `hash` must be null or a valid `Hash` handle.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_size(hash: *const Self) -> usize {
+    pub unsafe extern "C" fn crown_hash_size(hash: *const Self) -> usize {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `hash` is null or a valid `Hash` handle.
             let Some(hash) = (unsafe { ref_from_ptr(hash) }) else {
@@ -418,7 +422,7 @@ impl Hash {
     /// # Safety
     /// `hash` must be null or a valid `Hash` handle.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_block_size(hash: *const Self) -> usize {
+    pub unsafe extern "C" fn crown_hash_block_size(hash: *const Self) -> usize {
         crate::ffi_catch(move || {
             // SAFETY: caller guarantees `hash` is null or a valid `Hash` handle.
             let Some(hash) = (unsafe { ref_from_ptr(hash) }) else {
@@ -434,10 +438,10 @@ impl Hash {
     /// Free a `Hash` handle. Passing null is a no-op.
     ///
     /// # Safety
-    /// `hash` must be null or a pointer returned by `hash_new_*` that has not
+    /// `hash` must be null or a pointer returned by `crown_hash_new_*` that has not
     /// already been freed.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn hash_free(hash: *mut Self) {
+    pub unsafe extern "C" fn crown_hash_free(hash: *mut Self) {
         crate::ffi_catch(move || {
             if !hash.is_null() {
                 // SAFETY: caller transfers unique ownership of a live `Hash`.

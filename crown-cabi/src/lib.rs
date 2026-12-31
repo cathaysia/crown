@@ -5,6 +5,8 @@ pub mod cbc;
 pub mod evp_aead;
 pub mod evp_block;
 pub mod evp_hash;
+pub mod evp_hpke;
+pub mod evp_kdf;
 pub mod evp_kem;
 pub mod evp_mac;
 pub mod evp_misc;
@@ -16,6 +18,46 @@ pub mod evp_xts;
 pub mod math;
 pub mod pkey;
 
+pub(crate) mod ffi_error;
+pub use ffi_error::CROWN_ABI_VERSION;
+pub(crate) use ffi_error::{
+    clear_last_error, fail, last_error_code, last_error_message, set_last_crypto_error,
+    set_last_error, CROWN_ERR_GENERIC, CROWN_ERR_INVALID_ARGUMENT, CROWN_ERR_INVALID_KEY,
+    CROWN_ERR_INVALID_LENGTH, CROWN_ERR_NULL, CROWN_ERR_PANIC, CROWN_ERR_RNG,
+    CROWN_ERR_UNSUPPORTED,
+};
+
+/// `CROWN_VERSION_MAJOR` / `MINOR` / `PATCH` live in `crown.h` and match
+/// [`crown_version`] (`0.35.0`). `CROWN_ABI_VERSION` is the stable C ABI generation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crown_abi_version() -> u32 {
+    CROWN_ABI_VERSION
+}
+
+/// Most recent error code on this thread (`0` when the last call succeeded).
+///
+/// Negative values are `CROWN_ERR_*` operational codes. Positive values are
+/// OpenSSL-style `X509_V_ERR_*` codes from certificate path validation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crown_last_error_code() -> i32 {
+    last_error_code()
+}
+
+/// Static NUL-terminated UTF-8 message for [`crown_last_error_code`].
+///
+/// Never returns null. The empty string means no error is recorded. The
+/// pointer remains valid for the process lifetime.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crown_last_error_message() -> *const std::os::raw::c_char {
+    last_error_message()
+}
+
+/// Clear this thread's last error code and message.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crown_clear_error() {
+    clear_last_error();
+}
+
 /// Convert a non-null `(ptr, len)` pair into a shared byte slice, rejecting
 /// null pointers and lengths exceeding `isize::MAX`.
 ///
@@ -23,7 +65,11 @@ pub mod pkey;
 /// When `ptr` is non-null and `len <= isize::MAX`, `ptr` must be valid for
 /// reading `len` initialized bytes for lifetime `'a`.
 pub(crate) unsafe fn slice_from_raw_parts<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
-    if ptr.is_null() || len > isize::MAX as usize {
+    if ptr.is_null() {
+        set_last_error(CROWN_ERR_NULL, b"null pointer\0");
+        None
+    } else if len > isize::MAX as usize {
+        set_last_error(CROWN_ERR_INVALID_LENGTH, b"length exceeds isize::MAX\0");
         None
     } else {
         // SAFETY: caller guarantees `ptr` is valid for `len` initialized bytes;
@@ -43,7 +89,11 @@ pub(crate) unsafe fn slice_from_raw_parts_mut<'a>(
     ptr: *mut u8,
     len: usize,
 ) -> Option<&'a mut [u8]> {
-    if ptr.is_null() || len > isize::MAX as usize {
+    if ptr.is_null() {
+        set_last_error(CROWN_ERR_NULL, b"null pointer\0");
+        None
+    } else if len > isize::MAX as usize {
+        set_last_error(CROWN_ERR_INVALID_LENGTH, b"length exceeds isize::MAX\0");
         None
     } else {
         // SAFETY: caller guarantees `ptr` is valid and uniquely borrowed for `len` bytes;
@@ -61,7 +111,12 @@ pub(crate) unsafe fn slice_from_raw_parts_mut<'a>(
 /// reading `len` initialized bytes for lifetime `'a`.
 pub(crate) unsafe fn optional_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
     if ptr.is_null() {
-        (len == 0).then_some(&[])
+        if len == 0 {
+            Some(&[])
+        } else {
+            set_last_error(CROWN_ERR_NULL, b"null pointer with nonzero length\0");
+            None
+        }
     } else {
         // SAFETY: caller guarantees `ptr` is valid for `len` initialized bytes.
         unsafe { slice_from_raw_parts(ptr, len) }
@@ -78,7 +133,12 @@ pub(crate) unsafe fn optional_slice<'a>(ptr: *const u8, len: usize) -> Option<&'
 /// lifetime `'a`.
 pub(crate) unsafe fn optional_slice_mut<'a>(ptr: *mut u8, len: usize) -> Option<&'a mut [u8]> {
     if ptr.is_null() {
-        (len == 0).then_some(&mut [])
+        if len == 0 {
+            Some(&mut [])
+        } else {
+            set_last_error(CROWN_ERR_NULL, b"null pointer with nonzero length\0");
+            None
+        }
     } else {
         // SAFETY: caller guarantees `ptr` is valid and uniquely borrowed for `len` bytes.
         unsafe { slice_from_raw_parts_mut(ptr, len) }
@@ -108,7 +168,11 @@ where
 /// When `ptr` is non-null, it must point to a live, properly aligned `T` that
 /// is not mutated concurrently for lifetime `'a`.
 pub(crate) unsafe fn ref_from_ptr<'a, T>(ptr: *const T) -> Option<&'a T> {
-    if ptr.is_null() || !ptr.is_aligned() {
+    if ptr.is_null() {
+        set_last_error(CROWN_ERR_NULL, b"null pointer\0");
+        None
+    } else if !ptr.is_aligned() {
+        set_last_error(CROWN_ERR_INVALID_ARGUMENT, b"misaligned pointer\0");
         None
     } else {
         // SAFETY: caller guarantees `ptr` is valid and readable for `'a`.
@@ -123,7 +187,11 @@ pub(crate) unsafe fn ref_from_ptr<'a, T>(ptr: *const T) -> Option<&'a T> {
 /// When `ptr` is non-null, it must point to a live, properly aligned, uniquely
 /// borrowed `T` for lifetime `'a`.
 pub(crate) unsafe fn ref_from_ptr_mut<'a, T>(ptr: *mut T) -> Option<&'a mut T> {
-    if ptr.is_null() || !ptr.is_aligned() {
+    if ptr.is_null() {
+        set_last_error(CROWN_ERR_NULL, b"null pointer\0");
+        None
+    } else if !ptr.is_aligned() {
+        set_last_error(CROWN_ERR_INVALID_ARGUMENT, b"misaligned pointer\0");
         None
     } else {
         // SAFETY: caller guarantees `ptr` is valid and uniquely borrowed for `'a`.
@@ -149,9 +217,14 @@ pub(crate) unsafe fn optional_bytes<'a>(
         if len == 0 {
             Ok(None)
         } else {
+            set_last_error(CROWN_ERR_NULL, b"null pointer with nonzero length\0");
             Err(())
         }
-    } else if len > isize::MAX as usize || !ptr.is_aligned() {
+    } else if len > isize::MAX as usize {
+        set_last_error(CROWN_ERR_INVALID_LENGTH, b"length exceeds isize::MAX\0");
+        Err(())
+    } else if !ptr.is_aligned() {
+        set_last_error(CROWN_ERR_INVALID_ARGUMENT, b"misaligned pointer\0");
         Err(())
     } else {
         // SAFETY: caller guarantees `ptr` is valid for `len` initialized bytes.
@@ -173,7 +246,7 @@ pub(crate) unsafe fn optional_bytes<'a>(
 ///   bytes and must not overlap `data`.
 pub(crate) unsafe fn write_buffer(data: &[u8], out: *mut u8, out_len: *mut usize) -> i32 {
     if out_len.is_null() {
-        return -1;
+        return fail(CROWN_ERR_NULL, b"null output length\0");
     }
     let needed = data.len();
     // SAFETY: `out_len` is non-null and valid for reading/writing `usize`;
@@ -213,7 +286,7 @@ pub(crate) unsafe fn write_two_buffers(
     second_len: *mut usize,
 ) -> i32 {
     if first_len.is_null() || second_len.is_null() {
-        return -1;
+        return fail(CROWN_ERR_NULL, b"null output length\0");
     }
     let first_needed = first.len();
     let second_needed = second.len();
@@ -291,7 +364,14 @@ impl<T> FfiFallback for *mut T {
 /// unwinding across the foreign ABI boundary (which is immediate UB in Rust).
 #[inline]
 pub(crate) fn ffi_catch<R: FfiFallback, F: FnOnce() -> R>(f: F) -> R {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| R::ffi_fallback())
+    clear_last_error();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(_) => {
+            set_last_error(CROWN_ERR_PANIC, b"panic across the C ABI boundary\0");
+            R::ffi_fallback()
+        }
+    }
 }
 
 /// Execute an `extern "C"` body inside [`std::panic::catch_unwind`] with an
@@ -299,7 +379,14 @@ pub(crate) fn ffi_catch<R: FfiFallback, F: FnOnce() -> R>(f: F) -> R {
 /// functions).
 #[inline]
 pub(crate) fn ffi_catch_or<R, F: FnOnce() -> R>(fallback: R, f: F) -> R {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(fallback)
+    clear_last_error();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(_) => {
+            set_last_error(CROWN_ERR_PANIC, b"panic across the C ABI boundary\0");
+            fallback
+        }
+    }
 }
 
 #[cfg(test)]
@@ -330,6 +417,10 @@ mod ffi_boundary_tests {
     #[test]
     fn ffi_catch_intercepts_panics_and_returns_c_error_sentinels() {
         assert_eq!(ffi_catch::<i32, _>(|| panic!("boom")), -1);
+        unsafe {
+            assert_eq!(crown_last_error_code(), CROWN_ERR_PANIC);
+            assert!(!crown_last_error_message().is_null());
+        }
         assert_eq!(ffi_catch::<i64, _>(|| panic!("boom")), -1);
         assert_eq!(ffi_catch::<u32, _>(|| panic!("boom")), u32::MAX);
         assert_eq!(ffi_catch::<usize, _>(|| panic!("boom")), 0);
@@ -381,10 +472,13 @@ mod ffi_boundary_tests {
 
         unsafe {
             // evp_aead (4)
-            assert_eq!(AeadCipher::aead_cipher_nonce_size(std::ptr::null()), 0);
-            assert_eq!(AeadCipher::aead_cipher_tag_size(std::ptr::null()), 0);
             assert_eq!(
-                AeadCipher::aead_cipher_seal_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_nonce_size(std::ptr::null()),
+                0
+            );
+            assert_eq!(AeadCipher::crown_aead_cipher_tag_size(std::ptr::null()), 0);
+            assert_eq!(
+                AeadCipher::crown_aead_cipher_seal_in_place_separate_tag(
                     std::ptr::null(),
                     buf.as_mut_ptr(),
                     16,
@@ -398,7 +492,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                AeadCipher::aead_cipher_open_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_open_in_place_separate_tag(
                     std::ptr::null(),
                     buf.as_mut_ptr(),
                     16,
@@ -414,7 +508,7 @@ mod ffi_boundary_tests {
 
             // evp_block (2)
             assert_eq!(
-                BlockCipher::block_cipher_encrypt(
+                BlockCipher::crown_block_cipher_encrypt(
                     std::ptr::null_mut(),
                     buf.as_mut_ptr(),
                     buf.len(),
@@ -424,7 +518,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                BlockCipher::block_cipher_decrypt(
+                BlockCipher::crown_block_cipher_decrypt(
                     std::ptr::null_mut(),
                     buf.as_mut_ptr(),
                     32,
@@ -434,41 +528,55 @@ mod ffi_boundary_tests {
             );
 
             // evp_hash (7)
-            assert_eq!(Hash::hash_write(std::ptr::null_mut(), buf.as_ptr(), 16), -1);
             assert_eq!(
-                Hash::hash_write(std::ptr::null_mut(), std::ptr::null(), 0),
-                -1
-            );
-            assert_eq!(Hash::hash_flush(std::ptr::null_mut()), -1);
-            assert_eq!(
-                Hash::hash_read(std::ptr::null_mut(), buf.as_mut_ptr(), 16),
+                Hash::crown_hash_write(std::ptr::null_mut(), buf.as_ptr(), 16),
                 -1
             );
             assert_eq!(
-                Hash::hash_sum(std::ptr::null_mut(), buf.as_mut_ptr(), 32),
+                Hash::crown_hash_write(std::ptr::null_mut(), std::ptr::null(), 0),
                 -1
             );
-            Hash::hash_reset(std::ptr::null_mut());
-            assert_eq!(Hash::hash_size(std::ptr::null()), 0);
-            assert_eq!(Hash::hash_block_size(std::ptr::null()), 0);
+            assert_eq!(Hash::crown_hash_flush(std::ptr::null_mut()), -1);
+            assert_eq!(
+                Hash::crown_hash_read(std::ptr::null_mut(), buf.as_mut_ptr(), 16),
+                -1
+            );
+            assert_eq!(
+                Hash::crown_hash_sum(std::ptr::null_mut(), buf.as_mut_ptr(), 32),
+                -1
+            );
+            Hash::crown_hash_reset(std::ptr::null_mut());
+            assert_eq!(Hash::crown_hash_size(std::ptr::null()), 0);
+            assert_eq!(Hash::crown_hash_block_size(std::ptr::null()), 0);
 
             // evp_mac (2)
-            Mac::mac_write(std::ptr::null_mut(), buf.as_ptr(), 16);
-            assert_eq!(Mac::mac_sum(std::ptr::null_mut(), buf.as_mut_ptr(), 16), -1);
+            Mac::crown_mac_write(std::ptr::null_mut(), buf.as_ptr(), 16);
+            assert_eq!(
+                Mac::crown_mac_sum(std::ptr::null_mut(), buf.as_mut_ptr(), 16),
+                -1
+            );
 
             // evp_stream (2)
             assert_eq!(
-                StreamCipher::stream_cipher_encrypt(std::ptr::null_mut(), buf.as_mut_ptr(), 16),
+                StreamCipher::crown_stream_cipher_encrypt(
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr(),
+                    16
+                ),
                 -1
             );
             assert_eq!(
-                StreamCipher::stream_cipher_decrypt(std::ptr::null_mut(), buf.as_mut_ptr(), 16),
+                StreamCipher::crown_stream_cipher_decrypt(
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr(),
+                    16
+                ),
                 -1
             );
 
             // evp_xts (2)
             assert_eq!(
-                Xts::xts_encrypt(
+                Xts::crown_xts_encrypt(
                     std::ptr::null(),
                     tweak.as_ptr(),
                     tweak.len(),
@@ -478,7 +586,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                Xts::xts_decrypt(
+                Xts::crown_xts_decrypt(
                     std::ptr::null(),
                     tweak.as_ptr(),
                     tweak.len(),
@@ -503,16 +611,16 @@ mod ffi_boundary_tests {
         let original = *b"sensitive plaintext payload 1234";
 
         unsafe {
-            let cipher = AeadCipher::aead_cipher_new_aes_gcm(key.as_ptr(), key.len());
+            let cipher = AeadCipher::crown_aead_cipher_new_aes_gcm(key.as_ptr(), key.len());
             assert!(!cipher.is_null());
-            assert_eq!(AeadCipher::aead_cipher_nonce_size(cipher), 12);
-            assert_eq!(AeadCipher::aead_cipher_tag_size(cipher), 16);
+            assert_eq!(AeadCipher::crown_aead_cipher_nonce_size(cipher), 12);
+            assert_eq!(AeadCipher::crown_aead_cipher_tag_size(cipher), 16);
 
             // Undersized tag buffer must fail BEFORE encrypting `inout` in place.
             let mut inout = original;
             let mut short_tag = [0xCCu8; 15];
             assert_eq!(
-                AeadCipher::aead_cipher_seal_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_seal_in_place_separate_tag(
                     cipher,
                     inout.as_mut_ptr(),
                     inout.len(),
@@ -531,7 +639,7 @@ mod ffi_boundary_tests {
             // NULL aad or inout with non-zero length must fail without touching `inout`.
             let mut tag = [0u8; 16];
             assert_eq!(
-                AeadCipher::aead_cipher_seal_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_seal_in_place_separate_tag(
                     cipher,
                     inout.as_mut_ptr(),
                     inout.len(),
@@ -547,7 +655,7 @@ mod ffi_boundary_tests {
             assert_eq!(inout, original);
 
             assert_eq!(
-                AeadCipher::aead_cipher_seal_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_seal_in_place_separate_tag(
                     cipher,
                     std::ptr::null_mut(),
                     8,
@@ -563,7 +671,7 @@ mod ffi_boundary_tests {
 
             // Valid seal with `(NULL, 0)` AAD succeeds, then open rejects `(NULL, >0)` AAD.
             assert_eq!(
-                AeadCipher::aead_cipher_seal_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_seal_in_place_separate_tag(
                     cipher,
                     inout.as_mut_ptr(),
                     inout.len(),
@@ -579,7 +687,7 @@ mod ffi_boundary_tests {
             assert_ne!(inout, original);
 
             assert_eq!(
-                AeadCipher::aead_cipher_open_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_open_in_place_separate_tag(
                     cipher,
                     inout.as_mut_ptr(),
                     inout.len(),
@@ -593,7 +701,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                AeadCipher::aead_cipher_open_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_open_in_place_separate_tag(
                     cipher,
                     std::ptr::null_mut(),
                     4,
@@ -609,7 +717,7 @@ mod ffi_boundary_tests {
 
             // Valid open recovers exact plaintext.
             assert_eq!(
-                AeadCipher::aead_cipher_open_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_open_in_place_separate_tag(
                     cipher,
                     inout.as_mut_ptr(),
                     inout.len(),
@@ -627,7 +735,7 @@ mod ffi_boundary_tests {
             // Empty `(NULL, 0)` plaintext + `(NULL, 0)` AAD round-trip.
             let mut empty_tag = [0u8; 16];
             assert_eq!(
-                AeadCipher::aead_cipher_seal_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_seal_in_place_separate_tag(
                     cipher,
                     std::ptr::null_mut(),
                     0,
@@ -641,7 +749,7 @@ mod ffi_boundary_tests {
                 16
             );
             assert_eq!(
-                AeadCipher::aead_cipher_open_in_place_separate_tag(
+                AeadCipher::crown_aead_cipher_open_in_place_separate_tag(
                     cipher,
                     std::ptr::null_mut(),
                     0,
@@ -655,7 +763,7 @@ mod ffi_boundary_tests {
                 0
             );
 
-            AeadCipher::aead_cipher_free(cipher);
+            AeadCipher::crown_aead_cipher_free(cipher);
         }
     }
 
@@ -675,42 +783,44 @@ mod ffi_boundary_tests {
         unsafe {
             // KMAC rejects `(NULL, >0)` custom string.
             assert!(
-                Mac::mac_new_kmac128(key.as_ptr(), key.len(), std::ptr::null(), 5, 32).is_null()
+                Mac::crown_mac_new_kmac128(key.as_ptr(), key.len(), std::ptr::null(), 5, 32)
+                    .is_null()
             );
             assert!(
-                Mac::mac_new_kmac256(key.as_ptr(), key.len(), std::ptr::null(), 5, 32).is_null()
+                Mac::crown_mac_new_kmac256(key.as_ptr(), key.len(), std::ptr::null(), 5, 32)
+                    .is_null()
             );
 
             // KMAC accepts `(NULL, 0)` custom string.
-            let kmac = Mac::mac_new_kmac128(key.as_ptr(), key.len(), std::ptr::null(), 0, 32);
+            let kmac = Mac::crown_mac_new_kmac128(key.as_ptr(), key.len(), std::ptr::null(), 0, 32);
             assert!(!kmac.is_null());
-            Mac::mac_free(kmac);
+            Mac::crown_mac_free(kmac);
 
-            let mac = Mac::mac_new_cmac_aes(key.as_ptr(), key.len());
+            let mac = Mac::crown_mac_new_cmac_aes(key.as_ptr(), key.len());
             assert!(!mac.is_null());
 
-            Mac::mac_write(mac, msg.as_ptr(), msg.len());
+            Mac::crown_mac_write(mac, msg.as_ptr(), msg.len());
             // `(NULL, >0)` must be ignored without corrupting state.
-            Mac::mac_write(mac, std::ptr::null(), 10);
-            Mac::mac_write(mac, std::ptr::null(), 0);
+            Mac::crown_mac_write(mac, std::ptr::null(), 10);
+            Mac::crown_mac_write(mac, std::ptr::null(), 0);
 
             // Undersized buffer and NULL buffer must return -1 WITHOUT consuming state.
             let mut short_out = [0xDDu8; 8];
-            assert_eq!(Mac::mac_sum(mac, std::ptr::null_mut(), 16), -1);
+            assert_eq!(Mac::crown_mac_sum(mac, std::ptr::null_mut(), 16), -1);
             assert_eq!(
-                Mac::mac_sum(mac, short_out.as_mut_ptr(), short_out.len()),
+                Mac::crown_mac_sum(mac, short_out.as_mut_ptr(), short_out.len()),
                 -1
             );
             assert_eq!(short_out, [0xDDu8; 8]);
 
             // Retrying with a 16-byte buffer succeeds and produces the exact tag.
             let mut tag = [0u8; 16];
-            assert_eq!(Mac::mac_sum(mac, tag.as_mut_ptr(), tag.len()), 16);
+            assert_eq!(Mac::crown_mac_sum(mac, tag.as_mut_ptr(), tag.len()), 16);
             assert_eq!(tag.as_slice(), expected_tag.as_slice());
 
             // A subsequent finalize after consumption fails cleanly.
-            assert_eq!(Mac::mac_sum(mac, tag.as_mut_ptr(), tag.len()), -1);
-            Mac::mac_free(mac);
+            assert_eq!(Mac::crown_mac_sum(mac, tag.as_mut_ptr(), tag.len()), -1);
+            Mac::crown_mac_free(mac);
         }
     }
 
@@ -725,23 +835,23 @@ mod ffi_boundary_tests {
 
         unsafe {
             // Hash: `(NULL, >0)` must return `-1` for write, read, and BLAKE2 constructors.
-            assert!(Hash::hash_new_blake2s(std::ptr::null(), 8, 32).is_null());
-            assert!(Hash::hash_new_blake2b(std::ptr::null(), 8, 64).is_null());
-            let blake2s = Hash::hash_new_blake2s(std::ptr::null(), 0, 32);
+            assert!(Hash::crown_hash_new_blake2s(std::ptr::null(), 8, 32).is_null());
+            assert!(Hash::crown_hash_new_blake2b(std::ptr::null(), 8, 64).is_null());
+            let blake2s = Hash::crown_hash_new_blake2s(std::ptr::null(), 0, 32);
             assert!(!blake2s.is_null());
-            Hash::hash_free(blake2s);
+            Hash::crown_hash_free(blake2s);
 
-            let h = Hash::hash_new_sha256();
+            let h = Hash::crown_hash_new_sha256();
             assert!(!h.is_null());
-            assert_eq!(Hash::hash_write(h, std::ptr::null(), 1), -1);
-            assert_eq!(Hash::hash_write(h, std::ptr::null(), 0), 0);
-            assert_eq!(Hash::hash_read(h, std::ptr::null_mut(), 1), -1);
-            assert_eq!(Hash::hash_read(h, std::ptr::null_mut(), 0), 0);
-            assert_eq!(Hash::hash_flush(h), 0);
-            Hash::hash_free(h);
+            assert_eq!(Hash::crown_hash_write(h, std::ptr::null(), 1), -1);
+            assert_eq!(Hash::crown_hash_write(h, std::ptr::null(), 0), 0);
+            assert_eq!(Hash::crown_hash_read(h, std::ptr::null_mut(), 1), -1);
+            assert_eq!(Hash::crown_hash_read(h, std::ptr::null_mut(), 0), 0);
+            assert_eq!(Hash::crown_hash_flush(h), 0);
+            Hash::crown_hash_free(h);
 
             // StreamCipher: `(NULL, >0)` must return `-1`, `(NULL, 0)` returns `0`.
-            let sc = StreamCipher::stream_cipher_new_aes_ctr(
+            let sc = StreamCipher::crown_stream_cipher_new_aes_ctr(
                 key.as_ptr(),
                 key.len(),
                 iv.as_ptr(),
@@ -749,22 +859,22 @@ mod ffi_boundary_tests {
             );
             assert!(!sc.is_null());
             assert_eq!(
-                StreamCipher::stream_cipher_encrypt(sc, std::ptr::null_mut(), 1),
+                StreamCipher::crown_stream_cipher_encrypt(sc, std::ptr::null_mut(), 1),
                 -1
             );
             assert_eq!(
-                StreamCipher::stream_cipher_decrypt(sc, std::ptr::null_mut(), 1),
+                StreamCipher::crown_stream_cipher_decrypt(sc, std::ptr::null_mut(), 1),
                 -1
             );
             assert_eq!(
-                StreamCipher::stream_cipher_encrypt(sc, std::ptr::null_mut(), 0),
+                StreamCipher::crown_stream_cipher_encrypt(sc, std::ptr::null_mut(), 0),
                 0
             );
             assert_eq!(
-                StreamCipher::stream_cipher_decrypt(sc, std::ptr::null_mut(), 0),
+                StreamCipher::crown_stream_cipher_decrypt(sc, std::ptr::null_mut(), 0),
                 0
             );
-            StreamCipher::stream_cipher_free(sc);
+            StreamCipher::crown_stream_cipher_free(sc);
 
             // pkey: `(NULL, >0)` optional components must be rejected even when the
             // sibling required components are valid (would otherwise silently fall back
@@ -888,9 +998,12 @@ mod ffi_boundary_tests {
 
     #[test]
     fn pqc_all_6_output_functions_enforce_capacity_without_overflow_and_round_trip() {
-        use crate::evp_kem::{ml_kem_decapsulate, ml_kem_encapsulate, ml_kem_keygen};
+        use crate::evp_kem::{
+            crown_ml_kem_decapsulate, crown_ml_kem_encapsulate, crown_ml_kem_keygen,
+        };
         use crate::evp_pq_sign::{
-            ml_dsa_keygen, ml_dsa_sign, ml_dsa_verify, slh_dsa_keygen, slh_dsa_sign, slh_dsa_verify,
+            crown_ml_dsa_keygen, crown_ml_dsa_sign, crown_ml_dsa_verify, crown_slh_dsa_keygen,
+            crown_slh_dsa_sign, crown_slh_dsa_verify,
         };
 
         const CANARY: u8 = 0xA5;
@@ -904,7 +1017,7 @@ mod ffi_boundary_tests {
             let mut pk_len = 0usize;
             let mut sk_len = 0usize;
             assert_eq!(
-                ml_kem_keygen(
+                crown_ml_kem_keygen(
                     512,
                     kem_seed.as_ptr(),
                     kem_seed.len(),
@@ -916,7 +1029,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                ml_kem_keygen(
+                crown_ml_kem_keygen(
                     512,
                     kem_seed.as_ptr(),
                     kem_seed.len(),
@@ -930,7 +1043,7 @@ mod ffi_boundary_tests {
 
             // Null buffers query lengths -> -2.
             assert_eq!(
-                ml_kem_keygen(
+                crown_ml_kem_keygen(
                     512,
                     kem_seed.as_ptr(),
                     kem_seed.len(),
@@ -951,7 +1064,7 @@ mod ffi_boundary_tests {
             let mut cap_pk = need_kem_pk - 1;
             let mut cap_sk = need_kem_sk;
             assert_eq!(
-                ml_kem_keygen(
+                crown_ml_kem_keygen(
                     512,
                     kem_seed.as_ptr(),
                     kem_seed.len(),
@@ -970,7 +1083,7 @@ mod ffi_boundary_tests {
             cap_pk = need_kem_pk;
             cap_sk = need_kem_sk - 1;
             assert_eq!(
-                ml_kem_keygen(
+                crown_ml_kem_keygen(
                     512,
                     kem_seed.as_ptr(),
                     kem_seed.len(),
@@ -990,7 +1103,7 @@ mod ffi_boundary_tests {
             let mut kem_pk = vec![0u8; need_kem_pk];
             let mut kem_sk = vec![0u8; need_kem_sk];
             assert_eq!(
-                ml_kem_keygen(
+                crown_ml_kem_keygen(
                     512,
                     kem_seed.as_ptr(),
                     kem_seed.len(),
@@ -1007,7 +1120,7 @@ mod ffi_boundary_tests {
             // ML-KEM encapsulate: null ciphertext_len -> -1.
             let mut ss1 = [CANARY; 32];
             assert_eq!(
-                ml_kem_encapsulate(
+                crown_ml_kem_encapsulate(
                     512,
                     kem_pk.as_ptr(),
                     kem_pk.len(),
@@ -1023,7 +1136,7 @@ mod ffi_boundary_tests {
             // Query ciphertext length -> -2.
             let mut ct_len = 0usize;
             assert_eq!(
-                ml_kem_encapsulate(
+                crown_ml_kem_encapsulate(
                     512,
                     kem_pk.as_ptr(),
                     kem_pk.len(),
@@ -1042,7 +1155,7 @@ mod ffi_boundary_tests {
             let mut ct_small = vec![CANARY; need_ct];
             let mut cap_ct = need_ct - 1;
             assert_eq!(
-                ml_kem_encapsulate(
+                crown_ml_kem_encapsulate(
                     512,
                     kem_pk.as_ptr(),
                     kem_pk.len(),
@@ -1062,7 +1175,7 @@ mod ffi_boundary_tests {
             let mut ct_null_ss = vec![CANARY; need_ct];
             let mut cap_null_ss = need_ct;
             assert_eq!(
-                ml_kem_encapsulate(
+                crown_ml_kem_encapsulate(
                     512,
                     kem_pk.as_ptr(),
                     kem_pk.len(),
@@ -1080,7 +1193,7 @@ mod ffi_boundary_tests {
             // Valid encapsulate + decapsulate round-trip.
             let mut ct = vec![0u8; need_ct];
             assert_eq!(
-                ml_kem_encapsulate(
+                crown_ml_kem_encapsulate(
                     512,
                     kem_pk.as_ptr(),
                     kem_pk.len(),
@@ -1096,7 +1209,7 @@ mod ffi_boundary_tests {
 
             let mut ss2 = [0u8; 32];
             assert_eq!(
-                ml_kem_decapsulate(
+                crown_ml_kem_decapsulate(
                     512,
                     std::ptr::null(),
                     kem_sk.len(),
@@ -1107,7 +1220,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                ml_kem_decapsulate(
+                crown_ml_kem_decapsulate(
                     512,
                     kem_sk.as_ptr(),
                     kem_sk.len(),
@@ -1118,7 +1231,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                ml_kem_decapsulate(
+                crown_ml_kem_decapsulate(
                     512,
                     kem_sk.as_ptr(),
                     kem_sk.len(),
@@ -1129,7 +1242,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                ml_kem_decapsulate(
+                crown_ml_kem_decapsulate(
                     512,
                     kem_sk.as_ptr(),
                     kem_sk.len(),
@@ -1146,7 +1259,7 @@ mod ffi_boundary_tests {
             let mut mldsa_pk_len = 0usize;
             let mut mldsa_sk_len = 0usize;
             assert_eq!(
-                ml_dsa_keygen(
+                crown_ml_dsa_keygen(
                     44,
                     dsa_seed.as_ptr(),
                     dsa_seed.len(),
@@ -1158,7 +1271,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                ml_dsa_keygen(
+                crown_ml_dsa_keygen(
                     44,
                     dsa_seed.as_ptr(),
                     dsa_seed.len(),
@@ -1177,7 +1290,7 @@ mod ffi_boundary_tests {
             let mut cap_pk = 16usize;
             let mut cap_sk = need_mldsa_sk;
             assert_eq!(
-                ml_dsa_keygen(
+                crown_ml_dsa_keygen(
                     44,
                     dsa_seed.as_ptr(),
                     dsa_seed.len(),
@@ -1194,7 +1307,7 @@ mod ffi_boundary_tests {
             assert!(mldsa_sk_buf.iter().all(|&b| b == CANARY));
 
             assert_eq!(
-                ml_dsa_keygen(
+                crown_ml_dsa_keygen(
                     44,
                     dsa_seed.as_ptr(),
                     dsa_seed.len(),
@@ -1210,7 +1323,7 @@ mod ffi_boundary_tests {
             // Null sig_len -> -1; (NULL, >0) msg/ctx -> -1.
             let mut sig_len = 0usize;
             assert_eq!(
-                ml_dsa_sign(
+                crown_ml_dsa_sign(
                     44,
                     mldsa_sk_buf.as_ptr(),
                     mldsa_sk_buf.len(),
@@ -1224,7 +1337,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                ml_dsa_sign(
+                crown_ml_dsa_sign(
                     44,
                     mldsa_sk_buf.as_ptr(),
                     mldsa_sk_buf.len(),
@@ -1238,7 +1351,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                ml_dsa_sign(
+                crown_ml_dsa_sign(
                     44,
                     mldsa_sk_buf.as_ptr(),
                     mldsa_sk_buf.len(),
@@ -1254,7 +1367,7 @@ mod ffi_boundary_tests {
 
             // Query length -> -2, undersized buffer -> -2 with canary intact.
             assert_eq!(
-                ml_dsa_sign(
+                crown_ml_dsa_sign(
                     44,
                     mldsa_sk_buf.as_ptr(),
                     mldsa_sk_buf.len(),
@@ -1271,7 +1384,7 @@ mod ffi_boundary_tests {
             let mut sig_buf = vec![CANARY; need_mldsa_sig];
             let mut cap_sig = need_mldsa_sig - 1;
             assert_eq!(
-                ml_dsa_sign(
+                crown_ml_dsa_sign(
                     44,
                     mldsa_sk_buf.as_ptr(),
                     mldsa_sk_buf.len(),
@@ -1288,7 +1401,7 @@ mod ffi_boundary_tests {
             assert!(sig_buf.iter().all(|&b| b == CANARY));
 
             assert_eq!(
-                ml_dsa_sign(
+                crown_ml_dsa_sign(
                     44,
                     mldsa_sk_buf.as_ptr(),
                     mldsa_sk_buf.len(),
@@ -1305,7 +1418,7 @@ mod ffi_boundary_tests {
 
             // Verify rejects `(NULL, >0)` msg/ctx with `-1`, verifies valid (`1`), rejects tampered (`0`).
             assert_eq!(
-                ml_dsa_verify(
+                crown_ml_dsa_verify(
                     44,
                     mldsa_pk_buf.as_ptr(),
                     mldsa_pk_buf.len(),
@@ -1319,7 +1432,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                ml_dsa_verify(
+                crown_ml_dsa_verify(
                     44,
                     mldsa_pk_buf.as_ptr(),
                     mldsa_pk_buf.len(),
@@ -1333,7 +1446,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                ml_dsa_verify(
+                crown_ml_dsa_verify(
                     44,
                     mldsa_pk_buf.as_ptr(),
                     mldsa_pk_buf.len(),
@@ -1348,7 +1461,7 @@ mod ffi_boundary_tests {
             );
             sig_buf[0] ^= 0x01;
             assert_eq!(
-                ml_dsa_verify(
+                crown_ml_dsa_verify(
                     44,
                     mldsa_pk_buf.as_ptr(),
                     mldsa_pk_buf.len(),
@@ -1369,7 +1482,7 @@ mod ffi_boundary_tests {
             let mut slh_sk_len = 0usize;
 
             assert_eq!(
-                slh_dsa_keygen(
+                crown_slh_dsa_keygen(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_seed.as_ptr(),
@@ -1382,7 +1495,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                slh_dsa_keygen(
+                crown_slh_dsa_keygen(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_seed.as_ptr(),
@@ -1402,7 +1515,7 @@ mod ffi_boundary_tests {
             let mut cap_pk = need_slh_pk;
             let mut cap_sk = need_slh_sk - 1;
             assert_eq!(
-                slh_dsa_keygen(
+                crown_slh_dsa_keygen(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_seed.as_ptr(),
@@ -1420,7 +1533,7 @@ mod ffi_boundary_tests {
             assert!(slh_sk_buf.iter().all(|&b| b == CANARY));
 
             assert_eq!(
-                slh_dsa_keygen(
+                crown_slh_dsa_keygen(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_seed.as_ptr(),
@@ -1436,7 +1549,7 @@ mod ffi_boundary_tests {
             // SLH-DSA sign: null sig_len -> -1; (NULL, >0) msg/ctx -> -1.
             let mut slh_sig_len = 0usize;
             assert_eq!(
-                slh_dsa_sign(
+                crown_slh_dsa_sign(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_sk_buf.as_ptr(),
@@ -1451,7 +1564,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                slh_dsa_sign(
+                crown_slh_dsa_sign(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_sk_buf.as_ptr(),
@@ -1466,7 +1579,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                slh_dsa_sign(
+                crown_slh_dsa_sign(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_sk_buf.as_ptr(),
@@ -1485,7 +1598,7 @@ mod ffi_boundary_tests {
             let mut slh_sig_small = [CANARY; 32];
             let mut cap_slh_sig = slh_sig_small.len();
             assert_eq!(
-                slh_dsa_sign(
+                crown_slh_dsa_sign(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_sk_buf.as_ptr(),
@@ -1505,7 +1618,7 @@ mod ffi_boundary_tests {
             let need_slh_sig = cap_slh_sig;
             let mut slh_sig = vec![0u8; need_slh_sig];
             assert_eq!(
-                slh_dsa_sign(
+                crown_slh_dsa_sign(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_sk_buf.as_ptr(),
@@ -1523,7 +1636,7 @@ mod ffi_boundary_tests {
 
             // Verify rejects `(NULL, >0)` msg/ctx with `-1`, verifies valid (`1`), rejects tampered (`0`).
             assert_eq!(
-                slh_dsa_verify(
+                crown_slh_dsa_verify(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_pk_buf.as_ptr(),
@@ -1538,7 +1651,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                slh_dsa_verify(
+                crown_slh_dsa_verify(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_pk_buf.as_ptr(),
@@ -1553,7 +1666,7 @@ mod ffi_boundary_tests {
                 -1
             );
             assert_eq!(
-                slh_dsa_verify(
+                crown_slh_dsa_verify(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_pk_buf.as_ptr(),
@@ -1569,7 +1682,7 @@ mod ffi_boundary_tests {
             );
             slh_sig[0] ^= 0x01;
             assert_eq!(
-                slh_dsa_verify(
+                crown_slh_dsa_verify(
                     slh_name.as_ptr(),
                     slh_name.len(),
                     slh_pk_buf.as_ptr(),
@@ -1583,6 +1696,43 @@ mod ffi_boundary_tests {
                 ),
                 0
             );
+        }
+    }
+
+    #[test]
+    fn thread_local_errors_are_isolated_and_clearable() {
+        unsafe {
+            crown_clear_error();
+            assert_eq!(crown_last_error_code(), 0);
+            assert_eq!(
+                std::ffi::CStr::from_ptr(crown_last_error_message()).to_bytes(),
+                b""
+            );
+            assert!(crown_abi_version() == CROWN_ABI_VERSION);
+
+            assert!(slice_from_raw_parts(std::ptr::null(), 1).is_none());
+            assert_eq!(crown_last_error_code(), CROWN_ERR_NULL);
+            let main_msg = crown_last_error_message();
+            assert!(!main_msg.is_null());
+            assert!(!std::ffi::CStr::from_ptr(main_msg).to_bytes().is_empty());
+
+            let child = std::thread::spawn(|| {
+                crown_clear_error();
+                assert_eq!(crown_last_error_code(), 0);
+                assert!(slice_from_raw_parts(std::ptr::null(), 4).is_none());
+                crown_last_error_code()
+            })
+            .join()
+            .unwrap();
+            assert_eq!(child, CROWN_ERR_NULL);
+            // The parent thread still reports its own null-pointer error.
+            assert_eq!(crown_last_error_code(), CROWN_ERR_NULL);
+
+            set_last_error(CROWN_ERR_GENERIC, b"stale\0");
+            assert_eq!(ffi_catch(|| 0i32), 0);
+            assert_eq!(crown_last_error_code(), 0);
+            crown_clear_error();
+            assert_eq!(crown_last_error_code(), 0);
         }
     }
 }
