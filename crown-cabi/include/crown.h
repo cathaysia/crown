@@ -11,12 +11,12 @@ extern "C" {
 #endif
 
 /**
- * Library version. Matches `crown_version()` ("0.35.0"). // x-release-please-version
+ * Library version. Matches `crown_version()` ("0.36.0"). // x-release-please-version
  * `CROWN_ABI_VERSION` is the stable C ABI generation returned by
  * `crown_abi_version()`.
  */
 #define CROWN_VERSION_MAJOR 0 /* x-release-please-major */
-#define CROWN_VERSION_MINOR 35 /* x-release-please-minor */
+#define CROWN_VERSION_MINOR 36 /* x-release-please-minor */
 #define CROWN_VERSION_PATCH 0 /* x-release-please-patch */
 #define CROWN_ABI_VERSION 1
 
