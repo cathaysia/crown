@@ -65,7 +65,7 @@ pub fn run_pkcs12(args: ArgsPkcs12) -> anyhow::Result<()> {
             } else {
                 pfx.encode()
             };
-            std::fs::write(&out, &output)?;
+            pki::write_secret_file(&out, &output)?;
             println!("wrote {out} ({} bytes)", output.len());
         }
         Pkcs12Op::Extract {
@@ -92,7 +92,10 @@ pub fn run_pkcs12(args: ArgsPkcs12) -> anyhow::Result<()> {
                 let info = keys
                     .first()
                     .ok_or_else(|| anyhow::anyhow!("no private key found in PFX"))?;
-                std::fs::write(&path, pem::encode("PRIVATE KEY", &info.encode()))?;
+                let encoded = zeroize::Zeroizing::new(
+                    pem::encode("PRIVATE KEY", &info.encode()).into_bytes(),
+                );
+                pki::write_secret_file(&path, &encoded)?;
                 println!("wrote key to {path}");
                 wrote = true;
             }

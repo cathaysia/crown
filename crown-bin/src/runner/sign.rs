@@ -23,7 +23,7 @@ pub fn run_sign(args: ArgsSign) -> anyhow::Result<()> {
         }
         (SignAlgorithm::Ed25519, "sign") => {
             use crown::ed25519::Ed25519PrivateKey;
-            let sk_bytes = hex::decode(&args.key)?;
+            let sk_bytes = zeroize::Zeroizing::new(hex::decode(&args.key)?);
             let sk = Ed25519PrivateKey::from_slice(&sk_bytes)
                 .map_err(|_| anyhow::anyhow!("Ed25519 secret key must be 32 bytes"))?;
             let msg = read_required_input(args.input.as_ref())?;
@@ -42,7 +42,7 @@ pub fn run_sign(args: ArgsSign) -> anyhow::Result<()> {
             let sig_raw = read_required_signature(args.signature.as_ref())?;
             let sig = Ed25519Signature::from_slice(&sig_raw)
                 .map_err(|_| anyhow::anyhow!("Ed25519 signature must be 64 bytes"))?;
-            let ok = pk.verify(&msg, &sig).is_ok();
+            let ok = pk.verify_strict(&msg, &sig).is_ok();
             println!("{}", if ok { "OK" } else { "FAILURE" });
             if !ok {
                 std::process::exit(1);
@@ -57,7 +57,7 @@ pub fn run_sign(args: ArgsSign) -> anyhow::Result<()> {
         }
         (SignAlgorithm::Ed448, "sign") => {
             use crown::ed448::Ed448PrivateKey;
-            let sk_bytes = hex::decode(&args.key)?;
+            let sk_bytes = zeroize::Zeroizing::new(hex::decode(&args.key)?);
             let sk = Ed448PrivateKey::from_slice(&sk_bytes)
                 .map_err(|_| anyhow::anyhow!("Ed448 secret key must be 57 bytes"))?;
             let msg = read_required_input(args.input.as_ref())?;
@@ -76,7 +76,7 @@ pub fn run_sign(args: ArgsSign) -> anyhow::Result<()> {
             let sig_raw = read_required_signature(args.signature.as_ref())?;
             let sig = Ed448Signature::from_slice(&sig_raw)
                 .map_err(|_| anyhow::anyhow!("Ed448 signature must be 114 bytes"))?;
-            let ok = pk.verify(&msg, b"", &sig).is_ok();
+            let ok = pk.verify_strict(&msg, b"", &sig).is_ok();
             println!("{}", if ok { "OK" } else { "FAILURE" });
             if !ok {
                 std::process::exit(1);
@@ -104,7 +104,7 @@ pub fn run_sign(args: ArgsSign) -> anyhow::Result<()> {
                 SignAlgorithm::MlDsa65 => MlDsaVariant::MlDsa65,
                 _ => MlDsaVariant::MlDsa87,
             };
-            let sk_bytes = hex::decode(&args.key)?;
+            let sk_bytes = zeroize::Zeroizing::new(hex::decode(&args.key)?);
             let sk = MlDsaPrivateKey::from_bytes(variant, &sk_bytes)?;
             let msg = read_required_input(args.input.as_ref())?;
             let sig = sk.sign(&msg, b"", None)?;
@@ -160,7 +160,7 @@ pub fn run_sign(args: ArgsSign) -> anyhow::Result<()> {
         ) => {
             use crown::slh_dsa::SlhDsaPrivateKey;
             let variant = slh_variant(args.algorithm);
-            let sk_bytes = hex::decode(&args.key)?;
+            let sk_bytes = zeroize::Zeroizing::new(hex::decode(&args.key)?);
             let sk = SlhDsaPrivateKey::from_bytes(variant, &sk_bytes)?;
             let msg = read_required_input(args.input.as_ref())?;
             let sig = sk.sign(&msg, b"", false)?;

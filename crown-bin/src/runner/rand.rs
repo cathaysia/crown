@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use crate::{args::ArgsRand, size_parser::parse_size};
+use crate::{args::ArgsRand, size_parser::parse_size, utils::pki};
 
 pub fn run_rand(args_hash: ArgsRand) -> anyhow::Result<()> {
     let ArgsRand {
@@ -11,35 +11,33 @@ pub fn run_rand(args_hash: ArgsRand) -> anyhow::Result<()> {
     } = args_hash;
     let size = parse_size(&size)?;
 
-    let mut out: Box<dyn Write> = if let Some(out) = out {
-        #[cfg(unix)]
-        {
-            let mut file = crate::utils::write_file(&out, size)?;
-            let buffer = file.as_mut();
-            crown::rng::fill_os_random(buffer)?;
-            return Ok(());
-        }
-        #[cfg(not(unix))]
-        Box::new(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(out)?,
-        )
+    let mut buf = zeroize::Zeroizing::new(vec![0u8; size]);
+    crown::rng::fill_os_random(buf.as_mut_slice())?;
+    let encoded = if hex {
+        hex::encode(buf.as_slice()).into_bytes()
+    } else if base64 {
+        crown::pki::asn1::pem::base64_encode(buf.as_slice()).into_bytes()
     } else {
-        Box::new(std::io::stdout())
+        buf.to_vec()
     };
 
-    let mut buf = vec![0u8; size];
-    crown::rng::fill_os_random(buf.as_mut_slice())?;
-    if hex {
-        write!(out, "{}", hex::encode(&buf))?;
-    } else if base64 {
-        write!(out, "{}", crown::pki::asn1::pem::base64_encode(&buf))?;
+    if let Some(path) = out {
+        if !hex && !base64 {
+            #[cfg(unix)]
+            {
+                let mut file = crate::utils::write_file(&path, size)?;
+                file.as_mut().copy_from_slice(&encoded);
+                return Ok(());
+            }
+        }
+        pki::write_secret_file(&path, &encoded)?;
     } else {
-        out.write_all(&buf)?;
-    };
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(&encoded)?;
+        if hex || base64 {
+            stdout.write_all(b"\n")?;
+        }
+    }
 
     Ok(())
 }

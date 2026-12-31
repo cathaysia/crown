@@ -35,7 +35,7 @@ pub fn run_pkey(args: ArgsPkey) -> anyhow::Result<()> {
             } else {
                 pem::encode("PRIVATE KEY", &encoded).into_bytes()
             };
-            pki::write_output(out.as_deref(), &output)?;
+            pki::write_secret_output(out.as_deref(), &output)?;
         }
         PkeyOp::Encrypt {
             input,
@@ -59,7 +59,7 @@ pub fn run_pkey(args: ArgsPkey) -> anyhow::Result<()> {
             } else {
                 pem::encode("ENCRYPTED PRIVATE KEY", &encoded).into_bytes()
             };
-            pki::write_output(out.as_deref(), &output)?;
+            pki::write_secret_output(out.as_deref(), &output)?;
         }
         PkeyOp::Pubout {
             input,

@@ -1,4 +1,5 @@
 use crate::args::{ArgsDec, Cipher};
+use crate::utils::pki::write_secret_file;
 
 pub fn run_dec(args: ArgsDec) -> anyhow::Result<()> {
     let ArgsDec {
@@ -12,8 +13,8 @@ pub fn run_dec(args: ArgsDec) -> anyhow::Result<()> {
         rounds,
         padding_mode,
     } = args;
-    let mut infile = std::fs::read(in_file)?;
-    let key = hex::decode(key)?;
+    let mut infile = zeroize::Zeroizing::new(std::fs::read(in_file)?);
+    let key = zeroize::Zeroizing::new(hex::decode(key)?);
     let iv = hex::decode(iv)?;
     let aad = match aad_file {
         Some(aad_file) => std::fs::read(aad_file)?,
@@ -33,20 +34,20 @@ pub fn run_dec(args: ArgsDec) -> anyhow::Result<()> {
                     cipher.open_in_place(&mut infile, &iv, &aad)?;
                 }
             }
-            std::fs::write(&out_file, &infile)?;
+            write_secret_file(&out_file, &infile)?;
         }
         Cipher::Stream(mut cipher) => {
             cipher.decrypt(&mut infile)?;
-            std::fs::write(out_file, infile)?;
+            write_secret_file(&out_file, &infile)?;
         }
         Cipher::Block(mut cipher) => {
             cipher.set_padding(padding_mode.into());
             cipher.decrypt_alloc(&mut infile)?;
-            std::fs::write(out_file, infile)?;
+            write_secret_file(&out_file, &infile)?;
         }
         Cipher::Xts(cipher) => {
             cipher.decrypt(&iv, &mut infile)?;
-            std::fs::write(out_file, infile)?;
+            write_secret_file(&out_file, &infile)?;
         }
     }
 

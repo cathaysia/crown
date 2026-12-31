@@ -29,7 +29,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let args = args::Args::parse();
-    trace!(?args);
+    trace_redacted_args();
     match args {
         args::Args::Hash(args_hash) => runner::run_hash(args_hash)?,
         args::Args::Rand(args_rand) => runner::rand::run_rand(args_rand)?,
@@ -59,4 +59,36 @@ fn main_mock(prog: &str) -> anyhow::Result<()> {
     debug!("mock as {prog}");
     let arg = args::Md5::parse();
     calc_and_output_hash(prog.parse()?, arg.files, false, None, None)
+}
+
+fn trace_redacted_args() {
+    const SENSITIVE: &[&str] = &[
+        "--key",
+        "--password",
+        "--secret",
+        "--ca-password",
+        "--key-password",
+    ];
+    let mut redacted = Vec::new();
+    let mut redact_next = false;
+    for arg in std::env::args().skip(1) {
+        if redact_next {
+            redacted.push("[REDACTED]".to_string());
+            redact_next = false;
+            continue;
+        }
+        if let Some((name, _)) = arg.split_once('=') {
+            if SENSITIVE.contains(&name) {
+                redacted.push(format!("{name}=[REDACTED]"));
+                continue;
+            }
+        }
+        if SENSITIVE.contains(&arg.as_str()) {
+            redacted.push(arg);
+            redact_next = true;
+            continue;
+        }
+        redacted.push(arg);
+    }
+    trace!(argv = ?redacted);
 }

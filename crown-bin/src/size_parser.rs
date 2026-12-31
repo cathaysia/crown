@@ -47,7 +47,21 @@ fn parse_size_inner(pair: pest::iterators::Pair<Rule>) -> anyhow::Result<usize> 
         }
     }
 
-    Ok((number * unit_multiplier as f64) as usize)
+    size_from_parts(number, unit_multiplier)
+}
+
+fn size_from_parts(number: f64, unit_multiplier: u64) -> anyhow::Result<usize> {
+    if !number.is_finite() || number < 0.0 {
+        anyhow::bail!("invalid size");
+    }
+    let value = number * unit_multiplier as f64;
+    // `2^usize::BITS` is the first magnitude that cannot fit in `usize`.
+    // Every finite `f64` below that bound converts without saturating.
+    let limit = (usize::BITS as f64).exp2();
+    if !value.is_finite() || value >= limit {
+        anyhow::bail!("size overflow");
+    }
+    Ok(value as usize)
 }
 
 #[cfg(test)]
@@ -74,5 +88,7 @@ mod tests {
 
         assert!(parse_size("invalid").is_err());
         assert!(parse_size("1x").is_err());
+        assert!(parse_size("999999999999gb").is_err());
+        assert!(parse_size("18446744073709551616").is_err());
     }
 }

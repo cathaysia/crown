@@ -38,6 +38,7 @@ pub fn run_x509(args: ArgsX509) -> anyhow::Result<()> {
             partial_chain,
             purpose,
             no_check_time,
+            dns_name,
             sm2_id,
         } => {
             let certificate = pki::load_certificate(&input)?;
@@ -54,6 +55,9 @@ pub fn run_x509(args: ArgsX509) -> anyhow::Result<()> {
                 match &sm2_id {
                     Some(id) => certificate.verify_with_sm2_id(&issuer, now, id.as_bytes())?,
                     None => certificate.verify(&issuer, now)?,
+                }
+                if let Some(name) = &dns_name {
+                    ensure_dns_name(&certificate, name)?;
                 }
                 println!("OK");
                 return Ok(());
@@ -80,6 +84,7 @@ pub fn run_x509(args: ArgsX509) -> anyhow::Result<()> {
                     x509_strict,
                     partial_chain,
                 },
+                dns_name,
                 ..Default::default()
             };
             for path in &untrusted {
@@ -156,6 +161,7 @@ pub fn run_x509(args: ArgsX509) -> anyhow::Result<()> {
             out,
         } => {
             let request = pki::load_csr(&csr)?;
+            request.verify_signature()?;
             let ca_certificate = pki::load_certificate(&ca)?;
             let ca_info = pki::load_private_key_info(&ca_key, Some(&ca_password))?;
             let ca_private = ca_info.decode()?;
@@ -312,10 +318,33 @@ fn unix_time() -> i64 {
 
 fn validity_window(days: u64) -> anyhow::Result<(Asn1Time, Asn1Time)> {
     let now = unix_time();
-    let days = i64::try_from(days).unwrap_or(i64::MAX);
-    let not_before = Asn1Time::from_unix(now - 60, true);
-    let not_after = Asn1Time::from_unix(now + days * 86_400, false);
-    Ok((not_before, not_after))
+    let not_before_unix = now
+        .checked_sub(60)
+        .ok_or_else(|| anyhow::anyhow!("validity window underflow"))?;
+    let span = days
+        .checked_mul(86_400)
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .ok_or_else(|| anyhow::anyhow!("validity window overflow"))?;
+    let not_after_unix = now
+        .checked_add(span)
+        .ok_or_else(|| anyhow::anyhow!("validity window overflow"))?;
+    Ok((
+        Asn1Time::from_unix(not_before_unix, use_utc_time(not_before_unix)),
+        Asn1Time::from_unix(not_after_unix, use_utc_time(not_after_unix)),
+    ))
+}
+
+/// RFC 5280 §4.1.2.5: UTCTime for 1950–2049, GeneralizedTime otherwise.
+fn use_utc_time(unix: i64) -> bool {
+    (-631_152_000..2_524_608_000).contains(&unix)
+}
+
+fn ensure_dns_name(certificate: &crown::x509::Certificate, name: &str) -> anyhow::Result<()> {
+    if certificate.check_host_strict(name) || certificate.check_ip_asc(name) {
+        Ok(())
+    } else {
+        anyhow::bail!("hostname mismatch")
+    }
 }
 
 fn parse_reason(text: &str) -> anyhow::Result<CrlReason> {
@@ -345,5 +374,27 @@ fn report_verify(result: crown::error::CryptoResult<()>) -> anyhow::Result<()> {
             std::process::exit(1);
         }
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validity_window_uses_utc_time_before_2050_and_rejects_overflow() {
+        let (not_before, not_after) = validity_window(1).unwrap();
+        assert!(not_before.utc);
+        assert!(not_after.utc);
+        assert!(not_before.year < 2050);
+        assert!(not_after.year < 2050);
+
+        let now = unix_time();
+        let days_past_2050 = ((2_524_608_000 - now) / 86_400) as u64 + 2;
+        let (_, not_after) = validity_window(days_past_2050).unwrap();
+        assert!(!not_after.utc);
+        assert!(not_after.year >= 2050);
+
+        assert!(validity_window(u64::MAX).is_err());
     }
 }

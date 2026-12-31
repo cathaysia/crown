@@ -600,6 +600,7 @@ dependencies = [
  "strum_macros",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
