@@ -204,6 +204,35 @@ pub(crate) fn ctr_xor_blocks(key: &AesIntrinsicsKey, inout: &mut [u8], ivlo: u64
     }
 }
 
+/// XORs full 16-byte blocks of `inout` with AES-GCM CTR-32 keystream.
+///
+/// Only the last four bytes of `counter` increment, as a big-endian `u32`.
+/// `inout.len()` must be a multiple of 16. Round keys stay in vector registers
+/// across 8- and 4-block chunks.
+pub(crate) fn gcm_ctr32_xor(key: &AesIntrinsicsKey, inout: &mut [u8], counter: &mut [u8; 16]) {
+    assert!(
+        matches!(key.rounds, 10 | 12 | 14),
+        "crypto/aes: invalid rounds"
+    );
+    assert!(
+        inout.len().is_multiple_of(16),
+        "crypto/aes: gcm ctr32 inout not full blocks"
+    );
+    if inout.is_empty() {
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: `key` is only constructed when `supported()` returned true.
+    unsafe {
+        aarch64::gcm_ctr32_xor(key, inout, counter);
+    }
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: `key` is only constructed when `supported()` returned true.
+    unsafe {
+        x86_64::gcm_ctr32_xor(key, inout, counter);
+    }
+}
+
 #[inline(always)]
 pub(super) fn add128(lo: u64, hi: u64, x: u64) -> (u64, u64) {
     let (new_lo, carry) = lo.overflowing_add(x);

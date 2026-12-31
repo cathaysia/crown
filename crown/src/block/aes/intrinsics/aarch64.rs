@@ -345,3 +345,93 @@ pub(super) fn ctr_xor_blocks(
         mask.zeroize();
     }
 }
+
+#[target_feature(enable = "aes")]
+fn xor_store(dst: &mut [u8], ks: uint8x16_t) {
+    let x = veorq_u8(load_block(dst), ks);
+    store_block(dst, x);
+}
+
+#[target_feature(enable = "aes")]
+fn gcm_inc32(counter: &mut [u8; 16]) {
+    let next = u32::from_be_bytes([counter[12], counter[13], counter[14], counter[15]])
+        .wrapping_add(1)
+        .to_be_bytes();
+    counter[12..16].copy_from_slice(&next);
+}
+
+#[target_feature(enable = "aes")]
+fn take_counter(counter: &mut [u8; 16]) -> uint8x16_t {
+    let block = load_block(counter);
+    gcm_inc32(counter);
+    block
+}
+
+/// AES-CTR with a 32-bit big-endian counter (GCM, not the 128-bit `ctr` mode).
+///
+/// `inout` must be a multiple of 16 bytes. Round keys stay in NEON registers
+/// for the whole buffer; 128-byte chunks encrypt eight blocks and 64-byte
+/// chunks encrypt four.
+#[target_feature(enable = "aes")]
+pub(super) fn gcm_ctr32_xor(key: &AesIntrinsicsKey, inout: &mut [u8], counter: &mut [u8; 16]) {
+    let rounds = key.rounds as usize;
+    let mut rk = load_round_keys(&key.enc, rounds);
+    let mut offset = 0;
+
+    while offset + 128 <= inout.len() {
+        let (k0, k1, k2, k3) = encrypt_4x(
+            &rk,
+            rounds,
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+        );
+        let (k4, k5, k6, k7) = encrypt_4x(
+            &rk,
+            rounds,
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+        );
+        let chunk = &mut inout[offset..offset + 128];
+        xor_store(&mut chunk[0..16], k0);
+        xor_store(&mut chunk[16..32], k1);
+        xor_store(&mut chunk[32..48], k2);
+        xor_store(&mut chunk[48..64], k3);
+        xor_store(&mut chunk[64..80], k4);
+        xor_store(&mut chunk[80..96], k5);
+        xor_store(&mut chunk[96..112], k6);
+        xor_store(&mut chunk[112..128], k7);
+        offset += 128;
+    }
+
+    while offset + 64 <= inout.len() {
+        let (k0, k1, k2, k3) = encrypt_4x(
+            &rk,
+            rounds,
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+            take_counter(counter),
+        );
+        let chunk = &mut inout[offset..offset + 64];
+        xor_store(&mut chunk[0..16], k0);
+        xor_store(&mut chunk[16..32], k1);
+        xor_store(&mut chunk[32..48], k2);
+        xor_store(&mut chunk[48..64], k3);
+        offset += 64;
+    }
+
+    while offset + 16 <= inout.len() {
+        let ks = encrypt_1x(&rk, rounds, take_counter(counter));
+        let chunk = &mut inout[offset..offset + 16];
+        xor_store(chunk, ks);
+        offset += 16;
+    }
+
+    for lane in &mut rk {
+        *lane = vdupq_n_u8(0);
+    }
+}

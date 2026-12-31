@@ -4,10 +4,33 @@ use crate::block::aes::Aes;
 use crate::error::{CryptoError, CryptoResult};
 use crate::utils::subtle::xor::xor_bytes;
 use crate::utils::{copy, subtle::constant_time_eq};
+use zeroize::Zeroize;
 
 const GCM_BLOCK_SIZE: usize = 16;
 const GCM_TAG_SIZE: usize = 16;
 const GCM_STANDARD_NONCE_SIZE: usize = 12;
+
+/// Owns a stack secret and volatile-zeroizes it on every return path.
+struct Secret<T: Zeroize>(T);
+
+impl<T: Zeroize> Drop for Secret<T> {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<T: Zeroize> core::ops::Deref for Secret<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Zeroize> core::ops::DerefMut for Secret<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
 
 pub fn seal_generic<const N: usize, const T: usize>(
     inout: &mut [u8],
@@ -15,13 +38,13 @@ pub fn seal_generic<const N: usize, const T: usize>(
     nonce: &[u8],
     additional_data: &[u8],
 ) -> [u8; GCM_TAG_SIZE] {
-    let mut h = [0u8; GCM_BLOCK_SIZE];
-    let mut counter = [0u8; GCM_BLOCK_SIZE];
-    let mut tag_mask = [0u8; GCM_BLOCK_SIZE];
+    let mut h = Secret([0u8; GCM_BLOCK_SIZE]);
+    let mut counter = Secret([0u8; GCM_BLOCK_SIZE]);
+    let mut tag_mask = Secret([0u8; GCM_BLOCK_SIZE]);
 
-    g.cipher.encrypt_block_internal(&mut h);
+    g.cipher.encrypt_block_internal(&mut *h);
     derive_counter_generic(&h, &mut counter, nonce);
-    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask, &mut counter);
+    gcm_counter_crypt_generic(&g.cipher, &mut *tag_mask, &mut counter);
 
     gcm_counter_crypt_generic(&g.cipher, inout, &mut counter);
 
@@ -38,18 +61,18 @@ pub fn open_generic<const N: usize, const T: usize>(
     additional_data: &[u8],
     tag: &[u8],
 ) -> CryptoResult<()> {
-    let mut h = [0u8; GCM_BLOCK_SIZE];
-    let mut counter = [0u8; GCM_BLOCK_SIZE];
-    let mut tag_mask = [0u8; GCM_BLOCK_SIZE];
+    let mut h = Secret([0u8; GCM_BLOCK_SIZE]);
+    let mut counter = Secret([0u8; GCM_BLOCK_SIZE]);
+    let mut tag_mask = Secret([0u8; GCM_BLOCK_SIZE]);
 
-    g.cipher.encrypt_block_internal(&mut h);
+    g.cipher.encrypt_block_internal(&mut *h);
     derive_counter_generic(&h, &mut counter, nonce);
-    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask, &mut counter);
+    gcm_counter_crypt_generic(&g.cipher, &mut *tag_mask, &mut counter);
 
-    let mut expected_tag = [0u8; GCM_TAG_SIZE];
-    gcm_auth_generic(&mut expected_tag, &h, &tag_mask, inout, additional_data);
+    let mut expected = Secret([0u8; GCM_TAG_SIZE]);
+    gcm_auth_generic(&mut *expected, &h, &tag_mask, inout, additional_data);
 
-    if !constant_time_eq(&expected_tag[..T], tag) {
+    if !constant_time_eq(&expected[..T], tag) {
         return Err(CryptoError::AuthenticationFailed);
     }
 
@@ -80,6 +103,7 @@ pub(crate) fn derive_counter_generic(
         let nonce_len_bits = (nonce.len() as u64) * 8;
         len_block[8..].copy_from_slice(&nonce_len_bits.to_be_bytes());
         ghash(counter, h, &[nonce, &len_block]);
+        len_block.zeroize();
     }
 }
 
@@ -91,21 +115,43 @@ pub(crate) fn gcm_counter_crypt_generic(
     inout: &mut [u8],
     counter: &mut [u8; GCM_BLOCK_SIZE],
 ) {
-    let mut mask = [0u8; GCM_BLOCK_SIZE];
+    #[cfg(any(
+        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+    ))]
+    if b.hw_key.is_active() {
+        let full = inout.len() & !15;
+        if full != 0 {
+            // 4- and 8-block CTR-32 keeps the round keys in NEON/XMM registers
+            // across the bulk, instead of reloading all 11-15 keys every block.
+            crate::block::aes::intrinsics::gcm_ctr32_xor(&b.hw_key, &mut inout[..full], counter);
+        }
+        let rest = &mut inout[full..];
+        if !rest.is_empty() {
+            let mut mask = Secret([0u8; GCM_BLOCK_SIZE]);
+            mask.copy_from_slice(counter);
+            b.encrypt_block_internal(&mut *mask);
+            gcm_inc32(counter);
+            xor_bytes(rest, &mask[..rest.len()]);
+        }
+        return;
+    }
+
+    let mut mask = Secret([0u8; GCM_BLOCK_SIZE]);
     let mut out = inout;
 
     while out.len() >= GCM_BLOCK_SIZE {
         mask.copy_from_slice(counter);
-        b.encrypt_block_internal(&mut mask);
+        b.encrypt_block_internal(&mut *mask);
         gcm_inc32(counter);
 
-        xor_bytes(&mut out[..GCM_BLOCK_SIZE], &mask);
+        xor_bytes(&mut out[..GCM_BLOCK_SIZE], &mask[..]);
         out = &mut out[GCM_BLOCK_SIZE..];
     }
 
     if !out.is_empty() {
         mask.copy_from_slice(counter);
-        b.encrypt_block_internal(&mut mask);
+        b.encrypt_block_internal(&mut *mask);
         gcm_inc32(counter);
 
         let len = out.len();
@@ -132,14 +178,14 @@ fn gcm_auth_generic(
     ciphertext: &[u8],
     additional_data: &[u8],
 ) {
-    let mut len_block = [0u8; 16];
+    let mut len_block = Secret([0u8; 16]);
     let ad_len_bits = (additional_data.len() as u64) * 8;
     let ct_len_bits = (ciphertext.len() as u64) * 8;
     len_block[..8].copy_from_slice(&ad_len_bits.to_be_bytes());
     len_block[8..].copy_from_slice(&ct_len_bits.to_be_bytes());
 
-    let mut s = [0u8; GCM_BLOCK_SIZE];
-    ghash(&mut s, h, &[additional_data, ciphertext, &len_block]);
-    copy(out, &s);
+    let mut s = Secret([0u8; GCM_BLOCK_SIZE]);
+    ghash(&mut s, h, &[additional_data, ciphertext, &*len_block]);
+    copy(out, &*s);
     xor_bytes(out, tag_mask);
 }

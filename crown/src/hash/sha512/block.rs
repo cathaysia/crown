@@ -92,16 +92,24 @@ const K: [u64; 80] = [
 #[cfg(any(crown_x86_64_asm, crown_aarch64_asm, crown_riscv64_asm))]
 pub(crate) mod asm;
 
-#[cfg(all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)))]
+#[cfg(any(
+    all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+    all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+))]
 mod intrinsics;
 
 /// SHA512 block size in bytes
 const CHUNK: usize = 128;
 
-/// Generic SHA512 block processing function, dispatching to ARMv8.2 SHA-512
-/// intrinsics on non-ELF AArch64 targets when `feature = "asm"` is enabled.
+/// Generic SHA512 block processing function.
+///
+/// Dispatches to ARMv8.2 SHA-512 on non-ELF AArch64 and to the SSSE3/AVX2
+/// message schedule on non-ELF x86_64 when `feature = "asm"` is enabled.
 pub fn block_generic<const N: usize>(dig: &mut Sha512Core<N>, p: &[u8]) -> CryptoResult<()> {
-    #[cfg(all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)))]
+    #[cfg(any(
+        all(feature = "asm", target_arch = "aarch64", not(crown_aarch64_asm)),
+        all(feature = "asm", target_arch = "x86_64", not(crown_x86_64_asm))
+    ))]
     if intrinsics::supported() {
         intrinsics::block(&mut dig.h, p);
         return Ok(());

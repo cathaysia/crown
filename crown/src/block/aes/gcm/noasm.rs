@@ -1,10 +1,87 @@
-#![allow(dead_code, unused_imports)]
+#![allow(dead_code, unused_imports, unused_macros)]
 use super::generic::{derive_counter_generic, gcm_counter_crypt_generic, gcm_inc32};
 use super::*;
 use crate::block::aes::ghash::ghash_absorb;
 use crate::error::CryptoResult;
 use crate::utils::subtle::constant_time_eq;
 use crate::utils::subtle::xor::xor_bytes;
+use zeroize::Zeroize;
+
+/// Stack secret wiped on every return, including early `None` / auth failure.
+struct Secret<T: Zeroize>(T);
+
+impl<T: Zeroize> Drop for Secret<T> {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl<T: Zeroize> core::ops::Deref for Secret<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Zeroize> core::ops::DerefMut for Secret<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
+}
+
+macro_rules! scrub_fields {
+    ($name:ident, $ty:ty, $($field:ident),+ $(,)?) => {
+        struct $name($ty);
+        impl Drop for $name {
+            fn drop(&mut self) {
+                $(self.0.$field.zeroize();)+
+            }
+        }
+        impl core::ops::Deref for $name {
+            type Target = $ty;
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+        impl core::ops::DerefMut for $name {
+            fn deref_mut(&mut self) -> &mut Self::Target {
+                &mut self.0
+            }
+        }
+    };
+}
+
+#[cfg(crown_aarch64_asm)]
+scrub_fields!(
+    ScrubAarch64Ctx,
+    crate::aead::gcm::aarch64::GcmStitchCtx,
+    xi,
+    h,
+    htable
+);
+#[cfg(crown_riscv64_asm)]
+scrub_fields!(
+    ScrubRiscvCtx,
+    crate::aead::gcm::riscv64::GcmStitchCtx,
+    xi,
+    h,
+    htable
+);
+#[cfg(crown_x86_64_asm)]
+scrub_fields!(
+    ScrubAesniCtx,
+    crate::aead::gcm::aesni::GcmStitchCtx,
+    xi,
+    h,
+    htable
+);
+#[cfg(crown_x86_64_asm)]
+scrub_fields!(
+    ScrubAesniKey,
+    crate::aead::gcm::aesni::AesKey,
+    rd_key,
+    rounds
+);
 
 pub fn seal<const N: usize, const T: usize>(
     inout: &mut [u8],
@@ -94,19 +171,19 @@ fn seal_stitch_armv8<const N: usize, const T: usize>(
         return None;
     }
 
-    let mut h = [0u8; 16];
-    g.cipher.encrypt_block_internal(&mut h);
-    let mut counter = [0u8; 16];
+    let mut h = Secret([0u8; 16]);
+    g.cipher.encrypt_block_internal(&mut h[..]);
+    let mut counter = Secret([0u8; 16]);
     derive_counter_generic(&h, &mut counter, nonce);
 
     // tag_mask = E(K, J0); counter advances to J0+1 for the message.
-    let mut tag_mask = [0u8; 16];
-    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask, &mut counter);
+    let mut tag_mask = Secret([0u8; 16]);
+    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask[..], &mut counter);
 
-    let mut ctx = aarch64::init_ctx(&h);
+    let mut ctx = ScrubAarch64Ctx(aarch64::init_ctx(&h));
     ghash_absorb(&mut ctx.xi, &h, &[additional_data]);
 
-    let (sched, _) = g.cipher.enc_schedule();
+    let sched = Secret(g.cipher.enc_schedule().0);
 
     let n = aarch64::encrypt_inplace(&sched, inout, &mut counter, &mut ctx);
     if n == 0 {
@@ -116,11 +193,11 @@ fn seal_stitch_armv8<const N: usize, const T: usize>(
     // Software tail: remaining bytes of CTR and GHASH.
     let tail = &mut inout[n..];
     if !tail.is_empty() {
-        let mut mask = [0u8; 16];
+        let mut mask = Secret([0u8; 16]);
         let mut t = tail;
         while !t.is_empty() {
-            mask.copy_from_slice(&counter);
-            g.cipher.encrypt_block_internal(&mut mask);
+            mask.copy_from_slice(&counter[..]);
+            g.cipher.encrypt_block_internal(&mut mask[..]);
             gcm_inc32(&mut counter);
             let k = t.len().min(16);
             xor_bytes(&mut t[..k], &mask[..k]);
@@ -158,18 +235,18 @@ fn open_stitch_armv8<const N: usize, const T: usize>(
         return None;
     }
 
-    let mut h = [0u8; 16];
-    g.cipher.encrypt_block_internal(&mut h);
-    let mut counter = [0u8; 16];
+    let mut h = Secret([0u8; 16]);
+    g.cipher.encrypt_block_internal(&mut h[..]);
+    let mut counter = Secret([0u8; 16]);
     derive_counter_generic(&h, &mut counter, nonce);
 
-    let mut tag_mask = [0u8; 16];
-    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask, &mut counter);
+    let mut tag_mask = Secret([0u8; 16]);
+    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask[..], &mut counter);
 
-    let mut ctx = aarch64::init_ctx(&h);
+    let mut ctx = ScrubAarch64Ctx(aarch64::init_ctx(&h));
     ghash_absorb(&mut ctx.xi, &h, &[additional_data]);
 
-    let (sched, _) = g.cipher.enc_schedule();
+    let sched = Secret(g.cipher.enc_schedule().0);
 
     let n = aarch64::decrypt_inplace(&sched, inout, &mut counter, &mut ctx);
     if n == 0 {
@@ -181,11 +258,11 @@ fn open_stitch_armv8<const N: usize, const T: usize>(
         // GHASH is over ciphertext, so absorb the ciphertext tail before
         // decrypting it in place.
         ghash_absorb(&mut ctx.xi, &h, &[tail]);
-        let mut mask = [0u8; 16];
+        let mut mask = Secret([0u8; 16]);
         let mut t = tail;
         while !t.is_empty() {
-            mask.copy_from_slice(&counter);
-            g.cipher.encrypt_block_internal(&mut mask);
+            mask.copy_from_slice(&counter[..]);
+            g.cipher.encrypt_block_internal(&mut mask[..]);
             gcm_inc32(&mut counter);
             let k = t.len().min(16);
             xor_bytes(&mut t[..k], &mask[..k]);
@@ -196,7 +273,7 @@ fn open_stitch_armv8<const N: usize, const T: usize>(
     let lb = length_block(additional_data, inout.len());
     ghash_absorb(&mut ctx.xi, &h, &[&lb]);
 
-    let mut expected = [0u8; GCM_TAG_SIZE];
+    let mut expected = Secret([0u8; GCM_TAG_SIZE]);
     for i in 0..GCM_TAG_SIZE {
         expected[i] = ctx.xi[i] ^ tag_mask[i];
     }
@@ -230,19 +307,19 @@ fn seal_stitch_riscv64<const N: usize, const T: usize>(
         return None;
     }
 
-    let mut h = [0u8; 16];
-    g.cipher.encrypt_block_internal(&mut h);
-    let mut counter = [0u8; 16];
+    let mut h = Secret([0u8; 16]);
+    g.cipher.encrypt_block_internal(&mut h[..]);
+    let mut counter = Secret([0u8; 16]);
     derive_counter_generic(&h, &mut counter, nonce);
 
     // tag_mask = E(K, J0); counter advances to J0+1 for the message.
-    let mut tag_mask = [0u8; 16];
-    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask, &mut counter);
+    let mut tag_mask = Secret([0u8; 16]);
+    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask[..], &mut counter);
 
-    let mut ctx = riscv64::init_ctx(&h);
+    let mut ctx = ScrubRiscvCtx(riscv64::init_ctx(&h));
     ghash_absorb(&mut ctx.xi, &h, &[additional_data]);
 
-    let (sched, _) = g.cipher.enc_schedule();
+    let sched = Secret(g.cipher.enc_schedule().0);
 
     let n = riscv64::encrypt_inplace(&sched, inout, &mut counter, &mut ctx);
     if n == 0 {
@@ -252,11 +329,11 @@ fn seal_stitch_riscv64<const N: usize, const T: usize>(
     // Software tail: remaining bytes of CTR and GHASH.
     let tail = &mut inout[n..];
     if !tail.is_empty() {
-        let mut mask = [0u8; 16];
+        let mut mask = Secret([0u8; 16]);
         let mut t = tail;
         while !t.is_empty() {
-            mask.copy_from_slice(&counter);
-            g.cipher.encrypt_block_internal(&mut mask);
+            mask.copy_from_slice(&counter[..]);
+            g.cipher.encrypt_block_internal(&mut mask[..]);
             gcm_inc32(&mut counter);
             let k = t.len().min(16);
             xor_bytes(&mut t[..k], &mask[..k]);
@@ -295,18 +372,18 @@ fn open_stitch_riscv64<const N: usize, const T: usize>(
         return None;
     }
 
-    let mut h = [0u8; 16];
-    g.cipher.encrypt_block_internal(&mut h);
-    let mut counter = [0u8; 16];
+    let mut h = Secret([0u8; 16]);
+    g.cipher.encrypt_block_internal(&mut h[..]);
+    let mut counter = Secret([0u8; 16]);
     derive_counter_generic(&h, &mut counter, nonce);
 
-    let mut tag_mask = [0u8; 16];
-    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask, &mut counter);
+    let mut tag_mask = Secret([0u8; 16]);
+    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask[..], &mut counter);
 
-    let mut ctx = riscv64::init_ctx(&h);
+    let mut ctx = ScrubRiscvCtx(riscv64::init_ctx(&h));
     ghash_absorb(&mut ctx.xi, &h, &[additional_data]);
 
-    let (sched, _) = g.cipher.enc_schedule();
+    let sched = Secret(g.cipher.enc_schedule().0);
 
     let n = riscv64::decrypt_inplace(&sched, inout, &mut counter, &mut ctx);
     if n == 0 {
@@ -318,11 +395,11 @@ fn open_stitch_riscv64<const N: usize, const T: usize>(
         // GHASH is over ciphertext, so absorb the ciphertext tail before
         // decrypting it in place.
         ghash_absorb(&mut ctx.xi, &h, &[tail]);
-        let mut mask = [0u8; 16];
+        let mut mask = Secret([0u8; 16]);
         let mut t = tail;
         while !t.is_empty() {
-            mask.copy_from_slice(&counter);
-            g.cipher.encrypt_block_internal(&mut mask);
+            mask.copy_from_slice(&counter[..]);
+            g.cipher.encrypt_block_internal(&mut mask[..]);
             gcm_inc32(&mut counter);
             let k = t.len().min(16);
             xor_bytes(&mut t[..k], &mask[..k]);
@@ -333,7 +410,7 @@ fn open_stitch_riscv64<const N: usize, const T: usize>(
     let lb = length_block(additional_data, inout.len());
     ghash_absorb(&mut ctx.xi, &h, &[&lb]);
 
-    let mut expected = [0u8; GCM_TAG_SIZE];
+    let mut expected = Secret([0u8; GCM_TAG_SIZE]);
     for i in 0..GCM_TAG_SIZE {
         expected[i] = ctx.xi[i] ^ tag_mask[i];
     }
@@ -366,25 +443,25 @@ fn seal_stitch<const N: usize, const T: usize>(
         return None;
     }
 
-    let mut h = [0u8; 16];
-    g.cipher.encrypt_block_internal(&mut h);
-    let mut counter = [0u8; 16];
+    let mut h = Secret([0u8; 16]);
+    g.cipher.encrypt_block_internal(&mut h[..]);
+    let mut counter = Secret([0u8; 16]);
     derive_counter_generic(&h, &mut counter, nonce);
 
     // tag_mask = E(K, J0); counter advances to J0+1 for the message.
-    let mut tag_mask = [0u8; 16];
-    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask, &mut counter);
+    let mut tag_mask = Secret([0u8; 16]);
+    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask[..], &mut counter);
 
-    let mut ctx = aesni::init_ctx(&h);
+    let mut ctx = ScrubAesniCtx(aesni::init_ctx(&h));
     ghash_absorb(&mut ctx.xi, &h, &[additional_data]);
 
-    let (sched, _) = g.cipher.enc_schedule();
-    let key = aesni::AesKey {
+    let sched = Secret(g.cipher.enc_schedule().0);
+    let key = ScrubAesniKey(aesni::AesKey {
         rd_key: sched.rd_key,
         rounds: sched.rounds,
-    };
+    });
 
-    let n = aesni::encrypt_inplace(&key, inout, &mut counter, &mut ctx);
+    let n = aesni::encrypt_inplace(&key, inout, &mut counter[..], &mut ctx);
     if n == 0 {
         return None;
     }
@@ -392,11 +469,11 @@ fn seal_stitch<const N: usize, const T: usize>(
     // Software tail: remaining bytes of CTR and GHASH.
     let tail = &mut inout[n..];
     if !tail.is_empty() {
-        let mut mask = [0u8; 16];
+        let mut mask = Secret([0u8; 16]);
         let mut t = tail;
         while !t.is_empty() {
-            mask.copy_from_slice(&counter);
-            g.cipher.encrypt_block_internal(&mut mask);
+            mask.copy_from_slice(&counter[..]);
+            g.cipher.encrypt_block_internal(&mut mask[..]);
             gcm_inc32(&mut counter);
             let k = t.len().min(16);
             xor_bytes(&mut t[..k], &mask[..k]);
@@ -433,24 +510,24 @@ fn open_stitch<const N: usize, const T: usize>(
         return None;
     }
 
-    let mut h = [0u8; 16];
-    g.cipher.encrypt_block_internal(&mut h);
-    let mut counter = [0u8; 16];
+    let mut h = Secret([0u8; 16]);
+    g.cipher.encrypt_block_internal(&mut h[..]);
+    let mut counter = Secret([0u8; 16]);
     derive_counter_generic(&h, &mut counter, nonce);
 
-    let mut tag_mask = [0u8; 16];
-    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask, &mut counter);
+    let mut tag_mask = Secret([0u8; 16]);
+    gcm_counter_crypt_generic(&g.cipher, &mut tag_mask[..], &mut counter);
 
-    let mut ctx = aesni::init_ctx(&h);
+    let mut ctx = ScrubAesniCtx(aesni::init_ctx(&h));
     ghash_absorb(&mut ctx.xi, &h, &[additional_data]);
 
-    let (sched, _) = g.cipher.enc_schedule();
-    let key = aesni::AesKey {
+    let sched = Secret(g.cipher.enc_schedule().0);
+    let key = ScrubAesniKey(aesni::AesKey {
         rd_key: sched.rd_key,
         rounds: sched.rounds,
-    };
+    });
 
-    let n = aesni::decrypt_inplace(&key, inout, &mut counter, &mut ctx);
+    let n = aesni::decrypt_inplace(&key, inout, &mut counter[..], &mut ctx);
     if n == 0 {
         return None;
     }
@@ -460,11 +537,11 @@ fn open_stitch<const N: usize, const T: usize>(
         // GHASH is over ciphertext, so absorb the ciphertext tail before
         // decrypting it in place.
         ghash_absorb(&mut ctx.xi, &h, &[tail]);
-        let mut mask = [0u8; 16];
+        let mut mask = Secret([0u8; 16]);
         let mut t = tail;
         while !t.is_empty() {
-            mask.copy_from_slice(&counter);
-            g.cipher.encrypt_block_internal(&mut mask);
+            mask.copy_from_slice(&counter[..]);
+            g.cipher.encrypt_block_internal(&mut mask[..]);
             gcm_inc32(&mut counter);
             let k = t.len().min(16);
             xor_bytes(&mut t[..k], &mask[..k]);
@@ -475,7 +552,7 @@ fn open_stitch<const N: usize, const T: usize>(
     let lb = length_block(additional_data, inout.len());
     ghash_absorb(&mut ctx.xi, &h, &[&lb]);
 
-    let mut expected = [0u8; GCM_TAG_SIZE];
+    let mut expected = Secret([0u8; GCM_TAG_SIZE]);
     for i in 0..GCM_TAG_SIZE {
         expected[i] = ctx.xi[i] ^ tag_mask[i];
     }
