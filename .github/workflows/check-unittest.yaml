@@ -33,6 +33,10 @@ jobs:
         run: |
           rustup target add thumbv7em-none-eabihf
           cargo check -p crown --target thumbv7em-none-eabihf --no-default-features
+          cargo check -p crown --target thumbv7em-none-eabihf --no-default-features --features "alloc,asymmetric"
+
+      - name: Package publishable crates
+        run: cargo package -p crown -p crown-rustls -p crown-bin --locked --no-verify
 
       - name: run unit tests
         env:
@@ -135,6 +139,25 @@ jobs:
           cargo +nightly miri test -p crown --no-default-features -F "alloc,asymmetric,pqc,pki" --lib -- \
             --skip drbg_max_request_size_and_min_entropy_validation \
             pki::asn1::tests \
+            rsa::tests::eme_pkcs1_decode_valid_and_invalid \
+            rsa::tests::verify_propagates_hash_factory_errors \
+            ecdsa::tests::verify_prehash_rejects_corrupted_digest \
+            ecdh::tests::cross_curve_mismatch_rejected \
+            ecdh::tests::reject_invalid_scalars_and_points \
+            ed25519::tests::rejects_tampering \
+            x25519::tests::clamp_shape \
+            x25519::tests::low_order_peer_returns_error \
+            x448::tests::clamp_shape \
+            x448::tests::zero_output_is_err \
+            ed448::tests::rfc8032_ed448_blank \
+            sm2::tests::za_known_value \
+            x509::tests::algorithm_identifier_mapping \
+            x509::tests::extension_value_parsing_errors_are_reported \
+            pkcs7::tests::content_info_roundtrip \
+            pkcs7::tests::certs_only_pkcs7_parses \
+            pkcs12::tests::certs_only_pfx_parses \
+            cms::cipher::tests::gcm_tag_is_appended \
+            cms::recipient::tests::recipient_identifier_round_trips \
             internal::bn::tests::add_sub_mul_roundtrip \
             internal::bn::tests::ct_in_range_1_to_cases \
             internal::bn::tests::add_mod_consttime_cases \
@@ -157,3 +180,28 @@ jobs:
             mac::hmac::imp::zeroize_tests \
             mac::kmac::encode_tests \
             mac::kmac::tests::sp800_185_sample_1_kmac128
+
+  sanitizers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: setup env
+        run: |
+          sudo apt update -y
+          sudo apt install build-essential gcc cpp libclang-dev openssl libssl-dev -y
+      - name: Install Rust Nightly
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: rust-src
+          targets: x86_64-unknown-linux-gnu
+      - name: Run address sanitizer on core tests
+        env:
+          RUSTFLAGS: "-Zsanitizer=address"
+          RUSTDOCFLAGS: "-Zsanitizer=address"
+        run: |
+          cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p crown --lib --features "platform-cert,legacy"
+          cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p crown-rustls --features platform-cert
+          cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p crown-cabi
