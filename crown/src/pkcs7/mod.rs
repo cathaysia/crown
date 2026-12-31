@@ -420,7 +420,7 @@ impl SignedData {
     /// [`Self::verify`] with an explicit SM2 identity.
     pub fn verify_with_sm2_id(&self, detached: Option<&[u8]>, sm2_id: &[u8]) -> CryptoResult<()> {
         if self.signer_infos.is_empty() {
-            return Ok(());
+            return Err(CryptoError::PkiError("pkcs7: no signers"));
         }
         let content = self.content(detached)?;
         for signer in &self.signer_infos {
@@ -460,21 +460,23 @@ impl SignedData {
                 if !crate::utils::subtle::constant_time_eq(&expected, actual) {
                     return Err(CryptoError::AuthenticationFailed);
                 }
-                // contentType, when present, must match the encapsulated
-                // content type.
-                if let Some(attr) = attributes
+                // RFC 5652 §5.3: signedAttrs MUST contain contentType and
+                // messageDigest, and contentType must match eContentType.
+                let attr = attributes
                     .iter()
                     .find(|attr| attr.oid.matches(oid::OID_PKCS9_CONTENT_TYPE))
-                {
-                    let value = attr
-                        .values
-                        .first()
-                        .ok_or(CryptoError::PkiError("pkcs7: empty contentType attribute"))?;
-                    let mut reader = Reader::new(value);
-                    let content_type = reader.read_oid()?;
-                    if content_type != self.encap_content_info.content_type {
-                        return Err(CryptoError::AuthenticationFailed);
-                    }
+                    .ok_or(CryptoError::PkiError(
+                        "pkcs7: contentType attribute missing",
+                    ))?;
+                let value = attr
+                    .values
+                    .first()
+                    .ok_or(CryptoError::PkiError("pkcs7: empty contentType attribute"))?;
+                let mut reader = Reader::new(value);
+                let content_type = reader.read_oid()?;
+                reader.expect_end()?;
+                if content_type != self.encap_content_info.content_type {
+                    return Err(CryptoError::AuthenticationFailed);
                 }
                 algorithm.verify_with_sm2_id(
                     certificate.public_key(),

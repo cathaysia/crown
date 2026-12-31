@@ -161,8 +161,11 @@ pub(crate) fn load_on_disk_roots(
         Some(paths) if !paths.is_empty() => std::env::split_paths(paths)
             .filter(|p| !p.as_os_str().is_empty())
             .collect(),
-        _ => CERT_DIRECTORIES.iter().map(PathBuf::from).collect(),
+        _ => system_cert_directories(),
     };
+
+    #[cfg(target_os = "android")]
+    let removed = android_removed_certs();
 
     for directory in &dir_candidates {
         let entries = match read_unique_directory_entries(directory) {
@@ -176,6 +179,10 @@ pub(crate) fn load_on_disk_roots(
         };
         for path in entries {
             if let Ok(data) = fs::read(&path) {
+                #[cfg(target_os = "android")]
+                if android_cert_removed(&path, &data, &removed) {
+                    continue;
+                }
                 let added_pem = roots.append_certs_from_pem(&data);
                 #[cfg(target_os = "android")]
                 if !added_pem {
@@ -194,6 +201,74 @@ pub(crate) fn load_on_disk_roots(
     }
 
     Err(CryptoError::PkiError("x509: failed to load system roots"))
+}
+
+fn system_cert_directories() -> alloc::vec::Vec<PathBuf> {
+    #[cfg(target_os = "android")]
+    {
+        let mut dirs: alloc::vec::Vec<PathBuf> = CERT_DIRECTORIES
+            .iter()
+            .copied()
+            .filter(|dir| {
+                *dir != "/apex/com.android.conscrypt/cacerts"
+                    && *dir != "/system/etc/security/cacerts"
+            })
+            .map(PathBuf::from)
+            .collect();
+        let apex = PathBuf::from("/apex/com.android.conscrypt/cacerts");
+        if fs::read_dir(&apex).is_ok() {
+            // Android 14+ updatable roots. Do not also load the legacy system
+            // store, which can resurrect roots the APEX image removed.
+            dirs.push(apex);
+        } else {
+            dirs.push(PathBuf::from("/system/etc/security/cacerts"));
+        }
+        dirs
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        CERT_DIRECTORIES.iter().map(PathBuf::from).collect()
+    }
+}
+
+#[cfg(target_os = "android")]
+fn android_removed_certs() -> (
+    std::collections::HashSet<std::ffi::OsString>,
+    alloc::vec::Vec<alloc::vec::Vec<u8>>,
+) {
+    let mut names = std::collections::HashSet::new();
+    let mut ders = alloc::vec::Vec::new();
+    let dir = Path::new("/data/misc/user/0/cacerts-removed");
+    let Ok(entries) = read_unique_directory_entries(dir) else {
+        return (names, ders);
+    };
+    for path in entries {
+        if let Some(name) = path.file_name() {
+            names.insert(name.to_os_string());
+        }
+        if let Ok(data) = fs::read(&path) {
+            ders.push(data);
+        }
+    }
+    (names, ders)
+}
+
+#[cfg(target_os = "android")]
+fn android_cert_removed(
+    path: &Path,
+    data: &[u8],
+    removed: &(
+        std::collections::HashSet<std::ffi::OsString>,
+        alloc::vec::Vec<alloc::vec::Vec<u8>>,
+    ),
+) -> bool {
+    let (names, ders) = removed;
+    let in_system_store = path.starts_with("/apex/com.android.conscrypt/cacerts")
+        || path.starts_with("/system/etc/security/cacerts");
+    if in_system_store && path.file_name().is_some_and(|name| names.contains(name)) {
+        return true;
+    }
+    ders.iter().any(|der| der.as_slice() == data)
 }
 
 /// Mirror Go's `readUniqueDirectoryEntries`: omit symlinks whose target points
@@ -278,7 +353,10 @@ pub(crate) fn map_darwin_error(
     const ERR_SEC_CERTIFICATE_SUSPENDED: isize = -67821;
     const ERR_SEC_CERTIFICATE_POLICY_NOT_ALLOWED: isize = -67899;
     const ERR_SEC_CERTIFICATE_NAME_NOT_ALLOWED: isize = -67900;
+    const ERR_SEC_CERTIFICATE_VALIDITY_PERIOD_TOO_LONG: isize = -67901;
     const ERR_SEC_CERTIFICATE_IS_CA: isize = -67902;
+    const ERR_SEC_NOT_TRUSTED: isize = -67843;
+    const ERR_SEC_INVALID_KEY_SIZE: isize = -67844;
 
     match code {
         ERR_SEC_CERTIFICATE_EXPIRED => {
@@ -292,7 +370,9 @@ pub(crate) fn map_darwin_error(
         ERR_SEC_CERTIFICATE_REVOKED | ERR_SEC_CERTIFICATE_SUSPENDED => {
             VerifyError::CertificateRevoked
         }
-        ERR_SEC_TRUST_SETTING_DENY => VerifyError::CertificateUntrusted,
+        ERR_SEC_TRUST_SETTING_DENY | ERR_SEC_NOT_TRUSTED => VerifyError::CertificateUntrusted,
+        ERR_SEC_INVALID_KEY_SIZE => VerifyError::CertificateSignatureFailure,
+        ERR_SEC_CERTIFICATE_VALIDITY_PERIOD_TOO_LONG => VerifyError::CertificateExpired,
         ERR_SEC_APPLE_SIGNATURE_MISMATCH | ERR_SEC_VERIFY_FAILED => {
             VerifyError::CertificateSignatureFailure
         }
@@ -360,7 +440,9 @@ pub(crate) fn map_windows_trust_status<'a>(
     const CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT: u32 = 0x0000_4000;
     const CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT: u32 = 0x0000_8000;
     const CERT_TRUST_IS_PARTIAL_CHAIN: u32 = 0x0001_0000;
-    const CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT: u32 = 0x0100_0000;
+    const CERT_TRUST_HAS_WEAK_SIGNATURE: u32 = 0x0010_0000;
+    const CERT_TRUST_IS_OFFLINE_REVOCATION: u32 = 0x0100_0000;
+    const CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT: u32 = 0x0800_0000;
     const CERT_TRUST_IS_EXPLICIT_DISTRUST: u32 = 0x0400_0000;
 
     if status == CERT_TRUST_NO_ERROR {
@@ -368,6 +450,12 @@ pub(crate) fn map_windows_trust_status<'a>(
     }
     if (status & CERT_TRUST_IS_REVOKED) != 0 {
         return Err(VerifyError::CertificateRevoked);
+    }
+    if (status & CERT_TRUST_IS_OFFLINE_REVOCATION) != 0 {
+        return Err(VerifyError::UnableToGetCrl);
+    }
+    if (status & CERT_TRUST_HAS_WEAK_SIGNATURE) != 0 {
+        return Err(VerifyError::CertificateSignatureFailure);
     }
     if (status & CERT_TRUST_IS_EXPLICIT_DISTRUST) != 0 {
         return Err(VerifyError::CertificateUntrusted);
@@ -480,6 +568,7 @@ mod darwin {
             trust: *mut SecTrustRef,
         ) -> OSStatus;
         fn SecTrustSetVerifyDate(trust: SecTrustRef, verify_date: CFDateRef) -> OSStatus;
+        fn SecTrustSetNetworkFetchAllowed(trust: SecTrustRef, allowed: Boolean) -> OSStatus;
         fn SecTrustEvaluateWithError(trust: SecTrustRef, error: *mut CFErrorRef) -> Boolean;
         fn SecTrustCopyCertificateChain(trust: SecTrustRef) -> CFArrayRef;
     }
@@ -646,6 +735,15 @@ mod darwin {
         }
         let _trust_guard = CfRefGuard(trust_obj);
 
+        // Forbid blocking synchronous HTTP fetches during verification.
+        // SAFETY: `trust_obj` is a non-null `SecTrustRef` kept alive by `_trust_guard`.
+        let fetch_status = unsafe { SecTrustSetNetworkFetchAllowed(trust_obj, 0) };
+        if fetch_status != 0 {
+            return Err(VerifyError::Other(CryptoError::PkiError(
+                "x509: SecTrustSetNetworkFetchAllowed failed",
+            )));
+        }
+
         if let Some(verify_unix) = now {
             let cf_secs = (verify_unix as i128 - APPLE_EPOCH_UNIX_SECS as i128) as CFTimeInterval;
             // SAFETY: `ptr::null()` selects `kCFAllocatorDefault` and `cf_secs` is a valid `f64`.
@@ -737,6 +835,7 @@ mod windows {
     const USAGE_MATCH_TYPE_AND: u32 = 0x0000_0000;
     const USAGE_MATCH_TYPE_OR: u32 = 0x0000_0001;
     const CERT_CHAIN_RETURN_LOWER_QUALITY_CONTEXTS: u32 = 0x0000_0080;
+    const CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL: u32 = 0x0000_0004;
 
     #[repr(C)]
     struct CertContext {
@@ -1170,7 +1269,7 @@ mod windows {
                 verify_ft_ptr,
                 additional_store,
                 &para,
-                CERT_CHAIN_RETURN_LOWER_QUALITY_CONTEXTS,
+                CERT_CHAIN_RETURN_LOWER_QUALITY_CONTEXTS | CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL,
                 ptr::null_mut(),
                 &mut top_ctx,
             )

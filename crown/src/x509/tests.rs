@@ -1347,7 +1347,27 @@ fn platform_error_mappings_and_windows_filetime_saturation() {
     );
     assert_eq!(
         map_windows_trust_status(0x0100_0000, &valid_leaf, &[], Some(now_2026)),
+        Err(VerifyError::UnableToGetCrl)
+    );
+    assert_eq!(
+        map_windows_trust_status(0x0800_0000, &valid_leaf, &[], Some(now_2026)),
         Err(VerifyError::UnhandledCriticalExtension)
+    );
+    assert_eq!(
+        map_windows_trust_status(0x0010_0000, &valid_leaf, &[], Some(now_2026)),
+        Err(VerifyError::CertificateSignatureFailure)
+    );
+    assert_eq!(
+        map_darwin_error(-67843, &valid_leaf, &[], Some(now_2026)),
+        VerifyError::CertificateUntrusted
+    );
+    assert_eq!(
+        map_darwin_error(-67844, &valid_leaf, &[], Some(now_2026)),
+        VerifyError::CertificateSignatureFailure
+    );
+    assert_eq!(
+        map_darwin_error(-67901, &valid_leaf, &[], Some(now_2026)),
+        VerifyError::CertificateExpired
     );
 
     // `unix_secs_to_filetime` must clamp at `[0, u64::MAX]` instead of wrapping modulo 2^64.
@@ -1369,4 +1389,97 @@ fn platform_error_mappings_and_windows_filetime_saturation() {
     let epoch_ticks =
         ((unix_epoch.high_date_time as u64) << 32) | (unix_epoch.low_date_time as u64);
     assert_eq!(epoch_ticks, 116_444_736_000_000_000);
+}
+
+#[test]
+fn openssl_aki_serial_and_other_name_wire_format() {
+    use crate::asn1::der::{self, Reader};
+    use crate::asn1::oid::ObjectIdentifier;
+    use crate::x509::extensions::{
+        AuthorityKeyIdentifier, CrlDistributionPoints, DistributionPoint, GeneralName,
+        NameConstraints,
+    };
+
+    // Captured from `openssl req -x509 -addext authorityKeyIdentifier=keyid:always,issuer:always`.
+    // authorityCertSerialNumber is `[2] IMPLICIT INTEGER` (`82 14` + raw magnitude),
+    // not an inner `02` INTEGER TLV.
+    let openssl_aki = [
+        0x30, 0x4C, 0x80, 0x14, 0xE2, 0x46, 0xD8, 0x41, 0x69, 0xFE, 0x4E, 0x45, 0x9E, 0x4A, 0x85,
+        0x64, 0x36, 0xFC, 0x5C, 0x1E, 0xA7, 0x43, 0xEF, 0x47, 0xA1, 0x1E, 0xA4, 0x1C, 0x30, 0x1A,
+        0x31, 0x18, 0x30, 0x16, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0C, 0x0F, 0x61, 0x6B, 0x69, 0x2D,
+        0x73, 0x65, 0x72, 0x69, 0x61, 0x6C, 0x2D, 0x74, 0x65, 0x73, 0x74, 0x82, 0x14, 0x37, 0x9C,
+        0xC8, 0x13, 0x16, 0x3D, 0xF8, 0xCE, 0x75, 0x14, 0xE5, 0x1C, 0xFA, 0x7A, 0x35, 0xC5, 0x62,
+        0x41, 0x27, 0x91,
+    ];
+    let parsed = AuthorityKeyIdentifier::parse(&openssl_aki).unwrap();
+    assert_eq!(parsed.encode(), openssl_aki);
+    assert_eq!(
+        parsed.authority_cert_serial.as_deref(),
+        Some(
+            [
+                0x37, 0x9C, 0xC8, 0x13, 0x16, 0x3D, 0xF8, 0xCE, 0x75, 0x14, 0xE5, 0x1C, 0xFA, 0x7A,
+                0x35, 0xC5, 0x62, 0x41, 0x27, 0x91,
+            ]
+            .as_slice()
+        )
+    );
+    assert!(openssl_aki.windows(2).any(|window| window == [0x82, 0x14]));
+    assert!(!openssl_aki
+        .windows(3)
+        .any(|window| window == [0x02, 0x14, 0x37]));
+    // Positive INTEGER content with the high bit set keeps the leading 0x00.
+    let encoded = AuthorityKeyIdentifier {
+        authority_cert_serial: Some(vec![0x00, 0x80, 0x01]),
+        ..Default::default()
+    }
+    .encode();
+    assert_eq!(encoded, vec![0x30, 0x05, 0x82, 0x03, 0x00, 0x80, 0x01]);
+    assert_eq!(
+        AuthorityKeyIdentifier::parse(&encoded)
+            .unwrap()
+            .authority_cert_serial,
+        Some(vec![0x00, 0x80, 0x01])
+    );
+    let negative = AuthorityKeyIdentifier {
+        authority_cert_serial: Some(vec![0x80, 0x01]),
+        ..Default::default()
+    }
+    .encode();
+    assert!(AuthorityKeyIdentifier::parse(&negative).is_err());
+
+    // otherName [0] IMPLICIT: type-id OID then [0] EXPLICIT value, no nested SEQUENCE.
+    let oid = ObjectIdentifier::from_static(&[1, 2, 3, 4]);
+    let value = der::explicit(0, &der::utf8_string("a"));
+    let name = GeneralName::OtherName {
+        oid: oid.clone(),
+        value: value.clone(),
+    };
+    let wire = vec![
+        0xA0, 0x0A, 0x06, 0x03, 0x2A, 0x03, 0x04, 0xA0, 0x03, 0x0C, 0x01, b'a',
+    ];
+    assert_eq!(name.encode(), wire);
+    let mut reader = Reader::new(&wire);
+    assert_eq!(GeneralName::parse(&mut reader).unwrap(), name);
+    reader.expect_end().unwrap();
+
+    // ReasonFlags bit 8 (aACompromise) is the high bit of the second octet.
+    let points = CrlDistributionPoints {
+        points: alloc::vec![DistributionPoint {
+            reasons: Some(1 << 8),
+            ..Default::default()
+        }],
+    };
+    let encoded = points.encode();
+    assert!(
+        encoded
+            .windows(3)
+            .any(|window| window == [0x07, 0x00, 0x80]),
+        "reason flags were byte-reversed: {encoded:02x?}"
+    );
+    let parsed = CrlDistributionPoints::parse(&encoded).unwrap();
+    assert_eq!(parsed.points[0].reasons, Some(1 << 8));
+    assert!(parsed.points[0].has_reason(8));
+    assert!(!parsed.points[0].has_reason(16));
+
+    assert!(NameConstraints::parse(&der::sequence(&[])).is_err());
 }

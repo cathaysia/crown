@@ -72,5 +72,8 @@ pub use verify::{
     verify_certificate, Purpose, Store, VerifyError, VerifyFlags, VerifyOptions, VerifyResult,
 };
 
+/// Constant-time byte comparison backed by `subtle::ConstantTimeEq`.
+pub use crate::utils::subtle::constant_time_eq;
+
 #[cfg(test)]
 mod tests;

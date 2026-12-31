@@ -159,6 +159,7 @@ impl PublicKey {
                 if !algorithm.is_null() {
                     let mut reader = Reader::new(params);
                     let params_oid = reader.read_oid()?;
+                    reader.expect_end()?;
                     if !params_oid.matches(oid::OID_SM2) {
                         return Err(CryptoError::UnsupportedOperation(
                             "x509: unsupported SM2 parameters",
@@ -175,6 +176,7 @@ impl PublicKey {
                 .ok_or(CryptoError::PkiError("x509: missing EC curve parameters"))?;
             let mut reader = Reader::new(params);
             let curve_oid = reader.read_oid()?;
+            reader.expect_end()?;
             if curve_oid.matches(oid::OID_SM2) {
                 return Ok(PublicKey::Sm2(Sm2PublicKey::from_sec1_bytes(key)?));
             }
@@ -648,6 +650,52 @@ impl EncryptedPrivateKeyInfo {
     }
 }
 
+/// Whether PKCS#1 RSA CRT components are consistent with `n`, `e`, and `d`.
+///
+/// Requires `n = p*q`, `dp = d mod (p-1)`, `dq = d mod (q-1)`,
+/// `e*dp ≡ 1 (mod p-1)`, `e*dq ≡ 1 (mod q-1)`, and `q*qinv ≡ 1 (mod p)`.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn rsa_crt_components_consistent(
+    n: &[u8],
+    e: &[u8],
+    d: &[u8],
+    p: &[u8],
+    q: &[u8],
+    dp: &[u8],
+    dq: &[u8],
+    qinv: &[u8],
+) -> bool {
+    let n = Bn::from_be_bytes(n);
+    let e = Bn::from_be_bytes(e);
+    let d = Bn::from_be_bytes(d);
+    let p = Bn::from_be_bytes(p);
+    let q = Bn::from_be_bytes(q);
+    let dp = Bn::from_be_bytes(dp);
+    let dq = Bn::from_be_bytes(dq);
+    let qinv = Bn::from_be_bytes(qinv);
+    if p.is_zero() || q.is_zero() || n.is_zero() || e.is_zero() || d.is_zero() {
+        return false;
+    }
+    if p.mul(&q) != n {
+        return false;
+    }
+    let Ok(p1) = p.sub(&Bn::one()) else {
+        return false;
+    };
+    let Ok(q1) = q.sub(&Bn::one()) else {
+        return false;
+    };
+    if p1.is_zero() || q1.is_zero() {
+        return false;
+    }
+    dp == d.modulus(&p1)
+        && dq == d.modulus(&q1)
+        && e.mul(&dp).modulus(&p1).is_one()
+        && e.mul(&dq).modulus(&q1).is_one()
+        && q.mul(&qinv).modulus(&p).is_one()
+}
+
 /// Encode an EC private key as RFC 5915 `ECPrivateKey`, including the public
 /// key.
 #[cfg(test)]
@@ -694,12 +742,15 @@ pub(crate) fn parse_ec_private_key(
             match tag.number {
                 0 if tag.class == der::Class::ContextSpecific => {
                     let mut inner = seq.read_explicit(0)?;
-                    curve_oid = Some(inner.read_oid()?);
+                    let oid = inner.read_oid()?;
+                    inner.expect_end()?;
+                    curve_oid = Some(oid);
                 }
                 1 if tag.class == der::Class::ContextSpecific => {
                     // RFC 5915 uses EXPLICIT tags: [1] wraps a BIT STRING.
                     let mut inner = seq.read_explicit(1)?;
                     inner.read_bit_string()?;
+                    inner.expect_end()?;
                 }
                 _ => return Err(CryptoError::PkiError("x509: invalid EC private key")),
             }
@@ -714,10 +765,13 @@ pub(crate) fn parse_ec_private_key(
                         "x509: EC curve missing from private key",
                     ))?;
                 let mut reader = Reader::new(params);
-                reader.read_oid()
+                let oid = reader.read_oid()?;
+                reader.expect_end()?;
+                Ok(oid)
             }
         }
     })();
+    reader.expect_end()?;
     match curve_result {
         Ok(curve_oid) => Ok((curve_oid, scalar)),
         Err(err) => {

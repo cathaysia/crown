@@ -71,7 +71,7 @@ impl TbsCertList {
     pub fn parse(der: &[u8]) -> CryptoResult<Self> {
         let mut reader = Reader::new(der);
         let mut seq = reader.read_sequence()?;
-        let version = if seq.peek_tag()? == der::INTEGER {
+        let version = if !seq.is_empty() && seq.peek_tag()? == der::INTEGER {
             let value = seq.read_integer_i64()?;
             Some(
                 u8::try_from(value)
@@ -83,10 +83,23 @@ impl TbsCertList {
         let signature = AlgorithmIdentifier::parse(&mut seq)?;
         let issuer = Name::parse(&mut seq)?;
         let this_update = seq.read_time()?;
-        let next_update = match seq.peek_tag()? {
-            tag if tag == der::UTC_TIME || tag == der::GENERALIZED_TIME => Some(seq.read_time()?),
-            _ => None,
+        let next_update = if seq.is_empty() {
+            None
+        } else {
+            match seq.peek_tag()? {
+                tag if tag == der::UTC_TIME || tag == der::GENERALIZED_TIME => {
+                    Some(seq.read_time()?)
+                }
+                _ => None,
+            }
         };
+        if let Some(next_update) = next_update {
+            if next_update < this_update {
+                return Err(CryptoError::PkiError(
+                    "x509: CRL nextUpdate precedes thisUpdate",
+                ));
+            }
+        }
         let mut revoked_certificates = Vec::new();
         let mut extensions = Vec::new();
         while !seq.is_empty() {
@@ -121,6 +134,8 @@ impl TbsCertList {
                 return Err(CryptoError::PkiError("x509: invalid CRL"));
             }
         }
+        seq.expect_end()?;
+        reader.expect_end()?;
         Ok(TbsCertList {
             version,
             signature,
@@ -225,6 +240,11 @@ impl CertificateList {
     /// The parsed `TBSCertList`.
     pub fn tbs(&self) -> &TbsCertList {
         &self.tbs
+    }
+
+    /// The outer signature algorithm identifier.
+    pub fn signature_algorithm(&self) -> &AlgorithmIdentifier {
+        &self.signature_algorithm
     }
 
     /// Verify the CRL signature with the issuer public key.

@@ -5,13 +5,14 @@
 //!
 //! - `check_host` matches `subjectAltName` `dNSName` entries (case
 //!   insensitive, trailing dots ignored, wildcards only in the leftmost
-//!   label). When the certificate has no `dNSName` entries at all, the
-//!   subject common names are checked instead.
+//!   label). Subject common names are used only when the certificate has no
+//!   `subjectAltName` extension at all. A SAN of any other type, or a SAN
+//!   that fails to parse, disables the common-name fallback.
 //! - `check_email` matches `subjectAltName` `rfc822Name` entries, falling
 //!   back to the subject `emailAddress` attributes.
-//! - `check_ip` matches `subjectAltName` `iPAddress` entries, treating
-//!   IPv4-mapped IPv6 addresses as equal to the plain IPv4 form. There is no
-//!   subject fallback for IP addresses.
+//! - `check_ip` matches `subjectAltName` `iPAddress` entries exactly.
+//!   IPv4-mapped IPv6 addresses are not treated as the plain IPv4 form
+//!   (RFC 5280 / WebPKI). There is no subject fallback for IP addresses.
 //!
 //! ```
 //! use crown::x509::Certificate;
@@ -34,7 +35,7 @@ impl Certificate {
     /// (OpenSSL's `X509_check_host`).
     #[must_use]
     pub fn check_host(&self, host: &str) -> bool {
-        self.check_host_inner(host, false)
+        self.check_host_inner(host, false, true)
     }
 
     /// Strict RFC 6125 hostname check: only a bare leftmost `*` wildcard
@@ -42,31 +43,34 @@ impl Certificate {
     /// all partial wildcards are rejected.
     #[must_use]
     pub fn check_host_strict(&self, host: &str) -> bool {
-        self.check_host_inner(host, true)
+        self.check_host_inner(host, true, true)
     }
 
-    fn check_host_inner(&self, host: &str, strict_wildcard: bool) -> bool {
+    /// WebPKI hostname check: strict wildcards and no subject CN fallback,
+    /// even when the certificate has no SAN.
+    #[must_use]
+    pub fn check_host_web_pki(&self, host: &str) -> bool {
+        self.check_host_inner(host, true, false)
+    }
+
+    fn check_host_inner(&self, host: &str, strict_wildcard: bool, allow_cn_fallback: bool) -> bool {
         let Some(host) = normalize_dns_reference(host) else {
             return false;
         };
-        let mut san_names = 0;
-        if let Some(names) = self.tbs().subject_alt_names() {
-            for name in &names {
-                if let GeneralName::DnsName(pattern) = name {
-                    san_names += 1;
-                    if dns_matches(pattern, &host, strict_wildcard) {
-                        return true;
-                    }
-                }
-            }
+        match parsed_subject_alt_names(self) {
+            // A present SAN — even one with only IP/email/URI names, or one
+            // that does not parse — must not fall back to the subject CN.
+            Err(()) => false,
+            Ok(Some(names)) => names.iter().any(|name| match name {
+                GeneralName::DnsName(pattern) => dns_matches(pattern, &host, strict_wildcard),
+                _ => false,
+            }),
+            Ok(None) if allow_cn_fallback => self
+                .common_names()
+                .iter()
+                .any(|name| dns_matches(name, &host, strict_wildcard)),
+            Ok(None) => false,
         }
-        if san_names > 0 {
-            return false;
-        }
-        // Fall back to the subject common names when no dNSName exists.
-        self.common_names()
-            .iter()
-            .any(|name| dns_matches(name, &host, strict_wildcard))
     }
 
     /// Whether this certificate is valid for `email`
@@ -140,6 +144,20 @@ impl Certificate {
             .iter()
             .filter_map(|attribute| attribute.text().ok())
             .collect()
+    }
+}
+
+fn parsed_subject_alt_names(certificate: &Certificate) -> Result<Option<Vec<GeneralName>>, ()> {
+    use super::extensions::ParsedExtension;
+    let Some(extension) = certificate
+        .tbs()
+        .extension(crate::asn1::oid::OID_SUBJECT_ALT_NAME)
+    else {
+        return Ok(None);
+    };
+    match extension.parsed() {
+        Ok(ParsedExtension::SubjectAltName(names)) => Ok(Some(names)),
+        _ => Err(()),
     }
 }
 
@@ -274,25 +292,10 @@ fn wildcard_matches(pattern: &str, label: &str) -> bool {
     label.len() >= prefix.len() && label.starts_with(prefix)
 }
 
-/// IP equality with IPv4-mapped IPv6 handling (OpenSSL's `equal_address`).
+/// Exact IP equality. IPv4 and IPv4-mapped IPv6 are distinct names
+/// (RFC 5280 / WebPKI / Go `crypto/x509`).
 fn address_equal(left: &[u8], right: &[u8]) -> bool {
-    if left == right {
-        return true;
-    }
-    if left.len() == 16 && right.len() == 4 {
-        return is_ipv4_mapped(left) && &left[12..] == right;
-    }
-    if left.len() == 4 && right.len() == 16 {
-        return is_ipv4_mapped(right) && &right[12..] == left;
-    }
-    false
-}
-
-fn is_ipv4_mapped(address: &[u8]) -> bool {
-    address.len() == 16
-        && address[..10].iter().all(|&byte| byte == 0)
-        && address[10] == 0xff
-        && address[11] == 0xff
+    left == right
 }
 
 /// Parse a textual IPv4 or IPv6 address into its 4- or 16-byte form.
@@ -305,11 +308,22 @@ pub fn parse_ip(text: &str) -> Option<Vec<u8>> {
 }
 
 fn parse_ipv4(text: &str) -> Option<[u8; 4]> {
+    if text.starts_with('+') {
+        return None;
+    }
     let mut out = [0u8; 4];
     let mut parts = text.split('.');
     for byte in &mut out {
         let part = parts.next()?;
-        if part.is_empty() || part.len() > 3 {
+        if part.is_empty() || part.len() > 3 || part.starts_with('+') || part.starts_with('-') {
+            return None;
+        }
+        // Reject leading zeros (`01.02.03.04`) so a textual name cannot
+        // collapse onto a different octet string.
+        if part.len() > 1 && part.starts_with('0') {
+            return None;
+        }
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         *byte = part.parse::<u8>().ok()?;
@@ -321,7 +335,20 @@ fn parse_ipv4(text: &str) -> Option<[u8; 4]> {
 }
 
 fn parse_ipv6(text: &str) -> Option<[u8; 16]> {
-    let text = text.trim_start_matches('[').trim_end_matches(']');
+    if text.starts_with('+') || text.contains('+') {
+        return None;
+    }
+    let text = if text.starts_with('[') {
+        let inner = text.strip_prefix('[')?.strip_suffix(']')?;
+        if inner.contains('[') || inner.contains(']') {
+            return None;
+        }
+        inner
+    } else if text.contains('[') || text.contains(']') {
+        return None;
+    } else {
+        text
+    };
     let compressed = text.contains("::");
     if text.matches("::").count() > 1 {
         return None;

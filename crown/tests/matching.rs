@@ -1,10 +1,12 @@
 //! Name-matching gate for `Certificate::check_host` / `check_email` /
 //! `check_ip`.
 //!
-//! Every expectation below is pinned to the OpenSSL CLI on the same fixtures
-//! (`openssl verify -verify_hostname/-verify_email/-verify_ip`, OpenSSL
+//! DNS and email expectations are pinned to the OpenSSL CLI on the same
+//! fixtures (`openssl verify -verify_hostname/-verify_email`, OpenSSL
 //! 3.0.13); see `tests/data/pki/pki_match_SOURCE.txt` for the generation
-//! commands. `-verify_hostname` also serves as the CN-fallback reference.
+//! commands. IP matching follows RFC 5280 / WebPKI instead: an IPv4-mapped
+//! IPv6 address is not the same name as the embedded IPv4 address, and a
+//! SAN of any type (not only `dNSName`) disables subject CN fallback.
 
 use crown::pki::asn1::pem;
 use crown::pki::asn1::time::Asn1Time;
@@ -118,12 +120,9 @@ fn cn_fallback_only_without_san_dns() {
     let san = cert("matching_san");
     assert!(!san.check_host("matching_san.crown.example"));
 
-    // SAN entries of other types do not disable the fallback: OpenSSL checks
-    // for the absence of dNSName entries, not of the SAN extension
-    // (verified with `openssl verify -verify_hostname` on an equivalent
-    // certificate).
+    // A SAN of any type disables CN fallback, including an IP-only SAN.
     let ip_only = issued("iponly.crown.example", &[], &[[10, 9, 9, 9]]);
-    assert!(ip_only.check_host("iponly.crown.example"));
+    assert!(!ip_only.check_host("iponly.crown.example"));
     assert!(!ip_only.check_host("other.crown.example"));
     assert!(ip_only.check_ip(&[10, 9, 9, 9]));
 }
@@ -138,14 +137,17 @@ fn ip_addresses_match_openssl() {
     assert!(san.check_ip_asc("[::1]"));
     assert!(san.check_ip_asc("0:0:0:0:0:0:0:1"));
     assert!(san.check_ip(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]));
-    // IPv4-mapped IPv6 forms compare equal to the plain IPv4 address.
-    assert!(san.check_ip(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1]));
-    assert!(san.check_ip_asc("::ffff:127.0.0.1"));
+    // IPv4-mapped IPv6 is a distinct name from the embedded IPv4 address.
+    assert!(!san.check_ip(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1]));
+    assert!(!san.check_ip_asc("::ffff:127.0.0.1"));
     assert!(!san.check_ip(&[127, 0, 0, 2]));
     assert!(!san.check_ip_asc("10.0.0.1"));
     assert!(!san.check_ip_asc("::2"));
     // Malformed references never match.
     assert!(!san.check_ip_asc("not-an-ip"));
+    assert!(!san.check_ip_asc("01.02.03.04"));
+    assert!(!san.check_ip_asc("+127.0.0.1"));
+    assert!(!san.check_ip_asc("[[::1"));
     assert!(!san.check_ip_asc("1.2.3"));
     assert!(!san.check_ip_asc("1.2.3.4.5"));
     assert!(!san.check_ip_asc("1.2.3.256"));

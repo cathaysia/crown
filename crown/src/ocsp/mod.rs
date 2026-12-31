@@ -45,7 +45,7 @@ use crate::error::{CryptoError, CryptoResult};
 use crate::rng::CryptoRng;
 use crate::x509::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
 use crate::x509::cert::Certificate;
-use crate::x509::extensions::{Extension, GeneralName};
+use crate::x509::extensions::{Extension, GeneralName, ParsedExtension};
 use crate::x509::keys::PrivateKey;
 use crate::x509::name::Name;
 
@@ -168,7 +168,7 @@ impl CertId {
         issuer: &Certificate,
         hash: Hash,
     ) -> CryptoResult<Self> {
-        let issuer_name_hash = hash.digest(&issuer.subject().encode())?;
+        let issuer_name_hash = hash.digest(&issuer.raw_subject_der())?;
         let issuer_key_hash = hash.digest(&issuer.subject_public_key_info().key)?;
         Ok(CertId {
             hash_algorithm: AlgorithmIdentifier::with_null(ObjectIdentifier::from_static(
@@ -856,6 +856,9 @@ impl ResponseData {
 pub struct BasicOcspResponse {
     /// The signed response data.
     pub tbs_response_data: ResponseData,
+    /// Exact `tbsResponseData` DER captured at parse time. Empty when the
+    /// response was built in memory and must be encoded on demand.
+    tbs_response_data_der: Vec<u8>,
     /// Signature algorithm.
     pub signature_algorithm: AlgorithmIdentifier,
     /// The raw signature.
@@ -876,7 +879,10 @@ impl BasicOcspResponse {
     /// Parse a `BasicOCSPResponse` from a reader.
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
-        let tbs_response_data = ResponseData::parse(&mut seq)?;
+        let tbs_response_data_der = seq.read_raw_tlv()?.to_vec();
+        let mut tbs_reader = Reader::new(&tbs_response_data_der);
+        let tbs_response_data = ResponseData::parse(&mut tbs_reader)?;
+        tbs_reader.expect_end()?;
         let signature_algorithm = AlgorithmIdentifier::parse(&mut seq)?;
         let signature = seq.read_bit_string_bytes()?.to_vec();
         let mut certs = Vec::new();
@@ -890,6 +896,7 @@ impl BasicOcspResponse {
         seq.expect_end()?;
         Ok(BasicOcspResponse {
             tbs_response_data,
+            tbs_response_data_der,
             signature_algorithm,
             signature,
             certs,
@@ -900,7 +907,7 @@ impl BasicOcspResponse {
     pub fn encode(&self) -> Vec<u8> {
         // The TBS bytes the signature covers are re-encoded; parsed
         // structures round-trip byte-exactly.
-        let mut content = self.tbs_response_data.encode();
+        let mut content = self.tbs_bytes();
         content.extend_from_slice(&self.signature_algorithm.encode());
         content.extend_from_slice(&der::bit_string(0, &self.signature));
         if !self.certs.is_empty() {
@@ -953,26 +960,13 @@ impl BasicOcspResponse {
             ));
         }
         let algorithm = SignatureAlgorithm::from_identifier(&self.signature_algorithm)?;
-        algorithm.verify(
-            responder.public_key(),
-            &self.tbs_response_data.encode(),
-            &self.signature,
-        )?;
+        algorithm.verify(responder.public_key(), &self.tbs_bytes(), &self.signature)?;
         if !same_certificate(responder, issuer) {
-            // Delegated responder: signed by the issuer and valid at
-            // producedAt, and authorized for OCSP signing.
-            responder.verify(issuer, Some(self.tbs_response_data.produced_at.to_unix()))?;
-            let eku = responder
-                .tbs()
-                .extended_key_usage()
-                .ok_or(CryptoError::PkiError(
-                    "ocsp: delegated responder has no extended key usage",
-                ))?;
-            if !eku.contains(oid::OID_KP_OCSP_SIGNING) {
-                return Err(CryptoError::PkiError(
-                    "ocsp: responder certificate is not authorized for OCSP signing",
-                ));
-            }
+            check_delegated_responder(
+                responder,
+                issuer,
+                self.tbs_response_data.produced_at.to_unix(),
+            )?;
         }
         Ok(())
     }
@@ -1243,6 +1237,7 @@ impl OcspResponder {
                 .sign(&self.key, &tbs_response_data.encode(), rng)?;
         Ok(BasicOcspResponse {
             tbs_response_data,
+            tbs_response_data_der: Vec::new(),
             signature_algorithm: self.signature_algorithm.to_identifier(),
             signature,
             certs: self.certificates.clone(),
@@ -1258,6 +1253,60 @@ fn responder_key_hash(certificate: &Certificate) -> CryptoResult<Vec<u8>> {
 
 /// Whether two certificates are the same identity (subject name and public
 /// key).
+impl BasicOcspResponse {
+    fn tbs_bytes(&self) -> Vec<u8> {
+        if self.tbs_response_data_der.is_empty() {
+            self.tbs_response_data.encode()
+        } else {
+            self.tbs_response_data_der.clone()
+        }
+    }
+}
+
+fn check_delegated_responder(
+    responder: &Certificate,
+    issuer: &Certificate,
+    produced_at: i64,
+) -> CryptoResult<()> {
+    responder.verify(issuer, Some(produced_at))?;
+    for extension in responder.extensions() {
+        if !extension.critical {
+            continue;
+        }
+        if extension.parsed()? == ParsedExtension::Other {
+            return Err(CryptoError::PkiError(
+                "ocsp: delegated responder has an unhandled critical extension",
+            ));
+        }
+    }
+    if responder.tbs().extension(oid::OID_KEY_USAGE).is_some() {
+        let usage = responder.tbs().key_usage().ok_or(CryptoError::PkiError(
+            "ocsp: delegated responder has an invalid keyUsage",
+        ))?;
+        if !usage.digital_signature {
+            return Err(CryptoError::PkiError(
+                "ocsp: delegated responder keyUsage lacks digitalSignature",
+            ));
+        }
+    }
+    let eku = responder
+        .tbs()
+        .extended_key_usage()
+        .ok_or(CryptoError::PkiError(
+            "ocsp: delegated responder has no extended key usage",
+        ))?;
+    if !eku
+        .purposes
+        .iter()
+        .any(|purpose| purpose.matches(oid::OID_KP_OCSP_SIGNING))
+    {
+        return Err(CryptoError::PkiError(
+            "ocsp: responder certificate is not authorized for OCSP signing",
+        ));
+    }
+    Ok(())
+}
+
 fn same_certificate(a: &Certificate, b: &Certificate) -> bool {
     (a.subject() == b.subject()
         && a.subject_public_key_info().key == b.subject_public_key_info().key)

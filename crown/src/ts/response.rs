@@ -219,6 +219,11 @@ impl TimeStampResp {
     /// `signingCertificate`/`signingCertificateV2` attribute matching that
     /// certificate (as OpenSSL's `ts -verify` enforces).
     pub fn verify(&self, tsa: &Certificate) -> CryptoResult<TstInfo> {
+        if !self.status.is_granted() {
+            return Err(CryptoError::PkiError(
+                "ts: timestamp response was not granted",
+            ));
+        }
         let (signed_data, info) = self.token_and_info()?;
         if signed_data.signer_infos.len() != 1 {
             return Err(CryptoError::PkiError(
@@ -226,7 +231,20 @@ impl TimeStampResp {
             ));
         }
         let signer = &signed_data.signer_infos[0];
-        let certificate = signed_data.certificate_for(&signer.sid).unwrap_or(tsa);
+        // An embedded certificate is attacker-controlled. Accept it only when
+        // it is the caller-supplied TSA trust anchor itself; otherwise verify
+        // directly with `tsa` and ignore the embedded identity.
+        let certificate = match signed_data.certificate_for(&signer.sid) {
+            Some(embedded) => {
+                if !same_tsa_certificate(embedded, tsa) {
+                    return Err(CryptoError::PkiError(
+                        "ts: embedded signer certificate does not match the supplied TSA",
+                    ));
+                }
+                embedded
+            }
+            None => tsa,
+        };
         check_tsa_eku(certificate)?;
         verify_signer_with_certificate(&signed_data, signer, certificate)?;
         verify_signing_certificate(signer, certificate)?;
@@ -322,19 +340,22 @@ fn verify_signer_with_certificate(
             if !constant_time_eq(&expected, octet_string_value(digest_attribute)?) {
                 return Err(CryptoError::AuthenticationFailed);
             }
-            if let Some(attribute) = attributes
+            // RFC 5652 §5.3: signedAttrs requires contentType.
+            let attribute = attributes
                 .iter()
                 .find(|attribute| attribute.oid.matches(oid::OID_PKCS9_CONTENT_TYPE))
-            {
-                let value = attribute
-                    .values
-                    .first()
-                    .ok_or(CryptoError::PkiError("ts: empty contentType attribute"))?;
-                let mut reader = Reader::new(value);
-                if reader.read_oid()? != signed_data.encap_content_info.content_type {
-                    return Err(CryptoError::AuthenticationFailed);
-                }
+                .ok_or(CryptoError::PkiError(
+                    "ts: contentType attribute missing from token",
+                ))?;
+            let value = attribute
+                .values
+                .first()
+                .ok_or(CryptoError::PkiError("ts: empty contentType attribute"))?;
+            let mut reader = Reader::new(value);
+            if reader.read_oid()? != signed_data.encap_content_info.content_type {
+                return Err(CryptoError::AuthenticationFailed);
             }
+            reader.expect_end()?;
             algorithm.verify_with_sm2_id(
                 certificate.public_key(),
                 attrs_der,
@@ -384,6 +405,19 @@ fn verify_signing_certificate(signer: &SignerInfo, certificate: &Certificate) ->
     Err(CryptoError::PkiError(
         "ts: token has no signingCertificate attribute",
     ))
+}
+
+/// Whether `embedded` is the same certificate as the caller-supplied TSA
+/// (raw DER, or subject + SPKI + signature).
+fn same_tsa_certificate(embedded: &Certificate, tsa: &Certificate) -> bool {
+    if embedded.encode() == tsa.encode() {
+        return true;
+    }
+    embedded.subject() == tsa.subject()
+        && embedded.subject_public_key_info().algorithm == tsa.subject_public_key_info().algorithm
+        && embedded.subject_public_key_info().key == tsa.subject_public_key_info().key
+        && embedded.signature() == tsa.signature()
+        && embedded.signature_algorithm() == tsa.signature_algorithm()
 }
 
 /// The OID of the `id-ct-TSTInfo` content type, as an [`ObjectIdentifier`].

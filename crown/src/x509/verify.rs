@@ -620,6 +620,14 @@ pub(super) fn fallback_after_system_verify_err(
     options: &VerifyOptions,
     sys_err: VerifyError,
 ) -> Result<VerifyResult, VerifyError> {
+    // An explicit OS distrust or revocation decision must not be overridden
+    // by a caller-supplied root that the pure-Rust path would accept.
+    if matches!(
+        sys_err,
+        VerifyError::CertificateUntrusted | VerifyError::CertificateRevoked
+    ) {
+        return Err(sys_err);
+    }
     if store.trusted.is_empty() {
         return Err(sys_err);
     }
@@ -665,7 +673,7 @@ pub(super) fn post_check_system_chain(
     let required_eku = options.purpose.eku_oid();
     for (index, certificate) in chain.iter().enumerate() {
         check_certificate_time(certificate, now)?;
-        check_critical_extensions(certificate)?;
+        check_critical_extensions(certificate, options.flags.policy_check)?;
         if index == 0 {
             check_leaf_purpose(certificate, options)?;
         }
@@ -726,6 +734,9 @@ fn key_identifier(certificate: &Certificate) -> Vec<u8> {
 /// exponential blowup from hostile pools of identically-named intermediates.
 const MAX_CHAIN_BUILD_STATES: usize = 512;
 
+/// Maximum public-key signature verifications while building a chain.
+const MAX_CHAIN_BUILD_SIG_CHECKS: usize = 256;
+
 /// Maximum name-constraint comparisons per verification (CVE-2022-4203).
 const MAX_NAME_CONSTRAINT_CHECKS: usize = 10_000;
 
@@ -737,6 +748,7 @@ struct ChainSearch<'a> {
     now: Option<i64>,
     options: &'a VerifyOptions,
     states_visited: usize,
+    sig_checks: usize,
     best_complete_err: Option<VerifyError>,
     best_build_err: Option<VerifyError>,
 }
@@ -753,9 +765,24 @@ impl<'a> ChainSearch<'a> {
         }
     }
 
+    fn complete_err_rank(err: VerifyError) -> u8 {
+        // A signature failure means this candidate chain is not authentic.
+        // Path-validation errors are only returned after every signature in
+        // `check_chain` succeeded, so they outrank a bad signature on another
+        // candidate (name-matching issuers are not signature-sorted).
+        match err {
+            VerifyError::CertificateSignatureFailure => 1,
+            _ => 2,
+        }
+    }
+
     fn record_complete_err(&mut self, err: VerifyError) {
-        if self.best_complete_err.is_none() {
-            self.best_complete_err = Some(err);
+        match self.best_complete_err {
+            None => self.best_complete_err = Some(err),
+            Some(prev) if Self::complete_err_rank(err) > Self::complete_err_rank(prev) => {
+                self.best_complete_err = Some(err);
+            }
+            _ => {}
         }
     }
 
@@ -767,6 +794,14 @@ impl<'a> ChainSearch<'a> {
             }
             _ => {}
         }
+    }
+
+    fn charge_signature(&mut self) -> bool {
+        if self.sig_checks >= MAX_CHAIN_BUILD_SIG_CHECKS {
+            return false;
+        }
+        self.sig_checks += 1;
+        true
     }
 
     fn dfs(&mut self, chain: &mut Vec<Certificate>) -> Option<Vec<Certificate>> {
@@ -795,22 +830,34 @@ impl<'a> ChainSearch<'a> {
                 let mut candidate = chain.clone();
                 let last = candidate.len() - 1;
                 candidate[last] = anchor.clone();
-                match check_chain(self.store, &candidate, self.now, self.options) {
+                match check_chain(
+                    self.store,
+                    &candidate,
+                    self.now,
+                    self.options,
+                    &mut self.sig_checks,
+                ) {
                     Ok(()) => return Some(candidate),
                     Err(err) => self.record_complete_err(err),
                 }
             }
         }
 
-        if current.subject().canonical_eq(current.issuer())
-            && current.verify_signature(current.public_key()).is_ok()
-        {
-            self.record_build_err(if chain.len() == 1 {
-                VerifyError::DepthZeroSelfSignedCertificate
-            } else {
-                VerifyError::SelfSignedCertificateInChain
-            });
-            return None;
+        if current.subject().canonical_eq(current.issuer()) {
+            if !self.charge_signature() {
+                self.record_build_err(VerifyError::Other(CryptoError::PkiError(
+                    "x509: chain signature check limit exceeded",
+                )));
+                return None;
+            }
+            if current.verify_signature(current.public_key()).is_ok() {
+                self.record_build_err(if chain.len() == 1 {
+                    VerifyError::DepthZeroSelfSignedCertificate
+                } else {
+                    VerifyError::SelfSignedCertificateInChain
+                });
+                return None;
+            }
         }
 
         let candidates = find_issuer_candidates(self.store, chain, self.options);
@@ -836,11 +883,19 @@ impl<'a> ChainSearch<'a> {
             // With `partial_chain`, a trusted non-self-signed issuer terminates
             // the chain like a trust anchor.
             if is_trusted && self.options.flags.partial_chain {
-                match check_chain(self.store, chain, self.now, self.options) {
+                match check_chain(
+                    self.store,
+                    chain,
+                    self.now,
+                    self.options,
+                    &mut self.sig_checks,
+                ) {
                     Ok(()) => return Some(chain.clone()),
                     Err(err) => self.record_complete_err(err),
                 }
-            } else if let Some(valid) = self.dfs(chain) {
+            }
+            // A failing partial-chain check must still search upward.
+            if let Some(valid) = self.dfs(chain) {
                 return Some(valid);
             }
             chain.pop();
@@ -861,6 +916,7 @@ fn build_and_verify_chain(
         now,
         options,
         states_visited: 0,
+        sig_checks: 0,
         best_complete_err: None,
         best_build_err: None,
     };
@@ -925,18 +981,19 @@ fn find_issuer_candidates(
         true
     };
 
-    let mut buckets: [Vec<(Certificate, bool)>; 5] = Default::default();
+    let mut buckets: [Vec<(Certificate, bool)>; 4] = Default::default();
     for (candidate, is_trusted) in raw {
-        let sig_ok = current.verify_signature(candidate.public_key()).is_ok();
+        // AKI is a cheap selector: skip it before any signature verification
+        // so mismatched intermediates cannot burn the signature budget.
         let aki_ok = aki_matches(candidate);
-        let bucket = match (sig_ok, is_trusted, aki_ok) {
-            (true, true, true) => 0,
-            (true, true, false) => 1,
-            (true, false, true) => 2,
-            (true, false, false) => 3,
-            (false, _, true) => 4,
-            (false, _, false) if !has_aki_selector => 4,
-            (false, _, false) => continue,
+        if !aki_ok && has_aki_selector {
+            continue;
+        }
+        let bucket = match (is_trusted, aki_ok) {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, true) => 2,
+            (false, false) => 3,
         };
         buckets[bucket].push((candidate.clone(), is_trusted));
     }
@@ -1009,6 +1066,7 @@ fn check_chain(
     chain: &[Certificate],
     now: Option<i64>,
     options: &VerifyOptions,
+    sig_checks: &mut usize,
 ) -> Result<(), VerifyError> {
     if chain.is_empty() {
         return Err(VerifyError::Other(CryptoError::PkiError(
@@ -1022,7 +1080,7 @@ fn check_chain(
     let required_eku = options.purpose.eku_oid();
     for (index, certificate) in chain.iter().enumerate() {
         check_certificate_time(certificate, now)?;
-        check_critical_extensions(certificate)?;
+        check_critical_extensions(certificate, options.flags.policy_check)?;
         if index == 0 {
             check_leaf_purpose(certificate, options)?;
         } else {
@@ -1038,6 +1096,14 @@ fn check_chain(
         }
         if index < anchor_index {
             let issuer = &chain[index + 1];
+            // Signatures are verified once here (AKI was already filtered while
+            // the chain was built) so candidate sorting does not repeat them.
+            if *sig_checks >= MAX_CHAIN_BUILD_SIG_CHECKS {
+                return Err(VerifyError::Other(CryptoError::PkiError(
+                    "x509: chain signature check limit exceeded",
+                )));
+            }
+            *sig_checks += 1;
             match certificate.verify_signature(issuer.public_key()) {
                 Ok(()) => {}
                 Err(CryptoError::AuthenticationFailed) => {
@@ -1065,7 +1131,7 @@ fn check_leaf_hostname(leaf: &Certificate, expected: &str) -> Result<(), VerifyE
         } else {
             Err(VerifyError::HostnameMismatch)
         }
-    } else if leaf.check_host_strict(expected) {
+    } else if leaf.check_host_web_pki(expected) {
         Ok(())
     } else {
         Err(VerifyError::HostnameMismatch)
@@ -1093,7 +1159,7 @@ fn check_certificate_time(certificate: &Certificate, now: Option<i64>) -> Result
 ///
 /// `OID_TLS_FEATURE` (RFC 7633, e.g. OCSP Must-Staple) is deliberately excluded
 /// because path validation does not verify TLS handshake feature satisfaction.
-fn is_known_critical_extension(oid: &ObjectIdentifier) -> bool {
+fn is_known_critical_extension(oid: &ObjectIdentifier, policy_check: bool) -> bool {
     const KNOWN: &[&[u64]] = &[
         oid::OID_BASIC_CONSTRAINTS,
         oid::OID_KEY_USAGE,
@@ -1107,23 +1173,30 @@ fn is_known_critical_extension(oid: &ObjectIdentifier) -> bool {
         oid::OID_SUBJECT_INFO_ACCESS,
         oid::OID_CERTIFICATE_POLICIES,
         oid::OID_NAME_CONSTRAINTS,
-        oid::OID_POLICY_CONSTRAINTS,
-        oid::OID_INHIBIT_ANY_POLICY,
-        oid::OID_POLICY_MAPPINGS,
         oid::OID_FRESHEST_CRL,
         oid::OID_OCSP_NOCHECK,
         oid::OID_SUBJECT_DIRECTORY_ATTRIBUTES,
         oid::OID_NO_REV_AVAIL,
     ];
-    KNOWN.iter().any(|known| oid.matches(known))
+    if KNOWN.iter().any(|known| oid.matches(known)) {
+        return true;
+    }
+    // Policy extensions are only "handled" when policy processing is enabled.
+    policy_check
+        && (oid.matches(oid::OID_POLICY_CONSTRAINTS)
+            || oid.matches(oid::OID_INHIBIT_ANY_POLICY)
+            || oid.matches(oid::OID_POLICY_MAPPINGS))
 }
 
-fn check_critical_extensions(certificate: &Certificate) -> Result<(), VerifyError> {
+fn check_critical_extensions(
+    certificate: &Certificate,
+    policy_check: bool,
+) -> Result<(), VerifyError> {
     for extension in certificate.extensions() {
         if !extension.critical {
             continue;
         }
-        if !is_known_critical_extension(&extension.oid) {
+        if !is_known_critical_extension(&extension.oid, policy_check) {
             return Err(VerifyError::UnhandledCriticalExtension);
         }
         match extension.parsed() {
@@ -1144,6 +1217,12 @@ fn check_leaf_purpose(
     let purpose = options.purpose;
     if purpose.requires_ca() && !parse_basic_constraints(certificate)?.is_some_and(|bc| bc.ca) {
         return Err(VerifyError::InvalidPurpose);
+    }
+    // A TLS end-entity must not be a CA (RFC 5280 basicConstraints on leaves).
+    if matches!(purpose, Purpose::SslServer | Purpose::SslClient)
+        && parse_basic_constraints(certificate)?.is_some_and(|bc| bc.ca)
+    {
+        return Err(VerifyError::InvalidNonCa);
     }
     if let Some(usage) = parse_key_usage(certificate)? {
         let rejected = match purpose {
@@ -1204,8 +1283,14 @@ fn check_ca(
             }
         }
         None => {
-            // A v1 certificate (or a legacy trust anchor) may omit it.
-            if certificate.tbs().version >= 2 && (!is_anchor || strict) {
+            // RFC 5280 §6.1.4(k): a non-anchor v1/v2 intermediate that omits
+            // basicConstraints is not a CA. v3 certificates always need the
+            // extension except a non-strict trust anchor. `x509_strict`
+            // rejects every omission, including trust anchors.
+            // Non-anchor intermediates of every version must carry
+            // basicConstraints (RFC 5280 §6.1.4(k) for v1/v2). Trust anchors
+            // may omit it unless `x509_strict` is set.
+            if !is_anchor || strict {
                 return Err(VerifyError::InvalidCa);
             }
         }
@@ -1354,13 +1439,9 @@ fn constrained_names(
     if !certificate.subject().rdns.is_empty() {
         names.push(GeneralName::DirectoryName(certificate.subject().clone()));
     }
-    let mut has_san_dns = false;
-    if let Some(alt_names) = parse_subject_alt_names(certificate)? {
-        for alt in &alt_names {
-            if matches!(alt, GeneralName::DnsName(_)) {
-                has_san_dns = true;
-            }
-        }
+    let alt_names = parse_subject_alt_names(certificate)?;
+    let san_present = alt_names.is_some();
+    if let Some(alt_names) = alt_names {
         names.extend(alt_names);
     }
     for rdn in &certificate.subject().rdns {
@@ -1368,9 +1449,13 @@ fn constrained_names(
             if attribute.oid.matches(oid::OID_AT_EMAIL_ADDRESS) {
                 let text = attribute.text().map_err(VerifyError::Other)?;
                 names.push(GeneralName::Rfc822Name(text));
-            } else if is_leaf && !has_san_dns && attribute.oid.matches(oid::OID_AT_COMMON_NAME) {
+            } else if is_leaf
+                && !san_present
+                && !checking_dns_name
+                && attribute.oid.matches(oid::OID_AT_COMMON_NAME)
+            {
                 let text = attribute.text().map_err(VerifyError::Other)?;
-                if checking_dns_name || looks_like_dns_hostname(&text) {
+                if looks_like_dns_hostname(&text) {
                     names.push(GeneralName::DnsName(text));
                 }
             }
@@ -1623,6 +1708,9 @@ impl PolicyTree {
 fn check_policies(chain: &[Certificate], options: &VerifyOptions) -> Result<(), VerifyError> {
     // RFC 5280 6.1.3: path validation starts at cert 1 after the trust anchor
     // (`chain.last()` is the trust anchor and is not policy-constrained).
+    if chain.len() == 1 {
+        return check_policies_single(&chain[0], options);
+    }
     let non_anchor = &chain[..chain.len().saturating_sub(1)];
     let n = non_anchor.len() as u32;
     if options.initial_policy_set.len() > MAX_POLICY_NODES {
@@ -1698,8 +1786,11 @@ fn check_policies(chain: &[Certificate], options: &VerifyOptions) -> Result<(), 
                 inhibit_any = inhibit_any.min(inhibit.skip_certs);
             }
         } else {
-            // RFC 5280 6.1.5 (a)-(b): wrap-up on the leaf certificate.
-            explicit_policy = explicit_policy.saturating_sub(1);
+            // RFC 5280 6.1.5 (a): do not decrement explicit_policy for a
+            // self-issued end-entity certificate.
+            if !is_self_issued {
+                explicit_policy = explicit_policy.saturating_sub(1);
+            }
             if let Some(extension) = certificate.tbs().extension(oid::OID_POLICY_CONSTRAINTS) {
                 let constraints =
                     PolicyConstraints::parse(&extension.value).map_err(VerifyError::Other)?;
@@ -1715,6 +1806,39 @@ fn check_policies(chain: &[Certificate], options: &VerifyOptions) -> Result<(), 
         if explicit_policy == 0 && tree.as_ref().is_none_or(PolicyTree::is_empty) {
             return Err(VerifyError::NoExplicitPolicy);
         }
+    }
+    if explicit_policy == 0 && tree.as_ref().is_none_or(PolicyTree::is_empty) {
+        return Err(VerifyError::NoExplicitPolicy);
+    }
+    Ok(())
+}
+
+fn check_policies_single(
+    certificate: &Certificate,
+    options: &VerifyOptions,
+) -> Result<(), VerifyError> {
+    let mut tree = Some(PolicyTree::new());
+    let mut explicit_policy: u32 = if options.flags.explicit_policy { 0 } else { 1 };
+    match certificate_policies(certificate)? {
+        Some(policies) if !policies.is_empty() => {
+            if let Some(tree) = tree.as_mut() {
+                tree.apply_policies(&policies, false)?;
+            }
+        }
+        _ => tree = None,
+    }
+    let is_self_issued = certificate.subject().canonical_eq(certificate.issuer());
+    if !is_self_issued {
+        explicit_policy = explicit_policy.saturating_sub(1);
+    }
+    if let Some(extension) = certificate.tbs().extension(oid::OID_POLICY_CONSTRAINTS) {
+        let constraints = PolicyConstraints::parse(&extension.value).map_err(VerifyError::Other)?;
+        if constraints.require_explicit_policy == Some(0) {
+            explicit_policy = 0;
+        }
+    }
+    if let Some(tree) = tree.as_mut() {
+        tree.intersect_initial_policy_set(&options.initial_policy_set);
     }
     if explicit_policy == 0 && tree.as_ref().is_none_or(PolicyTree::is_empty) {
         return Err(VerifyError::NoExplicitPolicy);
@@ -1793,9 +1917,9 @@ fn check_crl_critical_extensions(crl: &CertificateList) -> Result<(), VerifyErro
             if !extension.critical {
                 continue;
             }
+            // certificateIssuer is not processed; a critical one is unhandled.
             let known = extension.oid.matches(oid::OID_REASON_CODE)
                 || extension.oid.matches(oid::OID_INVALIDITY_DATE)
-                || extension.oid.matches(oid::OID_CERTIFICATE_ISSUER)
                 || extension.oid.matches(oid::OID_AUTHORITY_KEY_IDENTIFIER);
             if !known {
                 return Err(VerifyError::UnhandledCriticalCrlExtension);
