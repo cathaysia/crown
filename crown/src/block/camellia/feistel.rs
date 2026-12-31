@@ -135,6 +135,19 @@ const SP4404: [u32; 256] = [
     0x28280028, 0x7b7b007b, 0xc9c900c9, 0xc1c100c1, 0xe3e300e3, 0xf4f400f4, 0xc7c700c7, 0x9e9e009e,
 ];
 
+/// Constant-time lookup. Every entry is touched, and `black_box` stops LLVM
+/// from rewriting the scan into a secret-indexed load.
+#[inline(never)]
+fn ct_lookup_u32(table: &[u32; 256], idx: u8) -> u32 {
+    let mut acc = 0u32;
+    for (i, &value) in table.iter().enumerate() {
+        let x = u32::from((i as u8) ^ idx);
+        let neq = ((x | x.wrapping_neg()) >> 31).wrapping_neg();
+        acc |= core::hint::black_box(value) & !neq;
+    }
+    acc
+}
+
 #[allow(non_snake_case)]
 pub(super) fn F(x: u64) -> u64 {
     macro_rules! loc {
@@ -143,15 +156,15 @@ pub(super) fn F(x: u64) -> u64 {
         };
     }
 
-    let d = SP1110[((x >> loc!(8)) & 0xFF) as usize]
-        ^ SP0222[((x >> loc!(5)) & 0xFF) as usize]
-        ^ SP3033[((x >> loc!(6)) & 0xFF) as usize]
-        ^ SP4404[((x >> loc!(7)) & 0xFF) as usize];
+    let d = ct_lookup_u32(&SP1110, ((x >> loc!(8)) & 0xFF) as u8)
+        ^ ct_lookup_u32(&SP0222, ((x >> loc!(5)) & 0xFF) as u8)
+        ^ ct_lookup_u32(&SP3033, ((x >> loc!(6)) & 0xFF) as u8)
+        ^ ct_lookup_u32(&SP4404, ((x >> loc!(7)) & 0xFF) as u8);
 
-    let mut u = SP1110[((x >> loc!(1)) & 0xFF) as usize]
-        ^ SP0222[((x >> loc!(2)) & 0xFF) as usize]
-        ^ SP3033[((x >> loc!(3)) & 0xFF) as usize]
-        ^ SP4404[((x >> loc!(4)) & 0xFF) as usize];
+    let mut u = ct_lookup_u32(&SP1110, ((x >> loc!(1)) & 0xFF) as u8)
+        ^ ct_lookup_u32(&SP0222, ((x >> loc!(2)) & 0xFF) as u8)
+        ^ ct_lookup_u32(&SP3033, ((x >> loc!(3)) & 0xFF) as u8)
+        ^ ct_lookup_u32(&SP4404, ((x >> loc!(4)) & 0xFF) as u8);
 
     let d = d ^ u;
 

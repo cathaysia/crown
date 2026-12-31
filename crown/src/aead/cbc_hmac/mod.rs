@@ -83,6 +83,7 @@ fn sha1_compress(h: &mut [u32; 8], block: &[u8; 64]) {
     h[2] = h[2].wrapping_add(c);
     h[3] = h[3].wrapping_add(d);
     h[4] = h[4].wrapping_add(e);
+    w.zeroize();
 }
 
 /// SHA-256 compression (FIPS 180-4).
@@ -195,6 +196,7 @@ fn sha256_compress(h: &mut [u32; 8], block: &[u8; 64]) {
     h[5] = h[5].wrapping_add(f);
     h[6] = h[6].wrapping_add(g);
     h[7] = h[7].wrapping_add(hh);
+    w.zeroize();
 }
 
 /// Digest selector for the two TLS CBC-HMAC variants.
@@ -568,7 +570,7 @@ impl CbcHmacCore {
         let body_len = reclen + pad;
         let pad_val = (pad - mac_len - 1) as u8;
 
-        let mac = self.hmac.mac(&self.mac_aad(header, payload.len()), payload);
+        let mut mac = self.hmac.mac(&self.mac_aad(header, payload.len()), payload);
 
         // Input buffer laid out like the EVP caller's: [iv] || payload.
         let mut inp = vec![0u8; reclen];
@@ -581,6 +583,7 @@ impl CbcHmacCore {
         out[..reclen].copy_from_slice(&inp);
         inp.zeroize();
         out[reclen..reclen + mac_len].copy_from_slice(&mac);
+        mac.zeroize();
         for b in out[reclen + mac_len..].iter_mut() {
             *b = pad_val;
         }

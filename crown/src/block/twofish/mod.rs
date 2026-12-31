@@ -109,76 +109,38 @@ impl Twofish {
         match k {
             2 => {
                 for i in 0..256 {
-                    c.sbox[0][i] = mds_column_mult(
-                        SBOX[1][(SBOX[0][(SBOX[0][i] ^ s[0]) as usize] ^ s[4]) as usize],
-                        0,
-                    );
-                    c.sbox[1][i] = mds_column_mult(
-                        SBOX[0][(SBOX[0][(SBOX[1][i] ^ s[1]) as usize] ^ s[5]) as usize],
-                        1,
-                    );
-                    c.sbox[2][i] = mds_column_mult(
-                        SBOX[1][(SBOX[1][(SBOX[0][i] ^ s[2]) as usize] ^ s[6]) as usize],
-                        2,
-                    );
-                    c.sbox[3][i] = mds_column_mult(
-                        SBOX[0][(SBOX[1][(SBOX[1][i] ^ s[3]) as usize] ^ s[7]) as usize],
-                        3,
-                    );
+                    c.sbox[0][i] = mds_column_mult(q1(q0(q0(i as u8 ^ s[0]) ^ s[4])), 0);
+                    c.sbox[1][i] = mds_column_mult(q0(q0(q1(i as u8 ^ s[1]) ^ s[5])), 1);
+                    c.sbox[2][i] = mds_column_mult(q1(q1(q0(i as u8 ^ s[2]) ^ s[6])), 2);
+                    c.sbox[3][i] = mds_column_mult(q0(q1(q1(i as u8 ^ s[3]) ^ s[7])), 3);
                 }
             }
             3 => {
                 for i in 0..256 {
-                    c.sbox[0][i] = mds_column_mult(
-                        SBOX[1][(SBOX[0][(SBOX[0][(SBOX[1][i] ^ s[0]) as usize] ^ s[4]) as usize]
-                            ^ s[8]) as usize],
-                        0,
-                    );
-                    c.sbox[1][i] = mds_column_mult(
-                        SBOX[0][(SBOX[0][(SBOX[1][(SBOX[1][i] ^ s[1]) as usize] ^ s[5]) as usize]
-                            ^ s[9]) as usize],
-                        1,
-                    );
-                    c.sbox[2][i] = mds_column_mult(
-                        SBOX[1][(SBOX[1][(SBOX[0][(SBOX[0][i] ^ s[2]) as usize] ^ s[6]) as usize]
-                            ^ s[10]) as usize],
-                        2,
-                    );
-                    c.sbox[3][i] = mds_column_mult(
-                        SBOX[0][(SBOX[1][(SBOX[1][(SBOX[0][i] ^ s[3]) as usize] ^ s[7]) as usize]
-                            ^ s[11]) as usize],
-                        3,
-                    );
+                    c.sbox[0][i] = mds_column_mult(q1(q0(q0(q1(i as u8 ^ s[0]) ^ s[4]) ^ s[8])), 0);
+                    c.sbox[1][i] = mds_column_mult(q0(q0(q1(q1(i as u8 ^ s[1]) ^ s[5]) ^ s[9])), 1);
+                    c.sbox[2][i] =
+                        mds_column_mult(q1(q1(q0(q0(i as u8 ^ s[2]) ^ s[6]) ^ s[10])), 2);
+                    c.sbox[3][i] =
+                        mds_column_mult(q0(q1(q1(q0(i as u8 ^ s[3]) ^ s[7]) ^ s[11])), 3);
                 }
             }
             _ => {
                 for i in 0..256 {
                     c.sbox[0][i] = mds_column_mult(
-                        SBOX[1][(SBOX[0][(SBOX[0]
-                            [(SBOX[1][(SBOX[1][i] ^ s[0]) as usize] ^ s[4]) as usize]
-                            ^ s[8]) as usize]
-                            ^ s[12]) as usize],
+                        q1(q0(q0(q1(q1(i as u8 ^ s[0]) ^ s[4]) ^ s[8]) ^ s[12])),
                         0,
                     );
                     c.sbox[1][i] = mds_column_mult(
-                        SBOX[0][(SBOX[0][(SBOX[1]
-                            [(SBOX[1][(SBOX[0][i] ^ s[1]) as usize] ^ s[5]) as usize]
-                            ^ s[9]) as usize]
-                            ^ s[13]) as usize],
+                        q0(q0(q1(q1(q0(i as u8 ^ s[1]) ^ s[5]) ^ s[9]) ^ s[13])),
                         1,
                     );
                     c.sbox[2][i] = mds_column_mult(
-                        SBOX[1][(SBOX[1][(SBOX[0]
-                            [(SBOX[0][(SBOX[0][i] ^ s[2]) as usize] ^ s[6]) as usize]
-                            ^ s[10]) as usize]
-                            ^ s[14]) as usize],
+                        q1(q1(q0(q0(q0(i as u8 ^ s[2]) ^ s[6]) ^ s[10]) ^ s[14])),
                         2,
                     );
                     c.sbox[3][i] = mds_column_mult(
-                        SBOX[0][(SBOX[1][(SBOX[1]
-                            [(SBOX[0][(SBOX[1][i] ^ s[3]) as usize] ^ s[7]) as usize]
-                            ^ s[11]) as usize]
-                            ^ s[15]) as usize],
+                        q0(q1(q1(q0(q1(i as u8 ^ s[3]) ^ s[7]) ^ s[11]) ^ s[15])),
                         3,
                     );
                 }
@@ -233,26 +195,26 @@ impl BlockCipher for Twofish {
 
         for i in 0..8 {
             let k = &self.k[8 + i * 4..12 + i * 4];
-            let t2 = s2[ib as u8 as usize]
-                ^ s3[(ib >> 8) as u8 as usize]
-                ^ s4[(ib >> 16) as u8 as usize]
-                ^ s1[(ib >> 24) as u8 as usize];
-            let t1 = s1[ia as u8 as usize]
-                ^ s2[(ia >> 8) as u8 as usize]
-                ^ s3[(ia >> 16) as u8 as usize]
-                ^ s4[(ia >> 24) as u8 as usize];
+            let t2 = ct_sbox(s2, ib as u8)
+                ^ ct_sbox(s3, (ib >> 8) as u8)
+                ^ ct_sbox(s4, (ib >> 16) as u8)
+                ^ ct_sbox(s1, (ib >> 24) as u8);
+            let t1 = ct_sbox(s1, ia as u8)
+                ^ ct_sbox(s2, (ia >> 8) as u8)
+                ^ ct_sbox(s3, (ia >> 16) as u8)
+                ^ ct_sbox(s4, (ia >> 24) as u8);
             let t1 = t1.wrapping_add(t2);
             ic = (ic ^ (t1.wrapping_add(k[0]))).rotate_right(1);
             id = id.rotate_left(1) ^ (t2.wrapping_add(t1).wrapping_add(k[1]));
 
-            let t2 = s2[id as u8 as usize]
-                ^ s3[(id >> 8) as u8 as usize]
-                ^ s4[(id >> 16) as u8 as usize]
-                ^ s1[(id >> 24) as u8 as usize];
-            let t1 = s1[ic as u8 as usize]
-                ^ s2[(ic >> 8) as u8 as usize]
-                ^ s3[(ic >> 16) as u8 as usize]
-                ^ s4[(ic >> 24) as u8 as usize];
+            let t2 = ct_sbox(s2, id as u8)
+                ^ ct_sbox(s3, (id >> 8) as u8)
+                ^ ct_sbox(s4, (id >> 16) as u8)
+                ^ ct_sbox(s1, (id >> 24) as u8);
+            let t1 = ct_sbox(s1, ic as u8)
+                ^ ct_sbox(s2, (ic >> 8) as u8)
+                ^ ct_sbox(s3, (ic >> 16) as u8)
+                ^ ct_sbox(s4, (ic >> 24) as u8);
             let t1 = t1.wrapping_add(t2);
             ia = (ia ^ (t1.wrapping_add(k[2]))).rotate_right(1);
             ib = ib.rotate_left(1) ^ (t2.wrapping_add(t1).wrapping_add(k[3]));
@@ -294,26 +256,26 @@ impl BlockCipher for Twofish {
 
         for i in (1..=8).rev() {
             let k = &self.k[4 + i * 4..8 + i * 4];
-            let t2 = s2[id as u8 as usize]
-                ^ s3[(id >> 8) as u8 as usize]
-                ^ s4[(id >> 16) as u8 as usize]
-                ^ s1[(id >> 24) as u8 as usize];
-            let t1 = s1[ic as u8 as usize]
-                ^ s2[(ic >> 8) as u8 as usize]
-                ^ s3[(ic >> 16) as u8 as usize]
-                ^ s4[(ic >> 24) as u8 as usize];
+            let t2 = ct_sbox(s2, id as u8)
+                ^ ct_sbox(s3, (id >> 8) as u8)
+                ^ ct_sbox(s4, (id >> 16) as u8)
+                ^ ct_sbox(s1, (id >> 24) as u8);
+            let t1 = ct_sbox(s1, ic as u8)
+                ^ ct_sbox(s2, (ic >> 8) as u8)
+                ^ ct_sbox(s3, (ic >> 16) as u8)
+                ^ ct_sbox(s4, (ic >> 24) as u8);
             let t1 = t1.wrapping_add(t2);
             ia = ia.rotate_left(1) ^ (t1.wrapping_add(k[2]));
             ib = (ib ^ (t2.wrapping_add(t1).wrapping_add(k[3]))).rotate_right(1);
 
-            let t2 = s2[ib as u8 as usize]
-                ^ s3[(ib >> 8) as u8 as usize]
-                ^ s4[(ib >> 16) as u8 as usize]
-                ^ s1[(ib >> 24) as u8 as usize];
-            let t1 = s1[ia as u8 as usize]
-                ^ s2[(ia >> 8) as u8 as usize]
-                ^ s3[(ia >> 16) as u8 as usize]
-                ^ s4[(ia >> 24) as u8 as usize];
+            let t2 = ct_sbox(s2, ib as u8)
+                ^ ct_sbox(s3, (ib >> 8) as u8)
+                ^ ct_sbox(s4, (ib >> 16) as u8)
+                ^ ct_sbox(s1, (ib >> 24) as u8);
+            let t1 = ct_sbox(s1, ia as u8)
+                ^ ct_sbox(s2, (ia >> 8) as u8)
+                ^ ct_sbox(s3, (ia >> 16) as u8)
+                ^ ct_sbox(s4, (ia >> 24) as u8);
             let t1 = t1.wrapping_add(t2);
             ic = ic.rotate_left(1) ^ (t1.wrapping_add(k[0]));
             id = (id ^ (t2.wrapping_add(t1).wrapping_add(k[1]))).rotate_right(1);
@@ -385,45 +347,63 @@ const SBOX: [[u8; 256]; 2] = [
     ],
 ];
 
-// gfMult returns a·b in GF(2^8)/p
-fn gf_mult(a: u8, b: u8, p: u32) -> u8 {
-    let mut b_table = [0, u32::from(b)];
-    let p_table = [0, p];
-    let mut result = 0u32;
-    let mut a = a;
-
-    // branchless GF multiplier
-    for _ in 0..7 {
-        result ^= b_table[(a & 1) as usize];
-        a >>= 1;
-        b_table[1] = p_table[(b_table[1] >> 7) as usize] ^ (b_table[1] << 1);
+/// Constant-time 256-entry lookup. The index is secret; every entry is read.
+#[inline(never)]
+fn ct_lookup_u8(table: &[u8; 256], idx: u8) -> u8 {
+    let mut acc = 0u8;
+    for (i, &value) in table.iter().enumerate() {
+        let x = u32::from((i as u8) ^ idx);
+        let neq = ((x | x.wrapping_neg()) >> 31).wrapping_neg();
+        acc |= core::hint::black_box(value) & (!neq as u8);
     }
-    result ^= b_table[(a & 1) as usize];
-    result as u8
+    acc
 }
 
-// More accurate implementation of gf_mult
-fn gf_mult_accurate(mut a: u8, b: u8, p: u32) -> u8 {
-    let mut b_val = u32::from(b);
-    let mut result = 0u32;
+#[inline(never)]
+fn ct_lookup_u32(table: &[u32; 256], idx: u8) -> u32 {
+    let mut acc = 0u32;
+    for (i, &value) in table.iter().enumerate() {
+        let x = u32::from((i as u8) ^ idx);
+        let neq = ((x | x.wrapping_neg()) >> 31).wrapping_neg();
+        acc |= core::hint::black_box(value) & !neq;
+    }
+    acc
+}
 
-    for _ in 0..7 {
-        if a & 1 != 0 {
-            result ^= b_val;
-        }
+fn ct_sbox(table: &[u32; 256], idx: u8) -> u32 {
+    ct_lookup_u32(table, idx)
+}
+
+fn q0(idx: u8) -> u8 {
+    ct_lookup_u8(&SBOX[0], idx)
+}
+
+fn q1(idx: u8) -> u8 {
+    ct_lookup_u8(&SBOX[1], idx)
+}
+
+/// Branchless multiply in GF(2^8)/p. `p` includes the implicit x^8 term
+/// (0x14d or 0x169); only the low 8 bits are XORed on reduction.
+fn gf_mul(mut a: u8, mut b: u8, p: u32) -> u8 {
+    let red = p as u8;
+    let mut result = 0u8;
+    for _ in 0..8 {
+        let mask = 0u8.wrapping_sub(a & 1);
+        result ^= b & mask;
+        let hi = 0u8.wrapping_sub(b >> 7);
+        b = b.wrapping_shl(1) ^ (red & hi);
         a >>= 1;
-        if b_val & 0x80 != 0 {
-            b_val = (b_val << 1) ^ p;
-        } else {
-            b_val <<= 1;
-        }
     }
+    result
+}
 
-    if a & 1 != 0 {
-        result ^= b_val;
-    }
+// gfMult returns a·b in GF(2^8)/p
+fn gf_mult(a: u8, b: u8, p: u32) -> u8 {
+    gf_mul(a, b, p)
+}
 
-    result as u8
+fn gf_mult_accurate(a: u8, b: u8, p: u32) -> u8 {
+    gf_mul(a, b, p)
 }
 
 // mdsColumnMult calculates y{col} where [y0 y1 y2 y3] = MDS · [x0]
@@ -450,49 +430,37 @@ fn h(input: &[u8], key: &[u8], offset: usize) -> u32 {
 
     match key.len() / 8 {
         4 => {
-            y[0] = SBOX[1][y[0] as usize] ^ key[4 * (6 + offset)];
-            y[1] = SBOX[0][y[1] as usize] ^ key[4 * (6 + offset) + 1];
-            y[2] = SBOX[0][y[2] as usize] ^ key[4 * (6 + offset) + 2];
-            y[3] = SBOX[1][y[3] as usize] ^ key[4 * (6 + offset) + 3];
+            y[0] = q1(y[0]) ^ key[4 * (6 + offset)];
+            y[1] = q0(y[1]) ^ key[4 * (6 + offset) + 1];
+            y[2] = q0(y[2]) ^ key[4 * (6 + offset) + 2];
+            y[3] = q1(y[3]) ^ key[4 * (6 + offset) + 3];
             // fallthrough
-            y[0] = SBOX[1][y[0] as usize] ^ key[4 * (4 + offset)];
-            y[1] = SBOX[1][y[1] as usize] ^ key[4 * (4 + offset) + 1];
-            y[2] = SBOX[0][y[2] as usize] ^ key[4 * (4 + offset) + 2];
-            y[3] = SBOX[0][y[3] as usize] ^ key[4 * (4 + offset) + 3];
+            y[0] = q1(y[0]) ^ key[4 * (4 + offset)];
+            y[1] = q1(y[1]) ^ key[4 * (4 + offset) + 1];
+            y[2] = q0(y[2]) ^ key[4 * (4 + offset) + 2];
+            y[3] = q0(y[3]) ^ key[4 * (4 + offset) + 3];
             // fallthrough
-            y[0] = SBOX[1][(SBOX[0][(SBOX[0][y[0] as usize] ^ key[4 * (2 + offset)]) as usize]
-                ^ key[4 * offset]) as usize];
-            y[1] = SBOX[0][(SBOX[0][(SBOX[1][y[1] as usize] ^ key[4 * (2 + offset) + 1]) as usize]
-                ^ key[4 * offset + 1]) as usize];
-            y[2] = SBOX[1][(SBOX[1][(SBOX[0][y[2] as usize] ^ key[4 * (2 + offset) + 2]) as usize]
-                ^ key[4 * offset + 2]) as usize];
-            y[3] = SBOX[0][(SBOX[1][(SBOX[1][y[3] as usize] ^ key[4 * (2 + offset) + 3]) as usize]
-                ^ key[4 * offset + 3]) as usize];
+            y[0] = q1(q0(q0(y[0]) ^ key[4 * (2 + offset)]) ^ key[4 * offset]);
+            y[1] = q0(q0(q1(y[1]) ^ key[4 * (2 + offset) + 1]) ^ key[4 * offset + 1]);
+            y[2] = q1(q1(q0(y[2]) ^ key[4 * (2 + offset) + 2]) ^ key[4 * offset + 2]);
+            y[3] = q0(q1(q1(y[3]) ^ key[4 * (2 + offset) + 3]) ^ key[4 * offset + 3]);
         }
         3 => {
-            y[0] = SBOX[1][y[0] as usize] ^ key[4 * (4 + offset)];
-            y[1] = SBOX[1][y[1] as usize] ^ key[4 * (4 + offset) + 1];
-            y[2] = SBOX[0][y[2] as usize] ^ key[4 * (4 + offset) + 2];
-            y[3] = SBOX[0][y[3] as usize] ^ key[4 * (4 + offset) + 3];
+            y[0] = q1(y[0]) ^ key[4 * (4 + offset)];
+            y[1] = q1(y[1]) ^ key[4 * (4 + offset) + 1];
+            y[2] = q0(y[2]) ^ key[4 * (4 + offset) + 2];
+            y[3] = q0(y[3]) ^ key[4 * (4 + offset) + 3];
             // fallthrough
-            y[0] = SBOX[1][(SBOX[0][(SBOX[0][y[0] as usize] ^ key[4 * (2 + offset)]) as usize]
-                ^ key[4 * offset]) as usize];
-            y[1] = SBOX[0][(SBOX[0][(SBOX[1][y[1] as usize] ^ key[4 * (2 + offset) + 1]) as usize]
-                ^ key[4 * offset + 1]) as usize];
-            y[2] = SBOX[1][(SBOX[1][(SBOX[0][y[2] as usize] ^ key[4 * (2 + offset) + 2]) as usize]
-                ^ key[4 * offset + 2]) as usize];
-            y[3] = SBOX[0][(SBOX[1][(SBOX[1][y[3] as usize] ^ key[4 * (2 + offset) + 3]) as usize]
-                ^ key[4 * offset + 3]) as usize];
+            y[0] = q1(q0(q0(y[0]) ^ key[4 * (2 + offset)]) ^ key[4 * offset]);
+            y[1] = q0(q0(q1(y[1]) ^ key[4 * (2 + offset) + 1]) ^ key[4 * offset + 1]);
+            y[2] = q1(q1(q0(y[2]) ^ key[4 * (2 + offset) + 2]) ^ key[4 * offset + 2]);
+            y[3] = q0(q1(q1(y[3]) ^ key[4 * (2 + offset) + 3]) ^ key[4 * offset + 3]);
         }
         2 => {
-            y[0] = SBOX[1][(SBOX[0][(SBOX[0][y[0] as usize] ^ key[4 * (2 + offset)]) as usize]
-                ^ key[4 * offset]) as usize];
-            y[1] = SBOX[0][(SBOX[0][(SBOX[1][y[1] as usize] ^ key[4 * (2 + offset) + 1]) as usize]
-                ^ key[4 * offset + 1]) as usize];
-            y[2] = SBOX[1][(SBOX[1][(SBOX[0][y[2] as usize] ^ key[4 * (2 + offset) + 2]) as usize]
-                ^ key[4 * offset + 2]) as usize];
-            y[3] = SBOX[0][(SBOX[1][(SBOX[1][y[3] as usize] ^ key[4 * (2 + offset) + 3]) as usize]
-                ^ key[4 * offset + 3]) as usize];
+            y[0] = q1(q0(q0(y[0]) ^ key[4 * (2 + offset)]) ^ key[4 * offset]);
+            y[1] = q0(q0(q1(y[1]) ^ key[4 * (2 + offset) + 1]) ^ key[4 * offset + 1]);
+            y[2] = q1(q1(q0(y[2]) ^ key[4 * (2 + offset) + 2]) ^ key[4 * offset + 2]);
+            y[3] = q0(q1(q1(y[3]) ^ key[4 * (2 + offset) + 3]) ^ key[4 * offset + 3]);
         }
         _ => {}
     }

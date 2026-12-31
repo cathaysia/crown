@@ -22,7 +22,7 @@
 //! larger than any available numeric type.
 //!
 use core::convert::TryInto;
-use core::ops::Add;
+use zeroize::Zeroize;
 
 use crate::utils::copy;
 
@@ -119,7 +119,11 @@ impl MacGeneric {
         if self.offset > 0 {
             update(&mut state, &self.buffer[..self.offset]);
         }
-        finalize(&state.h, &state.s)
+        let tag = finalize(&state.h, &state.s);
+        state.h.zeroize();
+        state.r.zeroize();
+        state.s.zeroize();
+        tag
     }
 }
 
@@ -354,13 +358,9 @@ fn mul64(a: u64, b: u64) -> Uint128 {
 
 /// Adds two 128-bit integers and returns the result.
 fn add128(a: Uint128, b: Uint128) -> Uint128 {
-    let mut ret = Uint128 {
-        lo: a.lo.wrapping_add(b.lo),
-        ..Default::default()
-    };
-    ret.hi = a.hi.add(b.hi);
-    if a.lo.checked_add(b.lo).is_none() {
-        ret.hi += 1;
+    let (lo, carry) = a.lo.overflowing_add(b.lo);
+    Uint128 {
+        lo,
+        hi: a.hi.wrapping_add(b.hi).wrapping_add(u64::from(carry)),
     }
-    ret
 }

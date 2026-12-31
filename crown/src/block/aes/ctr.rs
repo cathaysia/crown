@@ -3,6 +3,7 @@ mod noasm;
 pub use noasm::*;
 
 use crate::{stream::StreamCipher, utils::subtle::xor::xor_bytes};
+use zeroize::{Zeroize, Zeroizing};
 pub struct Ctr {
     b: Aes,
     ivlo: u64,
@@ -34,12 +35,12 @@ impl Ctr {
 
         let block_offset = (offset % Aes::BLOCK_SIZE as u64) as usize;
         if block_offset != 0 {
-            let mut output = [0u8; Aes::BLOCK_SIZE];
+            let mut output = Zeroizing::new([0u8; Aes::BLOCK_SIZE]);
 
             let copy_len = core::cmp::min(inout.len(), Aes::BLOCK_SIZE - block_offset);
             output[block_offset..block_offset + copy_len].copy_from_slice(&inout[..copy_len]);
 
-            ctr_blocks_1(&self.b, &mut output, ivlo, ivhi)?;
+            ctr_blocks_1(&self.b, &mut output[..], ivlo, ivhi)?;
 
             inout[..copy_len].copy_from_slice(&output[block_offset..block_offset + copy_len]);
             inout = &mut inout[copy_len..];
@@ -100,9 +101,9 @@ impl Ctr {
         }
 
         if !inout.is_empty() {
-            let mut output = [0u8; Aes::BLOCK_SIZE];
+            let mut output = Zeroizing::new([0u8; Aes::BLOCK_SIZE]);
             output[..inout.len()].copy_from_slice(inout);
-            ctr_blocks_1(&self.b, &mut output, ivlo, ivhi)?;
+            ctr_blocks_1(&self.b, &mut output[..], ivlo, ivhi)?;
             inout.copy_from_slice(&output[..inout.len()]);
         }
 
@@ -146,8 +147,9 @@ pub(crate) fn ctr_blocks(
             let lo32 = ivlo as u32;
             if lo32.checked_add(n as u32).is_some() {
                 let (key, is_aesni_sched) = b.enc_schedule();
+                let key = Zeroizing::new(key);
                 if is_aesni_sched {
-                    let mut ivec = [0u8; 16];
+                    let mut ivec = Zeroizing::new([0u8; 16]);
                     ivec[..8].copy_from_slice(&ivhi.to_be_bytes());
                     ivec[8..].copy_from_slice(&ivlo.to_be_bytes());
                     let n16 = n * 16;
@@ -161,10 +163,10 @@ pub(crate) fn ctr_blocks(
                     if !tail.is_empty() {
                         // finish the partial block in software
                         let (nlo, nhi) = add128(ivlo, ivhi, n as u64);
-                        let mut mask = [0u8; 16];
+                        let mut mask = Zeroizing::new([0u8; 16]);
                         mask[..8].copy_from_slice(&nhi.to_be_bytes());
                         mask[8..].copy_from_slice(&nlo.to_be_bytes());
-                        b.encrypt_block(&mut mask)?;
+                        b.encrypt_block(&mut mask[..])?;
                         let k = tail.len();
                         for i in 0..k {
                             tail[i] ^= mask[i];
@@ -177,7 +179,7 @@ pub(crate) fn ctr_blocks(
     }
 
     for chunk in inout.chunks_mut(Aes::BLOCK_SIZE) {
-        let mut block = [
+        let mut block = Zeroizing::new([
             (ivhi >> 56) as u8,
             (ivhi >> 48) as u8,
             (ivhi >> 40) as u8,
@@ -194,12 +196,12 @@ pub(crate) fn ctr_blocks(
             (ivlo >> 16) as u8,
             (ivlo >> 8) as u8,
             ivlo as u8,
-        ];
+        ]);
         let (new_ivlo, new_ivhi) = add128(ivlo, ivhi, 1);
         ivlo = new_ivlo;
         ivhi = new_ivhi;
 
-        b.encrypt_block(&mut block)?;
+        b.encrypt_block(&mut block[..])?;
         xor_bytes(chunk, &block[..chunk.len()]);
     }
 

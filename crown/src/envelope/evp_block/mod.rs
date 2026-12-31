@@ -15,6 +15,7 @@ use crate::{
 };
 use alloc::boxed::Box;
 use block_mode::ErasedBlockMode;
+use zeroize::Zeroize;
 
 /// Type-erased padded block-mode cipher supporting runtime algorithm selection.
 pub struct EvpBlockCipher {
@@ -88,7 +89,8 @@ impl EvpBlockCipher {
         self.padding = padding;
     }
 
-    fn block_size(&self) -> usize {
+    /// Return the underlying block size in bytes.
+    pub fn block_size(&self) -> usize {
         self.cipher.block_size()
     }
 
@@ -148,7 +150,13 @@ impl EvpBlockCipher {
         let start = inout.len() - bs;
         let end = inout.len();
 
-        let new_array = self.padding.unpad(&inout[start..end])?;
+        let new_array = match self.padding.unpad(&inout[start..end]) {
+            Ok(unpadded) => unpadded,
+            Err(err) => {
+                inout.zeroize();
+                return Err(err);
+            }
+        };
         let len = new_array.len();
 
         Ok(start + len)

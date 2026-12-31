@@ -249,31 +249,38 @@ impl Drop for HmacDrbg {
 
 /// Hash_df (SP 800-90A §10.3.1)
 fn hash_df(input: &[u8], out: &mut [u8]) {
-    let mut temp = Vec::new();
+    let blocks = out.len().div_ceil(SHA256_LEN);
+    let mut temp = vec![0u8; blocks.saturating_mul(SHA256_LEN)];
     let mut counter: u8 = 1;
     let bits = (out.len() as u32) * 8;
-    while temp.len() < out.len() {
+    let mut offset = 0;
+    while offset < out.len() {
         let mut buf = Vec::with_capacity(1 + 4 + input.len());
         buf.push(counter);
         buf.extend_from_slice(&bits.to_be_bytes());
         buf.extend_from_slice(input);
         let mut h = sum256(&buf);
         buf.zeroize();
-        temp.extend_from_slice(&h);
+        temp[offset..offset + SHA256_LEN].copy_from_slice(&h);
         h.zeroize();
+        offset += SHA256_LEN;
         counter = counter.wrapping_add(1);
     }
     out.copy_from_slice(&temp[..out.len()]);
+    temp[out.len()..].zeroize();
+    temp.truncate(out.len());
     temp.zeroize();
 }
 
 /// Hashgen (SP 800-90A §10.3.3), SHA-256.
 fn hashgen(requested: usize, v: &[u8; HASH_SEED_LEN]) -> Vec<u8> {
+    let blocks = requested.div_ceil(SHA256_LEN);
+    let mut temp = vec![0u8; blocks.saturating_mul(SHA256_LEN)];
     let mut data = *v;
-    let mut temp = Vec::new();
-    while temp.len() < requested {
+    let mut offset = 0;
+    while offset < requested {
         let mut h = sum256(&data);
-        temp.extend_from_slice(&h);
+        temp[offset..offset + SHA256_LEN].copy_from_slice(&h);
         h.zeroize();
         // data = (data + 1) mod 2^seedlen
         for i in (0..HASH_SEED_LEN).rev() {
@@ -282,8 +289,10 @@ fn hashgen(requested: usize, v: &[u8; HASH_SEED_LEN]) -> Vec<u8> {
                 break;
             }
         }
+        offset += SHA256_LEN;
     }
     data.zeroize();
+    temp[requested..].zeroize();
     temp.truncate(requested);
     temp
 }
