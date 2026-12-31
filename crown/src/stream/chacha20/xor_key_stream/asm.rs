@@ -116,6 +116,8 @@ pub fn xor_key_stream_blocks(d: &mut super::super::Chacha20, inout: &mut [u8]) {
 
     #[cfg(crown_aarch64_asm)]
     crate::utils::cpuid::armcap();
+    #[cfg(crown_x86_64_asm)]
+    let _ = crate::utils::cpuid::ia32cap(0);
 
     let len = inout.len();
     let ptr = inout.as_mut_ptr();

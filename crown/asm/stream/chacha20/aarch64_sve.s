@@ -3358,4 +3358,18 @@ crown_asm_ChaCha20_ctr32_sve:
  ret
 .cfi_endproc
 .size crown_asm_ChaCha20_ctr32_sve,.-crown_asm_ChaCha20_ctr32_sve
+.section	".note.gnu.property","a"
+.p2align	3
+.long	4
+.long	16
+.long	5
+.byte	0x47
+.byte	0x4e
+.byte	0x55
+.byte	0
+.p2align	3
+.long	0xc0000000
+.long	4
+.long	1
+.p2align	3
 .section	.note.GNU-stack,"",@progbits

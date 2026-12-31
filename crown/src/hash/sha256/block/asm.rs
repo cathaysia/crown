@@ -82,6 +82,8 @@ pub(super) fn block<const N: usize, const IS_224: bool>(d: &mut Sha256Core<N, IS
 
     #[cfg(crown_aarch64_asm)]
     crate::utils::cpuid::armcap();
+    #[cfg(crown_x86_64_asm)]
+    let _ = crate::utils::cpuid::ia32cap(0);
 
     // SAFETY: `d.h` is an 8-element `u32` state array, `p` contains at least
     // `num_blocks * 64` readable bytes (`num_blocks > 0`), and CPU capabilities

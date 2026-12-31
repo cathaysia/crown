@@ -50,6 +50,7 @@ extern "C" {
 /// (`x25519_fe64_eligible` returns the matched bitmask `0x80100`, not `1`.)
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_eligible() -> bool {
+    let _ = crate::utils::cpuid::ia32cap(0);
     // SAFETY: `crown_asm_x25519_fe64_eligible` only reads the initialized
     // `crown_asm_OPENSSL_ia32cap_P` capability word.
     unsafe { crown_asm_x25519_fe64_eligible() != 0 }
@@ -58,6 +59,7 @@ pub fn fe64_eligible() -> bool {
 /// `h = f * g` (radix-2^51).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe51_mul(f: &Fe51, g: &Fe51) -> Fe51 {
+    let _ = crate::utils::cpuid::ia32cap(0);
     let mut h = [0u64; 5];
     // SAFETY: `h`, `f`, and `g` are valid `[u64; 5]` field elements matching
     // OpenSSL's `fe51` ABI.
@@ -68,6 +70,7 @@ pub fn fe51_mul(f: &Fe51, g: &Fe51) -> Fe51 {
 /// `h = f^2` (radix-2^51).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe51_sqr(f: &Fe51) -> Fe51 {
+    let _ = crate::utils::cpuid::ia32cap(0);
     let mut h = [0u64; 5];
     // SAFETY: `h` and `f` are valid `[u64; 5]` field elements matching
     // OpenSSL's `fe51` ABI.
@@ -78,6 +81,7 @@ pub fn fe51_sqr(f: &Fe51) -> Fe51 {
 /// `h = f * 121666` (radix-2^51).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe51_mul121666(f: &Fe51) -> Fe51 {
+    let _ = crate::utils::cpuid::ia32cap(0);
     let mut h = [0u64; 5];
     // SAFETY: `h` and `f` are valid `[u64; 5]` field elements matching
     // OpenSSL's `fe51` ABI.
@@ -88,6 +92,7 @@ pub fn fe51_mul121666(f: &Fe51) -> Fe51 {
 /// `h = f * g` (radix-2^64, partial reduction).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_mul(f: &Fe64, g: &Fe64) -> Fe64 {
+    let _ = crate::utils::cpuid::ia32cap(0);
     assert!(fe64_eligible(), "ADX+BMI2 required for x25519_fe64_mul");
     let mut h = [0u64; 4];
     // SAFETY: `h`, `f`, and `g` are valid `[u64; 4]` field elements, and
@@ -99,6 +104,7 @@ pub fn fe64_mul(f: &Fe64, g: &Fe64) -> Fe64 {
 /// `h = f^2` (radix-2^64, partial reduction).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_sqr(f: &Fe64) -> Fe64 {
+    let _ = crate::utils::cpuid::ia32cap(0);
     assert!(fe64_eligible(), "ADX+BMI2 required for x25519_fe64_sqr");
     let mut h = [0u64; 4];
     // SAFETY: `h` and `f` are valid `[u64; 4]` field elements, and ADX+BMI2
@@ -110,6 +116,7 @@ pub fn fe64_sqr(f: &Fe64) -> Fe64 {
 /// `h = f * 121666` (radix-2^64, partial reduction).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_mul121666(f: &Fe64) -> Fe64 {
+    let _ = crate::utils::cpuid::ia32cap(0);
     assert!(
         fe64_eligible(),
         "ADX+BMI2 required for x25519_fe64_mul121666"
@@ -124,6 +131,7 @@ pub fn fe64_mul121666(f: &Fe64) -> Fe64 {
 /// `h = f + g` (radix-2^64, partial reduction).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_add(f: &Fe64, g: &Fe64) -> Fe64 {
+    let _ = crate::utils::cpuid::ia32cap(0);
     let mut h = [0u64; 4];
     // SAFETY: `h`, `f`, and `g` are valid `[u64; 4]` field elements; `fe64_add`
     // uses baseline x86_64 instructions.
@@ -134,6 +142,7 @@ pub fn fe64_add(f: &Fe64, g: &Fe64) -> Fe64 {
 /// `h = f - g` (radix-2^64, partial reduction).
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_sub(f: &Fe64, g: &Fe64) -> Fe64 {
+    let _ = crate::utils::cpuid::ia32cap(0);
     let mut h = [0u64; 4];
     // SAFETY: `h`, `f`, and `g` are valid `[u64; 4]` field elements; `fe64_sub`
     // uses baseline x86_64 instructions.
@@ -144,6 +153,7 @@ pub fn fe64_sub(f: &Fe64, g: &Fe64) -> Fe64 {
 /// Fully reduced little-endian 32-byte encoding of a radix-2^64 value.
 #[cfg(crown_x86_64_asm_exp)]
 pub fn fe64_tobytes(f: &Fe64) -> [u8; 32] {
+    let _ = crate::utils::cpuid::ia32cap(0);
     let mut s = [0u8; 32];
     // SAFETY: `s` is 32 writable bytes and `f` is a valid `[u64; 4]` field
     // element; `fe64_tobytes` uses baseline x86_64 instructions.

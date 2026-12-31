@@ -29,6 +29,7 @@ extern "C" {
 /// Whether the CPU supports the AVX2 routines.
 #[cfg(crown_x86_64_asm_exp)]
 pub(crate) fn capable() -> bool {
+    let _ = crate::utils::cpuid::ia32cap(0);
     // SAFETY: `crown_asm_ml_dsa_ntt_avx2_capable` only reads the initialized
     // `crown_asm_OPENSSL_ia32cap_P` capability word.
     unsafe { crown_asm_ml_dsa_ntt_avx2_capable() != 0 }
@@ -37,6 +38,7 @@ pub(crate) fn capable() -> bool {
 /// Forward NTT in place (AVX2), using the FIPS 204 Montgomery zeta table.
 #[cfg(crown_x86_64_asm_exp)]
 pub(crate) fn ntt(p: &mut [u32; super::params::N], zetas: &[u32; 256]) {
+    let _ = crate::utils::cpuid::ia32cap(0);
     assert!(capable(), "AVX2 required for ml_dsa_poly_ntt_avx2");
     // SAFETY: `p` and `zetas` are 256-element `u32` arrays (`N == 256`) and
     // AVX2 support was verified above via `capable()`.
@@ -46,6 +48,7 @@ pub(crate) fn ntt(p: &mut [u32; super::params::N], zetas: &[u32; 256]) {
 /// Inverse NTT in place (AVX2).
 #[cfg(crown_x86_64_asm_exp)]
 pub(crate) fn ntt_inverse(p: &mut [u32; super::params::N]) {
+    let _ = crate::utils::cpuid::ia32cap(0);
     assert!(capable(), "AVX2 required for ml_dsa_poly_ntt_inverse_avx2");
     // SAFETY: `p` is a 256-element `u32` array (`N == 256`) and AVX2 support
     // was verified above via `capable()`.
@@ -59,6 +62,7 @@ pub(crate) fn ntt_mult(
     rhs: &[u32; super::params::N],
     out: &mut [u32; super::params::N],
 ) {
+    let _ = crate::utils::cpuid::ia32cap(0);
     assert!(capable(), "AVX2 required for ml_dsa_poly_ntt_mult_avx2");
     // SAFETY: `lhs`, `rhs`, and `out` are 256-element `u32` arrays (`N == 256`)
     // and AVX2 support was verified above via `capable()`.

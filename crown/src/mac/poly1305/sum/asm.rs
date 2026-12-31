@@ -74,6 +74,8 @@ impl MacAsm {
         // first.
         #[cfg(crown_aarch64_asm)]
         crate::utils::cpuid::armcap();
+        #[cfg(crown_x86_64_asm)]
+        let _ = crate::utils::cpuid::ia32cap(0);
 
         let mut ctx = [0u64; CTX_WORDS];
         // Seeded with the scalar pair, which `poly1305_init` overwrites when
