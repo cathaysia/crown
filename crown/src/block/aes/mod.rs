@@ -462,6 +462,8 @@ impl Drop for Aes {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for Aes {}
+
 impl BlockCipher for Aes {
     fn block_size(&self) -> usize {
         Self::BLOCK_SIZE

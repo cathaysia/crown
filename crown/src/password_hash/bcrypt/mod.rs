@@ -27,7 +27,9 @@ pub const MAX_COST: u32 = 31;
 pub const DEFAULT_COST: u32 = 10;
 
 const MAJOR_VERSION: u8 = b'2';
+#[cfg(feature = "getrandom")]
 const MINOR_VERSION: u8 = b'a';
+#[cfg(feature = "getrandom")]
 const MAX_SALT_SIZE: usize = 16;
 const MAX_CRYPTED_HASH_SIZE: usize = 23;
 const ENCODED_SALT_SIZE: usize = 22;
@@ -187,7 +189,11 @@ impl Hashed {
 
 // Public API functions
 
-/// Generate a bcrypt hash from a password with the given cost
+/// Generate a bcrypt hash from a password with the given cost.
+///
+/// Draws the salt from the operating system CSPRNG (`getrandom`).
+#[cfg(feature = "getrandom")]
+#[cfg_attr(docsrs, doc(cfg(feature = "getrandom")))]
 pub fn generate_from_password(password: &[u8], cost: u32) -> Result<Vec<u8>, CryptoError> {
     if password.len() > 72 {
         return Err(CryptoError::PasswordTooLong);
@@ -234,6 +240,7 @@ pub fn cost(hashed_password: &[u8]) -> Result<u32, CryptoError> {
 
 // Internal helper functions
 
+#[cfg(feature = "getrandom")]
 fn new_from_password(password: &[u8], cost: u32) -> Result<Hashed, CryptoError> {
     let cost = if cost < MIN_COST { DEFAULT_COST } else { cost };
 

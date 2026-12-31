@@ -146,6 +146,7 @@ impl DsaSignature {
     }
 
     /// Encode as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
+    #[must_use]
     pub fn to_der(&self) -> Vec<u8> {
         crate::internal::ec::encode_der_sig(&self.r, &self.s)
     }
@@ -251,6 +252,8 @@ impl Drop for DsaPrivateKey {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for DsaPrivateKey {}
+
 impl PartialEq for DsaPrivateKey {
     fn eq(&self, other: &Self) -> bool {
         if self.params != other.params {
@@ -329,6 +332,7 @@ impl DsaPrivateKey {
     }
 
     /// Export the private key `x` as big-endian bytes padded to `q.byte_len()`.
+    #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let len = self.params.q.byte_len();
         let mut out = Zeroizing::new(vec![0u8; len]);
@@ -340,6 +344,7 @@ impl DsaPrivateKey {
     }
 
     /// Derive the corresponding [`DsaPublicKey`].
+    #[must_use]
     pub fn public_key(&self) -> DsaPublicKey {
         DsaPublicKey {
             params: self.params.clone(),
@@ -351,6 +356,7 @@ impl DsaPrivateKey {
     ///
     /// `r = (g^k mod p) mod q`, `s = k^{-1} (H(m) + x r) mod q` with `k`
     /// random in `[1, q-1]`.
+    #[must_use = "result must be used"]
     pub fn sign(
         &self,
         hash: DigestId,

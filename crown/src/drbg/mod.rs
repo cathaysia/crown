@@ -6,6 +6,7 @@ use crate::hash::sha256::{new256, sum256};
 use crate::hash::Hash;
 use crate::mac::hmac::HMAC;
 
+use alloc::vec;
 use alloc::vec::Vec;
 use zeroize::Zeroize;
 const SHA256_LEN: usize = 32;
@@ -246,6 +247,8 @@ impl Drop for HmacDrbg {
         self.zeroize_state();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for HmacDrbg {}
 
 /// Hash_df (SP 800-90A §10.3.1)
 fn hash_df(input: &[u8], out: &mut [u8]) {
@@ -545,6 +548,8 @@ impl Drop for HashDrbg {
         self.zeroize_state();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for HashDrbg {}
 
 #[cfg(test)]
 mod tests {

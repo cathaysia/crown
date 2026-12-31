@@ -23,9 +23,8 @@ use core::fmt::{self, Debug, Formatter};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::chacha20poly1305::ChaCha20Poly1305;
-use crate::aead::gcm::Gcm;
+use crate::aead::gcm::AesGcm;
 use crate::aead::Aead;
-use crate::block::aes::Aes;
 use crate::error::{CryptoError, CryptoResult};
 use crate::hpke::kdf::{labeled_expand, labeled_extract};
 use crate::rng::CryptoRng;
@@ -120,9 +119,19 @@ impl HpkeSuite {
     }
 }
 
+/// Cached HPKE AEAD so seal/open do not rebuild the AES key schedule per message.
+#[allow(clippy::large_enum_variant)]
+enum HpkeAead {
+    AesGcm(AesGcm),
+    ChaCha20Poly1305(ChaCha20Poly1305),
+}
+
 /// Internal RFC 9180 encryption/export context state shared by sender and receiver.
 struct HpkeContext {
     suite: HpkeSuite,
+    aead: HpkeAead,
+    /// Retained only so RFC 9180 key-schedule vectors can check `key`.
+    #[cfg(test)]
     key: Vec<u8>,
     base_nonce: [u8; NONCE_LEN],
     exporter_secret: Vec<u8>,
@@ -177,9 +186,19 @@ impl HpkeContext {
         let mut base_nonce = [0u8; NONCE_LEN];
         base_nonce.copy_from_slice(&base_nonce_vec);
 
+        let aead = match suite.aead {
+            AeadId::Aes128Gcm | AeadId::Aes256Gcm => HpkeAead::AesGcm(AesGcm::new(&key)?),
+            AeadId::ChaCha20Poly1305 => HpkeAead::ChaCha20Poly1305(ChaCha20Poly1305::new(&key)?),
+        };
+        #[cfg(test)]
+        let key_bytes = key.to_vec();
+        key.zeroize();
+
         Ok(Self {
             suite,
-            key: core::mem::take(&mut *key),
+            aead,
+            #[cfg(test)]
+            key: key_bytes,
             base_nonce,
             exporter_secret: core::mem::take(&mut *exporter_secret),
             seq: 0,
@@ -205,13 +224,9 @@ impl HpkeContext {
         let mut buf = Vec::with_capacity(plaintext.len() + TAG_LEN);
         buf.extend_from_slice(plaintext);
 
-        let res = match self.suite.aead {
-            AeadId::Aes128Gcm | AeadId::Aes256Gcm => {
-                let cipher = Aes::new(&self.key)?.to_gcm()?;
-                cipher.seal_in_place_append_tag(&mut buf, &nonce, aad)
-            }
-            AeadId::ChaCha20Poly1305 => {
-                let cipher = ChaCha20Poly1305::new(&self.key)?;
+        let res = match &self.aead {
+            HpkeAead::AesGcm(cipher) => cipher.seal_in_place_append_tag(&mut buf, &nonce, aad),
+            HpkeAead::ChaCha20Poly1305(cipher) => {
                 cipher.seal_in_place_append_tag(&mut buf, &nonce, aad)
             }
         };
@@ -233,13 +248,11 @@ impl HpkeContext {
         let mut nonce = self.compute_nonce();
         let mut buf = Vec::from(ciphertext);
 
-        let res = match self.suite.aead {
-            AeadId::Aes128Gcm | AeadId::Aes256Gcm => {
-                let cipher = Aes::new(&self.key)?.to_gcm()?;
+        let res = match &self.aead {
+            HpkeAead::AesGcm(cipher) => {
                 cipher.open_in_place(&mut buf, &nonce, aad).map(|p| p.len())
             }
-            AeadId::ChaCha20Poly1305 => {
-                let cipher = ChaCha20Poly1305::new(&self.key)?;
+            HpkeAead::ChaCha20Poly1305(cipher) => {
                 cipher.open_in_place(&mut buf, &nonce, aad).map(|p| p.len())
             }
         };
@@ -259,27 +272,29 @@ impl HpkeContext {
     }
 
     /// RFC 9180 Section 5.3 `Context.Export(exporter_context, L)`.
-    fn export(&self, exporter_context: &[u8], len: usize) -> CryptoResult<Vec<u8>> {
-        let mut out = labeled_expand(
+    fn export(&self, exporter_context: &[u8], len: usize) -> CryptoResult<Zeroizing<Vec<u8>>> {
+        labeled_expand(
             self.suite.kdf,
             &self.suite.suite_id(),
             &self.exporter_secret,
             b"sec",
             exporter_context,
             len,
-        )?;
-        Ok(core::mem::take(&mut *out))
+        )
     }
 }
 
 impl Drop for HpkeContext {
     fn drop(&mut self) {
+        #[cfg(test)]
         self.key.zeroize();
         self.base_nonce.zeroize();
         self.exporter_secret.zeroize();
         self.seq.zeroize();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for HpkeContext {}
 
 /// Stateful HPKE sender encryption context (RFC 9180 Section 5.2).
 ///
@@ -296,7 +311,8 @@ impl SenderContext {
     }
 
     /// Export a secret of `len` bytes bound to `exporter_context` (RFC 9180 Section 5.3).
-    pub fn export(&self, exporter_context: &[u8], len: usize) -> CryptoResult<Vec<u8>> {
+    #[must_use = "exported secrets must be used and are zeroized when dropped"]
+    pub fn export(&self, exporter_context: &[u8], len: usize) -> CryptoResult<Zeroizing<Vec<u8>>> {
         self.inner.export(exporter_context, len)
     }
 
@@ -336,7 +352,8 @@ impl ReceiverContext {
     }
 
     /// Export a secret of `len` bytes bound to `exporter_context` (RFC 9180 Section 5.3).
-    pub fn export(&self, exporter_context: &[u8], len: usize) -> CryptoResult<Vec<u8>> {
+    #[must_use = "exported secrets must be used and are zeroized when dropped"]
+    pub fn export(&self, exporter_context: &[u8], len: usize) -> CryptoResult<Zeroizing<Vec<u8>>> {
         self.inner.export(exporter_context, len)
     }
 

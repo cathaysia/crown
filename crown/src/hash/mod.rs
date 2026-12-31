@@ -51,12 +51,19 @@ pub(crate) use hidden::sha1;
 #[allow(unused_imports)]
 pub(crate) use hidden::{md2, md4, md5, md5_sha1, mdc2, whirlpool};
 
-pub use blake2b::Blake2b;
-pub use blake2s::Blake2s;
-pub use sha256::{Sha224, Sha256};
-pub use sha3::{Sha3, Sha3_224, Sha3_256, Sha3_384, Sha3_512, Shake, ShakeReader};
+pub use blake2b::{Blake2b, Blake2b256, Blake2b384, Blake2b512};
+pub use blake2s::{Blake2s, Blake2s128, Blake2s192, Blake2s256};
+pub use sha256::{Sha224, Sha256, Sha256_192};
+#[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+pub use sha3::{CShake128, CShake256};
+pub use sha3::{
+    Sha3, Sha3_224, Sha3_256, Sha3_384, Sha3_512, Shake, Shake128, Shake256, ShakeReader,
+};
 pub use sha512::{Sha384, Sha512, Sha512_224, Sha512_256};
 pub use sm3::Sm3;
+
+pub use crate::mac::hmac::Marshalable;
 
 use crate::core::Update;
 use crate::error::CryptoResult;

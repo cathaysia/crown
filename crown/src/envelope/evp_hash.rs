@@ -4,6 +4,7 @@ use crate::hash::{DynHash, Hash, HashUser};
 use crate::mac::hmac::HMAC;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use zeroize::Zeroize;
 
 /// Canonical digest algorithm tag carried by [`EvpHash`] so callers (such as
 /// RSA PKCS#1 v1.5 `DigestInfo` selection) identify digests by value rather
@@ -221,8 +222,28 @@ impl EvpHash {
     ]);
 
     /// Compute the digest without destroying the absorbed state.
+    #[must_use]
     pub fn sum(&mut self) -> Vec<u8> {
         self.inner.finalize_vec()
+    }
+
+    /// Compare `expected` to the current digest in constant time.
+    ///
+    /// Use this instead of `self.sum() == expected` so HMAC verification does
+    /// not leak through a variable-time comparison.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::AuthenticationFailed`] when the tags differ.
+    pub fn verify_hmac(&mut self, expected: &[u8]) -> CryptoResult<()> {
+        let mut got = self.sum();
+        let ok = crate::utils::subtle::constant_time_eq(&got, expected);
+        got.zeroize();
+        if ok {
+            Ok(())
+        } else {
+            Err(CryptoError::AuthenticationFailed)
+        }
     }
 }
 

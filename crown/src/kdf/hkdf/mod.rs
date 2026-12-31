@@ -1,5 +1,4 @@
-//! Package hkdf implements the HMAC-based Extract-and-Expand Key Derivation
-//! Function (HKDF) as defined in RFC 5869.
+//! HMAC-based Extract-and-Expand Key Derivation Function (HKDF, RFC 5869).
 //!
 //! This module is completely allocation-free (`no_std`, no `alloc` required):
 //! - [`extract`] / [`extract_multi`] compute `PRK = HMAC(salt, ikm)`.
@@ -26,6 +25,7 @@ use crate::{
 ///
 /// Computes `PRK = HMAC(salt, secret)`. An empty `salt` behaves as a string of
 /// `N` zero bytes, matching RFC 5869.
+#[must_use]
 pub fn extract<const N: usize, H, F>(hash_fn: F, secret: &[u8], salt: &[u8]) -> [u8; N]
 where
     H: Hash<N>,
@@ -36,6 +36,7 @@ where
 
 /// Extract a pseudorandom key from multiple concatenated input slices without
 /// allocating an intermediate buffer.
+#[must_use]
 pub fn extract_multi<const N: usize, H, F>(hash_fn: F, secrets: &[&[u8]], salt: &[u8]) -> [u8; N]
 where
     H: Hash<N>,
@@ -61,7 +62,7 @@ impl<const N: usize, H: Hash<N>> core::fmt::Debug for Hkdf<N, H> {
     }
 }
 
-impl<const N: usize, H: Hash<N>> Hkdf<N, H> {
+impl<const N: usize, H: Hash<N> + Clone> Hkdf<N, H> {
     /// Construct an expander from an already-extracted pseudorandom key (`PRK`).
     pub fn from_prk<F>(hash_fn: F, prk: &[u8]) -> Self
     where
@@ -83,8 +84,10 @@ impl<const N: usize, H: Hash<N>> Hkdf<N, H> {
 
     /// Expand output keying material into `okm` for the given `info` context.
     ///
+    /// Takes `&self` so one expander can be shared across threads (`Arc<Hkdf<_, _>>`).
+    ///
     /// Returns an error if `okm.len() > 255 * N` (RFC 5869 §2.3 limit).
-    pub fn expand(&mut self, info: &[u8], okm: &mut [u8]) -> CryptoResult<()> {
+    pub fn expand(&self, info: &[u8], okm: &mut [u8]) -> CryptoResult<()> {
         self.expand_multi_info(&[info], okm)
     }
 
@@ -93,7 +96,7 @@ impl<const N: usize, H: Hash<N>> Hkdf<N, H> {
     /// TLS 1.3 or HPKE `LabeledExpand`).
     ///
     /// Returns an error if `okm.len() > 255 * N` (RFC 5869 §2.3 limit).
-    pub fn expand_multi_info(&mut self, info: &[&[u8]], okm: &mut [u8]) -> CryptoResult<()> {
+    pub fn expand_multi_info(&self, info: &[&[u8]], okm: &mut [u8]) -> CryptoResult<()> {
         if okm.is_empty() {
             return Ok(());
         }
@@ -102,6 +105,8 @@ impl<const N: usize, H: Hash<N>> Hkdf<N, H> {
             return Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"));
         }
 
+        // Clone the keyed PRK HMAC so expansion does not need `&mut self`.
+        let mut expander = self.expander.clone();
         let mut prev = Zeroizing::new([0u8; N]);
         let mut remaining = okm;
 
@@ -109,21 +114,21 @@ impl<const N: usize, H: Hash<N>> Hkdf<N, H> {
             if remaining.is_empty() {
                 break;
             }
-            self.expander.reset();
+            expander.reset();
             if counter > 1 {
-                self.expander.update(&*prev);
+                expander.update(&*prev);
             }
             for &part in info {
-                self.expander.update(part);
+                expander.update(part);
             }
-            self.expander.update(&[counter]);
+            expander.update(&[counter]);
 
-            *prev = self.expander.sum();
+            *prev = expander.sum();
             let take = copy(remaining, &*prev);
             remaining = &mut remaining[take..];
         }
 
-        self.expander.reset();
+        expander.reset();
         Ok(())
     }
 
@@ -237,7 +242,7 @@ pub fn expand<const N: usize, H, F>(
     okm: &mut [u8],
 ) -> CryptoResult<()>
 where
-    H: Hash<N>,
+    H: Hash<N> + Clone,
     F: Fn() -> H,
 {
     Hkdf::from_prk(hash_fn, pseudorandom_key).expand(info, okm)
@@ -252,7 +257,7 @@ pub fn derive<const N: usize, H, F>(
     okm: &mut [u8],
 ) -> CryptoResult<()>
 where
-    H: Hash<N>,
+    H: Hash<N> + Clone,
     F: Fn() -> H,
 {
     Hkdf::new(hash_fn, secret, salt).expand(info, okm)

@@ -212,25 +212,12 @@ macro_rules! decl_legacy_aead_ext {
 
 decl_legacy_aead_ext!(
     basic: [
-        (new_blowfish_gcm, new_blowfish_ocb3, new_blowfish_ccm, new_blowfish_eax, Blowfish),
-        (new_cast5_gcm, new_cast5_ocb3, new_cast5_ccm, new_cast5_eax, Cast5),
-        (new_des_gcm, new_des_ocb3, new_des_ccm, new_des_eax, Des),
-        (new_tripledes_gcm, new_tripledes_ocb3, new_tripledes_ccm, new_tripledes_eax, TripleDes),
-        (new_tea_gcm, new_tea_ocb3, new_tea_ccm, new_tea_eax, Tea),
-        (new_xtea_gcm, new_xtea_ocb3, new_xtea_ccm, new_xtea_eax, Xtea),
-        (new_idea_gcm, new_idea_ocb3, new_idea_ccm, new_idea_eax, Idea),
         (new_rc6_gcm, new_rc6_ocb3, new_rc6_ccm, new_rc6_eax, Rc6),
-        (new_skipjack_gcm, new_skipjack_ocb3, new_skipjack_ccm, new_skipjack_eax, Skipjack),
-        (new_kasumi_gcm, new_kasumi_ocb3, new_kasumi_ccm, new_kasumi_eax, Kasumi),
         (new_kseed_gcm, new_kseed_ocb3, new_kseed_ccm, new_kseed_eax, Kseed),
         (new_anubis_gcm, new_anubis_ocb3, new_anubis_ccm, new_anubis_eax, Anubis),
         (new_noekeon_gcm, new_noekeon_ocb3, new_noekeon_ccm, new_noekeon_eax, Noekeon),
-        (new_khazad_gcm, new_khazad_ocb3, new_khazad_ccm, new_khazad_eax, Khazad),
     ],
     rounds: [
-        (new_rc2_gcm, new_rc2_ccm, new_rc2_eax, Rc2),
-        (new_rc5_gcm, new_rc5_ccm, new_rc5_eax, Rc5),
-        (new_multi2_gcm, new_multi2_ccm, new_multi2_eax, Multi2),
     ],
 );
 

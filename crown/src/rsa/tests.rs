@@ -280,6 +280,31 @@ fn oaep_interop() {
 }
 
 #[test]
+fn oaep_nonempty_label_roundtrip() {
+    let key = private_key();
+    let msg = b"oaep-label";
+    let label = b"crown-label";
+    let mut rng = TestRng(11);
+    let ct = key
+        .public_key()
+        .encrypt_oaep_with_label(sha256(), &mut rng, msg, label)
+        .unwrap();
+    assert_eq!(
+        key.decrypt_oaep_with_label(sha256(), &ct, label).unwrap(),
+        msg
+    );
+    assert_eq!(
+        key.decrypt_oaep_with_label_blinded(sha256(), &ct, label, &mut rng)
+            .unwrap(),
+        msg
+    );
+    assert!(key.decrypt_oaep(sha256(), &ct).is_err());
+    assert!(key
+        .decrypt_oaep_with_label(sha256(), &ct, b"other")
+        .is_err());
+}
+
+#[test]
 fn raw_out_of_range() {
     let key = private_key();
     let long = alloc::vec![0xffu8; key.public().size()];

@@ -262,6 +262,16 @@ pub struct Certificate {
     tbs_raw: Vec<u8>,
 }
 
+impl PartialEq for Certificate {
+    fn eq(&self, other: &Self) -> bool {
+        self.tbs_raw == other.tbs_raw
+            && self.signature_algorithm == other.signature_algorithm
+            && self.signature == other.signature
+    }
+}
+
+impl Eq for Certificate {}
+
 impl Certificate {
     /// Parse a DER certificate.
     pub fn parse(der: &[u8]) -> CryptoResult<Self> {

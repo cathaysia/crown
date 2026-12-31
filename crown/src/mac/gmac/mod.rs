@@ -123,6 +123,8 @@ impl<B: BlockCipher> Drop for Gmac<B> {
     }
 }
 
+impl<B: BlockCipher> zeroize::ZeroizeOnDrop for Gmac<B> {}
+
 impl<B: BlockCipher> Mac<16> for Gmac<B> {
     fn finalize(mut self) -> [u8; 16] {
         if self.pos > 0 {

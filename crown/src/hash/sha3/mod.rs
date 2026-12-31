@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! Module [sha3](crate::hash::sha3) implements the [SHA-3](https://en.wikipedia.org/wiki/SHA-3)
+//! [SHA-3](https://en.wikipedia.org/wiki/SHA-3)
 //! fixed-output-length hash functions and the SHAKE variable-output-length functions
 //! defined by [FIPS 202], as well as the cSHAKE extendable-output-length
 //! functions defined by [SP 800-185].
@@ -180,7 +180,7 @@ define_sha3_wrapper! {
 
 /// Create a new [Hash] computing the SHA3-224 checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new224() -> Sha3<28> {
     new_sponge(RATE_K448, DSBYTE_SHA3)
@@ -196,7 +196,7 @@ pub fn sum224(data: &[u8]) -> [u8; 28] {
 
 /// Create a new [Hash] computing the SHA3-256 checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new256() -> Sha3<32> {
     new_sponge(RATE_K512, DSBYTE_SHA3)
@@ -212,7 +212,7 @@ pub fn sum256(data: &[u8]) -> [u8; 32] {
 
 /// Create a new [Hash] computing the SHA3-384 checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new384() -> Sha3<48> {
     new_sponge(RATE_K768, DSBYTE_SHA3)
@@ -228,7 +228,7 @@ pub fn sum384(data: &[u8]) -> [u8; 48] {
 
 /// Create a new [Hash] computing the SHA3-512 checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new512() -> Sha3<64> {
     new_sponge(RATE_K1024, DSBYTE_SHA3)
@@ -268,7 +268,7 @@ pub fn new_legacy_keccak512() -> Sha3<64> {
 
 /// Create a new [Hash] computing the SHAKE128 XOF checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new_shake128() -> Shake<32> {
     Shake {
@@ -280,7 +280,7 @@ pub fn new_shake128() -> Shake<32> {
 
 /// Create a new [Hash] computing the SHAKE256 XOF checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new_shake256() -> Shake<64> {
     Shake {
@@ -299,11 +299,10 @@ pub fn new_shake256() -> Shake<64> {
 ///
 /// The default output length is 32 bytes; arbitrary lengths are available
 /// through [`ExtendableOutput`](crate::core::ExtendableOutput) / [`XofReader`](crate::core::XofReader).
-#[cfg(feature = "alloc")]
-#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub fn new_keccak_kmac128() -> Shake<32> {
     Shake {
         d: new_sponge(RATE_K256, DSBYTE_CSHAKE),
+        #[cfg(feature = "alloc")]
         init_block: alloc::vec::Vec::new(),
     }
 }
@@ -317,11 +316,10 @@ pub fn new_keccak_kmac128() -> Shake<32> {
 ///
 /// The default output length is 64 bytes; arbitrary lengths are available
 /// through [`ExtendableOutput`](crate::core::ExtendableOutput) / [`XofReader`](crate::core::XofReader).
-#[cfg(feature = "alloc")]
-#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub fn new_keccak_kmac256() -> Shake<64> {
     Shake {
         d: new_sponge(RATE_K512, DSBYTE_CSHAKE),
+        #[cfg(feature = "alloc")]
         init_block: alloc::vec::Vec::new(),
     }
 }

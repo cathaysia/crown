@@ -214,9 +214,18 @@ impl fmt::Display for ObjectIdentifier {
     }
 }
 
+impl core::str::FromStr for ObjectIdentifier {
+    type Err = crate::error::CryptoError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_dotted_string(s)
+    }
+}
+
 /// Build an [`ObjectIdentifier`] at compile time from arc literals.
 ///
 /// Invalid root arcs fail compilation instead of panicking at runtime.
+#[cfg_attr(docsrs, doc(cfg(feature = "pki")))]
 #[macro_export]
 macro_rules! oid {
     ($($arc:expr),+ $(,)?) => {{

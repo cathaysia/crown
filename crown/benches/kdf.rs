@@ -10,7 +10,7 @@ fn bench_hkdf(c: &mut Criterion) {
     group.throughput(Throughput::Elements(1));
 
     group.bench_function("crown_32", |b| {
-        let mut hk = crown::kdf::hkdf::Hkdf::new(crown::hash::sha256::new256, &ikm, &salt);
+        let hk = crown::kdf::hkdf::Hkdf::new(crown::hash::sha256::new256, &ikm, &salt);
         let mut out = [0u8; 32];
         b.iter(|| {
             hk.expand(black_box(&info), &mut out).unwrap();

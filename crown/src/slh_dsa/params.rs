@@ -340,6 +340,20 @@ impl SlhDsaVariant {
     }
 }
 
+impl core::fmt::Display for SlhDsaVariant {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl core::str::FromStr for SlhDsaVariant {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_name(s).ok_or("unknown SLH-DSA variant")
+    }
+}
+
 static ALL_VARIANTS: [SlhDsaVariant; 12] = [
     SlhDsaVariant::Sha2_128s,
     SlhDsaVariant::Sha2_128f,

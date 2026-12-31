@@ -52,7 +52,7 @@ fn unescape(s: &str) -> Vec<u8> {
 /// Run one HKDF case with the digest the file names; `N` is the digest size.
 fn hkdf_case<const N: usize, H, F>(hash_fn: F, v: &Vector, file: &str) -> Option<()>
 where
-    H: crown::hash::Hash<N> + crown::mac::hmac::MaybeMarshalable,
+    H: crown::hash::Hash<N> + crown::mac::hmac::MaybeMarshalable + Clone,
     F: Fn() -> H + Copy,
 {
     let ikm = v.field(&["ikm"])?;

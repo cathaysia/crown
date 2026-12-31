@@ -1078,7 +1078,7 @@ mod tests {
             let pk = sk.public_key();
             let pkcs8 = PrivateKeyInfo {
                 algorithm: X509AlgId::new(ObjectIdentifier::new(oid_arcs).unwrap(), None),
-                private_key: sk.to_bytes(),
+                private_key: sk.to_bytes().to_vec(),
                 attributes: None,
                 public_key: None,
             }

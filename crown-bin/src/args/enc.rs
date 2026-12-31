@@ -114,10 +114,20 @@ macro_rules! enc_algorithm {
             $b_gcm:ident, $b_eax:ident, $b_ccm:ident, $b_cbc:ident, $b_ctr:ident, $b_cfb:ident, $b_ofb:ident;
             $fn_gcm:ident, $fn_eax:ident, $fn_ccm:ident, $fn_cbc:ident, $fn_ctr:ident, $fn_cfb:ident, $fn_ofb:ident
         )),* $(,)?],
+        narrow: [$((
+            $n_name:literal,
+            $n_cbc:ident, $n_ctr:ident, $n_cfb:ident, $n_ofb:ident;
+            $nfn_cbc:ident, $nfn_ctr:ident, $nfn_cfb:ident, $nfn_ofb:ident
+        )),* $(,)?],
         rounds_cipher: [$((
             $r_name:literal,
             $r_gcm:ident, $r_eax:ident, $r_ccm:ident, $r_cbc:ident, $r_ctr:ident, $r_cfb:ident, $r_ofb:ident;
             $rfn_gcm:ident, $rfn_eax:ident, $rfn_ccm:ident, $rfn_cbc:ident, $rfn_ctr:ident, $rfn_cfb:ident, $rfn_ofb:ident
+        )),* $(,)?],
+        narrow_rounds: [$((
+            $nr_name:literal,
+            $nr_cbc:ident, $nr_ctr:ident, $nr_cfb:ident, $nr_ofb:ident;
+            $nrfn_cbc:ident, $nrfn_ctr:ident, $nrfn_cfb:ident, $nrfn_ofb:ident
         )),* $(,)?],
         cbc_only: [$(($cbc_name:literal, $cbc_enum:ident, $cbc_new:ident)),* $(,)?],
         xts: [$(($xts_enum:ident, $xts_new:ident)),* $(,)?] $(,)?
@@ -154,6 +164,16 @@ macro_rules! enc_algorithm {
                 $b_ofb,
             )*
             $(
+                #[doc = concat!($n_name, " in Cbc mode")]
+                $n_cbc,
+                #[doc = concat!($n_name, " in Ctr mode")]
+                $n_ctr,
+                #[doc = concat!($n_name, " in Cfb mode")]
+                $n_cfb,
+                #[doc = concat!($n_name, " in Ofb mode")]
+                $n_ofb,
+            )*
+            $(
                 #[doc = concat!($cbc_name, " in Cbc mode")]
                 $cbc_enum,
             )*
@@ -176,6 +196,16 @@ macro_rules! enc_algorithm {
                 $r_cfb,
                 #[doc = concat!($r_name, " in Ofb mode")]
                 $r_ofb,
+            )*
+            $(
+                #[doc = concat!($nr_name, " in Cbc mode")]
+                $nr_cbc,
+                #[doc = concat!($nr_name, " in Ctr mode")]
+                $nr_ctr,
+                #[doc = concat!($nr_name, " in Cfb mode")]
+                $nr_cfb,
+                #[doc = concat!($nr_name, " in Ofb mode")]
+                $nr_ofb,
             )*
         }
 
@@ -220,6 +250,18 @@ macro_rules! enc_algorithm {
                         EncAlgorithm::$b_cbc => EvpBlockCipher::$fn_cbc(key, iv).map(Cipher::Block),
                     )*
                     $(
+                        EncAlgorithm::$n_cfb => EvpStreamCipher::$nfn_cfb(key, iv).map(Cipher::Stream),
+                        EncAlgorithm::$n_ctr => EvpStreamCipher::$nfn_ctr(key, iv).map(Cipher::Stream),
+                        EncAlgorithm::$n_ofb => EvpStreamCipher::$nfn_ofb(key, iv).map(Cipher::Stream),
+                        EncAlgorithm::$n_cbc => EvpBlockCipher::$nfn_cbc(key, iv).map(Cipher::Block),
+                    )*
+                    $(
+                        EncAlgorithm::$nr_cfb => EvpStreamCipher::$nrfn_cfb(key, iv, rounds).map(Cipher::Stream),
+                        EncAlgorithm::$nr_ctr => EvpStreamCipher::$nrfn_ctr(key, iv, rounds).map(Cipher::Stream),
+                        EncAlgorithm::$nr_ofb => EvpStreamCipher::$nrfn_ofb(key, iv, rounds).map(Cipher::Stream),
+                        EncAlgorithm::$nr_cbc => EvpBlockCipher::$nrfn_cbc(key, iv, rounds).map(Cipher::Block),
+                    )*
+                    $(
                         EncAlgorithm::$r_cbc => EvpBlockCipher::$rfn_cbc(key, iv, rounds).map(Cipher::Block),
                     )*
                     $(
@@ -252,29 +294,33 @@ enc_algorithm!(
     ],
     block_cipher: [
         ("Aes", AesGcm, AesEax, AesCcm, AesCbc, AesCtr, AesCfb, AesOfb; new_aes_gcm, new_aes_eax, new_aes_ccm, new_aes_cbc, new_aes_ctr, new_aes_cfb, new_aes_ofb),
-        ("Blowfish", BlowfishGcm, BlowfishEax, BlowfishCcm, BlowfishCbc, BlowfishCtr, BlowfishCfb, BlowfishOfb; new_blowfish_gcm, new_blowfish_eax, new_blowfish_ccm, new_blowfish_cbc, new_blowfish_ctr, new_blowfish_cfb, new_blowfish_ofb),
-        ("Cast5", Cast5Gcm, Cast5Eax, Cast5Ccm, Cast5Cbc, Cast5Ctr, Cast5Cfb, Cast5Ofb; new_cast5_gcm, new_cast5_eax, new_cast5_ccm, new_cast5_cbc, new_cast5_ctr, new_cast5_cfb, new_cast5_ofb),
-        ("Des", DesGcm, DesEax, DesCcm, DesCbc, DesCtr, DesCfb, DesOfb; new_des_gcm, new_des_eax, new_des_ccm, new_des_cbc, new_des_ctr, new_des_cfb, new_des_ofb),
-        ("TripleDes", TripleDesGcm, TripleDesEax, TripleDesCcm, TripleDesCbc, TripleDesCtr, TripleDesCfb, TripleDesOfb; new_tripledes_gcm, new_tripledes_eax, new_tripledes_ccm, new_tripledes_cbc, new_tripledes_ctr, new_tripledes_cfb, new_tripledes_ofb),
-        ("Tea", TeaGcm, TeaEax, TeaCcm, TeaCbc, TeaCtr, TeaCfb, TeaOfb; new_tea_gcm, new_tea_eax, new_tea_ccm, new_tea_cbc, new_tea_ctr, new_tea_cfb, new_tea_ofb),
         ("Twofish", TwofishGcm, TwofishEax, TwofishCcm, TwofishCbc, TwofishCtr, TwofishCfb, TwofishOfb; new_twofish_gcm, new_twofish_eax, new_twofish_ccm, new_twofish_cbc, new_twofish_ctr, new_twofish_cfb, new_twofish_ofb),
-        ("Xtea", XteaGcm, XteaEax, XteaCcm, XteaCbc, XteaCtr, XteaCfb, XteaOfb; new_xtea_gcm, new_xtea_eax, new_xtea_ccm, new_xtea_cbc, new_xtea_ctr, new_xtea_cfb, new_xtea_ofb),
         ("Rc6", Rc6Gcm, Rc6Eax, Rc6Ccm, Rc6Cbc, Rc6Ctr, Rc6Cfb, Rc6Ofb; new_rc6_gcm, new_rc6_eax, new_rc6_ccm, new_rc6_cbc, new_rc6_ctr, new_rc6_cfb, new_rc6_ofb),
         ("Sm4", Sm4Gcm, Sm4Eax, Sm4Ccm, Sm4Cbc, Sm4Ctr, Sm4Cfb, Sm4Ofb; new_sm4_gcm, new_sm4_eax, new_sm4_ccm, new_sm4_cbc, new_sm4_ctr, new_sm4_cfb, new_sm4_ofb),
-        ("Skipjack", SkipjackGcm, SkipjackEax, SkipjackCcm, SkipjackCbc, SkipjackCtr, SkipjackCfb, SkipjackOfb; new_skipjack_gcm, new_skipjack_eax, new_skipjack_ccm, new_skipjack_cbc, new_skipjack_ctr, new_skipjack_cfb, new_skipjack_ofb),
-        ("Kasumi", KasumiGcm, KasumiEax, KasumiCcm, KasumiCbc, KasumiCtr, KasumiCfb, KasumiOfb; new_kasumi_gcm, new_kasumi_eax, new_kasumi_ccm, new_kasumi_cbc, new_kasumi_ctr, new_kasumi_cfb, new_kasumi_ofb),
         ("Kseed", KseedGcm, KseedEax, KseedCcm, KseedCbc, KseedCtr, KseedCfb, KseedOfb; new_kseed_gcm, new_kseed_eax, new_kseed_ccm, new_kseed_cbc, new_kseed_ctr, new_kseed_cfb, new_kseed_ofb),
         ("Anubis", AnubisGcm, AnubisEax, AnubisCcm, AnubisCbc, AnubisCtr, AnubisCfb, AnubisOfb; new_anubis_gcm, new_anubis_eax, new_anubis_ccm, new_anubis_cbc, new_anubis_ctr, new_anubis_cfb, new_anubis_ofb),
         ("Noekeon", NoekeonGcm, NoekeonEax, NoekeonCcm, NoekeonCbc, NoekeonCtr, NoekeonCfb, NoekeonOfb; new_noekeon_gcm, new_noekeon_eax, new_noekeon_ccm, new_noekeon_cbc, new_noekeon_ctr, new_noekeon_cfb, new_noekeon_ofb),
-        ("Khazad", KhazadGcm, KhazadEax, KhazadCcm, KhazadCbc, KhazadCtr, KhazadCfb, KhazadOfb; new_khazad_gcm, new_khazad_eax, new_khazad_ccm, new_khazad_cbc, new_khazad_ctr, new_khazad_cfb, new_khazad_ofb),
         ("Serpent", SerpentGcm, SerpentEax, SerpentCcm, SerpentCbc, SerpentCtr, SerpentCfb, SerpentOfb; new_serpent_gcm, new_serpent_eax, new_serpent_ccm, new_serpent_cbc, new_serpent_ctr, new_serpent_cfb, new_serpent_ofb),
-        ("Idea", IdeaGcm, IdeaEax, IdeaCcm, IdeaCbc, IdeaCtr, IdeaCfb, IdeaOfb; new_idea_gcm, new_idea_eax, new_idea_ccm, new_idea_cbc, new_idea_ctr, new_idea_cfb, new_idea_ofb),
+    ],
+    narrow: [
+        ("Blowfish", BlowfishCbc, BlowfishCtr, BlowfishCfb, BlowfishOfb; new_blowfish_cbc, new_blowfish_ctr, new_blowfish_cfb, new_blowfish_ofb),
+        ("Cast5", Cast5Cbc, Cast5Ctr, Cast5Cfb, Cast5Ofb; new_cast5_cbc, new_cast5_ctr, new_cast5_cfb, new_cast5_ofb),
+        ("Des", DesCbc, DesCtr, DesCfb, DesOfb; new_des_cbc, new_des_ctr, new_des_cfb, new_des_ofb),
+        ("TripleDes", TripleDesCbc, TripleDesCtr, TripleDesCfb, TripleDesOfb; new_tripledes_cbc, new_tripledes_ctr, new_tripledes_cfb, new_tripledes_ofb),
+        ("Tea", TeaCbc, TeaCtr, TeaCfb, TeaOfb; new_tea_cbc, new_tea_ctr, new_tea_cfb, new_tea_ofb),
+        ("Xtea", XteaCbc, XteaCtr, XteaCfb, XteaOfb; new_xtea_cbc, new_xtea_ctr, new_xtea_cfb, new_xtea_ofb),
+        ("Skipjack", SkipjackCbc, SkipjackCtr, SkipjackCfb, SkipjackOfb; new_skipjack_cbc, new_skipjack_ctr, new_skipjack_cfb, new_skipjack_ofb),
+        ("Kasumi", KasumiCbc, KasumiCtr, KasumiCfb, KasumiOfb; new_kasumi_cbc, new_kasumi_ctr, new_kasumi_cfb, new_kasumi_ofb),
+        ("Khazad", KhazadCbc, KhazadCtr, KhazadCfb, KhazadOfb; new_khazad_cbc, new_khazad_ctr, new_khazad_cfb, new_khazad_ofb),
+        ("Idea", IdeaCbc, IdeaCtr, IdeaCfb, IdeaOfb; new_idea_cbc, new_idea_ctr, new_idea_cfb, new_idea_ofb),
     ],
     rounds_cipher: [
-        ("Rc2", Rc2Gcm, Rc2Eax, Rc2Ccm, Rc2Cbc, Rc2Ctr, Rc2Cfb, Rc2Ofb; new_rc2_gcm, new_rc2_eax, new_rc2_ccm, new_rc2_cbc, new_rc2_ctr, new_rc2_cfb, new_rc2_ofb),
-        ("Rc5", Rc5Gcm, Rc5Eax, Rc5Ccm, Rc5Cbc, Rc5Ctr, Rc5Cfb, Rc5Ofb; new_rc5_gcm, new_rc5_eax, new_rc5_ccm, new_rc5_cbc, new_rc5_ctr, new_rc5_cfb, new_rc5_ofb),
         ("Camellia", CamelliaGcm, CamelliaEax, CamelliaCcm, CamelliaCbc, CamelliaCtr, CamelliaCfb, CamelliaOfb; new_camellia_gcm, new_camellia_eax, new_camellia_ccm, new_camellia_cbc, new_camellia_ctr, new_camellia_cfb, new_camellia_ofb),
-        ("Multi2", Multi2Gcm, Multi2Eax, Multi2Ccm, Multi2Cbc, Multi2Ctr, Multi2Cfb, Multi2Ofb; new_multi2_gcm, new_multi2_eax, new_multi2_ccm, new_multi2_cbc, new_multi2_ctr, new_multi2_cfb, new_multi2_ofb),
+    ],
+    narrow_rounds: [
+        ("Rc2", Rc2Cbc, Rc2Ctr, Rc2Cfb, Rc2Ofb; new_rc2_cbc, new_rc2_ctr, new_rc2_cfb, new_rc2_ofb),
+        ("Rc5", Rc5Cbc, Rc5Ctr, Rc5Cfb, Rc5Ofb; new_rc5_cbc, new_rc5_ctr, new_rc5_cfb, new_rc5_ofb),
+        ("Multi2", Multi2Cbc, Multi2Ctr, Multi2Cfb, Multi2Ofb; new_multi2_cbc, new_multi2_ctr, new_multi2_cfb, new_multi2_ofb),
     ],
     cbc_only: [("Desx", DesxCbc, new_desx_cbc)],
     xts: [

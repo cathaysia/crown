@@ -59,6 +59,11 @@ pub trait Aead<const N: usize>: AeadUser {
     /// `additional_data`, returning the detached `N`-byte authentication tag.
     ///
     /// `nonce` must be `self.nonce_size()` bytes and unique per key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `nonce` has the wrong length or the plaintext exceeds
+    /// the construction's length limit.
     fn seal_in_place_separate_tag(
         &self,
         inout: &mut [u8],
@@ -67,6 +72,11 @@ pub trait Aead<const N: usize>: AeadUser {
     ) -> CryptoResult<[u8; N]>;
 
     /// Encrypt `inout` in place and append the `N`-byte authentication tag.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `nonce` has the wrong length or the plaintext exceeds
+    /// the construction's length limit.
     fn seal_in_place_append_tag<T>(
         &self,
         inout: &mut T,
@@ -85,6 +95,11 @@ pub trait Aead<const N: usize>: AeadUser {
     ///
     /// On authentication failure, returns [`CryptoError::AuthenticationFailed`]
     /// without releasing unauthenticated plaintext.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::AuthenticationFailed`] on a bad tag, nonce, or
+    /// associated data, and a parameter error if `nonce` has the wrong length.
     fn open_in_place_separate_tag(
         &self,
         inout: &mut [u8],
@@ -95,6 +110,11 @@ pub trait Aead<const N: usize>: AeadUser {
 
     /// Decrypt and authenticate `inout` in place where the trailing `N` bytes
     /// hold the tag, returning the plaintext prefix slice on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::AuthenticationFailed`] when the buffer is shorter
+    /// than the tag or authentication fails.
     fn open_in_place<'a>(
         &self,
         inout: &'a mut [u8],

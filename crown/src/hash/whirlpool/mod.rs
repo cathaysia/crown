@@ -84,6 +84,7 @@ const MAGIC: &[u8] = b"whpl";
 const MARSHALED_SIZE: usize = 4 + 8 * 8 + CHUNK + 8 + 8;
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl Marshalable for Whirlpool {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE

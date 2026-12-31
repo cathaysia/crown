@@ -320,7 +320,7 @@ fn top_level_mac_and_kdf_shortcuts() {
     let expected_okm =
         "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865";
 
-    let mut hkdf = Hkdf::new(Sha256::new, &ikm, &salt);
+    let hkdf = Hkdf::new(Sha256::new, &ikm, &salt);
     let mut okm1 = [0u8; 42];
     hkdf.expand(&info, &mut okm1).unwrap();
     assert_eq!(hex::encode(okm1), expected_okm);

@@ -19,7 +19,7 @@ pub mod aria;
 #[cfg(feature = "legacy")]
 #[cfg_attr(docsrs, doc(cfg(feature = "legacy")))]
 pub mod blowfish;
-#[cfg(all(not(feature = "legacy"), feature = "password", feature = "getrandom"))]
+#[cfg(all(not(feature = "legacy"), feature = "password"))]
 pub(crate) mod blowfish;
 pub mod camellia;
 #[cfg(feature = "legacy")]

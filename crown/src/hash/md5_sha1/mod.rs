@@ -62,6 +62,7 @@ impl Default for Md5Sha1 {
 const MAGIC: &[u8] = b"md5s";
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl Marshalable for Md5Sha1 {
     fn marshal_size(&self) -> usize {
         MAGIC.len() + self.md5.marshal_size() + self.sha1.marshal_size()

@@ -81,6 +81,8 @@ impl Drop for SipHash {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for SipHash {}
+
 impl SipHash {
     /// Create a new SipHash-2-4 instance with an 8-byte (`8`) or 16-byte
     /// (`16`) output size.
@@ -157,6 +159,7 @@ impl SipHash {
     /// returning the number of bytes written (`8` or `16`).
     ///
     /// Returns [`CryptoError::BufferTooSmall`] if `out.len() < self.tag_size()`.
+    #[must_use = "result must be used"]
     pub fn finalize_into(mut self, out: &mut [u8]) -> CryptoResult<usize> {
         if out.len() < self.hash_size {
             return Err(CryptoError::BufferTooSmall);
@@ -171,6 +174,7 @@ impl SipHash {
     /// of exact length [`Self::tag_size`].
     #[cfg(feature = "alloc")]
     #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+    #[must_use]
     pub fn finalize_vec(self) -> alloc::vec::Vec<u8> {
         let mut out = alloc::vec![0u8; self.hash_size];
         let written = self

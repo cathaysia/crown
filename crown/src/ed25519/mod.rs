@@ -228,11 +228,13 @@ impl Ed25519Signature {
     }
 
     /// Borrow the raw 64-byte signature.
+    #[must_use]
     pub const fn as_bytes(&self) -> &[u8; SIGNATURE_SIZE] {
         &self.0
     }
 
     /// Copy the raw 64-byte signature.
+    #[must_use]
     pub const fn to_bytes(&self) -> [u8; SIGNATURE_SIZE] {
         self.0
     }
@@ -292,11 +294,13 @@ impl Ed25519PublicKey {
     }
 
     /// Borrow the raw 32-byte public key.
+    #[must_use]
     pub const fn as_bytes(&self) -> &[u8; PUBLIC_KEY_SIZE] {
         &self.0
     }
 
     /// Copy the raw 32-byte public key.
+    #[must_use]
     pub const fn to_bytes(&self) -> [u8; PUBLIC_KEY_SIZE] {
         self.0
     }
@@ -304,11 +308,19 @@ impl Ed25519PublicKey {
     /// Verify `sig` over `msg` using OpenSSL-compatible RFC 8032 semantics.
     ///
     /// This rejects `S >= L` and undecodable public keys, then checks
-    /// `[S]B - [k]A == R`. Unlike [`Self::verify_strict`], it does not reject
-    /// non-canonical encodings of `self` (`y >= p` or `-0`) or small-order
-    /// torsion points for `self` or `R`. For consensus-critical or
-    /// malleability-sensitive protocols, prefer [`Self::verify_strict`] or
-    /// [`verify_batch`].
+    /// `[S]B - [k]A == R`.
+    ///
+    /// # Security
+    ///
+    /// Unlike [`Self::verify_strict`], this does **not** reject non-canonical
+    /// encodings of `self` (`y >= p` or `-0`) or small-order torsion points.
+    /// For consensus-critical or malleability-sensitive protocols, call
+    /// [`Self::verify_strict`] or [`verify_batch`] instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::AuthenticationFailed`]
+    /// when the signature does not verify.
     pub fn verify(&self, msg: &[u8], sig: &Ed25519Signature) -> CryptoResult<()> {
         verify_with_dom2(&self.0, &sig.0, msg, None)
     }
@@ -463,12 +475,14 @@ impl Ed25519PrivateKey {
     }
 
     /// Export the raw 32-byte secret seed inside a [`Zeroizing`] wrapper.
+    #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<[u8; SECRET_KEY_SIZE]> {
         Zeroizing::new(self.0)
     }
 
     /// Derive the corresponding Ed25519 public key:
     /// `A = [clamp(SHA512(seed)[0..32])]B`.
+    #[must_use]
     pub fn public_key(&self) -> Ed25519PublicKey {
         let hash = Zeroizing::new(sha512(&[&self.0]));
         let mut a = Zeroizing::new([0u8; 32]);
@@ -478,6 +492,7 @@ impl Ed25519PrivateKey {
     }
 
     /// Sign `msg` with pure Ed25519.
+    #[must_use]
     pub fn sign(&self, msg: &[u8]) -> Ed25519Signature {
         sign_with_dom2(&self.0, msg, None)
     }
@@ -485,6 +500,7 @@ impl Ed25519PrivateKey {
     /// Sign `msg` with Ed25519ctx under `context` (RFC 8032 §5.1, `dom2(0, context)`).
     ///
     /// Returns [`CryptoError::InvalidParameter`] if `context.len() > MAX_CONTEXT_SIZE`.
+    #[must_use = "result must be used"]
     pub fn sign_ctx(&self, msg: &[u8], context: &[u8]) -> CryptoResult<Ed25519Signature> {
         if context.len() > MAX_CONTEXT_SIZE {
             return Err(CryptoError::InvalidParameter(
@@ -498,6 +514,7 @@ impl Ed25519PrivateKey {
     /// under `context` (RFC 8032 §5.1, `dom2(1, context)`).
     ///
     /// Returns [`CryptoError::InvalidParameter`] if `context.len() > MAX_CONTEXT_SIZE`.
+    #[must_use = "result must be used"]
     pub fn sign_ph(
         &self,
         prehashed: &[u8; PREHASH_SIZE],
@@ -531,6 +548,8 @@ impl Drop for Ed25519PrivateKey {
         self.zeroize_secrets();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for Ed25519PrivateKey {}
 
 impl From<[u8; SECRET_KEY_SIZE]> for Ed25519PrivateKey {
     fn from(bytes: [u8; SECRET_KEY_SIZE]) -> Self {

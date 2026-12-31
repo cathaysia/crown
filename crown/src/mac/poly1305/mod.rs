@@ -100,6 +100,8 @@ impl Drop for Poly1305 {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for Poly1305 {}
+
 #[cfg(test)]
 mod zeroize_tests {
     use super::*;

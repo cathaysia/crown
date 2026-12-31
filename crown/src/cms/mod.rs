@@ -28,7 +28,7 @@
 use crate::asn1::oid::ObjectIdentifier;
 use crate::error::{CryptoError, CryptoResult};
 
-/// Re-export of [`crate::pkcs7::ContentInfo`], the outer CMS container.
+/// Re-export of [`crate::pki::pkcs7::ContentInfo`], the outer CMS container.
 pub use crate::pkcs7::ContentInfo;
 
 mod auth;

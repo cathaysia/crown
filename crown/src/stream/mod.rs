@@ -10,7 +10,7 @@ pub mod chacha20;
 pub mod rabbit;
 #[cfg(feature = "legacy")]
 pub mod rc4;
-#[cfg(all(not(feature = "legacy"), feature = "alloc"))]
+#[cfg(all(not(feature = "legacy"), feature = "pki"))]
 pub(crate) mod rc4;
 pub mod salsa20;
 #[cfg(feature = "legacy")]

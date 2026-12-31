@@ -234,7 +234,7 @@ fn gen_ml_dsa_65(rng: &mut TestRng) -> GeneratedKey {
             ObjectIdentifier::new(oid::OID_ML_DSA_65).unwrap(),
             None,
         ),
-        private_key: sk.to_bytes(),
+        private_key: sk.to_bytes().to_vec(),
         attributes: None,
         public_key: None,
     }

@@ -41,7 +41,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 default = ["std", "password", "marshal", "asymmetric", "pqc", "pki", "asm"]
 ## Enable std (includes OS CSPRNG via `getrandom`)
 std = ["alloc", "getrandom"]
-## Enable alloc (heap-allocated APIs: `envelope`, `rng::drbg`, `rsa`, `ed448`, `hpke`, `mac::kmac`, `hazmat::dh`, `hazmat::kdf`, `hazmat::modes::{cts, ff1, kw}`, etc.)
+## Enable alloc (heap-allocated APIs: `envelope`, `rng::drbg`, `rsa`, `hpke`, `mac::kmac`, `hazmat::dh`, `hazmat::kdf`, `hazmat::modes::{cts, ff1, kw}`, etc.)
 alloc = ["zeroize/alloc"]
 ## Enable OS cryptographic randomness (`crown::rng::OsRng` and `fill_os_random`)
 getrandom = ["dep:getrandom"]
@@ -51,7 +51,7 @@ rand-core = ["dep:rand_core"]
 password = ["alloc"]
 ## Enable marshal support.
 marshal = []
-## Enable classical asymmetric cryptography (`ed25519`, `x25519`, `ecdsa`, `ecdh`, `sm2`, `x448` without `alloc`; plus `rsa`, `ed448`, `hpke`, `hazmat::dh`, and `legacy::dsa` with `alloc`)
+## Enable classical asymmetric cryptography (`ed25519`, `ed448`, `x25519`, `x448`, `ecdsa`, `ecdh`, `sm2` without `alloc`; plus `rsa`, `hpke`, `hazmat::dh`, and `legacy::dsa` with `alloc`)
 asymmetric = []
 ## Enable post-quantum cryptography (`ml_kem`, `ml_dsa`, `slh_dsa`)
 pqc = ["alloc"]

@@ -173,6 +173,8 @@ impl Drop for AesSiv {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for AesSiv {}
+
 /// Doubles a 16-byte block interpreted as a big-endian integer, reducing
 /// with 0x87 into the least significant end (mirrors `siv128_dbl`; note the
 /// byte order is opposite to the XTS doubling).

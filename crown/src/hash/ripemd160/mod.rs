@@ -82,6 +82,7 @@ const MAGIC: &[u8] = b"r160";
 const MARSHALED_SIZE: usize = 4 + 5 * 4 + CHUNK + 8 + 8;
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl Marshalable for Ripemd160 {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE

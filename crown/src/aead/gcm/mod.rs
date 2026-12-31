@@ -48,6 +48,11 @@ impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> core::fmt::Debug
     }
 }
 
+impl<const NONCE_SIZE: usize, const TAG_SIZE: usize> zeroize::ZeroizeOnDrop
+    for AesGcm<NONCE_SIZE, TAG_SIZE>
+{
+}
+
 impl AesGcm<GCM_STANDARD_NONCE_SIZE, GCM_TAG_SIZE> {
     /// Creates a new AES-GCM cipher with standard 12-byte nonces and 16-byte tags.
     pub fn new(key: &[u8]) -> CryptoResult<Self> {
@@ -173,10 +178,6 @@ impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize> core::fmt::
 impl<B: BlockCipher, const NONCE_SIZE: usize, const TAG_SIZE: usize>
     GcmCipher<B, NONCE_SIZE, TAG_SIZE>
 {
-    const _NONCE_ASSERT: () = assert!(NONCE_SIZE != 0);
-    const _TAG_ASSERT_LOW: () = assert!(TAG_SIZE >= GCM_MINIMUM_TAG_SIZE);
-    const _TAG_ASSERT_HIGH: () = assert!(TAG_SIZE <= GCM_BLOCK_SIZE);
-
     /// Creates a new GCM AEAD cipher wrapping `cipher`.
     pub fn new(cipher: B) -> CryptoResult<Self> {
         if NONCE_SIZE == 0 {

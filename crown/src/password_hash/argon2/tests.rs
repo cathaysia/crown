@@ -36,3 +36,50 @@ fn test_argon2d() {
 
     assert_eq!(WANT, hash.as_slice());
 }
+
+#[test]
+fn key_with_mode_exposes_argon2d() {
+    let via_mode = super::key_with_mode(
+        ArgonMode::ARGON2D,
+        &GEN_KAT_PASSWORD,
+        &GEN_KAT_SALT,
+        3,
+        32,
+        4,
+        32,
+    )
+    .unwrap();
+    let via_derive = derive_key(
+        ArgonMode::ARGON2D,
+        &GEN_KAT_PASSWORD,
+        &GEN_KAT_SALT,
+        &[],
+        &[],
+        3,
+        32,
+        4,
+        32,
+    )
+    .unwrap();
+    assert_eq!(via_mode, via_derive);
+    super::verify_with_mode(
+        ArgonMode::ARGON2D,
+        &GEN_KAT_PASSWORD,
+        &GEN_KAT_SALT,
+        3,
+        32,
+        4,
+        &via_mode,
+    )
+    .unwrap();
+    assert!(super::verify_with_mode(
+        ArgonMode::ARGON2I,
+        &GEN_KAT_PASSWORD,
+        &GEN_KAT_SALT,
+        3,
+        32,
+        4,
+        &via_mode,
+    )
+    .is_err());
+}

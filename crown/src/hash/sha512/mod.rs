@@ -1,5 +1,4 @@
-//! Package sha512 implements the SHA-384, SHA-512, SHA-512/224, and SHA-512/256
-//! hash algorithms as defined in FIPS 180-4.
+//! SHA-384, SHA-512, SHA-512/224, and SHA-512/256 hash algorithms as defined in FIPS 180-4.
 //!
 //! [SHA-256](crate::hash::sha256) and [SHA-512](crate::hash::sha512) belongs to the
 //! [SHA-2](https://en.wikipedia.org/wiki/SHA-2) family of hash functions.
@@ -148,6 +147,7 @@ impl<const N: usize> Sha512Core<N> {
 }
 
 #[cfg(feature = "marshal")]
+#[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
 impl<const N: usize> Marshalable for Sha512Core<N> {
     fn marshal_size(&self) -> usize {
         MARSHALED_SIZE
@@ -337,6 +337,7 @@ macro_rules! define_sha512_wrapper {
         }
 
         #[cfg(feature = "marshal")]
+        #[cfg_attr(docsrs, doc(cfg(feature = "marshal")))]
         impl Marshalable for $name {
             fn marshal_size(&self) -> usize {
                 self.0.marshal_size()
@@ -375,7 +376,7 @@ define_sha512_wrapper! {
 
 /// Create a new [Hash] computing the SHA-512 checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new512() -> Sha512 {
     Sha512::new()
@@ -383,7 +384,7 @@ pub fn new512() -> Sha512 {
 
 /// Create a new [Hash] computing the SHA-384 checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new384() -> Sha384 {
     Sha384::new()
@@ -391,7 +392,7 @@ pub fn new384() -> Sha384 {
 
 /// Create a new [Hash] computing the SHA-512/224 checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new512_224() -> Sha512_224 {
     Sha512_224::new()
@@ -399,7 +400,7 @@ pub fn new512_224() -> Sha512_224 {
 
 /// Create a new [Hash] computing the SHA-512/256 checksum.
 ///
-/// The Hash also implements [`crate::mac::hmac::Marshalable`]
+/// With the `marshal` feature, the hash also implements [`crate::mac::hmac::Marshalable`]
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new512_256() -> Sha512_256 {
     Sha512_256::new()

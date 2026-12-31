@@ -82,6 +82,8 @@ impl<const N: usize> Drop for SharedSecret<N> {
     }
 }
 
+impl<const N: usize> zeroize::ZeroizeOnDrop for SharedSecret<N> {}
+
 /// Infallible streaming input interface shared by hash functions, MACs, and
 /// extendable-output functions (XOFs).
 pub trait Update {

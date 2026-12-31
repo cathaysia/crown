@@ -39,6 +39,7 @@ impl EcdhSharedSecret {
     }
 
     /// Borrow the shared secret bytes (32, 48, or 66 bytes).
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.buf[..self.len as usize]
     }
@@ -79,6 +80,8 @@ impl Drop for EcdhSharedSecret {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for EcdhSharedSecret {}
+
 impl PartialEq for EcdhSharedSecret {
     fn eq(&self, other: &Self) -> bool {
         self.len == other.len && constant_time_eq(self.as_bytes(), other.as_bytes())
@@ -92,6 +95,15 @@ impl Eq for EcdhSharedSecret {}
 pub struct EcdhPublicKey {
     curve: CurveId,
     point: AffinePoint,
+}
+
+impl core::hash::Hash for EcdhPublicKey {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.curve.hash(state);
+        self.point.x.hash(state);
+        self.point.y.hash(state);
+        self.point.infinity.hash(state);
+    }
 }
 
 impl core::fmt::Debug for EcdhPublicKey {
@@ -194,6 +206,8 @@ impl Drop for EcdhPrivateKey {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for EcdhPrivateKey {}
+
 impl PartialEq for EcdhPrivateKey {
     fn eq(&self, other: &Self) -> bool {
         if self.curve != other.curve {
@@ -294,6 +308,7 @@ impl EcdhPrivateKey {
     /// Serialize the private scalar as big-endian bytes padded to `self.curve().field_bytes()`.
     #[cfg(feature = "alloc")]
     #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+    #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let width = self.curve.field_bytes();
         let mut out = Zeroizing::new(vec![0u8; width]);
@@ -307,6 +322,7 @@ impl EcdhPrivateKey {
     }
 
     /// Derive the corresponding [`EcdhPublicKey`] (`d * G`).
+    #[must_use]
     pub fn public_key(&self) -> EcdhPublicKey {
         let c = field::curve_for(self.curve);
         let point = field::scalar_mul_base(c, &self.d);
@@ -320,6 +336,12 @@ impl EcdhPrivateKey {
     ///
     /// Rejects cross-curve peers with `CryptoError::InvalidKey("ecdh: curve mismatch")`
     /// and scrubs intermediate shared point coordinates before returning.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::InvalidKey`] on a curve mismatch, an out-of-range
+    /// private scalar, or an invalid peer point (including the point at infinity).
+    #[must_use = "result must be used"]
     pub fn diffie_hellman(&self, peer: &EcdhPublicKey) -> CryptoResult<EcdhSharedSecret> {
         if self.curve != peer.curve {
             return Err(CryptoError::InvalidKey("ecdh: curve mismatch"));
@@ -351,9 +373,89 @@ impl EcdhPrivateKey {
     }
 }
 
+/// Single-use ECDH ephemeral secret.
+///
+/// [`Self::diffie_hellman`] consumes `self`. The type is not [`Clone`].
+/// The scalar is zeroized on [`Drop`].
+pub struct EcdhEphemeralSecret {
+    inner: EcdhPrivateKey,
+}
+
+impl EcdhEphemeralSecret {
+    /// Generate a fresh ephemeral secret on `curve` from `rng`.
+    pub fn generate(curve: CurveId, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
+        Ok(Self {
+            inner: EcdhPrivateKey::generate(curve, rng)?,
+        })
+    }
+
+    /// Curve this secret was generated on.
+    #[must_use]
+    pub const fn curve(&self) -> CurveId {
+        self.inner.curve()
+    }
+
+    /// Derive the corresponding public key without consuming the secret.
+    #[must_use]
+    pub fn public_key(&self) -> EcdhPublicKey {
+        self.inner.public_key()
+    }
+
+    /// Compute the shared secret with `peer`, consuming this ephemeral secret.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error on a curve mismatch or an invalid peer point.
+    #[must_use = "result must be used"]
+    pub fn diffie_hellman(self, peer: &EcdhPublicKey) -> CryptoResult<EcdhSharedSecret> {
+        self.inner.diffie_hellman(peer)
+    }
+}
+
+impl core::fmt::Debug for EcdhEphemeralSecret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("EcdhEphemeralSecret")
+            .field("curve", &self.inner.curve())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for EcdhEphemeralSecret {
+    fn drop(&mut self) {
+        self.inner.zeroize_secrets();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for EcdhEphemeralSecret {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct IncRng(u64);
+    impl CryptoRng for IncRng {
+        fn try_fill_bytes(&mut self, out: &mut [u8]) -> CryptoResult<()> {
+            for b in out.iter_mut() {
+                self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+                *b = (self.0 >> 33) as u8;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ephemeral_agrees_with_static_key() {
+        let mut rng_a = IncRng(1);
+        let mut rng_b = IncRng(2);
+        let a = EcdhEphemeralSecret::generate(CurveId::P256, &mut rng_a).unwrap();
+        let b = EcdhPrivateKey::generate(CurveId::P256, &mut rng_b).unwrap();
+        assert_eq!(a.curve(), CurveId::P256);
+        let a_pub = a.public_key();
+        let b_pub = b.public_key();
+        let ss_a = a.diffie_hellman(&b_pub).unwrap();
+        let ss_b = b.diffie_hellman(&a_pub).unwrap();
+        assert_eq!(ss_a.as_bytes(), ss_b.as_bytes());
+    }
 
     fn decode_hex_stack(s: &str, out: &mut [u8]) -> usize {
         let mut nibble = None;

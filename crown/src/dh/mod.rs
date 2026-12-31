@@ -199,6 +199,7 @@ impl DhSharedSecret {
     }
 
     /// Raw big-endian shared secret bytes (padded to the modulus byte length).
+    #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
@@ -234,6 +235,8 @@ impl Drop for DhSharedSecret {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for DhSharedSecret {}
+
 impl PartialEq for DhSharedSecret {
     fn eq(&self, other: &Self) -> bool {
         crate::utils::subtle::constant_time_eq(&self.0, &other.0)
@@ -258,6 +261,7 @@ impl DhPublicKey {
     }
 
     /// Serialize `y` as big-endian bytes left-padded to the modulus byte length.
+    #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         self.y
             .to_be_bytes_padded(self.params.p.byte_len())
@@ -290,6 +294,8 @@ impl Drop for DhPrivateKey {
         self.zeroize_secrets();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for DhPrivateKey {}
 
 impl PartialEq for DhPrivateKey {
     fn eq(&self, other: &Self) -> bool {
@@ -348,6 +354,7 @@ impl DhPrivateKey {
     }
 
     /// Export the private key as big-endian bytes padded to the modulus byte length.
+    #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let len = self.params.p.byte_len();
         let mut out = Zeroizing::new(vec![0u8; len]);
@@ -364,6 +371,7 @@ impl DhPrivateKey {
     }
 
     /// Derive the corresponding public key `g^x mod p`.
+    #[must_use]
     pub fn public_key(&self) -> DhPublicKey {
         let y = self
             .params
@@ -377,6 +385,7 @@ impl DhPrivateKey {
     }
 
     /// Compute the shared secret `peer^x mod p`.
+    #[must_use = "result must be used"]
     pub fn diffie_hellman(&self, peer: &DhPublicKey) -> CryptoResult<DhSharedSecret> {
         if self.params != peer.params {
             return Err(CryptoError::InvalidKey("dh: parameter mismatch"));

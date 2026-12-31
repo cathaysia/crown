@@ -206,6 +206,55 @@ pub fn id_key(
     )
 }
 
+/// Derives a key using the selected [`ArgonMode`], including [`ArgonMode::ARGON2D`].
+///
+/// `key` and `id_key` are thin wrappers around this function for Argon2i and Argon2id.
+pub fn key_with_mode(
+    mode: ArgonMode,
+    password: &[u8],
+    salt: &[u8],
+    time: u32,
+    memory: u32,
+    threads: u8,
+    key_len: u32,
+) -> CryptoResult<Vec<u8>> {
+    derive_key(
+        mode,
+        password,
+        salt,
+        &[],
+        &[],
+        time,
+        memory,
+        threads,
+        key_len,
+    )
+}
+
+/// Verifies `password` against an `expected` derived key for `mode` in constant time.
+pub fn verify_with_mode(
+    mode: ArgonMode,
+    password: &[u8],
+    salt: &[u8],
+    time: u32,
+    memory: u32,
+    threads: u8,
+    expected: &[u8],
+) -> CryptoResult<()> {
+    if expected.is_empty() {
+        return Err(CryptoError::InvalidLength);
+    }
+    let key_len = u32::try_from(expected.len()).map_err(|_| CryptoError::InvalidLength)?;
+    let derived = Zeroizing::new(key_with_mode(
+        mode, password, salt, time, memory, threads, key_len,
+    )?);
+    if constant_time_eq(&derived, expected) {
+        Ok(())
+    } else {
+        Err(CryptoError::MismatchedHashAndPassword)
+    }
+}
+
 /// Verifies `password` against an `expected` Argon2id derived key in constant time.
 pub fn id_verify(
     password: &[u8],

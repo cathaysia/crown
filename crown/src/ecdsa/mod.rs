@@ -150,6 +150,13 @@ pub struct EcdsaSignature {
     s: Limbs,
 }
 
+impl core::hash::Hash for EcdsaSignature {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.r.hash(state);
+        self.s.hash(state);
+    }
+}
+
 impl EcdsaSignature {
     /// Construct a signature from big-endian `r` and `s` component byte slices.
     /// Rejects empty, zero, or oversized (`> 66` significant bytes) components.
@@ -224,6 +231,7 @@ impl EcdsaSignature {
     /// Encode as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
     #[cfg(feature = "alloc")]
     #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+    #[must_use]
     pub fn to_der(&self) -> Vec<u8> {
         let mut tmp = [0u8; MAX_DER_SIG_LEN];
         let len = field::encode_der_sig_stack(&self.r, &self.s, MAX_FIELD_BYTES, &mut tmp);
@@ -285,6 +293,15 @@ impl EcdsaSignature {
 pub struct EcdsaPublicKey {
     curve: CurveId,
     point: AffinePoint,
+}
+
+impl core::hash::Hash for EcdsaPublicKey {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.curve.hash(state);
+        self.point.x.hash(state);
+        self.point.y.hash(state);
+        self.point.infinity.hash(state);
+    }
 }
 
 impl core::fmt::Debug for EcdsaPublicKey {
@@ -358,6 +375,9 @@ impl EcdsaPublicKey {
     }
 
     /// Verify `sig` over `msg` hashed with `digest_id`.
+    ///
+    /// # Errors
+    ///
     /// Returns `Err(CryptoError::AuthenticationFailed)` if the signature is invalid.
     pub fn verify(
         &self,
@@ -370,6 +390,9 @@ impl EcdsaPublicKey {
     }
 
     /// Verify `sig` over an already-computed `digest_bytes`.
+    ///
+    /// # Errors
+    ///
     /// Returns `Err(CryptoError::AuthenticationFailed)` if the signature is invalid.
     pub fn verify_prehash(&self, digest_bytes: &[u8], sig: &EcdsaSignature) -> CryptoResult<()> {
         let c = field::curve_for(self.curve);
@@ -430,6 +453,8 @@ impl Drop for EcdsaPrivateKey {
         self.zeroize_secrets();
     }
 }
+
+impl zeroize::ZeroizeOnDrop for EcdsaPrivateKey {}
 
 impl PartialEq for EcdsaPrivateKey {
     fn eq(&self, other: &Self) -> bool {
@@ -528,6 +553,7 @@ impl EcdsaPrivateKey {
     /// Serialize the private scalar as big-endian bytes padded to `self.curve().field_bytes()`.
     #[cfg(feature = "alloc")]
     #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+    #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let width = self.curve.field_bytes();
         let mut out = Zeroizing::new(vec![0u8; width]);
@@ -541,6 +567,7 @@ impl EcdsaPrivateKey {
     }
 
     /// Derive the corresponding [`EcdsaPublicKey`] (`d * G`).
+    #[must_use]
     pub fn public_key(&self) -> EcdsaPublicKey {
         let c = field::curve_for(self.curve);
         let point = field::scalar_mul_base(c, &self.d);
@@ -551,6 +578,12 @@ impl EcdsaPrivateKey {
     }
 
     /// Sign `msg` hashed with `digest_id` using a random nonce from `rng`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the private scalar is out of range or a signature
+    /// cannot be produced.
+    #[must_use = "result must be used"]
     pub fn sign(
         &self,
         digest_id: DigestId,
@@ -563,6 +596,12 @@ impl EcdsaPrivateKey {
 
     /// Sign an already-computed `digest_bytes` (FIPS 186-4: leftmost `min(N, outlen)`
     /// bits reduced mod `n`) using a random nonce from `rng`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the private scalar is out of range or a signature
+    /// cannot be produced.
+    #[must_use = "result must be used"]
     pub fn sign_prehash(
         &self,
         digest_bytes: &[u8],
@@ -592,6 +631,12 @@ impl EcdsaPrivateKey {
     }
 
     /// Deterministically sign `msg` under `digest_id` per RFC 6979.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the private scalar is out of range or a signature
+    /// cannot be produced.
+    #[must_use = "result must be used"]
     pub fn sign_deterministic(
         &self,
         digest_id: DigestId,
@@ -605,6 +650,12 @@ impl EcdsaPrivateKey {
     ///
     /// `digest_id` selects the underlying HMAC hash function for RFC 6979 §3.2
     /// and should match the hash used to compute `digest_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the private scalar is out of range or a signature
+    /// cannot be produced.
+    #[must_use = "result must be used"]
     pub fn sign_prehash_deterministic(
         &self,
         digest_id: DigestId,

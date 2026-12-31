@@ -1,6 +1,7 @@
 #![allow(clippy::needless_range_loop)]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_debug_implementations, missing_docs, rust_2018_idioms)]
+#![warn(rustdoc::broken_intra_doc_links)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 //! # crown Cryptographic Library
 //!
@@ -61,7 +62,7 @@
 //!
 //! - **`envelope`** *(feature `alloc`)* — Type-erased runtime dispatch for modern algorithms (`EvpHash`, `EvpXof`, `EvpMac`, `EvpAeadCipher`)
 //! - **`password`** *(feature `password`)* — Password hashing (`argon2`, `scrypt`, `pbkdf2`, `bcrypt`)
-//! - **Asymmetric cryptography** *(feature `asymmetric`)* — `ed25519`, `x25519`, `ecdsa`, `ecdh`, `sm2`, `x448` (zero-`alloc`), plus `rsa`, `ed448`, `hpke` (with `alloc`)
+//! - **Asymmetric cryptography** *(feature `asymmetric`)* — `ed25519`, `x25519`, `ed448`, `ecdsa`, `ecdh`, `sm2`, `x448` (zero-`alloc`), plus `rsa`, `hpke` (with `alloc`)
 //! - **Post-quantum cryptography** *(feature `pqc`)* — `ml_kem`, `ml_dsa`, `slh_dsa`
 //! - **PKI & Certificates** *(feature `pki`)* — `x509` at the crate root, plus `pki` (`asn1`, `pkcs7`, `pkcs12`, `cms`, `ocsp`, `cmp`, `crmf`, `ts`)
 //!
@@ -115,8 +116,8 @@ pub mod ecdsa;
 #[cfg(feature = "asymmetric")]
 #[cfg_attr(docsrs, doc(cfg(feature = "asymmetric")))]
 pub mod ed25519;
-#[cfg(all(feature = "asymmetric", feature = "alloc"))]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "asymmetric", feature = "alloc"))))]
+#[cfg(feature = "asymmetric")]
+#[cfg_attr(docsrs, doc(cfg(feature = "asymmetric")))]
 pub mod ed448;
 #[cfg(feature = "alloc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
@@ -292,11 +293,18 @@ mod auto_trait_tests {
             assert_auto_traits::<crate::ecdh::EcdhSharedSecret>();
         }
 
-        #[cfg(all(feature = "asymmetric", feature = "alloc"))]
+        #[cfg(feature = "asymmetric")]
         {
             assert_auto_traits::<crate::ed448::Ed448PrivateKey>();
             assert_auto_traits::<crate::ed448::Ed448PublicKey>();
             assert_auto_traits::<crate::ed448::Ed448Signature>();
+            assert_auto_traits::<crate::x25519::X25519EphemeralSecret>();
+            assert_auto_traits::<crate::x448::X448EphemeralSecret>();
+            assert_auto_traits::<crate::ecdh::EcdhEphemeralSecret>();
+        }
+
+        #[cfg(all(feature = "asymmetric", feature = "alloc"))]
+        {
             assert_auto_traits::<crate::rsa::RsaPrivateKey>();
             assert_auto_traits::<crate::rsa::RsaPublicKey>();
         }

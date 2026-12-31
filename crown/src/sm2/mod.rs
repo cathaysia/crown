@@ -133,6 +133,13 @@ pub struct Sm2Signature {
     s: Limbs,
 }
 
+impl core::hash::Hash for Sm2Signature {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.r.hash(state);
+        self.s.hash(state);
+    }
+}
+
 impl Sm2Signature {
     /// Construct a signature from big-endian `(r, s)` component bytes.
     /// Rejects empty slices, zero values, or oversized components.
@@ -210,6 +217,7 @@ impl Sm2Signature {
     /// Encode as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
     #[cfg(feature = "alloc")]
     #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+    #[must_use]
     pub fn to_der(&self) -> Vec<u8> {
         let mut tmp = [0u8; MAX_DER_SIG_LEN];
         let len = field::encode_der_sig_stack(&self.r, &self.s, MAX_FIELD_BYTES, &mut tmp);
@@ -250,6 +258,14 @@ impl Sm2Signature {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Sm2PublicKey {
     point: AffinePoint,
+}
+
+impl core::hash::Hash for Sm2PublicKey {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.point.x.hash(state);
+        self.point.y.hash(state);
+        self.point.infinity.hash(state);
+    }
 }
 
 impl core::fmt::Debug for Sm2PublicKey {
@@ -381,6 +397,8 @@ impl Drop for Sm2PrivateKey {
     }
 }
 
+impl zeroize::ZeroizeOnDrop for Sm2PrivateKey {}
+
 impl PartialEq for Sm2PrivateKey {
     fn eq(&self, other: &Self) -> bool {
         bool::from(field::limbs_eq(&self.d, &other.d, field::SM2.scalar.limbs))
@@ -454,6 +472,7 @@ impl Sm2PrivateKey {
     }
 
     /// Export the private scalar as 32 big-endian bytes wrapped in [`Zeroizing`].
+    #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<[u8; 32]> {
         let mut out = Zeroizing::new([0u8; 32]);
         field::to_be_bytes_padded(&self.d, &mut *out);
@@ -461,12 +480,14 @@ impl Sm2PrivateKey {
     }
 
     /// Derive the corresponding SM2-P-256 public key `[d]G`.
+    #[must_use]
     pub fn public_key(&self) -> Sm2PublicKey {
         let point = field::scalar_mul_base(&field::SM2, &self.d);
         Sm2PublicKey { point }
     }
 
     /// Sign `msg` under user identity `id`.
+    #[must_use = "result must be used"]
     pub fn sign(
         &self,
         msg: &[u8],
@@ -538,6 +559,7 @@ impl Sm2PrivateKey {
     }
 
     /// Sign `msg` under [`DEFAULT_ID`].
+    #[must_use = "result must be used"]
     pub fn sign_default_id(
         &self,
         msg: &[u8],

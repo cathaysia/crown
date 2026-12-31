@@ -57,7 +57,7 @@ pub unsafe extern "C" fn ml_dsa_keygen(
         };
         let pk = sk.public_key();
         let pkb = pk.to_bytes();
-        let skb = crown::core::Zeroizing::new(sk.to_bytes());
+        let skb = sk.to_bytes();
         // SAFETY: caller guarantees `public`/`private` hold `*public_len`/`*private_len` writable bytes.
         unsafe { write_two_buffers(&pkb, public, public_len, &skb, private, private_len) }
     })

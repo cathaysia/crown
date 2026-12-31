@@ -1,5 +1,5 @@
-//! ASN.1/DER support for the PKI modules ([`crate::x509`], [`crate::pkcs7`],
-//! [`crate::pkcs12`]).
+//! ASN.1/DER support for the PKI modules ([`crate::x509`], [`crate::pki::pkcs7`],
+//! [`crate::pki::pkcs12`]).
 //!
 //! - [`der`] provides the TLV reader/writer, including the tag helpers and
 //!   the `AlgorithmIdentifier` convenience encoder.

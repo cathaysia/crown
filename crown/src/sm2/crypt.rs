@@ -314,6 +314,7 @@ pub fn to_raw(ct: &Sm2Ciphertext) -> Vec<u8> {
 }
 
 /// Serialize components to the OpenSSL-compatible DER form.
+#[must_use]
 pub fn to_der(ct: &Sm2Ciphertext) -> Vec<u8> {
     let mut inner = Vec::new();
     inner.extend_from_slice(&crate::rsa::der::encode_integer(&ct.c1[..32]));
