@@ -28,7 +28,7 @@ pub(crate) use ffi_error::{
 };
 
 /// `CROWN_VERSION_MAJOR` / `MINOR` / `PATCH` live in `crown.h` and match
-/// [`crown_version`] (`0.35.0`). `CROWN_ABI_VERSION` is the stable C ABI generation.
+/// [`crown_version`]. `CROWN_ABI_VERSION` is the stable C ABI generation.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_abi_version() -> u32 {
     CROWN_ABI_VERSION

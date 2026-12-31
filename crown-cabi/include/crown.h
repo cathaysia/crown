@@ -11,13 +11,13 @@ extern "C" {
 #endif
 
 /**
- * Library version. Matches `crown_version()` ("0.35.0").
+ * Library version. Matches `crown_version()` ("0.35.0"). // x-release-please-version
  * `CROWN_ABI_VERSION` is the stable C ABI generation returned by
  * `crown_abi_version()`.
  */
-#define CROWN_VERSION_MAJOR 0
-#define CROWN_VERSION_MINOR 35
-#define CROWN_VERSION_PATCH 0
+#define CROWN_VERSION_MAJOR 0 /* x-release-please-major */
+#define CROWN_VERSION_MINOR 35 /* x-release-please-minor */
+#define CROWN_VERSION_PATCH 0 /* x-release-please-patch */
 #define CROWN_ABI_VERSION 1
 
 /**
@@ -2464,7 +2464,7 @@ int32_t crown_rsa_verify_digest(const struct RsaKeyHandle *key,
                                 uintptr_t sig_len);
 
 /**
- * NUL-terminated crown version string ("0.35.0").
+ * NUL-terminated crown version string matching `CARGO_PKG_VERSION`.
  */
 const char *crown_version(void);
 
