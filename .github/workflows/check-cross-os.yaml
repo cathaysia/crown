@@ -30,9 +30,10 @@ jobs:
         shell: bash
         run: |
           cargo clippy -p crown -- -Dwarnings
-          cargo clippy -p crown --features "asm-experimental,platform-cert" -- -Dwarnings
+          cargo clippy -p crown --features "full,asm-experimental,platform-cert,legacy" -- -Dwarnings
           cargo clippy -p crown --no-default-features -F asm -- -Dwarnings
-          cargo clippy -p crown --no-default-features --features "std,password,marshal,asymmetric,pqc,pki" -- -Dwarnings
+          cargo clippy -p crown --no-default-features --features "std,pki" -- -Dwarnings
+          cargo clippy -p crown --no-default-features --features full -- -Dwarnings
           cargo clippy -p crown-rustls -- -Dwarnings
           cargo clippy -p crown-rustls --features platform-cert -- -Dwarnings
           cargo clippy -p crown-rustls --no-default-features --features "std,tls12" -- -Dwarnings
@@ -41,10 +42,10 @@ jobs:
         env:
           CARGO_PROFILE_TEST_OPT_LEVEL: "2"
         run: |
-          cargo test -p crown --features "platform-cert,legacy"
+          cargo test -p crown --features "full,platform-cert,legacy"
           cargo test -p crown-rustls --features platform-cert
           cargo test -p crown-cabi
           cargo test -p crown-bin
       - name: check MSRV core::arch paths
         shell: bash
-        run: cargo +1.95.0 check -p crown --features platform-cert
+        run: cargo +1.95.0 check -p crown --features "full,platform-cert,legacy"

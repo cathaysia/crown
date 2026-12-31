@@ -67,11 +67,12 @@ jobs:
           cargo +1.95.0 check --workspace --tests --benches
           cargo clippy -- -Dwarnings
           cargo clippy --tests -- -Dwarnings
-          cargo clippy -p crown --tests --benches --features "std,password,marshal,asymmetric,pqc,pki,platform-cert,rand-core,legacy,asm-experimental" -- -Dwarnings
+          cargo clippy -p crown --tests --benches --features "full,platform-cert,rand-core,legacy,asm-experimental" -- -Dwarnings
           cargo clippy -p crown-rustls --all-targets --all-features -- -Dwarnings
           cargo clippy -p crown --no-default-features -- -Dwarnings
           cargo clippy -p crown --no-default-features -F alloc -- -Dwarnings
           cargo clippy -p crown --no-default-features -F std -- -Dwarnings
+          cargo clippy -p crown --no-default-features --features "std,pki" -- -Dwarnings
           RUSTDOCFLAGS="-D warnings" cargo doc -p crown -p crown-rustls --no-deps --all-features
       - name: ELF symbol hygiene check
         env:

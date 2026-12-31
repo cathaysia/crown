@@ -119,13 +119,13 @@ jobs:
           XWIN_CROSS_COMPILER: clang
         run: |
           cargo xwin build --target=${{ matrix.target }} -p crown
-          cargo xwin build --target=${{ matrix.target }} -p crown -F std
+          cargo xwin build --target=${{ matrix.target }} -p crown --features full
 
       - name: build package for ${{ matrix.target }}
         if: ${{ !contains(matrix.target, 'mips') && !contains(matrix.target, 'msvc') && !contains(matrix.target, 'none') }}
         run: |
           cross build --target=${{ matrix.target }} -p crown
-          cross build --target=${{ matrix.target }} -p crown -F std
+          cross build --target=${{ matrix.target }} -p crown --features full
 
       - name: build package for mips
         if: ${{ contains(matrix.target, 'mips') }}

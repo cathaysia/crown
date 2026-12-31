@@ -44,18 +44,23 @@ jobs:
           RUSTC_WRAPPER: "sccache"
           CARGO_PROFILE_TEST_OPT_LEVEL: "2"
         run: |
+          cargo check -p crown
+          cargo test -p crown
+          cargo test -p crown --doc
           cargo test --all
-          cargo +1.95.0 test -p crown --lib
-          cargo test -p crown --features "asm-experimental,platform-cert,legacy"
+          cargo +1.95.0 test -p crown --features full --lib
+          cargo test -p crown --features full
+          cargo test -p crown --features "full,asm-experimental,platform-cert,legacy"
+          cargo test -p crown --doc --features full
           cargo test -p crown-rustls --features platform-cert
-          cargo test -p crown --features "rand-core,legacy" --lib
-          cargo test -p crown --no-default-features --features "std,password,marshal,asymmetric,pqc,pki,rand-core,legacy" --lib
+          cargo test -p crown --features "full,rand-core,legacy" --lib
+          cargo test -p crown --no-default-features --features "std,pki" --lib
+          cargo test -p crown --no-default-features --features pki --lib
           cargo test --no-default-features
           cargo test --no-default-features -F alloc
           cargo test --no-default-features -F std
           cargo test -p crown --no-default-features -F asymmetric --lib
           cargo test -p crown --no-default-features -F pqc --lib
-          cargo test -p crown --no-default-features -F pki --lib
           cargo test -p crown --no-default-features -F legacy
           cargo test -p crown --no-default-features -F "alloc,legacy"
       - name: check cargo.lock changes
@@ -202,6 +207,6 @@ jobs:
           RUSTFLAGS: "-Zsanitizer=address"
           RUSTDOCFLAGS: "-Zsanitizer=address"
         run: |
-          cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p crown --lib --features "platform-cert,legacy"
+          cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p crown --lib --features "full,platform-cert,legacy"
           cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p crown-rustls --features platform-cert
           cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p crown-cabi

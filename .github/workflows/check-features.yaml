@@ -38,7 +38,9 @@ jobs:
           cargo hack clippy -p crown --feature-powerset --depth 2 --no-dev-deps -- -D warnings
           cargo hack clippy -p crown --no-dev-deps -- -D warnings
           cargo hack clippy -p crown --all-features --no-dev-deps -- -D warnings
+          cargo hack clippy -p crown --no-default-features --features "std,pki" --no-dev-deps -- -D warnings
+          cargo hack clippy -p crown --features full --no-dev-deps -- -D warnings
           cargo hack clippy -p crown --no-default-features --features "alloc,asymmetric,pqc,pki,legacy" --no-dev-deps -- -D warnings
           cargo hack clippy -p crown --no-default-features --features "std,password,marshal,asymmetric,pqc,pki,legacy,rand-core" --no-dev-deps -- -D warnings
-          cargo hack clippy -p crown --features "legacy,rand-core,asm-experimental" --no-dev-deps -- -D warnings
+          cargo hack clippy -p crown --features "full,legacy,rand-core,asm-experimental" --no-dev-deps -- -D warnings
           cargo hack clippy -p crown-rustls --feature-powerset --depth 2 --no-dev-deps -- -D warnings

@@ -163,4 +163,4 @@ jobs:
         run: |
           export CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_LINKER=s390x-linux-gnu-gcc
           export CARGO_TARGET_S390X_UNKNOWN_LINUX_GNU_RUNNER="qemu-s390x -L /usr/s390x-linux-gnu"
-          cargo test -p crown --target s390x-unknown-linux-gnu --lib --features "platform-cert,legacy"
+          cargo test -p crown --target s390x-unknown-linux-gnu --lib --features "full,platform-cert,legacy"
