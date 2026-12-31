@@ -901,7 +901,9 @@ impl KeyAgreeRecipientInfo {
         originator_inner.expect_end()?;
         let ukm = if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(1) {
             let mut inner = seq.read_explicit(1)?;
-            Some(inner.read_octet_string()?.to_vec())
+            let value = inner.read_octet_string()?.to_vec();
+            inner.expect_end()?;
+            Some(value)
         } else {
             None
         };
@@ -1119,6 +1121,7 @@ fn parse_originator_public_key(
             Some(params) => {
                 let mut reader = Reader::new(params);
                 let curve_oid = reader.read_oid()?;
+                reader.expect_end()?;
                 if curve_oid.matches(oid::OID_SECP256R1) {
                     CurveId::P256
                 } else if curve_oid.matches(oid::OID_SECP384R1) {

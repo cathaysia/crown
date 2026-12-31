@@ -260,7 +260,7 @@ impl V2Form {
     /// Parse the `V2Form` fields (no surrounding `SEQUENCE`).
     pub fn parse_fields(mut seq: Reader<'_>) -> CryptoResult<Self> {
         let mut form = V2Form::default();
-        if seq.peek_tag()? == der::SEQUENCE {
+        if !seq.is_empty() && seq.peek_tag()? == der::SEQUENCE {
             form.issuer_name = Some(parse_general_names_in(&mut seq)?);
         }
         while !seq.is_empty() {
@@ -609,6 +609,9 @@ impl AttributeCertificate {
 
     /// Verify the signature with an issuer public key.
     pub fn verify_signature(&self, issuer: &PublicKey) -> CryptoResult<()> {
+        if self.info.signature != self.signature_algorithm {
+            return Err(CryptoError::AuthenticationFailed);
+        }
         let algorithm = SignatureAlgorithm::from_identifier(&self.signature_algorithm)?;
         algorithm.verify(issuer, &self.info_raw, &self.signature)
     }

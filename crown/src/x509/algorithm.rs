@@ -634,6 +634,7 @@ impl SignatureAlgorithm {
                     0 => {
                         let mut inner = seq.read_explicit(0)?;
                         let alg = AlgorithmIdentifier::parse(&mut inner)?;
+                        inner.expect_end()?;
                         hash =
                             Hash::from_oid(&alg.oid).ok_or(CryptoError::UnsupportedOperation(
                                 "x509: unsupported PSS hash algorithm",
@@ -642,6 +643,7 @@ impl SignatureAlgorithm {
                     1 => {
                         let mut inner = seq.read_explicit(1)?;
                         let alg = AlgorithmIdentifier::parse(&mut inner)?;
+                        inner.expect_end()?;
                         if !alg.oid.matches(oid::OID_MGF1) {
                             return Err(CryptoError::UnsupportedOperation(
                                 "x509: unsupported PSS mask generation function",
@@ -653,6 +655,7 @@ impl SignatureAlgorithm {
                             .ok_or(CryptoError::PkiError("x509: missing MGF1 parameters"))?;
                         let mut inner = Reader::new(params);
                         let hash_alg = AlgorithmIdentifier::parse(&mut inner)?;
+                        inner.expect_end()?;
                         mgf_hash = Hash::from_oid(&hash_alg.oid).ok_or(
                             CryptoError::UnsupportedOperation(
                                 "x509: unsupported MGF1 hash algorithm",
@@ -663,6 +666,7 @@ impl SignatureAlgorithm {
                         const MAX_PSS_SALT_LEN: usize = 4096;
                         let mut inner = seq.read_explicit(2)?;
                         let value = inner.read_integer_i64()?;
+                        inner.expect_end()?;
                         salt_len = usize::try_from(value)
                             .ok()
                             .filter(|&len| len <= MAX_PSS_SALT_LEN)
@@ -671,6 +675,7 @@ impl SignatureAlgorithm {
                     3 => {
                         let mut inner = seq.read_explicit(3)?;
                         let value = inner.read_integer_i64()?;
+                        inner.expect_end()?;
                         if value != 1 {
                             return Err(CryptoError::UnsupportedOperation(
                                 "x509: unsupported PSS trailer field",
@@ -682,6 +687,8 @@ impl SignatureAlgorithm {
                     }
                 }
             }
+            seq.expect_end()?;
+            reader.expect_end()?;
         }
         if mgf_hash != hash {
             return Err(CryptoError::UnsupportedOperation(

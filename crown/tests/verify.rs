@@ -1870,4 +1870,53 @@ mod security_regressions {
             VerifyError::CertificateSignatureFailure
         );
     }
+
+    #[test]
+    fn excluded_dns_trailing_dot_cannot_bypass() {
+        let mut rng = TestRng(0xD07D_0001);
+        let root_key = ed_key(0x81);
+        let leaf_key = ed_key(0x82);
+        let root = CertificateBuilder::new(
+            Name::from_common_name("Excluded Dot Root"),
+            spki_of(&root_key),
+            SignatureAlgorithm::Ed25519,
+        )
+        .serial(vec![1])
+        .validity(t(2025), t(2035))
+        .issuer(Name::from_common_name("Excluded Dot Root"))
+        .extension(basic_constraints(true, None))
+        .extension(ca_ku(true))
+        .extension(name_constraints(
+            &[],
+            &[GeneralSubtree {
+                base: GeneralName::DnsName("evil.com".into()),
+                minimum: 0,
+                maximum: None,
+            }],
+        ))
+        .sign(&root_key, &mut rng)
+        .unwrap();
+        let leaf = CertificateBuilder::new(
+            Name::from_common_name("leaf"),
+            spki_of(&leaf_key),
+            SignatureAlgorithm::Ed25519,
+        )
+        .serial(vec![2])
+        .validity(t(2025), t(2035))
+        .issuer(root.subject().clone())
+        .extension(basic_constraints(false, None))
+        .extension(Extension::new(
+            ObjectIdentifier::from_static(oid::OID_SUBJECT_ALT_NAME),
+            false,
+            encode_general_names(&[GeneralName::DnsName("evil.com.".into())]),
+        ))
+        .sign(&root_key, &mut rng)
+        .unwrap();
+        let mut store = Store::new();
+        store.add_trusted_certificate(root);
+        assert_eq!(
+            verify_certificate(&store, &leaf, &VerifyOptions::at(now_2026())).unwrap_err(),
+            VerifyError::ExcludedViolation
+        );
+    }
 }

@@ -513,10 +513,89 @@ fn missing_eku_is_rejected() {
         "ts: TSA certificate has no extendedKeyUsage",
     ));
     assert_eq!(response.verify(&no_eku), expected);
-    // Even verifying against the real TSA certificate fails, because the
-    // token's own embedded signer certificate is located first.
-    assert_eq!(response.verify(&certificate("ts_tsa.pem")), expected);
+    // The embedded signer is not the supplied TSA, so verification must not
+    // accept (or even evaluate) that attacker-controlled certificate.
+    assert_eq!(
+        response.verify(&certificate("ts_tsa.pem")),
+        Err(CryptoError::PkiError(
+            "ts: embedded signer certificate does not match the supplied TSA"
+        ))
+    );
     assert_eq!(response.verify_request(&no_eku, &request), expected);
+}
+
+#[test]
+fn forged_response_with_attacker_tsa_cert_is_rejected() {
+    let rng = &mut TestRng(11);
+    let trusted = certificate("ts_tsa.pem");
+    let attacker_key =
+        PrivateKey::Ed25519(crown::ed25519::Ed25519PrivateKey::from_bytes([0xA7; 32]));
+    let extensions = vec![
+        Extension::new(
+            crown::pki::asn1::oid::ObjectIdentifier::new(oid::OID_BASIC_CONSTRAINTS).unwrap(),
+            true,
+            BasicConstraints {
+                ca: false,
+                ..Default::default()
+            }
+            .encode(),
+        ),
+        Extension::new(
+            crown::pki::asn1::oid::ObjectIdentifier::new(oid::OID_KEY_USAGE).unwrap(),
+            true,
+            KeyUsage {
+                digital_signature: true,
+                ..Default::default()
+            }
+            .encode(),
+        ),
+        Extension::new(
+            crown::pki::asn1::oid::ObjectIdentifier::new(oid::OID_EXTENDED_KEY_USAGE).unwrap(),
+            true,
+            ExtendedKeyUsage {
+                purposes: vec![crown::pki::asn1::oid::ObjectIdentifier::new(
+                    oid::OID_KP_TIME_STAMPING,
+                )
+                .unwrap()],
+            }
+            .encode(),
+        ),
+    ];
+    let attacker = Certificate::self_signed(
+        Name::from_common_name("attacker TSA"),
+        SignatureAlgorithm::Ed25519,
+        &attacker_key,
+        crown::pki::asn1::time::Asn1Time::new(2026, 1, 1, 0, 0, 0, true).unwrap(),
+        crown::pki::asn1::time::Asn1Time::new(2046, 1, 1, 0, 0, 0, true).unwrap(),
+        extensions,
+        rng,
+    )
+    .unwrap();
+    let signer = TimeStampSigner::new(
+        attacker.clone(),
+        attacker_key,
+        Vec::new(),
+        SignatureAlgorithm::Ed25519,
+    );
+    let request = TimeStampReq::for_data(PAYLOAD, Hash::Sha256, true).unwrap();
+    let response = signer
+        .reply(&request, policy(), &[0x01], sample_time(), None, rng)
+        .unwrap();
+    // Valid under the attacker's own timeStamping certificate...
+    response.verify(&attacker).unwrap();
+    // ...but an embedded attacker TSA must not verify against the real TSA.
+    assert_eq!(
+        response.verify(&trusted),
+        Err(CryptoError::PkiError(
+            "ts: embedded signer certificate does not match the supplied TSA"
+        ))
+    );
+    assert_eq!(
+        response.verify_request(&trusted, &request),
+        Err(CryptoError::PkiError(
+            "ts: embedded signer certificate does not match the supplied TSA"
+        ))
+    );
 }
 
 #[test]

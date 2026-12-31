@@ -135,7 +135,10 @@ fn certs_only_pkcs7_parses() {
     };
     assert!(signed_data.signer_infos.is_empty());
     assert_eq!(signed_data.certificates.len(), 2);
-    assert!(signed_data.verify(None).is_ok());
+    assert_eq!(
+        signed_data.verify(None),
+        Err(CryptoError::PkiError("pkcs7: no signers"))
+    );
 }
 
 #[test]

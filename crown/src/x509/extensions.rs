@@ -387,6 +387,10 @@ impl KeyUsage {
     }
 }
 
+fn arcs_eq(left: &[u64], right: &[u64]) -> bool {
+    left == right
+}
+
 /// `ExtKeyUsageSyntax ::= SEQUENCE OF KeyPurposeId`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ExtendedKeyUsage {
@@ -404,6 +408,9 @@ impl ExtendedKeyUsage {
             purposes.push(seq.read_oid()?);
         }
         reader.expect_end()?;
+        if purposes.is_empty() {
+            return Err(CryptoError::PkiError("x509: empty extended key usage"));
+        }
         Ok(ExtendedKeyUsage { purposes })
     }
 
@@ -416,11 +423,17 @@ impl ExtendedKeyUsage {
         der::sequence(&content)
     }
 
-    /// Whether `arcs` is present, treating `anyExtendedKeyUsage` as a match.
+    /// Whether `arcs` is present.
+    ///
+    /// `anyExtendedKeyUsage` satisfies ordinary purposes, but never
+    /// `id-kp-OCSPSigning` or `id-kp-timeStamping` (RFC 6960 / RFC 3161).
     pub fn contains(&self, arcs: &[u64]) -> bool {
-        self.purposes
-            .iter()
-            .any(|oid| oid.matches(arcs) || oid.matches(oid::OID_ANY_EXTENDED_KEY_USAGE))
+        let any_satisfies =
+            !arcs_eq(arcs, oid::OID_KP_OCSP_SIGNING) && !arcs_eq(arcs, oid::OID_KP_TIME_STAMPING);
+        self.purposes.iter().any(|purpose| {
+            purpose.matches(arcs)
+                || (any_satisfies && purpose.matches(oid::OID_ANY_EXTENDED_KEY_USAGE))
+        })
     }
 }
 
@@ -474,14 +487,14 @@ impl GeneralName {
         };
         Ok(match (tag.number, tag.constructed) {
             (0, true) => {
+                // otherName [0] IMPLICIT OtherName: the context tag replaces
+                // the OtherName SEQUENCE, so the contents are type-id followed
+                // by value [0] EXPLICIT ANY (no nested SEQUENCE).
                 let mut inner = Reader::new(content);
-                let mut seq = inner.read_sequence()?;
-                let oid = seq.read_oid()?;
-                let (_, value) = seq.read_tlv()?;
-                GeneralName::OtherName {
-                    oid,
-                    value: value.to_vec(),
-                }
+                let oid = inner.read_oid()?;
+                let value = inner.read_raw_tlv()?.to_vec();
+                inner.expect_end()?;
+                GeneralName::OtherName { oid, value }
             }
             (1, false) => GeneralName::Rfc822Name(text(content)?),
             (2, false) => GeneralName::DnsName(text(content)?),
@@ -507,7 +520,7 @@ impl GeneralName {
             GeneralName::OtherName { oid, value } => {
                 let mut content = der::oid(oid);
                 content.extend_from_slice(value);
-                der::implicit(0, true, &der::sequence(&content))
+                der::implicit(0, true, &content)
             }
             GeneralName::Rfc822Name(name) => der::implicit(1, false, name.as_bytes()),
             GeneralName::DnsName(name) => der::implicit(2, false, name.as_bytes()),
@@ -578,9 +591,15 @@ impl AuthorityKeyIdentifier {
                 0 => out.key_identifier = Some(seq.read_implicit(0, false)?.to_vec()),
                 1 => out.authority_cert_issuer = Some(seq.read_implicit(1, true)?.to_vec()),
                 2 => {
+                    // [2] IMPLICIT INTEGER: the tag replaces the INTEGER tag,
+                    // so the contents are the raw integer octets.
                     let content = seq.read_implicit(2, false)?;
-                    let mut inner = Reader::new(content);
-                    out.authority_cert_serial = Some(inner.read_integer()?.to_vec());
+                    if content.is_empty() || content[0] & 0x80 != 0 {
+                        return Err(CryptoError::PkiError(
+                            "x509: invalid authorityCertSerialNumber",
+                        ));
+                    }
+                    out.authority_cert_serial = Some(content.to_vec());
                 }
                 _ => return Err(CryptoError::PkiError("x509: invalid authority key id")),
             }
@@ -599,7 +618,7 @@ impl AuthorityKeyIdentifier {
             content.extend_from_slice(&der::implicit(1, true, issuer));
         }
         if let Some(serial) = &self.authority_cert_serial {
-            content.extend_from_slice(&der::implicit(2, false, &der::integer(serial)));
+            content.extend_from_slice(&der::implicit(2, false, serial));
         }
         der::sequence(&content)
     }
@@ -645,7 +664,11 @@ impl DistributionPoint {
     /// Whether the given RFC 5280 reason bit is set (or no reasons are
     /// restricted).
     pub fn has_reason(&self, bit: u16) -> bool {
-        self.reasons.is_none_or(|reasons| reasons & (1 << bit) != 0)
+        if bit >= 16 {
+            return false;
+        }
+        self.reasons
+            .is_none_or(|reasons| reasons & (1u16 << bit) != 0)
     }
 }
 
@@ -682,7 +705,7 @@ impl CrlDistributionPoints {
                         let (unused, data) = content
                             .split_first()
                             .ok_or(CryptoError::PkiError("x509: invalid reason flags"))?;
-                        parsed.reasons = Some(bit_string_bits(*unused, data));
+                        parsed.reasons = Some(bit_string_bits(*unused, data)?);
                     }
                     (der::Class::ContextSpecific, 2) => {
                         let mut inner = point.read_implicit_constructed(2)?;
@@ -1421,7 +1444,13 @@ fn ends_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
             .eq_ignore_ascii_case(needle.as_bytes())
 }
 
+fn strip_trailing_dns_dot(name: &str) -> &str {
+    name.strip_suffix('.').unwrap_or(name)
+}
+
 fn dns_matches(constraint: &str, name: &str) -> bool {
+    let constraint = strip_trailing_dns_dot(constraint);
+    let name = strip_trailing_dns_dot(name);
     if name.is_empty() {
         return false;
     }
@@ -1457,6 +1486,8 @@ fn dns_matches_excluded(constraint: &str, name: &str) -> bool {
 /// Whether wildcard DNS pattern `wild` covers `target` (allocation-free ASCII
 /// case-insensitive).
 fn wildcard_dns_covers(wild: &str, target: &str) -> bool {
+    let wild = strip_trailing_dns_dot(wild);
+    let target = strip_trailing_dns_dot(target);
     if wild.is_empty() || target.is_empty() {
         return false;
     }
@@ -1505,8 +1536,13 @@ fn email_matches(constraint: &str, name: &str) -> bool {
     if constraint.is_empty() {
         return true;
     }
-    if constraint.contains('@') {
-        return name.eq_ignore_ascii_case(constraint);
+    if let Some((constraint_local, constraint_domain)) = constraint.rsplit_once('@') {
+        let Some((name_local, name_domain)) = name.rsplit_once('@') else {
+            return false;
+        };
+        // RFC 5280 §4.2.1.10: local-part is case-sensitive, domain is not.
+        return constraint_local == name_local
+            && constraint_domain.eq_ignore_ascii_case(name_domain);
     }
     let Some((_, host)) = name.rsplit_once('@') else {
         return false;
@@ -1575,7 +1611,20 @@ fn uri_matches(constraint: &str, name: &str) -> bool {
     let Some(host) = uri_host(name) else {
         return false;
     };
-    dns_matches(constraint, host)
+    // RFC 5280 §4.2.1.10: exact host match unless the constraint starts with '.'.
+    let constraint = strip_trailing_dns_dot(constraint);
+    let host = strip_trailing_dns_dot(host);
+    if host.is_empty() || constraint.is_empty() {
+        return false;
+    }
+    match constraint.strip_prefix('.') {
+        Some(suffix) => {
+            !suffix.is_empty()
+                && host.len() > constraint.len()
+                && ends_with_ignore_ascii_case(host, constraint)
+        }
+        None => host.eq_ignore_ascii_case(constraint),
+    }
 }
 
 fn directory_matches(constraint: &Name, name: &Name) -> bool {
@@ -1662,6 +1711,9 @@ impl NameConstraints {
             }
         }
         reader.expect_end()?;
+        if constraints.permitted.is_none() && constraints.excluded.is_none() {
+            return Err(CryptoError::PkiError("x509: empty name constraints"));
+        }
         Ok(constraints)
     }
 
@@ -1742,9 +1794,16 @@ impl NameConstraints {
 // ---------------------------------------------------------------------------
 
 fn integer_content(value: u32) -> Vec<u8> {
+    if value == 0 {
+        return alloc::vec![0];
+    }
     let bytes = value.to_be_bytes();
-    let start = bytes.iter().position(|&byte| byte != 0).unwrap_or(3);
-    bytes[start..].to_vec()
+    let start = bytes.iter().position(|&byte| byte != 0).unwrap_or(0);
+    let mut out = bytes[start..].to_vec();
+    if out[0] & 0x80 != 0 {
+        out.insert(0, 0);
+    }
+    out
 }
 
 /// `PolicyConstraints ::= SEQUENCE { requireExplicitPolicy [0] OPTIONAL,
@@ -2132,7 +2191,7 @@ impl IssuingDistributionPoint {
                     let (unused, data) = content.split_first().ok_or(CryptoError::PkiError(
                         "x509: invalid issuingDistributionPoint reasons",
                     ))?;
-                    point.only_some_reasons = Some(bit_string_bits(*unused, data));
+                    point.only_some_reasons = Some(bit_string_bits(*unused, data)?);
                 }
                 (der::Class::ContextSpecific, 4) => {
                     point.indirect_crl = implicit_boolean(&mut seq, 4)?;
@@ -2192,8 +2251,11 @@ impl IssuingDistributionPoint {
 
     /// Whether the given RFC 5280 reason bit is set.
     pub fn has_reason(&self, bit: u16) -> bool {
+        if bit >= 16 {
+            return false;
+        }
         self.only_some_reasons
-            .is_some_and(|reasons| reasons & (1 << bit) != 0)
+            .is_some_and(|reasons| reasons & (1u16 << bit) != 0)
     }
 }
 
@@ -2228,21 +2290,28 @@ fn parse_distribution_point_name(reader: &mut Reader<'_>) -> CryptoResult<Distri
     }
 }
 
-fn bit_string_bits(unused: u8, data: &[u8]) -> u16 {
+fn bit_string_bits(unused: u8, data: &[u8]) -> CryptoResult<u16> {
+    if unused > 7 || (data.is_empty() && unused != 0) {
+        return Err(CryptoError::PkiError("x509: invalid bit string"));
+    }
+    let mut masked = data.to_vec();
+    if unused > 0 {
+        let last = masked.len() - 1;
+        masked[last] &= 0xffu8 << unused;
+    }
     let mut bits = 0u16;
-    for (index, &byte) in data.iter().enumerate() {
+    for (index, &byte) in masked.iter().enumerate() {
         for bit in 0..8 {
             let position = index * 8 + bit;
             if position >= 16 {
-                return bits;
+                return Ok(bits);
             }
             if byte & (0x80 >> bit) != 0 {
                 bits |= 1 << position;
             }
         }
     }
-    let _ = unused;
-    bits
+    Ok(bits)
 }
 
 /// The content of an IMPLICIT BIT STRING for `bits` (unused count then
@@ -2266,7 +2335,7 @@ fn bit_string_bytes(bits: u16) -> Vec<u8> {
     let octets = highest / 8 + 1;
     let unused = (octets * 8 - (highest + 1)) as u8;
     let mut out = alloc::vec![unused];
-    for octet in (0..octets).rev() {
+    for octet in 0..octets {
         out.push(encode((bits >> (octet * 8)) & 0xff));
     }
     out
@@ -2275,21 +2344,28 @@ fn bit_string_bytes(bits: u16) -> Vec<u8> {
 /// Read an IMPLICIT INTEGER of at most four octets.
 fn implicit_u32(reader: &mut Reader<'_>, number: u32) -> CryptoResult<u32> {
     let content = reader.read_implicit(number, false)?;
-    if content.is_empty() || content.len() > 4 {
+    // Allow a leading 0x00 so a positive value with the high bit set
+    // (five content octets, e.g. 0x00 0x80 0x00 0x00 0x00) still fits in u32.
+    if content.is_empty() || content.len() > 5 || content[0] & 0x80 != 0 {
         return Err(CryptoError::PkiError("x509: invalid implicit integer"));
     }
-    Ok(content
-        .iter()
-        .fold(0u32, |value, &byte| (value << 8) | byte as u32))
+    let mut value = 0u32;
+    for &byte in content {
+        value = value
+            .checked_shl(8)
+            .and_then(|next| next.checked_add(u32::from(byte)))
+            .ok_or(CryptoError::PkiError("x509: invalid implicit integer"))?;
+    }
+    Ok(value)
 }
 
 /// Read an IMPLICIT BOOLEAN.
 fn implicit_boolean(reader: &mut Reader<'_>, number: u32) -> CryptoResult<bool> {
     let content = reader.read_implicit(number, false)?;
-    content
-        .first()
-        .map(|&byte| byte != 0)
-        .ok_or(CryptoError::PkiError("x509: invalid implicit boolean"))
+    if content.len() != 1 {
+        return Err(CryptoError::PkiError("x509: invalid implicit boolean"));
+    }
+    Ok(content[0] != 0)
 }
 
 /// `TLSFeature ::= SEQUENCE OF INTEGER`.

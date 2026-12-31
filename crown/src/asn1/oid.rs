@@ -72,13 +72,27 @@ impl ObjectIdentifier {
         let mut arcs = Vec::new();
         let mut value: u64 = 0;
         let mut started = false;
-        for &byte in content {
+        let mut subidentifier_start = true;
+        for (index, &byte) in content.iter().enumerate() {
+            // X.690: a completed base-128 subidentifier must be minimal (no
+            // leading 0x80). A final 0x80 still has the continuation bit set,
+            // so it is a truncated encoding rather than a finished arc.
+            if subidentifier_start && byte == 0x80 {
+                if index + 1 == content.len() {
+                    return Err(CryptoError::Asn1Error("asn1: truncated oid"));
+                }
+                return Err(CryptoError::Asn1Error(
+                    "asn1: non-minimal oid subidentifier",
+                ));
+            }
+            subidentifier_start = false;
             value = value
                 .checked_mul(128)
                 .and_then(|v| v.checked_add((byte & 0x7f) as u64))
                 .ok_or(CryptoError::Asn1Error("asn1: oid arc too large"))?;
             started = true;
             if byte & 0x80 == 0 {
+                subidentifier_start = true;
                 if arcs.is_empty() {
                     // The first subidentifier packs the first two arcs.
                     let (first, second) = if value < 40 {

@@ -313,6 +313,11 @@ impl Certificate {
         &self.tbs_raw
     }
 
+    /// Subject `Name` DER as stored in the TBS (not a re-encoding).
+    pub fn raw_subject_der(&self) -> Vec<u8> {
+        raw_tbs_name(&self.tbs_raw, false).unwrap_or_else(|| self.subject().encode())
+    }
+
     /// The outer signature algorithm identifier.
     pub fn signature_algorithm(&self) -> &AlgorithmIdentifier {
         &self.signature_algorithm
@@ -652,4 +657,24 @@ fn read_unique_id(reader: &mut Reader<'_>, number: u32) -> CryptoResult<Vec<u8>>
         return Err(CryptoError::PkiError("x509: unsupported unique id padding"));
     }
     Ok(data.to_vec())
+}
+
+/// Pull the issuer (`issuer == true`) or subject `Name` TLV out of a
+/// `TBSCertificate` without re-encoding it.
+fn raw_tbs_name(tbs_der: &[u8], issuer: bool) -> Option<Vec<u8>> {
+    let mut reader = Reader::new(tbs_der);
+    let mut seq = reader.read_sequence().ok()?;
+    if !seq.is_empty() && seq.peek_tag().ok()? == der::Tag::context_constructed(0) {
+        let mut inner = seq.read_explicit(0).ok()?;
+        inner.read_raw_tlv().ok()?;
+        inner.expect_end().ok()?;
+    }
+    seq.read_raw_tlv().ok()?;
+    seq.read_raw_tlv().ok()?;
+    let issuer_name = seq.read_raw_tlv().ok()?.to_vec();
+    if issuer {
+        return Some(issuer_name);
+    }
+    seq.read_raw_tlv().ok()?;
+    Some(seq.read_raw_tlv().ok()?.to_vec())
 }
