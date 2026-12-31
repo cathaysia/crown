@@ -28,7 +28,7 @@ fn variant_slh(name: &str) -> Option<crown::slh_dsa::SlhDsaVariant> {
 /// - When non-null, `public` and `private` must be valid for writing at least
 ///   `*public_len` and `*private_len` bytes respectively.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ml_dsa_keygen(
+pub unsafe extern "C" fn crown_ml_dsa_keygen(
     variant: u32,
     seed: *const u8,
     seed_len: usize,
@@ -53,7 +53,10 @@ pub unsafe extern "C" fn ml_dsa_keygen(
         };
         let sk = match crown::ml_dsa::MlDsaPrivateKey::from_seed(var, s) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         let pk = sk.public_key();
         let pkb = pk.to_bytes();
@@ -79,7 +82,7 @@ pub unsafe extern "C" fn ml_dsa_keygen(
 /// - `sig_len` must be valid for reading and writing `usize`.
 /// - When non-null, `sig` must be valid for writing at least `*sig_len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ml_dsa_sign(
+pub unsafe extern "C" fn crown_ml_dsa_sign(
     variant: u32,
     private: *const u8,
     private_len: usize,
@@ -104,7 +107,10 @@ pub unsafe extern "C" fn ml_dsa_sign(
         };
         let sk = match MlDsaPrivateKey::from_bytes(var, skb) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         let Some(msg) = (unsafe { optional_slice(msg, msg_len) }) else {
             return -1;
@@ -114,7 +120,10 @@ pub unsafe extern "C" fn ml_dsa_sign(
         };
         let out = match sk.sign(msg, ctx, None) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         // SAFETY: caller guarantees `sig` holds `*sig_len` writable bytes when non-null.
         unsafe { write_buffer(&out, sig, sig_len) }
@@ -131,7 +140,7 @@ pub unsafe extern "C" fn ml_dsa_sign(
 /// - `msg` and `ctx` must be valid for `msg_len` and `ctx_len` readable bytes
 ///   (or null when their respective length is `0`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ml_dsa_verify(
+pub unsafe extern "C" fn crown_ml_dsa_verify(
     variant: u32,
     public: *const u8,
     public_len: usize,
@@ -153,7 +162,10 @@ pub unsafe extern "C" fn ml_dsa_verify(
         };
         let pk = match MlDsaPublicKey::from_bytes(var, pkb) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         let Some(msg) = (unsafe { optional_slice(msg, msg_len) }) else {
             return -1;
@@ -167,7 +179,10 @@ pub unsafe extern "C" fn ml_dsa_verify(
         match pk.verify(msg, ctx, sig) {
             Ok(()) => 1,
             Err(crown::error::CryptoError::AuthenticationFailed) => 0,
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
@@ -186,7 +201,7 @@ pub unsafe extern "C" fn ml_dsa_verify(
 /// - When non-null, `public` and `private` must be valid for writing at least
 ///   `*public_len` and `*private_len` bytes respectively.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn slh_dsa_keygen(
+pub unsafe extern "C" fn crown_slh_dsa_keygen(
     name: *const u8,
     name_len: usize,
     seed: *const u8,
@@ -215,7 +230,10 @@ pub unsafe extern "C" fn slh_dsa_keygen(
         };
         let sk = match crown::slh_dsa::SlhDsaPrivateKey::from_seed(var, seed) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         let pk = sk.public_key();
         let pkb = pk.to_bytes();
@@ -241,7 +259,7 @@ pub unsafe extern "C" fn slh_dsa_keygen(
 /// - `sig_len` must be valid for reading and writing `usize`.
 /// - When non-null, `sig` must be valid for writing at least `*sig_len` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn slh_dsa_sign(
+pub unsafe extern "C" fn crown_slh_dsa_sign(
     name: *const u8,
     name_len: usize,
     private: *const u8,
@@ -273,7 +291,10 @@ pub unsafe extern "C" fn slh_dsa_sign(
         };
         let sk = match SlhDsaPrivateKey::from_bytes(var, skb) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         let Some(msg) = (unsafe { optional_slice(msg, msg_len) }) else {
             return -1;
@@ -283,7 +304,10 @@ pub unsafe extern "C" fn slh_dsa_sign(
         };
         let out = match sk.sign(msg, ctx, false) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         // SAFETY: caller guarantees `sig` holds `*sig_len` writable bytes when non-null.
         unsafe { write_buffer(&out, sig, sig_len) }
@@ -300,7 +324,7 @@ pub unsafe extern "C" fn slh_dsa_sign(
 /// - `msg` and `ctx` must be valid for `msg_len` and `ctx_len` readable bytes
 ///   (or null when their respective length is `0`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn slh_dsa_verify(
+pub unsafe extern "C" fn crown_slh_dsa_verify(
     name: *const u8,
     name_len: usize,
     public: *const u8,
@@ -329,7 +353,10 @@ pub unsafe extern "C" fn slh_dsa_verify(
         };
         let pk = match SlhDsaPublicKey::from_bytes(var, pkb) {
             Ok(v) => v,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         let Some(msg) = (unsafe { optional_slice(msg, msg_len) }) else {
             return -1;
@@ -343,7 +370,10 @@ pub unsafe extern "C" fn slh_dsa_verify(
         match pk.verify(msg, ctx, sig, false) {
             Ok(()) => 1,
             Err(crown::error::CryptoError::AuthenticationFailed) => 0,
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }

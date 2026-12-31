@@ -108,15 +108,15 @@ static void print_hostkey_fingerprint(LIBSSH2_SESSION *session) {
     if(!key)
         return;
 
-    hash = hash_new_sha256();
+    hash = crown_hash_new_sha256();
     if(!hash)
         return;
-    if(hash_write(hash, (const uint8_t *)key, key_len) != (int)key_len ||
-       hash_sum(hash, digest, sizeof(digest)) <= 0) {
-        hash_free(hash);
+    if(crown_hash_write(hash, (const uint8_t *)key, key_len) != (int)key_len ||
+       crown_hash_sum(hash, digest, sizeof(digest)) <= 0) {
+        crown_hash_free(hash);
         return;
     }
-    hash_free(hash);
+    crown_hash_free(hash);
 
     for(i = 0; i + 2 < sizeof(digest); i += 3) {
         unsigned int v = (unsigned int)digest[i] << 16 |

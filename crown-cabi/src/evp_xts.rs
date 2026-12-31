@@ -5,7 +5,7 @@ pub struct Xts(EvpXts);
 
 impl Xts {
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn xts_new_aes(key: *const u8, key_len: usize) -> *mut Self {
+    pub unsafe extern "C" fn crown_xts_new_aes(key: *const u8, key_len: usize) -> *mut Self {
         crate::ffi_catch(move || unsafe {
             let key_slice = match slice_from_raw_parts(key, key_len) {
                 Some(s) => s,
@@ -13,13 +13,16 @@ impl Xts {
             };
             match EvpXts::new_aes_xts(key_slice) {
                 Ok(x) => Box::into_raw(Box::new(Self(x))),
-                Err(_) => std::ptr::null_mut(),
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    std::ptr::null_mut()
+                }
             }
         })
     }
 
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn xts_new_sm4_gb(key: *const u8, key_len: usize) -> *mut Self {
+    pub unsafe extern "C" fn crown_xts_new_sm4_gb(key: *const u8, key_len: usize) -> *mut Self {
         crate::ffi_catch(move || unsafe {
             let key_slice = match slice_from_raw_parts(key, key_len) {
                 Some(s) => s,
@@ -27,13 +30,16 @@ impl Xts {
             };
             match EvpXts::new_sm4_xts_gb(key_slice) {
                 Ok(x) => Box::into_raw(Box::new(Self(x))),
-                Err(_) => std::ptr::null_mut(),
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    std::ptr::null_mut()
+                }
             }
         })
     }
 
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn xts_new_sm4(key: *const u8, key_len: usize) -> *mut Self {
+    pub unsafe extern "C" fn crown_xts_new_sm4(key: *const u8, key_len: usize) -> *mut Self {
         crate::ffi_catch(move || unsafe {
             let key_slice = match slice_from_raw_parts(key, key_len) {
                 Some(s) => s,
@@ -41,7 +47,10 @@ impl Xts {
             };
             match EvpXts::new_sm4_xts(key_slice) {
                 Ok(x) => Box::into_raw(Box::new(Self(x))),
-                Err(_) => std::ptr::null_mut(),
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    std::ptr::null_mut()
+                }
             }
         })
     }
@@ -55,7 +64,7 @@ impl Xts {
     /// - `tweak` must be valid for `tweak_len` readable bytes.
     /// - `data` must be valid for `data_len` writable bytes.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn xts_encrypt(
+    pub unsafe extern "C" fn crown_xts_encrypt(
         xts: *const Self,
         tweak: *const u8,
         tweak_len: usize,
@@ -75,7 +84,10 @@ impl Xts {
             };
             match xts.0.encrypt(tweak, data) {
                 Ok(()) => 0,
-                Err(_) => -1,
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    -1
+                }
             }
         })
     }
@@ -89,7 +101,7 @@ impl Xts {
     /// - `tweak` must be valid for `tweak_len` readable bytes.
     /// - `data` must be valid for `data_len` writable bytes.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn xts_decrypt(
+    pub unsafe extern "C" fn crown_xts_decrypt(
         xts: *const Self,
         tweak: *const u8,
         tweak_len: usize,
@@ -109,7 +121,10 @@ impl Xts {
             };
             match xts.0.decrypt(tweak, data) {
                 Ok(()) => 0,
-                Err(_) => -1,
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    -1
+                }
             }
         })
     }
@@ -117,10 +132,10 @@ impl Xts {
     /// Free an `Xts` handle. Passing null is a no-op.
     ///
     /// # Safety
-    /// `this` must be null or a pointer returned by `xts_new_*` that has not
+    /// `this` must be null or a pointer returned by `crown_xts_new_*` that has not
     /// already been freed.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn xts_free(this: *mut Self) {
+    pub unsafe extern "C" fn crown_xts_free(this: *mut Self) {
         crate::ffi_catch(move || {
             if !this.is_null() {
                 // SAFETY: caller transfers unique ownership of a live `Xts`.

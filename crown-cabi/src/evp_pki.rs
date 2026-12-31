@@ -38,8 +38,69 @@ pub struct Pkcs12 {
 fn crypto_result(result: crown::error::CryptoResult<()>) -> i32 {
     match result {
         Ok(()) => 1,
-        Err(crown::error::CryptoError::AuthenticationFailed) => 0,
-        Err(_) => -1,
+        Err(err) => {
+            let auth = matches!(err, crown::error::CryptoError::AuthenticationFailed);
+            crate::set_last_crypto_error(&err);
+            if auth {
+                0
+            } else {
+                -1
+            }
+        }
+    }
+}
+
+fn purpose_from_id(purpose: u32) -> Option<crown::x509::Purpose> {
+    use crown::x509::Purpose;
+    Some(match purpose {
+        0 => Purpose::Any,
+        1 => Purpose::SslServer,
+        2 => Purpose::SslClient,
+        3 => Purpose::SmimeSign,
+        4 => Purpose::SmimeEncrypt,
+        5 => Purpose::CodeSigning,
+        6 => Purpose::OcspHelper,
+        7 => Purpose::TimeStamping,
+        8 => Purpose::CrlSign,
+        _ => return None,
+    })
+}
+
+/// `flags` bits: 1 CRL check, 2 CRL check all, 4 policy check, 8 explicit
+/// policy, 16 inhibit anyPolicy, 32 x509 strict, 64 partial chain,
+/// 128 inhibit policy mapping.
+fn verify_flags_from_bits(flags: u32) -> crown::x509::VerifyFlags {
+    crown::x509::VerifyFlags {
+        crl_check: flags & 1 != 0,
+        crl_check_all: flags & 2 != 0,
+        policy_check: flags & 4 != 0,
+        explicit_policy: flags & 8 != 0,
+        inhibit_any_policy: flags & 16 != 0,
+        inhibit_map: flags & 128 != 0,
+        x509_strict: flags & 32 != 0,
+        partial_chain: flags & 64 != 0,
+    }
+}
+
+fn parse_crl_pem_or_der(data: &[u8]) -> crown::error::CryptoResult<CertificateList> {
+    if let Ok(text) = core::str::from_utf8(data) {
+        if text.contains("-----BEGIN") {
+            return CertificateList::from_pem(text);
+        }
+    }
+    CertificateList::parse(data)
+}
+
+fn checked_name<'a>(ptr: *const u8, len: usize) -> Result<&'a str, i32> {
+    let Some(bytes) = (unsafe { slice_from_raw_parts(ptr, len) }) else {
+        return Err(-1);
+    };
+    match core::str::from_utf8(bytes) {
+        Ok(text) => Ok(text),
+        Err(err) => {
+            crate::set_last_crypto_error(&crown::error::CryptoError::from(err));
+            Err(-1)
+        }
     }
 }
 
@@ -68,21 +129,24 @@ fn hash_from_id(id: u32) -> Option<Hash> {
 
 /// Parse a certificate from PEM or DER. Returns an opaque handle, or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_parse(data: *const u8, len: usize) -> *mut Certificate {
+pub unsafe extern "C" fn crown_certificate_parse(data: *const u8, len: usize) -> *mut Certificate {
     crate::ffi_catch(move || {
         let Some(data) = (unsafe { slice_from_raw_parts(data, len) }) else {
             return std::ptr::null_mut();
         };
         match parse_certificate(data) {
             Ok(certificate) => Box::into_raw(Box::new(Certificate(certificate))),
-            Err(_) => std::ptr::null_mut(),
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                std::ptr::null_mut()
+            }
         }
     })
 }
 
 /// Free a certificate handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_free(certificate: *mut Certificate) {
+pub unsafe extern "C" fn crown_certificate_free(certificate: *mut Certificate) {
     crate::ffi_catch(move || {
         if !certificate.is_null() {
             drop(unsafe { Box::from_raw(certificate) });
@@ -92,7 +156,7 @@ pub unsafe extern "C" fn certificate_free(certificate: *mut Certificate) {
 
 /// The DER encoding of the certificate.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_encode(
+pub unsafe extern "C" fn crown_certificate_encode(
     certificate: *const Certificate,
     out: *mut u8,
     out_len: *mut usize,
@@ -107,7 +171,7 @@ pub unsafe extern "C" fn certificate_encode(
 
 /// The PEM encoding of the certificate (with a trailing newline).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_to_pem(
+pub unsafe extern "C" fn crown_certificate_to_pem(
     certificate: *const Certificate,
     out: *mut u8,
     out_len: *mut usize,
@@ -122,7 +186,7 @@ pub unsafe extern "C" fn certificate_to_pem(
 
 /// The subject name in RFC 4514 form.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_subject(
+pub unsafe extern "C" fn crown_certificate_subject(
     certificate: *const Certificate,
     out: *mut u8,
     out_len: *mut usize,
@@ -138,7 +202,7 @@ pub unsafe extern "C" fn certificate_subject(
 
 /// The issuer name in RFC 4514 form.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_issuer(
+pub unsafe extern "C" fn crown_certificate_issuer(
     certificate: *const Certificate,
     out: *mut u8,
     out_len: *mut usize,
@@ -154,7 +218,7 @@ pub unsafe extern "C" fn certificate_issuer(
 
 /// The serial number magnitude (big-endian, without the sign octet).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_serial(
+pub unsafe extern "C" fn crown_certificate_serial(
     certificate: *const Certificate,
     out: *mut u8,
     out_len: *mut usize,
@@ -169,7 +233,7 @@ pub unsafe extern "C" fn certificate_serial(
 
 /// The validity window as Unix timestamps.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_validity(
+pub unsafe extern "C" fn crown_certificate_validity(
     certificate: *const Certificate,
     not_before: *mut i64,
     not_after: *mut i64,
@@ -193,7 +257,7 @@ pub unsafe extern "C" fn certificate_validity(
 /// Fingerprint with `hash`: 0=SHA-256, 1=SHA-1, 2=SHA-384, 3=SHA-512,
 /// 4=SHA3-256, 5=SM3, 6=RIPEMD-160, 7=MD5.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_fingerprint(
+pub unsafe extern "C" fn crown_certificate_fingerprint(
     certificate: *const Certificate,
     hash: u32,
     out: *mut u8,
@@ -208,14 +272,17 @@ pub unsafe extern "C" fn certificate_fingerprint(
         };
         match certificate.0.fingerprint(hash) {
             Ok(digest) => unsafe { write_buffer(&digest, out, out_len) },
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
 
 /// The DER `SubjectPublicKeyInfo` of the certificate.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_subject_public_key_info(
+pub unsafe extern "C" fn crown_certificate_subject_public_key_info(
     certificate: *const Certificate,
     out: *mut u8,
     out_len: *mut usize,
@@ -231,7 +298,7 @@ pub unsafe extern "C" fn certificate_subject_public_key_info(
 
 /// 1 when the subject equals the issuer, 0 otherwise.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_is_self_signed(certificate: *const Certificate) -> i32 {
+pub unsafe extern "C" fn crown_certificate_is_self_signed(certificate: *const Certificate) -> i32 {
     crate::ffi_catch(move || {
         let Some(certificate) = (unsafe { ref_from_ptr(certificate) }) else {
             return -1;
@@ -242,7 +309,7 @@ pub unsafe extern "C" fn certificate_is_self_signed(certificate: *const Certific
 
 /// 1 when the certificate has the CA basic constraint, 0 otherwise.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_is_ca(certificate: *const Certificate) -> i32 {
+pub unsafe extern "C" fn crown_certificate_is_ca(certificate: *const Certificate) -> i32 {
     crate::ffi_catch(move || {
         let Some(certificate) = (unsafe { ref_from_ptr(certificate) }) else {
             return -1;
@@ -253,7 +320,7 @@ pub unsafe extern "C" fn certificate_is_ca(certificate: *const Certificate) -> i
 
 /// Verify the certificate signature with the issuer's public key.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_verify_signature(
+pub unsafe extern "C" fn crown_certificate_verify_signature(
     certificate: *const Certificate,
     issuer: *const Certificate,
 ) -> i32 {
@@ -274,7 +341,7 @@ pub unsafe extern "C" fn certificate_verify_signature(
 ///
 /// `sm2_id` selects the SM2 identity; pass null for the GM/T default.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_verify(
+pub unsafe extern "C" fn crown_certificate_verify(
     certificate: *const Certificate,
     issuer: *const Certificate,
     now: i64,
@@ -299,14 +366,17 @@ pub unsafe extern "C" fn certificate_verify(
         };
         match result {
             Ok(()) => 1,
-            Err(_) => 0,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                0
+            }
         }
     })
 }
 
 /// Parse a CSR from PEM or DER.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn csr_parse(data: *const u8, len: usize) -> *mut Csr {
+pub unsafe extern "C" fn crown_csr_parse(data: *const u8, len: usize) -> *mut Csr {
     crate::ffi_catch(move || {
         let Some(data) = (unsafe { slice_from_raw_parts(data, len) }) else {
             return std::ptr::null_mut();
@@ -317,14 +387,17 @@ pub unsafe extern "C" fn csr_parse(data: *const u8, len: usize) -> *mut Csr {
         };
         match parsed {
             Ok(csr) => Box::into_raw(Box::new(Csr(csr))),
-            Err(_) => std::ptr::null_mut(),
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                std::ptr::null_mut()
+            }
         }
     })
 }
 
 /// Free a CSR handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn csr_free(csr: *mut Csr) {
+pub unsafe extern "C" fn crown_csr_free(csr: *mut Csr) {
     crate::ffi_catch(move || {
         if !csr.is_null() {
             drop(unsafe { Box::from_raw(csr) });
@@ -334,7 +407,11 @@ pub unsafe extern "C" fn csr_free(csr: *mut Csr) {
 
 /// The DER encoding of the CSR.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn csr_encode(csr: *const Csr, out: *mut u8, out_len: *mut usize) -> i32 {
+pub unsafe extern "C" fn crown_csr_encode(
+    csr: *const Csr,
+    out: *mut u8,
+    out_len: *mut usize,
+) -> i32 {
     crate::ffi_catch(move || {
         let Some(csr) = (unsafe { ref_from_ptr(csr) }) else {
             return -1;
@@ -345,7 +422,11 @@ pub unsafe extern "C" fn csr_encode(csr: *const Csr, out: *mut u8, out_len: *mut
 
 /// The subject name in RFC 4514 form.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn csr_subject(csr: *const Csr, out: *mut u8, out_len: *mut usize) -> i32 {
+pub unsafe extern "C" fn crown_csr_subject(
+    csr: *const Csr,
+    out: *mut u8,
+    out_len: *mut usize,
+) -> i32 {
     crate::ffi_catch(move || {
         let Some(csr) = (unsafe { ref_from_ptr(csr) }) else {
             return -1;
@@ -357,7 +438,7 @@ pub unsafe extern "C" fn csr_subject(csr: *const Csr, out: *mut u8, out_len: *mu
 
 /// The DER `SubjectPublicKeyInfo` of the CSR.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn csr_public_key_info(
+pub unsafe extern "C" fn crown_csr_public_key_info(
     csr: *const Csr,
     out: *mut u8,
     out_len: *mut usize,
@@ -373,7 +454,7 @@ pub unsafe extern "C" fn csr_public_key_info(
 
 /// Verify the CSR self-signature. `sm2_id` may be null for the GM/T default.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn csr_verify_signature(
+pub unsafe extern "C" fn crown_csr_verify_signature(
     csr: *const Csr,
     sm2_id: *const u8,
     sm2_id_len: usize,
@@ -396,7 +477,7 @@ pub unsafe extern "C" fn csr_verify_signature(
 
 /// Parse a CRL from PEM or DER.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crl_parse(data: *const u8, len: usize) -> *mut Crl {
+pub unsafe extern "C" fn crown_crl_parse(data: *const u8, len: usize) -> *mut Crl {
     crate::ffi_catch(move || {
         let Some(data) = (unsafe { slice_from_raw_parts(data, len) }) else {
             return std::ptr::null_mut();
@@ -407,14 +488,17 @@ pub unsafe extern "C" fn crl_parse(data: *const u8, len: usize) -> *mut Crl {
         };
         match parsed {
             Ok(crl) => Box::into_raw(Box::new(Crl(crl))),
-            Err(_) => std::ptr::null_mut(),
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                std::ptr::null_mut()
+            }
         }
     })
 }
 
 /// Free a CRL handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crl_free(crl: *mut Crl) {
+pub unsafe extern "C" fn crown_crl_free(crl: *mut Crl) {
     crate::ffi_catch(move || {
         if !crl.is_null() {
             drop(unsafe { Box::from_raw(crl) });
@@ -424,7 +508,11 @@ pub unsafe extern "C" fn crl_free(crl: *mut Crl) {
 
 /// The DER encoding of the CRL.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crl_encode(crl: *const Crl, out: *mut u8, out_len: *mut usize) -> i32 {
+pub unsafe extern "C" fn crown_crl_encode(
+    crl: *const Crl,
+    out: *mut u8,
+    out_len: *mut usize,
+) -> i32 {
     crate::ffi_catch(move || {
         let Some(crl) = (unsafe { ref_from_ptr(crl) }) else {
             return -1;
@@ -435,7 +523,11 @@ pub unsafe extern "C" fn crl_encode(crl: *const Crl, out: *mut u8, out_len: *mut
 
 /// The issuer name in RFC 4514 form.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crl_issuer(crl: *const Crl, out: *mut u8, out_len: *mut usize) -> i32 {
+pub unsafe extern "C" fn crown_crl_issuer(
+    crl: *const Crl,
+    out: *mut u8,
+    out_len: *mut usize,
+) -> i32 {
     crate::ffi_catch(move || {
         let Some(crl) = (unsafe { ref_from_ptr(crl) }) else {
             return -1;
@@ -448,7 +540,7 @@ pub unsafe extern "C" fn crl_issuer(crl: *const Crl, out: *mut u8, out_len: *mut
 /// Verify the CRL signature with the issuer certificate. `sm2_id` may be
 /// null for the GM/T default.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crl_verify_signature(
+pub unsafe extern "C" fn crown_crl_verify_signature(
     crl: *const Crl,
     issuer: *const Certificate,
     sm2_id: *const u8,
@@ -475,7 +567,7 @@ pub unsafe extern "C" fn crl_verify_signature(
 
 /// 1 when `serial` (big-endian magnitude) is listed in the CRL, 0 when not.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn crl_is_revoked(
+pub unsafe extern "C" fn crown_crl_is_revoked(
     crl: *const Crl,
     serial: *const u8,
     serial_len: usize,
@@ -503,21 +595,24 @@ fn parse_pkcs7(data: &[u8]) -> crown::error::CryptoResult<InnerPkcs7> {
 
 /// Parse a PKCS#7 / CMS object from PEM or DER.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs7_parse(data: *const u8, len: usize) -> *mut Pkcs7 {
+pub unsafe extern "C" fn crown_pkcs7_parse(data: *const u8, len: usize) -> *mut Pkcs7 {
     crate::ffi_catch(move || {
         let Some(data) = (unsafe { slice_from_raw_parts(data, len) }) else {
             return std::ptr::null_mut();
         };
         match parse_pkcs7(data) {
             Ok(pkcs7) => Box::into_raw(Box::new(Pkcs7(pkcs7))),
-            Err(_) => std::ptr::null_mut(),
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                std::ptr::null_mut()
+            }
         }
     })
 }
 
 /// Free a PKCS#7 handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs7_free(pkcs7: *mut Pkcs7) {
+pub unsafe extern "C" fn crown_pkcs7_free(pkcs7: *mut Pkcs7) {
     crate::ffi_catch(move || {
         if !pkcs7.is_null() {
             drop(unsafe { Box::from_raw(pkcs7) });
@@ -527,7 +622,7 @@ pub unsafe extern "C" fn pkcs7_free(pkcs7: *mut Pkcs7) {
 
 /// 1 when the object is CMS SignedData, 0 otherwise.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs7_is_signed_data(pkcs7: *const Pkcs7) -> i32 {
+pub unsafe extern "C" fn crown_pkcs7_is_signed_data(pkcs7: *const Pkcs7) -> i32 {
     crate::ffi_catch(move || {
         let Some(pkcs7) = (unsafe { ref_from_ptr(pkcs7) }) else {
             return -1;
@@ -538,7 +633,7 @@ pub unsafe extern "C" fn pkcs7_is_signed_data(pkcs7: *const Pkcs7) -> i32 {
 
 /// Number of signers, or -1 when the object is not SignedData.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs7_signer_count(pkcs7: *const Pkcs7) -> i64 {
+pub unsafe extern "C" fn crown_pkcs7_signer_count(pkcs7: *const Pkcs7) -> i64 {
     crate::ffi_catch(move || {
         let Some(pkcs7) = (unsafe { ref_from_ptr(pkcs7) }) else {
             return -1;
@@ -552,7 +647,7 @@ pub unsafe extern "C" fn pkcs7_signer_count(pkcs7: *const Pkcs7) -> i64 {
 
 /// Number of embedded certificates, or -1 when not SignedData.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs7_certificate_count(pkcs7: *const Pkcs7) -> i64 {
+pub unsafe extern "C" fn crown_pkcs7_certificate_count(pkcs7: *const Pkcs7) -> i64 {
     crate::ffi_catch(move || {
         let Some(pkcs7) = (unsafe { ref_from_ptr(pkcs7) }) else {
             return -1;
@@ -566,7 +661,10 @@ pub unsafe extern "C" fn pkcs7_certificate_count(pkcs7: *const Pkcs7) -> i64 {
 
 /// Clone the embedded certificate at `index` into a new handle, or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs7_certificate(pkcs7: *const Pkcs7, index: usize) -> *mut Certificate {
+pub unsafe extern "C" fn crown_pkcs7_certificate(
+    pkcs7: *const Pkcs7,
+    index: usize,
+) -> *mut Certificate {
     crate::ffi_catch(move || {
         let Some(pkcs7) = (unsafe { ref_from_ptr(pkcs7) }) else {
             return std::ptr::null_mut();
@@ -583,7 +681,7 @@ pub unsafe extern "C" fn pkcs7_certificate(pkcs7: *const Pkcs7, index: usize) ->
 
 /// The encapsulated content (fails for detached signatures).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs7_content(
+pub unsafe extern "C" fn crown_pkcs7_content(
     pkcs7: *const Pkcs7,
     out: *mut u8,
     out_len: *mut usize,
@@ -595,7 +693,10 @@ pub unsafe extern "C" fn pkcs7_content(
         match &pkcs7.0 {
             InnerPkcs7::SignedData(data) => match data.content(None) {
                 Ok(content) => unsafe { write_buffer(content, out, out_len) },
-                Err(_) => -1,
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    -1
+                }
             },
             InnerPkcs7::Data(content) => unsafe { write_buffer(content, out, out_len) },
             InnerPkcs7::Other(_) | _ => -1,
@@ -607,7 +708,7 @@ pub unsafe extern "C" fn pkcs7_content(
 /// `detached`; pass null for attached content. `sm2_id` may be null for the
 /// GM/T default. Returns 1 verified, 0 not, -1 on error.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs7_verify(
+pub unsafe extern "C" fn crown_pkcs7_verify(
     pkcs7: *const Pkcs7,
     detached: *const u8,
     detached_len: usize,
@@ -637,16 +738,19 @@ pub unsafe extern "C" fn pkcs7_verify(
         };
         match result {
             Ok(()) => 1,
-            Err(_) => 0,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                0
+            }
         }
     })
 }
 
 /// Parse a PKCS#12 PFX (DER or PEM) with its password. Shrouded key bags are
 /// decrypted with the password; the MAC is verified when present and its
-/// result is exposed through `pkcs12_mac_verified`.
+/// result is exposed through `crown_pkcs12_mac_verified`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs12_parse(
+pub unsafe extern "C" fn crown_pkcs12_parse(
     data: *const u8,
     len: usize,
     password: *const u8,
@@ -680,7 +784,10 @@ pub unsafe extern "C" fn pkcs12_parse(
                             bag: Bag::Key(key),
                             attributes: bag.attributes.clone(),
                         }),
-                        Err(_) => return std::ptr::null_mut(),
+                        Err(err) => {
+                            crate::set_last_crypto_error(&err);
+                            return std::ptr::null_mut();
+                        }
                     }
                 }
                 _ => decoded.push(bag),
@@ -695,7 +802,7 @@ pub unsafe extern "C" fn pkcs12_parse(
 
 /// Free a PKCS#12 handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs12_free(pkcs12: *mut Pkcs12) {
+pub unsafe extern "C" fn crown_pkcs12_free(pkcs12: *mut Pkcs12) {
     crate::ffi_catch(move || {
         if !pkcs12.is_null() {
             drop(unsafe { Box::from_raw(pkcs12) });
@@ -706,7 +813,7 @@ pub unsafe extern "C" fn pkcs12_free(pkcs12: *mut Pkcs12) {
 /// 1 when the PFX MAC verified, 0 when there is no MAC, -1 when it did not
 /// verify.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs12_mac_verified(pkcs12: *const Pkcs12) -> i32 {
+pub unsafe extern "C" fn crown_pkcs12_mac_verified(pkcs12: *const Pkcs12) -> i32 {
     crate::ffi_catch(move || {
         let Some(pkcs12) = (unsafe { ref_from_ptr(pkcs12) }) else {
             return -1;
@@ -721,7 +828,7 @@ pub unsafe extern "C" fn pkcs12_mac_verified(pkcs12: *const Pkcs12) -> i32 {
 
 /// Number of bags in the PFX.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs12_bag_count(pkcs12: *const Pkcs12) -> i64 {
+pub unsafe extern "C" fn crown_pkcs12_bag_count(pkcs12: *const Pkcs12) -> i64 {
     crate::ffi_catch(move || {
         let Some(pkcs12) = (unsafe { ref_from_ptr(pkcs12) }) else {
             return -1;
@@ -733,7 +840,7 @@ pub unsafe extern "C" fn pkcs12_bag_count(pkcs12: *const Pkcs12) -> i64 {
 /// Kind of the bag at `index`: 0 certificate, 1 private key, 2 CRL,
 /// 3 secret, 4 safeContents, 5 other; -1 on error.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs12_bag_kind(pkcs12: *const Pkcs12, index: usize) -> i32 {
+pub unsafe extern "C" fn crown_pkcs12_bag_kind(pkcs12: *const Pkcs12, index: usize) -> i32 {
     crate::ffi_catch(move || {
         let Some(pkcs12) = (unsafe { ref_from_ptr(pkcs12) }) else {
             return -1;
@@ -754,7 +861,7 @@ pub unsafe extern "C" fn pkcs12_bag_kind(pkcs12: *const Pkcs12, index: usize) ->
 /// small (required length written to `*out_len`), -1 error (including null
 /// `out_len`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs12_bag_friendly_name(
+pub unsafe extern "C" fn crown_pkcs12_bag_friendly_name(
     pkcs12: *const Pkcs12,
     index: usize,
     out: *mut u8,
@@ -783,7 +890,7 @@ pub unsafe extern "C" fn pkcs12_bag_friendly_name(
 
 /// Clone the certificate bag at `index` into a new handle, or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs12_bag_certificate(
+pub unsafe extern "C" fn crown_pkcs12_bag_certificate(
     pkcs12: *const Pkcs12,
     index: usize,
 ) -> *mut Certificate {
@@ -802,7 +909,7 @@ pub unsafe extern "C" fn pkcs12_bag_certificate(
 
 /// Clone the CRL bag at `index` into a new handle, or null.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs12_bag_crl(pkcs12: *const Pkcs12, index: usize) -> *mut Crl {
+pub unsafe extern "C" fn crown_pkcs12_bag_crl(pkcs12: *const Pkcs12, index: usize) -> *mut Crl {
     crate::ffi_catch(move || {
         let Some(pkcs12) = (unsafe { ref_from_ptr(pkcs12) }) else {
             return std::ptr::null_mut();
@@ -816,7 +923,7 @@ pub unsafe extern "C" fn pkcs12_bag_crl(pkcs12: *const Pkcs12, index: usize) -> 
 
 /// The PKCS#8 DER of the key bag at `index`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs12_bag_private_key(
+pub unsafe extern "C" fn crown_pkcs12_bag_private_key(
     pkcs12: *const Pkcs12,
     index: usize,
     out: *mut u8,
@@ -838,7 +945,7 @@ pub unsafe extern "C" fn pkcs12_bag_private_key(
 
 /// Decrypt a PKCS#8 `EncryptedPrivateKeyInfo` DER, writing plain PKCS#8 DER.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs8_decrypt(
+pub unsafe extern "C" fn crown_pkcs8_decrypt(
     data: *const u8,
     len: usize,
     password: *const u8,
@@ -856,7 +963,10 @@ pub unsafe extern "C" fn pkcs8_decrypt(
         let encrypted = match core::str::from_utf8(data) {
             Ok(text) if text.contains("-----BEGIN") => match pem::parse_first(text) {
                 Ok(block) => crown::x509::EncryptedPrivateKeyInfo::parse(&block.data),
-                Err(_) => return -1,
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    return -1;
+                }
             },
             _ => crown::x509::EncryptedPrivateKeyInfo::parse(data),
         };
@@ -868,7 +978,10 @@ pub unsafe extern "C" fn pkcs8_decrypt(
                 let encoded = zeroize::Zeroizing::new(info.encode());
                 unsafe { write_buffer(&encoded, out, out_len) }
             }
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
@@ -876,7 +989,7 @@ pub unsafe extern "C" fn pkcs8_decrypt(
 /// Encrypt PKCS#8 DER with PBES2. `cipher`: 0=AES-128-CBC, 1=AES-192-CBC,
 /// 2=AES-256-CBC, 3=3DES.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs8_encrypt(
+pub unsafe extern "C" fn crown_pkcs8_encrypt(
     data: *const u8,
     len: usize,
     password: *const u8,
@@ -904,14 +1017,17 @@ pub unsafe extern "C" fn pkcs8_encrypt(
         let mut rng = OsRng;
         match encrypt_private_key(data, password, cipher, iterations, &mut rng) {
             Ok(encrypted) => unsafe { write_buffer(&encrypted.encode(), out, out_len) },
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
 
 /// The DER `SubjectPublicKeyInfo` of a PKCS#8 key.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pkcs8_public_key_info(
+pub unsafe extern "C" fn crown_pkcs8_public_key_info(
     data: *const u8,
     len: usize,
     out: *mut u8,
@@ -924,7 +1040,10 @@ pub unsafe extern "C" fn pkcs8_public_key_info(
         let parsed = match core::str::from_utf8(data) {
             Ok(text) if text.contains("-----BEGIN") => match pem::parse_first(text) {
                 Ok(block) => PrivateKeyInfo::parse(&block.data),
-                Err(_) => return -1,
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    return -1;
+                }
             },
             _ => PrivateKeyInfo::parse(data),
         };
@@ -939,7 +1058,10 @@ pub unsafe extern "C" fn pkcs8_public_key_info(
         };
         match crown::x509::SubjectPublicKeyInfo::from_public_key(&public) {
             Ok(spki) => unsafe { write_buffer(&spki.encode(), out, out_len) },
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
@@ -947,7 +1069,7 @@ pub unsafe extern "C" fn pkcs8_public_key_info(
 /// A short algorithm name for a public key, for example `"rsaEncryption"`
 /// for RSA, `"id-ecPublicKey"` for EC, or a dotted OID for unknown keys.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn public_key_algorithm(
+pub unsafe extern "C" fn crown_public_key_algorithm(
     data: *const u8,
     len: usize,
     out: *mut u8,
@@ -960,7 +1082,10 @@ pub unsafe extern "C" fn public_key_algorithm(
         let parsed = match core::str::from_utf8(data) {
             Ok(text) if text.contains("-----BEGIN") => match pem::parse_first(text) {
                 Ok(block) => crown::x509::SubjectPublicKeyInfo::parse(&block.data),
-                Err(_) => return -1,
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    return -1;
+                }
             },
             _ => crown::x509::SubjectPublicKeyInfo::parse(data),
         };
@@ -987,7 +1112,7 @@ pub unsafe extern "C" fn public_key_algorithm(
 
 /// Number of bits of a public key, or -1 when not meaningful.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn public_key_bits(data: *const u8, len: usize) -> i64 {
+pub unsafe extern "C" fn crown_public_key_bits(data: *const u8, len: usize) -> i64 {
     crate::ffi_catch(move || {
         let Some(data) = (unsafe { slice_from_raw_parts(data, len) }) else {
             return -1;
@@ -995,7 +1120,10 @@ pub unsafe extern "C" fn public_key_bits(data: *const u8, len: usize) -> i64 {
         let parsed = match core::str::from_utf8(data) {
             Ok(text) if text.contains("-----BEGIN") => match pem::parse_first(text) {
                 Ok(block) => crown::x509::SubjectPublicKeyInfo::parse(&block.data),
-                Err(_) => return -1,
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    return -1;
+                }
             },
             _ => crown::x509::SubjectPublicKeyInfo::parse(data),
         };
@@ -1031,7 +1159,7 @@ fn be_bit_len(bytes: &[u8]) -> usize {
 
 /// The signature algorithm OID of a certificate as a dotted string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_signature_algorithm(
+pub unsafe extern "C" fn crown_certificate_signature_algorithm(
     certificate: *const Certificate,
     out: *mut u8,
     out_len: *mut usize,
@@ -1047,7 +1175,9 @@ pub unsafe extern "C" fn certificate_signature_algorithm(
 
 /// Whether the certificate signature algorithm is one crown can verify.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_signature_supported(certificate: *const Certificate) -> i32 {
+pub unsafe extern "C" fn crown_certificate_signature_supported(
+    certificate: *const Certificate,
+) -> i32 {
     crate::ffi_catch(move || {
         let Some(certificate) = (unsafe { ref_from_ptr(certificate) }) else {
             return -1;
@@ -1064,7 +1194,7 @@ pub struct CertificateStore {
 
 /// Create an empty certificate store.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_store_new() -> *mut CertificateStore {
+pub unsafe extern "C" fn crown_certificate_store_new() -> *mut CertificateStore {
     crate::ffi_catch(move || {
         Box::into_raw(Box::new(CertificateStore {
             store: crown::x509::Store::new(),
@@ -1075,7 +1205,7 @@ pub unsafe extern "C" fn certificate_store_new() -> *mut CertificateStore {
 
 /// Free a certificate store.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_store_free(store: *mut CertificateStore) {
+pub unsafe extern "C" fn crown_certificate_store_free(store: *mut CertificateStore) {
     crate::ffi_catch(move || {
         if !store.is_null() {
             drop(unsafe { Box::from_raw(store) });
@@ -1085,7 +1215,7 @@ pub unsafe extern "C" fn certificate_store_free(store: *mut CertificateStore) {
 
 /// Add a trust anchor.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_store_add_trusted(
+pub unsafe extern "C" fn crown_certificate_store_add_trusted(
     store: *mut CertificateStore,
     certificate: *const Certificate,
 ) -> i32 {
@@ -1102,7 +1232,7 @@ pub unsafe extern "C" fn certificate_store_add_trusted(
 
 /// Add an untrusted intermediate certificate.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_store_add_untrusted(
+pub unsafe extern "C" fn crown_certificate_store_add_untrusted(
     store: *mut CertificateStore,
     certificate: *const Certificate,
 ) -> i32 {
@@ -1119,7 +1249,7 @@ pub unsafe extern "C" fn certificate_store_add_untrusted(
 
 /// Add a CRL (DER) to the store.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_store_add_crl(
+pub unsafe extern "C" fn crown_certificate_store_add_crl(
     store: *mut CertificateStore,
     crl: *const u8,
     crl_len: usize,
@@ -1137,7 +1267,10 @@ pub unsafe extern "C" fn certificate_store_add_crl(
                 store.store.add_crl(parsed);
                 0
             }
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
@@ -1150,7 +1283,7 @@ pub unsafe extern "C" fn certificate_store_add_crl(
 /// 8 explicit policy, 16 inhibit anyPolicy, 32 x509 strict, 64 partial chain.
 /// Returns 1 verified, 0 not, -1 on error.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn certificate_store_verify(
+pub unsafe extern "C" fn crown_certificate_store_verify(
     store: *const CertificateStore,
     certificate: *const Certificate,
     now: i64,
@@ -1164,38 +1297,25 @@ pub unsafe extern "C" fn certificate_store_verify(
         else {
             return -1;
         };
-        use crown::x509::Purpose;
-        let purpose = match purpose {
-            0 => Purpose::Any,
-            1 => Purpose::SslServer,
-            2 => Purpose::SslClient,
-            3 => Purpose::SmimeSign,
-            4 => Purpose::SmimeEncrypt,
-            5 => Purpose::CodeSigning,
-            6 => Purpose::OcspHelper,
-            7 => Purpose::TimeStamping,
-            8 => Purpose::CrlSign,
-            _ => return -1,
+        let Some(purpose) = purpose_from_id(purpose) else {
+            return crate::fail(
+                crate::CROWN_ERR_INVALID_ARGUMENT,
+                b"unknown certificate purpose\0",
+            );
         };
         let options = crown::x509::VerifyOptions {
             time: (check_time != 0).then_some(now),
             purpose,
-            flags: crown::x509::VerifyFlags {
-                crl_check: flags & 1 != 0,
-                crl_check_all: flags & 2 != 0,
-                policy_check: flags & 4 != 0,
-                explicit_policy: flags & 8 != 0,
-                inhibit_any_policy: flags & 16 != 0,
-                inhibit_map: false,
-                x509_strict: flags & 32 != 0,
-                partial_chain: flags & 64 != 0,
-            },
+            flags: verify_flags_from_bits(flags),
             untrusted: store.untrusted.clone(),
             ..Default::default()
         };
         match crown::x509::verify_certificate(&store.store, &certificate.0, &options) {
             Ok(_) => 1,
-            Err(_) => 0,
+            Err(err) => {
+                crate::ffi_error::set_verify_error(&err);
+                0
+            }
         }
     })
 }
@@ -1203,7 +1323,7 @@ pub unsafe extern "C" fn certificate_store_verify(
 /// Encrypt `content` to one RSA recipient certificate (AES-256-CBC).
 /// Output is a DER `ContentInfo`; use the query pattern for `out`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cms_encrypt(
+pub unsafe extern "C" fn crown_cms_encrypt(
     content: *const u8,
     content_len: usize,
     recipient: *const Certificate,
@@ -1224,7 +1344,10 @@ pub unsafe extern "C" fn cms_encrypt(
             .build(&mut OsRng)
         {
             Ok(enveloped) => enveloped,
-            Err(_) => return -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                return -1;
+            }
         };
         let der = enveloped.to_content_info().encode();
         unsafe { write_buffer(&der, out, out_len) }
@@ -1234,7 +1357,7 @@ pub unsafe extern "C" fn cms_encrypt(
 /// Decrypt a CMS EnvelopedData (DER) with an RSA key (PKCS#8 DER) and its
 /// certificate. Returns the plaintext with the query pattern.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cms_decrypt(
+pub unsafe extern "C" fn crown_cms_decrypt(
     data: *const u8,
     data_len: usize,
     key: *const u8,
@@ -1270,14 +1393,17 @@ pub unsafe extern "C" fn cms_decrypt(
                 let plaintext = zeroize::Zeroizing::new(plaintext);
                 unsafe { write_buffer(&plaintext, out, out_len) }
             }
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
 
 /// Decrypt a CMS EnvelopedData (DER) with a password recipient.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cms_decrypt_password(
+pub unsafe extern "C" fn crown_cms_decrypt_password(
     data: *const u8,
     data_len: usize,
     password: *const u8,
@@ -1305,7 +1431,10 @@ pub unsafe extern "C" fn cms_decrypt_password(
                 let plaintext = zeroize::Zeroizing::new(plaintext);
                 unsafe { write_buffer(&plaintext, out, out_len) }
             }
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
@@ -1313,7 +1442,7 @@ pub unsafe extern "C" fn cms_decrypt_password(
 /// Verify an OCSP response (DER or PEM) against its issuer certificate.
 /// Returns 1 verified, 0 not, -1 on error.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ocsp_response_verify(
+pub unsafe extern "C" fn crown_ocsp_response_verify(
     response: *const u8,
     response_len: usize,
     issuer: *const Certificate,
@@ -1338,7 +1467,10 @@ pub unsafe extern "C" fn ocsp_response_verify(
         };
         match parsed.verify(&issuer.0) {
             Ok(()) => 1,
-            Err(_) => 0,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                0
+            }
         }
     })
 }
@@ -1348,7 +1480,7 @@ pub struct AttributeCertificate(crown::x509::AttributeCertificate);
 
 /// Parse an attribute certificate from PEM or DER.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn attribute_certificate_parse(
+pub unsafe extern "C" fn crown_attribute_certificate_parse(
     data: *const u8,
     len: usize,
 ) -> *mut AttributeCertificate {
@@ -1363,14 +1495,17 @@ pub unsafe extern "C" fn attribute_certificate_parse(
         };
         match parsed {
             Ok(certificate) => Box::into_raw(Box::new(AttributeCertificate(certificate))),
-            Err(_) => std::ptr::null_mut(),
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                std::ptr::null_mut()
+            }
         }
     })
 }
 
 /// Free an attribute certificate handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn attribute_certificate_free(certificate: *mut AttributeCertificate) {
+pub unsafe extern "C" fn crown_attribute_certificate_free(certificate: *mut AttributeCertificate) {
     crate::ffi_catch(move || {
         if !certificate.is_null() {
             drop(unsafe { Box::from_raw(certificate) });
@@ -1380,7 +1515,7 @@ pub unsafe extern "C" fn attribute_certificate_free(certificate: *mut AttributeC
 
 /// The DER encoding of the attribute certificate.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn attribute_certificate_encode(
+pub unsafe extern "C" fn crown_attribute_certificate_encode(
     certificate: *const AttributeCertificate,
     out: *mut u8,
     out_len: *mut usize,
@@ -1395,7 +1530,7 @@ pub unsafe extern "C" fn attribute_certificate_encode(
 
 /// The PEM encoding of the attribute certificate.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn attribute_certificate_to_pem(
+pub unsafe extern "C" fn crown_attribute_certificate_to_pem(
     certificate: *const AttributeCertificate,
     out: *mut u8,
     out_len: *mut usize,
@@ -1410,7 +1545,7 @@ pub unsafe extern "C" fn attribute_certificate_to_pem(
 
 /// The serial number magnitude.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn attribute_certificate_serial(
+pub unsafe extern "C" fn crown_attribute_certificate_serial(
     certificate: *const AttributeCertificate,
     out: *mut u8,
     out_len: *mut usize,
@@ -1426,7 +1561,7 @@ pub unsafe extern "C" fn attribute_certificate_serial(
 /// Verify the attribute certificate against its issuer certificate,
 /// optionally checking the validity window at `now`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn attribute_certificate_verify(
+pub unsafe extern "C" fn crown_attribute_certificate_verify(
     certificate: *const AttributeCertificate,
     issuer: *const Certificate,
     now: i64,
@@ -1441,14 +1576,17 @@ pub unsafe extern "C" fn attribute_certificate_verify(
         let now = (check_time != 0).then_some(now);
         match certificate.0.verify(&issuer.0, now) {
             Ok(()) => 1,
-            Err(_) => 0,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                0
+            }
         }
     })
 }
 
 /// Whether the attribute certificate holder is the given certificate.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn attribute_certificate_holder_matches(
+pub unsafe extern "C" fn crown_attribute_certificate_holder_matches(
     certificate: *const AttributeCertificate,
     holder: *const Certificate,
 ) -> i32 {
@@ -1465,7 +1603,7 @@ pub unsafe extern "C" fn attribute_certificate_holder_matches(
 /// Verify a CMS AuthenticatedData object with an RSA/ECDH recipient key
 /// (PKCS#8 DER) and certificate; returns the content with the query pattern.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cms_authdata_verify(
+pub unsafe extern "C" fn crown_cms_authdata_verify(
     data: *const u8,
     data_len: usize,
     key: *const u8,
@@ -1500,14 +1638,17 @@ pub unsafe extern "C" fn cms_authdata_verify(
         };
         match authenticated.verify_with_key(&private_key, &certificate.0) {
             Ok(content) => unsafe { write_buffer(&content, out, out_len) },
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
 
 /// Verify a CMS AuthenticatedData object with a password recipient.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cms_authdata_verify_password(
+pub unsafe extern "C" fn crown_cms_authdata_verify_password(
     data: *const u8,
     data_len: usize,
     password: *const u8,
@@ -1534,7 +1675,10 @@ pub unsafe extern "C" fn cms_authdata_verify_password(
         };
         match authenticated.verify_with_password(password) {
             Ok(content) => unsafe { write_buffer(&content, out, out_len) },
-            Err(_) => -1,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
         }
     })
 }
@@ -1543,7 +1687,7 @@ pub unsafe extern "C" fn cms_authdata_verify_password(
 /// given, its message imprint and nonce must match. Returns 1 verified,
 /// 0 not, -1 on error.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ts_verify(
+pub unsafe extern "C" fn crown_ts_verify(
     response: *const u8,
     response_len: usize,
     tsa: *const Certificate,
@@ -1576,12 +1720,18 @@ pub unsafe extern "C" fn ts_verify(
         } else {
             match crown::pki::ts::TimeStampReq::parse(request) {
                 Ok(request) => parsed.verify_request(&tsa.0, &request),
-                Err(_) => return -1,
+                Err(err) => {
+                    crate::set_last_crypto_error(&err);
+                    return -1;
+                }
             }
         };
         match result {
             Ok(_) => 1,
-            Err(_) => 0,
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                0
+            }
         }
     })
 }
@@ -1591,7 +1741,7 @@ pub struct CmpMessage(crown::pki::cmp::PkiMessage);
 
 /// Parse a CMP message from DER or PEM.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmp_message_parse(data: *const u8, len: usize) -> *mut CmpMessage {
+pub unsafe extern "C" fn crown_cmp_message_parse(data: *const u8, len: usize) -> *mut CmpMessage {
     crate::ffi_catch(move || {
         let Some(data) = (unsafe { slice_from_raw_parts(data, len) }) else {
             return std::ptr::null_mut();
@@ -1602,14 +1752,17 @@ pub unsafe extern "C" fn cmp_message_parse(data: *const u8, len: usize) -> *mut 
         };
         match parsed {
             Ok(message) => Box::into_raw(Box::new(CmpMessage(message))),
-            Err(_) => std::ptr::null_mut(),
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                std::ptr::null_mut()
+            }
         }
     })
 }
 
 /// Free a CMP message handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmp_message_free(message: *mut CmpMessage) {
+pub unsafe extern "C" fn crown_cmp_message_free(message: *mut CmpMessage) {
     crate::ffi_catch(move || {
         if !message.is_null() {
             drop(unsafe { Box::from_raw(message) });
@@ -1619,7 +1772,7 @@ pub unsafe extern "C" fn cmp_message_free(message: *mut CmpMessage) {
 
 /// The protocol version (1..=3).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmp_message_pvno(message: *const CmpMessage) -> i32 {
+pub unsafe extern "C" fn crown_cmp_message_pvno(message: *const CmpMessage) -> i32 {
     crate::ffi_catch(move || {
         let Some(message) = (unsafe { ref_from_ptr(message) }) else {
             return -1;
@@ -1631,7 +1784,7 @@ pub unsafe extern "C" fn cmp_message_pvno(message: *const CmpMessage) -> i32 {
 /// The body kind: 0 ir, 1 cr, 2 p10cr, 3 kur, 4 rr, 5 ccr, 6 pkiconf,
 /// 7 genm, 8 genp, 9 error, 10 certConf, 11 pollReq, 12 pollRep, 13 other.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmp_message_body_kind(message: *const CmpMessage) -> i32 {
+pub unsafe extern "C" fn crown_cmp_message_body_kind(message: *const CmpMessage) -> i32 {
     crate::ffi_catch(move || {
         use crown::pki::cmp::PkiBody;
         let Some(message) = (unsafe { ref_from_ptr(message) }) else {
@@ -1668,7 +1821,7 @@ fn general_name_text(name: &crown::x509::GeneralName) -> String {
 
 /// The sender name.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmp_message_sender(
+pub unsafe extern "C" fn crown_cmp_message_sender(
     message: *const CmpMessage,
     out: *mut u8,
     out_len: *mut usize,
@@ -1684,7 +1837,7 @@ pub unsafe extern "C" fn cmp_message_sender(
 
 /// The recipient name.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmp_message_recipient(
+pub unsafe extern "C" fn crown_cmp_message_recipient(
     message: *const CmpMessage,
     out: *mut u8,
     out_len: *mut usize,
@@ -1700,7 +1853,7 @@ pub unsafe extern "C" fn cmp_message_recipient(
 
 /// Number of embedded extra certificates.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmp_message_certificate_count(message: *const CmpMessage) -> i64 {
+pub unsafe extern "C" fn crown_cmp_message_certificate_count(message: *const CmpMessage) -> i64 {
     crate::ffi_catch(move || {
         let Some(message) = (unsafe { ref_from_ptr(message) }) else {
             return -1;
@@ -1711,7 +1864,7 @@ pub unsafe extern "C" fn cmp_message_certificate_count(message: *const CmpMessag
 
 /// Verify the password-based protection (PBM).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmp_message_verify_password(
+pub unsafe extern "C" fn crown_cmp_message_verify_password(
     message: *const CmpMessage,
     password: *const u8,
     password_len: usize,
@@ -1729,12 +1882,197 @@ pub unsafe extern "C" fn cmp_message_verify_password(
 
 /// Verify the signature-based protection against the signer in `extraCerts`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cmp_message_verify_signature(message: *const CmpMessage) -> i32 {
+pub unsafe extern "C" fn crown_cmp_message_verify_signature(message: *const CmpMessage) -> i32 {
     crate::ffi_catch(move || {
         let Some(message) = (unsafe { ref_from_ptr(message) }) else {
             return -1;
         };
         crypto_result(message.0.verify_signature())
+    })
+}
+
+/// Whether `host` matches the certificate (1 match, 0 mismatch, -1 error).
+///
+/// # Safety
+/// `host` must be valid UTF-8 for `host_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crown_certificate_check_host(
+    certificate: *const Certificate,
+    host: *const u8,
+    host_len: usize,
+) -> i32 {
+    crate::ffi_catch(move || {
+        let Some(certificate) = (unsafe { ref_from_ptr(certificate) }) else {
+            return -1;
+        };
+        let Ok(host) = checked_name(host, host_len) else {
+            return -1;
+        };
+        i32::from(certificate.0.check_host(host))
+    })
+}
+
+/// Whether the raw IP (`4` or `16` bytes) matches a subjectAltName iPAddress.
+///
+/// Returns 1 on match, 0 on mismatch, -1 on error.
+///
+/// # Safety
+/// `ip` must be readable for `ip_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crown_certificate_check_ip(
+    certificate: *const Certificate,
+    ip: *const u8,
+    ip_len: usize,
+) -> i32 {
+    crate::ffi_catch(move || {
+        let Some(certificate) = (unsafe { ref_from_ptr(certificate) }) else {
+            return -1;
+        };
+        let Some(ip) = (unsafe { slice_from_raw_parts(ip, ip_len) }) else {
+            return -1;
+        };
+        if ip.len() != 4 && ip.len() != 16 {
+            return crate::fail(
+                crate::CROWN_ERR_INVALID_LENGTH,
+                b"ip address must be 4 or 16 bytes\0",
+            );
+        }
+        i32::from(certificate.0.check_ip(ip))
+    })
+}
+
+/// Whether `email` matches the certificate (1 match, 0 mismatch, -1 error).
+///
+/// # Safety
+/// `email` must be valid UTF-8 for `email_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crown_certificate_check_email(
+    certificate: *const Certificate,
+    email: *const u8,
+    email_len: usize,
+) -> i32 {
+    crate::ffi_catch(move || {
+        let Some(certificate) = (unsafe { ref_from_ptr(certificate) }) else {
+            return -1;
+        };
+        let Ok(email) = checked_name(email, email_len) else {
+            return -1;
+        };
+        i32::from(certificate.0.check_email(email))
+    })
+}
+
+/// Add a CRL from PEM or DER. Returns 0 on success, -1 on error.
+///
+/// # Safety
+/// `pem_or_der` must be readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crown_certificate_store_add_crl_pem(
+    store: *mut CertificateStore,
+    pem_or_der: *const u8,
+    len: usize,
+) -> i32 {
+    crate::ffi_catch(move || {
+        let Some(store) = (unsafe { ref_from_ptr_mut(store) }) else {
+            return -1;
+        };
+        let Some(data) = (unsafe { slice_from_raw_parts(pem_or_der, len) }) else {
+            return -1;
+        };
+        match parse_crl_pem_or_der(data) {
+            Ok(parsed) => {
+                store.store.add_crl(parsed);
+                0
+            }
+            Err(err) => {
+                crate::set_last_crypto_error(&err);
+                -1
+            }
+        }
+    })
+}
+
+/// Path validation with depth, DNS name, inhibit-map, and a structured error code.
+///
+/// `has_now` non-zero uses `now_unix`. `max_depth` `0` selects the default of 100.
+/// `dns_name` `NULL, 0` skips the hostname check. `flags` bit 128 is
+/// `inhibit_map`. On return, `*out_verify_err_code` (when non-null) is `0` on
+/// success, the positive OpenSSL `X509_V_ERR_*` code on a failed path, or `-1`
+/// on a caller error.
+///
+/// Returns 1 verified, 0 not verified, -1 on caller error.
+///
+/// # Safety
+/// `out_verify_err_code` and `dns_name` follow the usual pointer rules.
+#[allow(clippy::too_many_arguments)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crown_certificate_store_verify_ex(
+    store: *const CertificateStore,
+    certificate: *const Certificate,
+    now_unix: i64,
+    has_now: i32,
+    purpose: u32,
+    flags: u32,
+    max_depth: usize,
+    dns_name: *const u8,
+    dns_name_len: usize,
+    out_verify_err_code: *mut i32,
+) -> i32 {
+    crate::ffi_catch(move || {
+        let write_code = |code: i32| {
+            if !out_verify_err_code.is_null() {
+                unsafe { *out_verify_err_code = code };
+            }
+        };
+        let (Some(store), Some(certificate)) =
+            (unsafe { (ref_from_ptr(store), ref_from_ptr(certificate)) })
+        else {
+            write_code(-1);
+            return -1;
+        };
+        let Some(purpose) = purpose_from_id(purpose) else {
+            write_code(-1);
+            return crate::fail(
+                crate::CROWN_ERR_INVALID_ARGUMENT,
+                b"unknown certificate purpose\0",
+            );
+        };
+        let dns_name = match unsafe { optional_bytes(dns_name, dns_name_len) } {
+            Ok(None) => None,
+            Ok(Some(bytes)) => match core::str::from_utf8(bytes) {
+                Ok(name) => Some(name.to_owned()),
+                Err(err) => {
+                    crate::set_last_crypto_error(&crown::error::CryptoError::from(err));
+                    write_code(-1);
+                    return -1;
+                }
+            },
+            Err(()) => {
+                write_code(-1);
+                return -1;
+            }
+        };
+        let options = crown::x509::VerifyOptions {
+            time: (has_now != 0).then_some(now_unix),
+            max_depth: if max_depth == 0 { 100 } else { max_depth },
+            purpose,
+            flags: verify_flags_from_bits(flags),
+            untrusted: store.untrusted.clone(),
+            dns_name,
+            ..Default::default()
+        };
+        match crown::x509::verify_certificate(&store.store, &certificate.0, &options) {
+            Ok(_) => {
+                write_code(0);
+                1
+            }
+            Err(err) => {
+                let code = err.code();
+                crate::ffi_error::set_verify_error(&err);
+                write_code(code);
+                0
+            }
+        }
     })
 }
 
@@ -1778,29 +2116,29 @@ mod tests {
             // Null handle or out-of-bounds index -> -1.
             let mut len = 0usize;
             assert_eq!(
-                pkcs12_bag_friendly_name(std::ptr::null(), 0, std::ptr::null_mut(), &mut len),
+                crown_pkcs12_bag_friendly_name(std::ptr::null(), 0, std::ptr::null_mut(), &mut len),
                 -1
             );
             assert_eq!(
-                pkcs12_bag_friendly_name(p12, 99, std::ptr::null_mut(), &mut len),
+                crown_pkcs12_bag_friendly_name(p12, 99, std::ptr::null_mut(), &mut len),
                 -1
             );
 
             // Absent friendlyName -> 0.
             assert_eq!(
-                pkcs12_bag_friendly_name(p12, 1, std::ptr::null_mut(), &mut len),
+                crown_pkcs12_bag_friendly_name(p12, 1, std::ptr::null_mut(), &mut len),
                 0
             );
 
             // Present friendlyName with NULL `out_len` must return -1 (NOT -2).
             assert_eq!(
-                pkcs12_bag_friendly_name(p12, 0, std::ptr::null_mut(), std::ptr::null_mut()),
+                crown_pkcs12_bag_friendly_name(p12, 0, std::ptr::null_mut(), std::ptr::null_mut()),
                 -1
             );
 
             // Query with NULL `out` returns -2 and writes required length.
             assert_eq!(
-                pkcs12_bag_friendly_name(p12, 0, std::ptr::null_mut(), &mut len),
+                crown_pkcs12_bag_friendly_name(p12, 0, std::ptr::null_mut(), &mut len),
                 -2
             );
             assert_eq!(len, expected.len());
@@ -1809,7 +2147,7 @@ mod tests {
             let mut small = vec![0xAAu8; expected.len() - 1];
             let mut cap = small.len();
             assert_eq!(
-                pkcs12_bag_friendly_name(p12, 0, small.as_mut_ptr(), &mut cap),
+                crown_pkcs12_bag_friendly_name(p12, 0, small.as_mut_ptr(), &mut cap),
                 -2
             );
             assert_eq!(cap, expected.len());
@@ -1818,83 +2156,93 @@ mod tests {
             // Sufficient buffer returns 1 and writes exact bytes.
             let mut buf = vec![0u8; expected.len()];
             assert_eq!(
-                pkcs12_bag_friendly_name(p12, 0, buf.as_mut_ptr(), &mut cap),
+                crown_pkcs12_bag_friendly_name(p12, 0, buf.as_mut_ptr(), &mut cap),
                 1
             );
             assert_eq!(cap, expected.len());
             assert_eq!(buf.as_slice(), expected.as_bytes());
 
-            pkcs12_free(p12);
+            crown_pkcs12_free(p12);
         }
     }
 
     #[test]
     fn verify_signature_and_cmp_return_codes_preserved() {
         unsafe {
-            let ca = certificate_parse(CA_PEM.as_ptr(), CA_PEM.len());
-            let leaf = certificate_parse(LEAF_PEM.as_ptr(), LEAF_PEM.len());
-            let ec = certificate_parse(EC_PEM.as_ptr(), EC_PEM.len());
+            let ca = crown_certificate_parse(CA_PEM.as_ptr(), CA_PEM.len());
+            let leaf = crown_certificate_parse(LEAF_PEM.as_ptr(), LEAF_PEM.len());
+            let ec = crown_certificate_parse(EC_PEM.as_ptr(), EC_PEM.len());
             assert!(!ca.is_null());
             assert!(!leaf.is_null());
             assert!(!ec.is_null());
 
-            assert_eq!(certificate_verify_signature(ca, ca), 1);
-            assert_eq!(certificate_verify_signature(leaf, ca), 1);
-            assert_eq!(certificate_verify_signature(leaf, leaf), 0);
+            assert_eq!(crown_certificate_verify_signature(ca, ca), 1);
+            assert_eq!(crown_certificate_verify_signature(leaf, ca), 1);
+            assert_eq!(crown_certificate_verify_signature(leaf, leaf), 0);
             // Mismatched key type (RSA signature verified with EC key) takes
             // `crypto_result`'s non-auth `-1` branch.
-            assert_eq!(certificate_verify_signature(leaf, ec), -1);
-            assert_eq!(certificate_verify_signature(std::ptr::null(), ca), -1);
+            assert_eq!(crown_certificate_verify_signature(leaf, ec), -1);
+            assert_eq!(crown_certificate_verify_signature(std::ptr::null(), ca), -1);
 
-            certificate_free(ca);
-            certificate_free(leaf);
-            certificate_free(ec);
+            crown_certificate_free(ca);
+            crown_certificate_free(leaf);
+            crown_certificate_free(ec);
 
-            let csr = csr_parse(CSR.as_ptr(), CSR.len());
+            let csr = crown_csr_parse(CSR.as_ptr(), CSR.len());
             assert!(!csr.is_null());
-            assert_eq!(csr_verify_signature(csr, std::ptr::null(), 0), 1);
+            assert_eq!(crown_csr_verify_signature(csr, std::ptr::null(), 0), 1);
             assert_eq!(
-                csr_verify_signature(std::ptr::null(), std::ptr::null(), 0),
+                crown_csr_verify_signature(std::ptr::null(), std::ptr::null(), 0),
                 -1
             );
-            csr_free(csr);
+            crown_csr_free(csr);
 
             let mut tampered_csr_der = pem::parse_first(core::str::from_utf8(CSR).unwrap())
                 .unwrap()
                 .into_data();
             let last = tampered_csr_der.len() - 1;
             tampered_csr_der[last] ^= 0x01;
-            let tampered_csr = csr_parse(tampered_csr_der.as_ptr(), tampered_csr_der.len());
+            let tampered_csr = crown_csr_parse(tampered_csr_der.as_ptr(), tampered_csr_der.len());
             assert!(!tampered_csr.is_null());
-            assert_eq!(csr_verify_signature(tampered_csr, std::ptr::null(), 0), 0);
-            csr_free(tampered_csr);
-
-            let cmp = cmp_message_parse(CMP_IR.as_ptr(), CMP_IR.len());
-            assert!(!cmp.is_null());
-            assert_eq!(cmp_message_verify_password(cmp, b"test".as_ptr(), 4), 1);
-            assert_eq!(cmp_message_verify_password(cmp, b"wrong".as_ptr(), 5), 0);
-            assert_eq!(cmp_message_verify_signature(cmp), 0);
-            cmp_message_free(cmp);
-
-            let cmp_signed = cmp_message_parse(CMP_IR_SIGNED.as_ptr(), CMP_IR_SIGNED.len());
-            assert!(!cmp_signed.is_null());
-            assert_eq!(cmp_message_verify_signature(cmp_signed), 1);
             assert_eq!(
-                cmp_message_verify_password(cmp_signed, b"test".as_ptr(), 4),
+                crown_csr_verify_signature(tampered_csr, std::ptr::null(), 0),
                 0
             );
-            assert_eq!(cmp_message_verify_signature(std::ptr::null()), -1);
-            cmp_message_free(cmp_signed);
+            crown_csr_free(tampered_csr);
+
+            let cmp = crown_cmp_message_parse(CMP_IR.as_ptr(), CMP_IR.len());
+            assert!(!cmp.is_null());
+            assert_eq!(
+                crown_cmp_message_verify_password(cmp, b"test".as_ptr(), 4),
+                1
+            );
+            assert_eq!(
+                crown_cmp_message_verify_password(cmp, b"wrong".as_ptr(), 5),
+                0
+            );
+            assert_eq!(crown_cmp_message_verify_signature(cmp), 0);
+            crown_cmp_message_free(cmp);
+
+            let cmp_signed = crown_cmp_message_parse(CMP_IR_SIGNED.as_ptr(), CMP_IR_SIGNED.len());
+            assert!(!cmp_signed.is_null());
+            assert_eq!(crown_cmp_message_verify_signature(cmp_signed), 1);
+            assert_eq!(
+                crown_cmp_message_verify_password(cmp_signed, b"test".as_ptr(), 4),
+                0
+            );
+            assert_eq!(crown_cmp_message_verify_signature(std::ptr::null()), -1);
+            crown_cmp_message_free(cmp_signed);
 
             let mut tampered_msg = crown::pki::cmp::PkiMessage::parse(CMP_IR_SIGNED).unwrap();
             let sig = &mut tampered_msg.protection.as_mut().unwrap().value;
             let last = sig.len() - 1;
             sig[last] ^= 0x01;
             let tampered_cmp_der = tampered_msg.encode();
-            let tampered_cmp = cmp_message_parse(tampered_cmp_der.as_ptr(), tampered_cmp_der.len());
+            let tampered_cmp =
+                crown_cmp_message_parse(tampered_cmp_der.as_ptr(), tampered_cmp_der.len());
             assert!(!tampered_cmp.is_null());
-            assert_eq!(cmp_message_verify_signature(tampered_cmp), 0);
-            cmp_message_free(tampered_cmp);
+            assert_eq!(crown_cmp_message_verify_signature(tampered_cmp), 0);
+            crown_cmp_message_free(tampered_cmp);
         }
     }
 }
@@ -1907,5 +2255,109 @@ mod hygiene_tests {
     fn version_string_is_nul_terminated() {
         let version = unsafe { std::ffi::CStr::from_ptr(crown_version()) };
         assert_eq!(version.to_str().unwrap(), "0.35.0");
+    }
+}
+
+#[cfg(test)]
+mod name_and_verify_ex_tests {
+    use super::*;
+
+    const SAN_PEM: &[u8] = include_bytes!("../../crown/tests/data/pki/matching_san.pem");
+    const CRL_PEM: &[u8] = include_bytes!("../../crown/tests/data/pki/crl.pem");
+    const CA_PEM: &[u8] = include_bytes!("../../crown/tests/data/pki/ca.pem");
+    const LEAF_PEM: &[u8] = include_bytes!("../../crown/tests/data/pki/leaf.pem");
+
+    #[test]
+    fn certificate_name_checks_crl_pem_and_verify_ex() {
+        unsafe {
+            assert_eq!(
+                crown_certificate_check_host(std::ptr::null(), b"a".as_ptr(), 1),
+                -1
+            );
+            let cert = crown_certificate_parse(SAN_PEM.as_ptr(), SAN_PEM.len());
+            assert!(!cert.is_null());
+            let host = b"www.crown.example";
+            assert_eq!(
+                crown_certificate_check_host(cert, host.as_ptr(), host.len()),
+                1
+            );
+            let bad = b"no.crown.example";
+            assert_eq!(
+                crown_certificate_check_host(cert, bad.as_ptr(), bad.len()),
+                0
+            );
+            let email = b"user@crown.example";
+            assert_eq!(
+                crown_certificate_check_email(cert, email.as_ptr(), email.len()),
+                1
+            );
+            assert_eq!(
+                crown_certificate_check_email(cert, b"nope@crown.example".as_ptr(), 17),
+                0
+            );
+            let ip = [127u8, 0, 0, 1];
+            assert_eq!(crown_certificate_check_ip(cert, ip.as_ptr(), ip.len()), 1);
+            let v6 = [0u8; 16];
+            let mut v6 = v6;
+            v6[15] = 1;
+            assert_eq!(crown_certificate_check_ip(cert, v6.as_ptr(), v6.len()), 1);
+            assert_eq!(crown_certificate_check_ip(cert, ip.as_ptr(), 3), -1);
+            let bad_utf = [0xffu8];
+            assert_eq!(crown_certificate_check_host(cert, bad_utf.as_ptr(), 1), -1);
+            crown_certificate_free(cert);
+
+            let store = crown_certificate_store_new();
+            assert!(!store.is_null());
+            assert_eq!(
+                crown_certificate_store_add_crl_pem(store, CRL_PEM.as_ptr(), CRL_PEM.len()),
+                0
+            );
+            assert_eq!(
+                crown_certificate_store_add_crl_pem(store, b"not a crl".as_ptr(), 9),
+                -1
+            );
+            let ca = crown_certificate_parse(CA_PEM.as_ptr(), CA_PEM.len());
+            let leaf = crown_certificate_parse(LEAF_PEM.as_ptr(), LEAF_PEM.len());
+            assert_eq!(crown_certificate_store_add_trusted(store, ca), 0);
+            let dns = b"leaf.crown.example";
+            let mut err = 99i32;
+            assert_eq!(
+                crown_certificate_store_verify_ex(
+                    store,
+                    leaf,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    dns.as_ptr(),
+                    dns.len(),
+                    &mut err,
+                ),
+                1
+            );
+            assert_eq!(err, 0);
+            let wrong = b"other.example";
+            assert_eq!(
+                crown_certificate_store_verify_ex(
+                    store,
+                    leaf,
+                    0,
+                    0,
+                    0,
+                    128,
+                    5,
+                    wrong.as_ptr(),
+                    wrong.len(),
+                    &mut err,
+                ),
+                0
+            );
+            assert_ne!(err, 0);
+            assert_eq!(crown_last_error_code(), err);
+            crown_certificate_free(ca);
+            crown_certificate_free(leaf);
+            crown_certificate_store_free(store);
+        }
     }
 }
