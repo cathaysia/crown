@@ -44,11 +44,40 @@ As an open-source project maintained on a best-effort basis, we aim to meet the 
 Within its design, the workspace applies the following defense-in-depth engineering safeguards:
 
 - **Tiered hardware acceleration & scoped `unsafe`**: default builds (`feature = "asm"`) restrict `unsafe` code to cross-OS `core::arch` SIMD intrinsics and vetted Tier-1 flat-buffer ELF symmetric/hash/AEAD kernels, while complex variable-limb, elliptic-curve, wide-vector, and `riscv64` assembly backends require explicit opt-in via `feature = "asm-experimental"` (and pure-Rust builds remain selectable via `default-features = false`).
-- **Constant-time software & hardware fallbacks**: pure-Rust code paths avoid secret-dependent branches and secret-indexed table lookups — including bitsliced AES (`aes_ct`), Karatsuba carryless GHASH (`ghash_ctmul64`), `subtle` constant-time comparisons, constant-time big-integer / elliptic-curve / ECDSA / SM2 scalar arithmetic, and RSA multiplicative blinding with Bellcore CRT verification — and non-constant-time T-table AES assembly is excluded so CPUs without hardware AES instructions fall back to constant-time bitsliced AES.
-- **Hardened signature defaults**: RFC 6979 deterministic ECDSA signing avoids nonce-reuse pitfalls, and `crown::ed25519` provides strict signature verification (`verify_strict`, rejecting non-canonical encodings and small-order torsion points) alongside randomized batch verification (`verify_batch`).
-- **Secret zeroization**: secret keys, cipher/MAC schedules, and DRBG internal state are scrubbed on drop via `zeroize`.
+- **Constant-time software & hardware fallbacks**: pure-Rust code paths avoid secret-dependent branches and secret-indexed table lookups — including bitsliced AES (`aes_ct`), bitsliced SM4 and Serpent, constant-time ARIA S-box scans, constant-time Camellia and Twofish S-box scans, Karatsuba carryless GHASH (`ghash_ctmul64`), `subtle` constant-time comparisons, constant-time big-integer / elliptic-curve / ECDSA / SM2 scalar arithmetic, RSA multiplicative blinding with a pre-unblinding Bellcore check and implicit-rejection PKCS#1 v1.5 session-key decryption, and Lucky13-resistant CBC-HMAC — and non-constant-time T-table AES assembly is excluded so CPUs without hardware AES instructions fall back to constant-time bitsliced AES.
+- **ELF control-flow notes**: generated assembly prefixes symbols with `crown_asm_` and marks them `STV_HIDDEN`. `x86_64` objects carry CET `endbr64` and `.note.gnu.property`. AArch64 objects carry `bti c` (`hint #34`) and a BTI `.note.gnu.property` (`GNU_PROPERTY_AARCH64_FEATURE_1_BTI`). Every object has a non-executable `.note.GNU-stack`. See [docs/asm-manifest.md](docs/asm-manifest.md).
+- **Hardened signature defaults**: RFC 6979 deterministic ECDSA signing avoids nonce-reuse pitfalls, and `crown::ed25519` provides strict signature verification (`verify_strict`, rejecting non-canonical encodings and small-order torsion points) alongside randomized batch verification (`verify_batch`). Batch verification uses an odd 128-bit weight per signature and matches `verify_strict` on mixed-order torsion (it does not reduce `z*k` modulo `L` before the point multiplication).
+- **Secret zeroization**: `zeroize` scrubs secret keys, cipher and MAC schedules, hash chaining buffers, DRBG state, `Bn` and Montgomery limbs, ML-KEM private encodings, ML-DSA seeds and signing masks, SLH-DSA private keys and WOTS secrets, and C-ABI buffers that returned private material.
 - **Three-tier namespace & legacy isolation**: Modern, safe-by-default algorithms sit at the crate root (`crown::*`); unauthenticated, one-time, or misuse-prone building blocks live explicitly under `crown::hazmat::*`; and cryptographically weak or broken algorithms are both excluded by default (`feature = "legacy"`) and quarantined under `crown::legacy::*` (including `Evp*LegacyExt` extension traits), preventing Cargo feature unification from silently exposing broken primitives in top-level modules. Downstream projects can audit or forbid risky primitives directly via import path (`rg "crown::(hazmat|legacy)::"` or Clippy `disallowed-types` / `disallowed-methods`).
-- **Continuous verification**: CI runs scheduled `libFuzzer` targets across cryptographic primitives, ASN.1/X.509/PKI parsers, and `crown-rustls`, as well as automated `cargo-deny` dependency, advisory, license, and source checks.
+- **Continuous verification**: CI runs scheduled `libFuzzer` targets (seeded from `fuzz/seed_corpus/`, package `crown-fuzz` enables `asm-experimental` on `crown`) across cryptographic primitives, ASN.1/X.509/PKI parsers, `crown-rustls`, and `crown-cabi`; AddressSanitizer on `crown`, `crown-rustls`, and `crown-cabi`; `s390x` big-endian tests under qemu-user; and macOS/Windows unit tests for the `core::arch` paths. `cargo-deny` checks dependencies, advisories, licenses, and sources. Details are in [docs/threat-model.md](docs/threat-model.md).
+
+## Pre-1.0 / 1.0 Stability and Maintenance
+
+`crown` is **pre-1.0**. The public API can change in any `0.y` release. That includes types under `crown::*`, not only `hazmat` and `legacy`.
+
+### What 0.x guarantees today
+
+- Security fixes land on `master` and ship in the current minor line (`0.35.x`).
+- Older minors are not supported and are not backported. See the table at the top of this file.
+- There is no long-term support branch.
+
+### Target criteria for 1.0
+
+1.0 is the release that starts the SemVer guarantee for the recommended surface (`crown::*` excluding `hazmat` and `legacy`). It is not scheduled. Shipping it requires all of the following:
+
+- A written stability policy: breaking changes to documented `crown::*` items only in a new major version. `hazmat` and `legacy` stay explicitly unstable, or move behind a documented compatibility promise of their own.
+- An independent third-party cryptographic review of the recommended algorithms, the Tier-1 assembly and intrinsic dispatch, the X.509 verifier, and `crown-rustls`, with the report and the fixes published. This review has **not** been done.
+- The limits in [docs/threat-model.md](docs/threat-model.md) still match the source (parser caps, constant-time fallbacks, zeroization, ELF notes).
+- A stated MSRV policy. The current MSRV is Rust 1.95.
+
+FIPS 140-3 and machine-checked proofs are **not** 1.0 criteria. The project does not claim either.
+
+### After 1.0
+
+- Security fixes go to the latest minor of the supported major, then out in a patch release.
+- The 1.0 release notes will name the support window for that major (which minors receive backports, and for how long). Until that note exists, do not assume an LTS branch.
+- `0.x` stops receiving fixes once `1.0.0` is published.
+- A vulnerability in `legacy`, or a misuse of `hazmat`, is still out of scope unless it also breaks a recommended API.
 
 ## Out of Scope / Non-Goals
 
