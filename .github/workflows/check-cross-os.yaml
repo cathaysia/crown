@@ -16,6 +16,8 @@ jobs:
           - windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: true
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:

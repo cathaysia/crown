@@ -245,7 +245,7 @@ mod asm_tests {
         let bn_b = Bn { limbs: b.to_vec() };
         let bn_n = Bn { limbs: n.to_vec() };
         let mont = Montgomery::new(&bn_n).unwrap();
-        let mut want = mont.mul(&bn_a, &bn_b).limbs;
+        let mut want = mont.mul(&bn_a, &bn_b).limbs.clone();
         while want.last() == Some(&0) {
             want.pop();
         }
