@@ -14,6 +14,10 @@
  *    `.cfi_startproc`, `hint #34` (`bti c`), and `.cfi_endproc`.
  * 4. **Non-executable stack**: appends `.section .note.GNU-stack,"",@progbits`
  *    when absent.
+ * 5. **ELF feature notes**: appends an 8-byte-aligned `.note.gnu.property`
+ *    when absent — AArch64 BTI (`GNU_PROPERTY_AARCH64_FEATURE_1_BTI`) and
+ *    x86_64 CET (`GNU_PROPERTY_X86_FEATURE_1_IBT | SHSTK`). Linkers drop BTI/CET
+ *    from the final binary unless every relocatable object carries the note.
  */
 
 export const SYMBOL_PREFIX = 'crown_asm_';
@@ -488,10 +492,49 @@ function hardenAarch64Functions(lines: string[]): string[] {
   return out;
 }
 
+const AARCH64_BTI_PROPERTY_NOTE = [
+  '.section\t".note.gnu.property","a"',
+  '.p2align\t3',
+  '.long\t4',
+  '.long\t16',
+  '.long\t5',
+  '.byte\t0x47',
+  '.byte\t0x4e',
+  '.byte\t0x55',
+  '.byte\t0',
+  '.p2align\t3',
+  '.long\t0xc0000000',
+  '.long\t4',
+  '.long\t1',
+  '.p2align\t3',
+];
+
+const X86_64_CET_PROPERTY_NOTE = [
+  '.section\t".note.gnu.property","a"',
+  '.p2align\t3',
+  '.long\t4',
+  '.long\t16',
+  '.long\t5',
+  '.byte\t0x47',
+  '.byte\t0x4e',
+  '.byte\t0x55',
+  '.byte\t0',
+  '.p2align\t3',
+  '.long\t0xc0000002',
+  '.long\t4',
+  '.long\t3',
+  '.p2align\t3',
+];
+
+function hasGnuProperty(lines: string[]): boolean {
+  return lines.some(line => line.includes('.note.gnu.property'));
+}
+
 /**
  * Apply symbol namespace isolation (`crown_asm_*` + `.hidden`), architecture
  * control-flow integrity (`endbr64` on x86_64, `hint #34` / `bti c` + CFI on
- * AArch64), and `.note.GNU-stack` hardening to a rendered assembly module.
+ * AArch64), `.note.gnu.property` (AArch64 BTI / x86_64 CET), and
+ * `.note.GNU-stack` hardening to a rendered assembly module.
  */
 export function hardenAssembly(srcRel: string, asm: string): string {
   const normalized = srcRel.replaceAll('\\', '/');
@@ -513,6 +556,14 @@ export function hardenAssembly(srcRel: string, asm: string): string {
     hardened = hardenX86_64Functions(hardened, globals);
   } else if (isAarch64) {
     hardened = hardenAarch64Functions(hardened);
+  }
+
+  if (!hasGnuProperty(hardened)) {
+    if (isAarch64) {
+      hardened.push(...AARCH64_BTI_PROPERTY_NOTE);
+    } else if (isX86_64) {
+      hardened.push(...X86_64_CET_PROPERTY_NOTE);
+    }
   }
 
   const hasGnuStack = hardened.some(l => l.includes('.note.GNU-stack'));

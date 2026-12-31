@@ -870,4 +870,18 @@ crown_asm_sm4_v8_ctr32_encrypt_blocks:
  ret
 .cfi_endproc
 .size crown_asm_sm4_v8_ctr32_encrypt_blocks,.-crown_asm_sm4_v8_ctr32_encrypt_blocks
+.section	".note.gnu.property","a"
+.p2align	3
+.long	4
+.long	16
+.long	5
+.byte	0x47
+.byte	0x4e
+.byte	0x55
+.byte	0
+.p2align	3
+.long	0xc0000000
+.long	4
+.long	1
+.p2align	3
 .section	.note.GNU-stack,"",@progbits

@@ -98,8 +98,6 @@ const RISCV_HWPROBE_KEY_IMA_EXT_0: i64 = 4;
 extern "C" {
     /// Linux `getauxval`; an unknown key reads as 0.
     fn getauxval(type_: usize) -> usize;
-    /// Linux `getenv`; null when unset.
-    fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
 }
 
 /// `struct riscv_hwprobe` — one `{key, value}` pair.
@@ -217,39 +215,32 @@ fn detect() -> u32 {
 /// to `OPENSSL_riscvcap`. The variable holds an ISA string such as
 /// `rv64gc_v_zba_zbb_zvkned_zvkg_zvkb`; every `_<extension>` found in it
 /// (case insensitively) sets that capability, and nothing is ever cleared.
-// A byte string rather than a `c"..."` literal: the pre-commit hook runs
-// rustfmt without an edition argument, and rustfmt's parser rejects C string
-// literals outside edition 2021+.
-#[allow(clippy::manual_c_str_literals)]
 fn env_cap() -> Option<u32> {
-    // SAFETY: Both names are NUL-terminated static byte strings; `getenv`
-    // returns null or a valid NUL-terminated C string.
-    let ptr = unsafe {
-        let p = getenv(b"CROWN_RISCVCAP\0".as_ptr().cast());
-        if !p.is_null() {
-            p
-        } else {
-            getenv(b"OPENSSL_riscvcap\0".as_ptr().cast())
-        }
-    };
-    if ptr.is_null() {
-        return None;
+    #[cfg(not(feature = "std"))]
+    {
+        // `getenv` races with `setenv` and is not available in a sound `no_std`
+        // build. Hardware probe bits still apply; QEMU overrides require `std`.
+        None
     }
-    // SAFETY: getenv returned a valid NUL-terminated string.
-    let env = unsafe { core::ffi::CStr::from_ptr(ptr) };
-    let env = env.to_bytes();
-
-    let mut cap = 0;
-    for (name, bit, _) in CAPS {
-        if contains_ext(env, name.as_bytes()) {
-            cap |= *bit;
+    #[cfg(feature = "std")]
+    {
+        // `std::env` locks the environment, unlike `getenv` which is a data
+        // race if another thread calls `setenv`. `CROWN_RISCVCAP` wins, then
+        // `OPENSSL_riscvcap` (what `scripts/check-riscv64.sh` exports).
+        let raw =
+            std::env::var_os("CROWN_RISCVCAP").or_else(|| std::env::var_os("OPENSSL_riscvcap"))?;
+        let env = raw.as_encoded_bytes();
+        let mut cap = 0;
+        for (name, bit, _) in CAPS {
+            if contains_ext(env, name.as_bytes()) {
+                cap |= *bit;
+            }
         }
+        Some(cap)
     }
-    Some(cap)
 }
 
-/// Case-insensitive search for `_<name>` in the ISA string, what `strstr`
-/// over the upper-cased copy of `parse_env()` does.
+#[cfg(any(feature = "std", test))]
 fn contains_ext(haystack: &[u8], name: &[u8]) -> bool {
     if haystack.len() < name.len() + 1 {
         return false;

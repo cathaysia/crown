@@ -58,6 +58,10 @@ extern "C" {
 
 /// CPU support probe; forwards to the assembly checker.
 pub fn eligible() -> bool {
+    // `.init_array` may not have run yet (tests, static ctors, or a binary
+    // that never pulled the cpuid object into an initializer). Publishing the
+    // capability word here matches `bn/rsaz.rs`.
+    let _ = crate::utils::cpuid::ia32cap(0);
     // SAFETY: `crown_asm_aesni_xts_avx512_eligible` only reads the initialized
     // `crown_asm_OPENSSL_ia32cap_P` words.
     unsafe { crown_asm_aesni_xts_avx512_eligible() != 0 }

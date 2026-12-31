@@ -82,6 +82,8 @@ pub(crate) fn block<const N: usize>(d: &mut Sha512Core<N>, p: &[u8]) -> CryptoRe
 
     #[cfg(crown_aarch64_asm)]
     crate::utils::cpuid::armcap();
+    #[cfg(crown_x86_64_asm)]
+    let _ = crate::utils::cpuid::ia32cap(0);
 
     // SAFETY: `d.h` is an 8-element `u64` state array, `p` contains at least
     // `num_blocks * 128` readable bytes (`num_blocks > 0`), and CPU

@@ -42,6 +42,20 @@ Deno.test('x86_64_prefixes_hides_inserts_endbr64_cfi_and_gnu_stack', () => {
       '\tret',
       '.cfi_endproc',
       '.size\tcrown_asm_foo_probe,.-crown_asm_foo_probe',
+      '.section\t".note.gnu.property","a"',
+      '.p2align\t3',
+      '.long\t4',
+      '.long\t16',
+      '.long\t5',
+      '.byte\t0x47',
+      '.byte\t0x4e',
+      '.byte\t0x55',
+      '.byte\t0',
+      '.p2align\t3',
+      '.long\t0xc0000002',
+      '.long\t4',
+      '.long\t3',
+      '.p2align\t3',
       '.section\t.note.GNU-stack,"",@progbits',
       '',
     ].join('\n'),
@@ -104,6 +118,45 @@ Deno.test('aarch64_inserts_bti_after_alias_label_and_keeps_immediates', () => {
   assert(
     out.includes('.section\t.note.GNU-stack,"",@progbits'),
     'must append non-executable stack note',
+  );
+  assert(
+    out.includes('.section\t".note.gnu.property","a"'),
+    'must append AArch64 .note.gnu.property',
+  );
+  assert(
+    out.includes('.long\t0xc0000000\n.long\t4\n.long\t1\n'),
+    'must record GNU_PROPERTY_AARCH64_FEATURE_1_BTI',
+  );
+  assertEquals(
+    (out.match(/\.note\.gnu\.property/g) ?? []).length,
+    1,
+    'must not duplicate .note.gnu.property',
+  );
+  const twice = hardenAssembly('mac/poly1305/aarch64.ts', out);
+  assertEquals(twice, out, 'aarch64 hardenAssembly must be idempotent');
+});
+
+Deno.test('x86_64_preserves_existing_cet_note', () => {
+  const input = [
+    '.globl\tbar',
+    '.type\tbar,@function',
+    'bar:',
+    '\tret',
+    '.size\tbar,.-bar',
+    '.section ".note.gnu.property", "a"',
+    '.long 0xc0000002',
+    '.long 3',
+    '',
+  ].join('\n');
+  const out = hardenAssembly('block/aes/aesni/x86_64.ts', input);
+  assertEquals(
+    (out.match(/\.note\.gnu\.property/g) ?? []).length,
+    1,
+    'must not emit a second CET note',
+  );
+  assert(
+    out.includes('.section\t.note.GNU-stack,"",@progbits'),
+    'must still append GNU-stack',
   );
 });
 
