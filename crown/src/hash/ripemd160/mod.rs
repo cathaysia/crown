@@ -27,6 +27,7 @@ use crate::{
     core::Update,
     hash::{Hash, HashUser},
 };
+use zeroize::Zeroize;
 
 const CHUNK: usize = 64;
 const INIT0: u32 = 0x67452301;
@@ -102,14 +103,14 @@ impl Marshalable for Ripemd160 {
         let mut x = [0u8; CHUNK];
         r.get_u32_slice_be(&mut s);
         r.copy_into(&mut x);
-        let nx = r.get_u64_be() as usize;
+        let nx_u64 = r.get_u64_be();
         let len = r.get_u64_be();
-        if nx >= CHUNK {
+        if nx_u64 >= CHUNK as u64 || nx_u64 != len % (CHUNK as u64) {
             return Err(CryptoError::InvalidHashState);
         }
         self.s = s;
         self.x = x;
-        self.nx = nx;
+        self.nx = nx_u64 as usize;
         self.len = len;
         Ok(())
     }
@@ -117,7 +118,7 @@ impl Marshalable for Ripemd160 {
 
 impl Update for Ripemd160 {
     fn update(&mut self, mut p: &[u8]) {
-        self.len += p.len() as u64;
+        self.len = self.len.wrapping_add(p.len() as u64);
 
         if self.nx > 0 {
             let n = core::cmp::min(p.len(), CHUNK - self.nx);
@@ -148,6 +149,7 @@ impl HashUser for Ripemd160 {
         self.s[2] = INIT2;
         self.s[3] = INIT3;
         self.s[4] = INIT4;
+        self.x.zeroize();
         self.nx = 0;
         self.len = 0;
     }
@@ -193,6 +195,15 @@ impl Ripemd160 {
     }
 }
 
+impl Drop for Ripemd160 {
+    fn drop(&mut self) {
+        self.s.zeroize();
+        self.x.zeroize();
+        self.nx.zeroize();
+        self.len.zeroize();
+    }
+}
+
 impl Hash<20> for Ripemd160 {
     fn sum(&mut self) -> [u8; 20] {
         let mut d = self.clone();
@@ -216,4 +227,34 @@ pub fn sum_ripemd160(input: &[u8]) -> [u8; 20] {
     let mut h = new_ripemd160();
     h.update(input);
     h.finalize()
+}
+
+#[cfg(all(test, feature = "marshal"))]
+mod marshal_validation_tests {
+    use super::*;
+
+    #[test]
+    fn unmarshal_rejects_mismatched_nx_and_len() {
+        let mut d = Ripemd160::new();
+        d.update(b"abc");
+        let mut buf = [0u8; MARSHALED_SIZE];
+        d.marshal_into(&mut buf).unwrap();
+
+        let mut restored = Ripemd160::new();
+        restored.unmarshal_binary(&buf).unwrap();
+        assert_eq!(restored.sum(), d.sum());
+
+        let nx_off = 4 + 5 * 4 + CHUNK;
+        buf[nx_off..nx_off + 8].copy_from_slice(&5u64.to_be_bytes());
+        assert_eq!(
+            restored.unmarshal_binary(&buf),
+            Err(CryptoError::InvalidHashState)
+        );
+
+        buf[nx_off..nx_off + 8].copy_from_slice(&((1u64 << 32) | 3u64).to_be_bytes());
+        assert_eq!(
+            restored.unmarshal_binary(&buf),
+            Err(CryptoError::InvalidHashState)
+        );
+    }
 }

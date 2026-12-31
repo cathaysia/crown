@@ -105,11 +105,12 @@ impl Marshalable for Whirlpool {
         let mut data = [0u8; CHUNK];
         r.get_u64_slice_be(&mut h);
         r.copy_into(&mut data);
-        let num = r.get_u64_be() as usize;
+        let num_u64 = r.get_u64_be();
         let len = r.get_u64_be();
-        if num >= CHUNK {
+        if num_u64 >= CHUNK as u64 {
             return Err(CryptoError::InvalidHashState);
         }
+        let num = num_u64 as usize;
         self.h = h;
         self.data = data;
         self.num = num;
@@ -316,5 +317,26 @@ mod debug_tests {
             }
             println!("round {r}: k={k:016x?} s={s:016x?}");
         }
+    }
+}
+
+#[cfg(all(test, feature = "marshal"))]
+mod marshal_validation_tests {
+    use super::*;
+
+    #[test]
+    fn unmarshal_rejects_num_with_high_bits() {
+        let mut d = Whirlpool::new();
+        d.update(b"abc");
+        let mut buf = [0u8; MARSHALED_SIZE];
+        d.marshal_into(&mut buf).unwrap();
+        // layout: magic || h || data || num || len
+        let num_off = MARSHALED_SIZE - 16;
+        buf[num_off..num_off + 8].copy_from_slice(&((1u64 << 32) | 3).to_be_bytes());
+        let mut restored = Whirlpool::new();
+        assert_eq!(
+            restored.unmarshal_binary(&buf),
+            Err(CryptoError::InvalidHashState)
+        );
     }
 }

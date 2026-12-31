@@ -124,11 +124,12 @@ impl Marshalable for Mdc2 {
         r.copy_into(&mut h);
         r.copy_into(&mut hh);
         r.copy_into(&mut data);
-        let num = r.get_u64_be() as usize;
+        let num_u64 = r.get_u64_be();
         let pad_type = r.get_u8();
-        if num >= CHUNK || (pad_type != PAD_1 && pad_type != PAD_2) {
+        if num_u64 >= CHUNK as u64 || (pad_type != PAD_1 && pad_type != PAD_2) {
             return Err(CryptoError::InvalidHashState);
         }
+        let num = num_u64 as usize;
         self.h = h;
         self.hh = hh;
         self.data = data;
@@ -278,4 +279,25 @@ pub fn sum_mdc2(input: &[u8]) -> [u8; 16] {
     let mut h = new_mdc2();
     h.update(input);
     h.finalize()
+}
+
+#[cfg(all(test, feature = "marshal"))]
+mod marshal_validation_tests {
+    use super::*;
+
+    #[test]
+    fn unmarshal_rejects_num_with_high_bits() {
+        let mut d = Mdc2::new();
+        d.update(b"abc");
+        let mut buf = [0u8; MARSHALED_SIZE];
+        d.marshal_into(&mut buf).unwrap();
+        // layout: magic || h || hh || data || num || pad_type
+        let num_off = MARSHALED_SIZE - 9;
+        buf[num_off..num_off + 8].copy_from_slice(&((1u64 << 32) | 3).to_be_bytes());
+        let mut restored = Mdc2::new();
+        assert_eq!(
+            restored.unmarshal_binary(&buf),
+            Err(CryptoError::InvalidHashState)
+        );
+    }
 }

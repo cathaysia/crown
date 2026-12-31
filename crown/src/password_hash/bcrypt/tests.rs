@@ -248,3 +248,70 @@ fn test_minor_not_required() {
         h.to_hash()
     );
 }
+
+#[test]
+fn rejects_overlong_password_and_suffix_attack() {
+    let password = [b'a'; 72];
+    let hash = generate_from_password(&password, MIN_COST).expect("hash");
+    assert!(compare_hash_and_password(&hash, &password).is_ok());
+
+    let mut longer = [b'a'; 73];
+    longer[72] = b'b';
+    assert_eq!(
+        compare_hash_and_password(&hash, &longer),
+        Err(CryptoError::PasswordTooLong)
+    );
+    assert_eq!(
+        generate_from_password(&longer, MIN_COST),
+        Err(CryptoError::PasswordTooLong)
+    );
+}
+
+#[test]
+fn rejects_malformed_delimiters_and_trailing_garbage() {
+    let valid_2a = b"$2a$10$XajjQvNhvvRt5GSeFk1xFeyqRrsxkhBkUiQeg0dt.wU1qD4aFDcga";
+    let valid_2 = b"$2$10$XajjQvNhvvRt5GSeFk1xFeyqRrsxkhBkUiQeg0dt.wU1qD4aFDcga";
+    assert_eq!(valid_2a.len(), 60);
+    assert_eq!(valid_2.len(), 59);
+    assert!(new_from_hash(valid_2a).is_ok());
+    assert!(new_from_hash(valid_2).is_ok());
+
+    let mut garbage = valid_2a.to_vec();
+    garbage.push(b'x');
+    assert_eq!(
+        new_from_hash(&garbage).unwrap_err(),
+        CryptoError::InvalidParameter("bcrypt: trailing garbage")
+    );
+
+    // `$2a` must be followed by `$`, not an arbitrary byte.
+    let mut bad_delim = valid_2a.to_vec();
+    bad_delim[3] = b'X';
+    assert_eq!(
+        new_from_hash(&bad_delim).unwrap_err(),
+        CryptoError::InvalidHashPrefix(b'X')
+    );
+
+    // Unknown minor version.
+    let mut bad_minor = valid_2a.to_vec();
+    bad_minor[2] = b'c';
+    assert_eq!(
+        new_from_hash(&bad_minor).unwrap_err(),
+        CryptoError::InvalidHashPrefix(b'c')
+    );
+
+    // Cost must be two digits followed by `$`.
+    let mut bad_cost = valid_2a.to_vec();
+    bad_cost[6] = b'X';
+    assert_eq!(
+        new_from_hash(&bad_cost).unwrap_err(),
+        CryptoError::InvalidCost(0)
+    );
+
+    // A 60-byte `$2$` hash is one byte too long.
+    let mut long_2 = valid_2.to_vec();
+    long_2.push(b'x');
+    assert_eq!(
+        new_from_hash(&long_2).unwrap_err(),
+        CryptoError::InvalidParameter("bcrypt: trailing garbage")
+    );
+}

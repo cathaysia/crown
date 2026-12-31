@@ -211,6 +211,31 @@ mod zeroize_tests {
     use crate::hash::sha256::new256;
 
     #[test]
+    fn sha256_reset_and_hmac_drop_scrub_block_buffer() {
+        let key = [0xA5u8; 80];
+        let mut hasher = new256();
+        hasher.update(&key);
+        assert!(
+            !hasher.block_buffer_is_zero(),
+            "partial block of a long key must land in the buffer"
+        );
+        hasher.reset();
+        assert!(hasher.block_buffer_is_zero());
+
+        let mut mac = HMAC::new(new256, &key);
+        assert!(
+            mac.outer.block_buffer_is_zero(),
+            "hashing a key longer than the block must not leave key bytes in the outer buffer"
+        );
+        mac.update(b"payload-with-secret");
+        assert!(!mac.inner.block_buffer_is_zero());
+        // `Drop` calls `zeroize_secrets`, which resets both hash instances.
+        mac.zeroize_secrets();
+        assert!(mac.inner.block_buffer_is_zero());
+        assert!(mac.outer.block_buffer_is_zero());
+    }
+
+    #[test]
     fn hmac_zeroize_clears_pads() {
         let empty_hash = new256().sum();
 

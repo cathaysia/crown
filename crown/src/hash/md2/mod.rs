@@ -173,10 +173,11 @@ impl Marshalable for Md2 {
         r.copy_into(&mut state);
         r.copy_into(&mut cksm);
         r.copy_into(&mut data);
-        let num = r.get_u64_be() as usize;
-        if num >= Self::BLOCK_SIZE {
+        let num_u64 = r.get_u64_be();
+        if num_u64 >= Self::BLOCK_SIZE as u64 {
             return Err(CryptoError::InvalidHashState);
         }
+        let num = num_u64 as usize;
         self.state = state;
         self.cksm = cksm;
         self.data = data;
@@ -262,4 +263,24 @@ pub fn sum_md2(data: &[u8]) -> [u8; Md2::SIZE] {
     let mut d = new_md2();
     d.update(data);
     d.finalize()
+}
+
+#[cfg(all(test, feature = "marshal"))]
+mod marshal_validation_tests {
+    use super::*;
+
+    #[test]
+    fn unmarshal_rejects_num_with_high_bits() {
+        let mut d = Md2::new();
+        d.update(b"abc");
+        let mut buf = [0u8; MARSHALED_SIZE];
+        d.marshal_into(&mut buf).unwrap();
+        let num_off = buf.len() - 8;
+        buf[num_off..].copy_from_slice(&((1u64 << 32) | 3).to_be_bytes());
+        let mut restored = Md2::new();
+        assert_eq!(
+            restored.unmarshal_binary(&buf),
+            Err(CryptoError::InvalidHashState)
+        );
+    }
 }

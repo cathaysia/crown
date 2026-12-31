@@ -12,6 +12,7 @@ use crate::hash::marshal_wire;
 use crate::hash::{Hash, HashUser};
 #[cfg(feature = "marshal")]
 use crate::mac::hmac::Marshalable;
+use zeroize::Zeroize;
 
 #[cfg(test)]
 mod tests;
@@ -145,7 +146,7 @@ impl<const N: usize, const IS_224: bool> Marshalable for Sha256Core<N, IS_224> {
 
 impl<const N: usize, const IS_224: bool> Update for Sha256Core<N, IS_224> {
     fn update(&mut self, mut p: &[u8]) {
-        self.len += p.len() as u64;
+        self.len = self.len.wrapping_add(p.len() as u64);
 
         if self.nx > 0 {
             let n = core::cmp::min(CHUNK - self.nx, p.len());
@@ -195,8 +196,18 @@ impl<const N: usize, const IS_224: bool> HashUser for Sha256Core<N, IS_224> {
                 INIT7_224,
             ];
         }
+        self.x.zeroize();
         self.nx = 0;
         self.len = 0;
+    }
+}
+
+impl<const N: usize, const IS_224: bool> Drop for Sha256Core<N, IS_224> {
+    fn drop(&mut self) {
+        self.h.zeroize();
+        self.x.zeroize();
+        self.nx.zeroize();
+        self.len.zeroize();
     }
 }
 
@@ -320,6 +331,13 @@ define_sha256_wrapper! {
 /// to marshal and unmarshal the internal state of the hash.
 pub fn new256() -> Sha256 {
     Sha256::new()
+}
+
+#[cfg(test)]
+impl Sha256 {
+    pub(crate) fn block_buffer_is_zero(&self) -> bool {
+        self.0.x == [0u8; CHUNK]
+    }
 }
 
 /// Create a new [Hash] computing the SHA-224 checksum.
