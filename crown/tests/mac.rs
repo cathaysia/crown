@@ -158,8 +158,28 @@ fn test_wycheproof_gmac() {
         let test = get_mac_with_iv_test(file);
 
         for group in test.test_groups {
-            // crown's GMAC takes the 96-bit GCM IV.
+            // GMAC here is the 96-bit IV / 128-bit tag form. Other sizes are
+            // rejected by `EvpMac::new_gmac_aes` instead of being skipped.
             if group.iv_size != Some(96) || group.tag_size.unwrap_or(128) != 128 {
+                for t in group.tests {
+                    let key = hex_to_bytes(&t.key);
+                    let iv = hex_to_bytes(&t.iv);
+                    let err = EvpMac::new_gmac_aes(&key, &iv).err();
+                    if iv.len() != 12 {
+                        assert!(
+                            matches!(err, Some(CryptoError::InvalidIvSize(_))),
+                            "{file}: GMAC iv len {} must be rejected, got {err:?}",
+                            iv.len()
+                        );
+                    } else {
+                        assert!(
+                            err.is_some(),
+                            "{file}: unsupported GMAC parameters were accepted (tc {})",
+                            t.tc_id.unwrap_or_default()
+                        );
+                    }
+                    invalid_checked += 1;
+                }
                 continue;
             }
 
