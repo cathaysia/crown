@@ -1435,8 +1435,18 @@ impl Montgomery {
     }
 
     /// Convert into Montgomery form: `a * R mod n`.
+    ///
+    /// `mont_mul` reads only `self.limbs` limbs (inputs are assumed to be
+    /// `< R`). A wider or unreduced `a` would be truncated, so fold it down
+    /// to `a mod n` first. The result is exact for every non-negative `a`,
+    /// including `a >= n`, extra limbs, zero, and `n == 1`.
     pub fn to_mont(&self, a: &Bn) -> Bn {
-        self.mont_mul(a, &self.r2)
+        if a.limbs.len() > self.limbs || !a.lt(&self.n) {
+            let reduced = a.modulus(&self.n);
+            self.mont_mul(&reduced, &self.r2)
+        } else {
+            self.mont_mul(a, &self.r2)
+        }
     }
 
     /// Convert out of Montgomery form: `a / R mod n`.

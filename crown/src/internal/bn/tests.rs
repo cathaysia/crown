@@ -78,6 +78,87 @@ fn montgomery_roundtrip() {
 }
 
 #[test]
+fn montgomery_wide_unreduced_inputs() {
+    fn check(n: &Bn, a: &Bn, b: &Bn, e: &Bn) {
+        let mont = Montgomery::new(n).unwrap();
+        let am = mont.to_mont(a);
+        let bm = mont.to_mont(b);
+        assert!(am.lt(n), "to_mont(a) not reduced");
+        assert!(bm.lt(n), "to_mont(b) not reduced");
+        assert_eq!(mont.from_mont(&am), a.modulus(n), "to_mont/from_mont a");
+        assert_eq!(
+            mont.from_mont(&mont.mul(&am, &bm)),
+            a.modmul(b, n),
+            "montgomery mul"
+        );
+        assert_eq!(
+            mont.from_mont(&mont.pow(&am, e)),
+            a.mod_pow(e, n).unwrap(),
+            "montgomery pow"
+        );
+    }
+
+    // Modulus 1: every residue is 0, including a^0.
+    let n = Bn::one();
+    for a in [Bn::zero(), Bn::one(), Bn::from_u64(41)] {
+        for e in [Bn::zero(), Bn::one(), Bn::from_u64(9)] {
+            check(&n, &a, &Bn::from_u64(7), &e);
+        }
+    }
+    assert_eq!(
+        Bn::from_u64(9).mod_pow(&Bn::zero(), &Bn::one()).unwrap(),
+        Bn::zero()
+    );
+
+    let moduli = [
+        Bn::from_u64(3),
+        Bn::from_u64(17),
+        Bn::from_u64(65537),
+        hex_to_bn("010000000000000001"),
+        hex_to_bn(ODD_N),
+    ];
+    // 65-bit exponent so `pow` takes the wide window path on a small modulus.
+    let exp_wide = hex_to_bn("010000000000000003");
+    for n in &moduli {
+        let same_width = Bn::from_u64(u64::MAX);
+        let mut wider = hex_to_bn(&"ab".repeat(48));
+        if wider.limbs.len() <= n.limbs.len() {
+            wider.set_bit(n.bit_len() + 128);
+        }
+        assert!(wider.limbs.len() > n.limbs.len(), "expected extra limbs");
+        assert!(!wider.lt(n));
+
+        // Value 1 with explicit leading zero limbs: shorter than `n` numerically,
+        // but wider in storage, which is what `mont_mul` would truncate.
+        let mut padded = Bn::one();
+        while padded.limbs.len() <= n.limbs.len() {
+            padded.limbs.push(0);
+        }
+        assert!(padded.lt(n));
+        assert!(padded.limbs.len() > n.limbs.len());
+
+        let bases = [
+            Bn::zero(),
+            Bn::one(),
+            n.clone(),
+            n.add(&Bn::from_u64(2)),
+            same_width,
+            wider.clone(),
+            padded,
+        ];
+        let exps = [Bn::zero(), Bn::one(), Bn::from_u64(5)];
+        for a in &bases {
+            for e in &exps {
+                check(n, a, &n.add(&Bn::from_u64(9)), e);
+            }
+        }
+        // Windowed exponentiation (exponent wider than 64 bits) against a
+        // base wider than the modulus.
+        check(n, &wider, &Bn::from_u64(3), &exp_wide);
+    }
+}
+
+#[test]
 fn modular_inverse() {
     // 3^-1 mod 11 == 4
     let inv = Bn::from_u64(3).mod_inverse(&Bn::from_u64(11)).unwrap();
