@@ -117,10 +117,9 @@ pub fn local_key_id(id: &[u8]) -> Attribute {
 
 /// Decode an `Attribute`'s first value as an OCTET STRING.
 pub fn octet_string_value(attribute: &Attribute) -> CryptoResult<&[u8]> {
-    let value = attribute
-        .values
-        .first()
-        .ok_or(CryptoError::PkiError("pkcs: empty attribute"))?;
+    let value = attribute.values.first().ok_or(CryptoError::PkiError(
+        crate::error::PkiError::MissingAttribute,
+    ))?;
     let mut reader = Reader::new(value);
     reader.read_octet_string()
 }
@@ -146,12 +145,13 @@ pub fn parse_extension_request(
         .oid
         .matches(crate::asn1::oid::OID_PKCS9_EXTENSION_REQUEST)
     {
-        return Err(CryptoError::PkiError("pkcs: not an extensionRequest"));
+        return Err(CryptoError::PkiError(
+            crate::error::PkiError::MissingAttribute,
+        ));
     }
-    let value = attribute
-        .values
-        .first()
-        .ok_or(CryptoError::PkiError("pkcs: empty extensionRequest"))?;
+    let value = attribute.values.first().ok_or(CryptoError::PkiError(
+        crate::error::PkiError::MissingAttribute,
+    ))?;
     let mut reader = Reader::new(value);
     let mut seq = reader.read_sequence()?;
     let mut extensions = Vec::new();

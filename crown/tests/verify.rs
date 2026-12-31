@@ -1740,7 +1740,7 @@ mod security_regressions {
         .unwrap();
         assert_eq!(
             Certificate::parse(&dup_ext.encode()).unwrap_err(),
-            CryptoError::PkiError("x509: duplicate certificate extension")
+            CryptoError::PkiError(crown::error::PkiError::MalformedExtension)
         );
 
         // Extensions on v1 certificate rejected by TbsCertificate::parse.
@@ -1757,7 +1757,7 @@ mod security_regressions {
         let v1_with_ext = v1_builder.sign(&root_key, &mut rng).unwrap();
         assert_eq!(
             Certificate::parse(&v1_with_ext.encode()).unwrap_err(),
-            CryptoError::PkiError("x509: extensions require v3 certificate")
+            CryptoError::PkiError(crown::error::PkiError::MalformedCertificate)
         );
     }
 
@@ -1784,7 +1784,9 @@ mod security_regressions {
         ] {
             assert_eq!(
                 pkcs7_unpad(&mut bad_buf, 8),
-                Err(CryptoError::PkiError("pkcs: invalid padding"))
+                Err(CryptoError::PkiError(crown::error::PkiError::Other(
+                    "pkcs: invalid padding"
+                )))
             );
             assert!(bad_buf.iter().all(|&b| b == 0));
         }

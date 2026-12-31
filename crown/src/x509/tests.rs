@@ -138,9 +138,7 @@ fn rsa_chain_parses_and_verifies() {
     // A time before the certificate exists must fail.
     assert_eq!(
         leaf.verify(&ca, Some(0)),
-        Err(CryptoError::PkiError(
-            "x509: certificate expired or not yet valid"
-        ))
+        Err(CryptoError::PkiError(crate::error::PkiError::Validity))
     );
 
     // Re-encoding is byte-exact.
@@ -349,7 +347,9 @@ fn pkcs8_encrypted_keys_decrypt() {
         let wrong = crate::x509::pbe::decrypt_private_key(&info, b"wrong");
         assert_eq!(
             wrong.err(),
-            Some(CryptoError::PkiError("pkcs: invalid padding")),
+            Some(CryptoError::PkiError(crate::error::PkiError::Other(
+                "pkcs: invalid padding"
+            ))),
             "{name}: wrong password accepted"
         );
     }
@@ -629,7 +629,9 @@ fn extension_value_parsing_errors_are_reported() {
     );
     assert_eq!(
         extension.parsed(),
-        Err(CryptoError::Asn1Error("asn1: unexpected tag"))
+        Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::UnexpectedTag
+        ))
     );
 }
 

@@ -156,14 +156,15 @@ impl MlDsaPublicKey {
         let p = lookup_params(variant);
         if bytes.len() != p.pk_len {
             return Err(CryptoError::InvalidKeySize {
-                expected: "variant public key length",
+                expected: "the ML-DSA public key length",
                 actual: bytes.len(),
             });
         }
         // Validate the packing (t1 coefficients fit in 10 bits by construction,
         // but reject a wrong length early).
-        encode::pk_decode(bytes, p.k)
-            .ok_or(CryptoError::InvalidKey("ml-dsa invalid public key"))?;
+        encode::pk_decode(bytes, p.k).ok_or(CryptoError::InvalidKey(
+            crate::error::KeyError::InvalidEncoding,
+        ))?;
         Ok(MlDsaPublicKey {
             variant,
             bytes: bytes.to_vec(),
@@ -269,7 +270,7 @@ impl MlDsaPrivateKey {
         let p = lookup_params(variant);
         if bytes.len() != p.sk_len {
             return Err(CryptoError::InvalidKeySize {
-                expected: "variant private key length",
+                expected: "the ML-DSA private key length",
                 actual: bytes.len(),
             });
         }

@@ -1209,12 +1209,12 @@ fn private_key_rejects_bad_exponents_and_partial_crt() {
     assert_eq!(
         RsaPrivateKey::from_components(&[0x0f], &[3], &[0x0f], None, None, None, None, None)
             .unwrap_err(),
-        CryptoError::InvalidKey("rsa: private exponent out of range")
+        CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
     );
     assert_eq!(
         RsaPrivateKey::from_components(&[0x0f], &[3], &[3], Some(&[5]), None, None, None, None)
             .unwrap_err(),
-        CryptoError::InvalidKey("rsa: partial CRT parameters")
+        CryptoError::InvalidKey(crate::error::KeyError::InvalidCrt)
     );
     // p * q != n
     assert_eq!(
@@ -1229,7 +1229,7 @@ fn private_key_rejects_bad_exponents_and_partial_crt() {
             Some(&[1])
         )
         .unwrap_err(),
-        CryptoError::InvalidKey("rsa: p*q != n")
+        CryptoError::InvalidKey(crate::error::KeyError::InvalidModulus)
     );
     // dp must be < p. 5 < 5 is false.
     assert_eq!(
@@ -1244,7 +1244,7 @@ fn private_key_rejects_bad_exponents_and_partial_crt() {
             Some(&[2])
         )
         .unwrap_err(),
-        CryptoError::InvalidKey("rsa: CRT exponent out of range")
+        CryptoError::InvalidKey(crate::error::KeyError::InvalidCrt)
     );
 }
 
@@ -1254,25 +1254,25 @@ fn der_rejects_non_minimal_and_trailing() {
     let neg = [0x02u8, 0x01, 0x80];
     assert_eq!(
         der::Parser::new(&neg).read_integer().unwrap_err(),
-        CryptoError::Asn1Error("der: negative integer")
+        CryptoError::Asn1Error(crate::error::Asn1Error::InvalidInteger)
     );
     // Empty INTEGER.
     let empty = [0x02u8, 0x00];
     assert_eq!(
         der::Parser::new(&empty).read_integer().unwrap_err(),
-        CryptoError::Asn1Error("der: empty integer")
+        CryptoError::Asn1Error(crate::error::Asn1Error::InvalidInteger)
     );
     // Redundant leading zero.
     let padded = [0x02u8, 0x02, 0x00, 0x01];
     assert_eq!(
         der::Parser::new(&padded).read_integer().unwrap_err(),
-        CryptoError::Asn1Error("der: non-minimal integer")
+        CryptoError::Asn1Error(crate::error::Asn1Error::NonCanonical)
     );
     // Long-form length for a one-byte payload.
     let long_len = [0x02u8, 0x81, 0x01, 0x01];
     assert_eq!(
         der::Parser::new(&long_len).read_integer().unwrap_err(),
-        CryptoError::Asn1Error("der: non-minimal length")
+        CryptoError::Asn1Error(crate::error::Asn1Error::NonCanonical)
     );
     // Required sign byte for the high bit is still accepted.
     let high = [0x02u8, 0x02, 0x00, 0x80];
@@ -1285,6 +1285,6 @@ fn der_rejects_non_minimal_and_trailing() {
     pub_der.push(0x00);
     assert_eq!(
         der::parse_rsa_public_key(&pub_der).unwrap_err(),
-        CryptoError::Asn1Error("der: trailing data")
+        CryptoError::Asn1Error(crate::error::Asn1Error::TrailingData)
     );
 }

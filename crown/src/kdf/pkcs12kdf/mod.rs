@@ -33,12 +33,12 @@ pub fn derive(
 ) -> CryptoResult<Vec<u8>> {
     if !(1..=3).contains(&id) {
         return Err(CryptoError::InvalidParameter(
-            "pkcs12kdf: id must be 1, 2 or 3",
+            crate::error::ParameterError::OutOfRange,
         ));
     }
     if iter == 0 {
         return Err(CryptoError::InvalidParameter(
-            "pkcs12kdf: iteration count must be at least 1",
+            crate::error::ParameterError::InvalidCost,
         ));
     }
     if key_len == 0 {

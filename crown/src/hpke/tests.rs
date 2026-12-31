@@ -637,21 +637,21 @@ fn peer_and_private_key_validation() {
     for bad_len in [&[][..], &[0u8; 31], &[0u8; 33]] {
         assert_eq!(
             encap(KemId::DhkemX25519HkdfSha256, bad_len, &mut rng).unwrap_err(),
-            CryptoError::InvalidKey("hpke: invalid X25519 public key length")
+            CryptoError::InvalidKey(crate::error::KeyError::InvalidLength)
         );
         assert_eq!(
             decap(KemId::DhkemX25519HkdfSha256, bad_len, x_sk.as_bytes()).unwrap_err(),
-            CryptoError::InvalidKey("hpke: invalid X25519 public key length")
+            CryptoError::InvalidKey(crate::error::KeyError::InvalidLength)
         );
     }
     for low_order in [&[0u8; 32][..], &order8[..]] {
         assert_eq!(
             encap(KemId::DhkemX25519HkdfSha256, low_order, &mut rng).unwrap_err(),
-            CryptoError::InvalidKey("hpke: low-order X25519 public key")
+            CryptoError::InvalidKey(crate::error::KeyError::SmallOrderPoint)
         );
         assert_eq!(
             decap(KemId::DhkemX25519HkdfSha256, low_order, x_sk.as_bytes()).unwrap_err(),
-            CryptoError::InvalidKey("hpke: low-order X25519 public key")
+            CryptoError::InvalidKey(crate::error::KeyError::SmallOrderPoint)
         );
     }
     assert_eq!(
@@ -676,7 +676,7 @@ fn peer_and_private_key_validation() {
         for bad_enc in [&[][..], &[0x00][..]] {
             assert_eq!(
                 encap(kem, bad_enc, &mut rng).unwrap_err(),
-                CryptoError::InvalidKey("hpke: invalid uncompressed EC public key encoding")
+                CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
             );
         }
 
@@ -689,7 +689,7 @@ fn peer_and_private_key_validation() {
         compressed.extend_from_slice(&pk.as_bytes()[1..1 + coord_len]);
         assert_eq!(
             encap(kem, &compressed, &mut rng).unwrap_err(),
-            CryptoError::InvalidKey("hpke: invalid uncompressed EC public key encoding")
+            CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
         );
 
         // Off-curve point
@@ -697,11 +697,11 @@ fn peer_and_private_key_validation() {
         *off_curve.last_mut().unwrap() ^= 0x01;
         assert_eq!(
             encap(kem, &off_curve, &mut rng).unwrap_err(),
-            CryptoError::InvalidKey("hpke: EC public key is not on curve")
+            CryptoError::InvalidKey(crate::error::KeyError::PointNotOnCurve)
         );
         assert_eq!(
             decap(kem, &off_curve, sk.as_bytes()).unwrap_err(),
-            CryptoError::InvalidKey("hpke: EC public key is not on curve")
+            CryptoError::InvalidKey(crate::error::KeyError::PointNotOnCurve)
         );
 
         // Non-canonical x == p and y == p
@@ -711,7 +711,7 @@ fn peer_and_private_key_validation() {
         non_canonical_x.extend_from_slice(&pk.as_bytes()[1 + coord_len..]);
         assert_eq!(
             encap(kem, &non_canonical_x, &mut rng).unwrap_err(),
-            CryptoError::InvalidKey("hpke: EC public key coordinate out of field range")
+            CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
         );
 
         let mut non_canonical_y = vec![0x04];
@@ -719,23 +719,23 @@ fn peer_and_private_key_validation() {
         non_canonical_y.extend_from_slice(&p_bytes);
         assert_eq!(
             encap(kem, &non_canonical_y, &mut rng).unwrap_err(),
-            CryptoError::InvalidKey("hpke: EC public key coordinate out of field range")
+            CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
         );
 
         // Invalid private keys: zero, order n, wrong length
         let (_, enc) = encap(kem, pk.as_bytes(), &mut rng).unwrap();
         assert_eq!(
             decap(kem, &enc, &vec![0u8; kem.n_sk()]).unwrap_err(),
-            CryptoError::InvalidKey("hpke: EC private key out of range")
+            CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
         );
         assert_eq!(
             decap(kem, &enc, &curve.n.to_be_bytes_padded(kem.n_sk()).unwrap()).unwrap_err(),
-            CryptoError::InvalidKey("hpke: EC private key out of range")
+            CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
         );
         assert_eq!(
             decap(kem, &enc, &[1u8; 8]).unwrap_err(),
             CryptoError::InvalidKeySize {
-                expected: "curve scalar size",
+                expected: "the curve scalar length",
                 actual: 8,
             }
         );

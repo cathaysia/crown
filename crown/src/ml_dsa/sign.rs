@@ -242,7 +242,9 @@ pub(crate) fn sign_internal(
     // μ = SHAKE256(tr || M', 64) — unless M' already is μ.
     let mu = if msg_is_mu {
         if m_prime.len() != MU_BYTES {
-            return Err(CryptoError::InvalidParameter("ml-dsa mu must be 64 bytes"));
+            return Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidLength,
+            ));
         }
         let mut mu = Zeroizing::new([0u8; MU_BYTES]);
         mu.copy_from_slice(m_prime);
@@ -483,7 +485,7 @@ pub(crate) fn verify_internal(
 pub(crate) fn encode_pure(message: &[u8], ctx: &[u8]) -> CryptoResult<Vec<u8>> {
     if ctx.len() > super::params::MAX_CONTEXT_STRING_LEN {
         return Err(CryptoError::InvalidParameter(
-            "ml-dsa context string too long",
+            crate::error::ParameterError::InvalidContext,
         ));
     }
     let mut out = Vec::with_capacity(2 + ctx.len() + message.len());
@@ -499,12 +501,12 @@ pub(crate) fn encode_pure(message: &[u8], ctx: &[u8]) -> CryptoResult<Vec<u8>> {
 pub(crate) fn encode_prehashed_oid(oid_der: &[u8], ph: &[u8], ctx: &[u8]) -> CryptoResult<Vec<u8>> {
     if ctx.len() > super::params::MAX_CONTEXT_STRING_LEN {
         return Err(CryptoError::InvalidParameter(
-            "ml-dsa context string too long",
+            crate::error::ParameterError::InvalidContext,
         ));
     }
     if oid_der.len() < 3 || oid_der[0] != 0x06 || (oid_der[1] as usize) + 2 != oid_der.len() {
         return Err(CryptoError::InvalidParameter(
-            "ml-dsa invalid hash OID DER encoding",
+            crate::error::ParameterError::InvalidValue,
         ));
     }
     let mut out = Vec::with_capacity(2 + ctx.len() + oid_der.len() + ph.len());
@@ -522,8 +524,9 @@ pub(crate) fn encode_prehashed_oid(oid_der: &[u8], ph: &[u8], ctx: &[u8]) -> Cry
 /// embedded `tr` is returned as stored; [`validate_priv`] checks
 /// `tr == SHAKE256(pk, 64)`.
 pub(crate) fn expand_priv(p: &Params, sk: &[u8]) -> CryptoResult<ExpandedPriv> {
-    let (rho, k_seed, tr, s1, s2, t0) = sk_decode(sk, p.eta, p.l, p.k)
-        .ok_or(CryptoError::InvalidKey("ml-dsa invalid private key"))?;
+    let (rho, k_seed, tr, s1, s2, t0) = sk_decode(sk, p.eta, p.l, p.k).ok_or(
+        CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding),
+    )?;
     Ok(ExpandedPriv {
         rho,
         k_seed,
@@ -548,14 +551,15 @@ pub(crate) fn validate_priv(p: &Params, sk: &[u8]) -> CryptoResult<()> {
     if ok {
         Ok(())
     } else {
-        Err(CryptoError::InvalidKey("ml-dsa private key tr mismatch"))
+        Err(CryptoError::InvalidKey(crate::error::KeyError::Mismatch))
     }
 }
 
 /// Parse an encoded public key into expanded form; `tr = SHAKE256(pk, 64)`.
 pub(crate) fn expand_pub(p: &Params, pk: &[u8]) -> CryptoResult<ExpandedPub> {
-    let (rho, t1) = super::encode::pk_decode(pk, p.k)
-        .ok_or(CryptoError::InvalidKey("ml-dsa invalid public key"))?;
+    let (rho, t1) = super::encode::pk_decode(pk, p.k).ok_or(CryptoError::InvalidKey(
+        crate::error::KeyError::InvalidEncoding,
+    ))?;
     let mut tr = [0u8; TR_BYTES];
     shake256_xof(&[pk], &mut tr);
     Ok(ExpandedPub { rho, tr, t1 })

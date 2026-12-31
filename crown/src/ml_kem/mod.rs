@@ -223,9 +223,7 @@ impl MlKemPublicKey {
             let chunk = &bytes[i * 384..(i + 1) * 384];
             for c in decode_poly_12(chunk)?.iter() {
                 if *c >= Q {
-                    return Err(CryptoError::InvalidKey(
-                        "ml-kem: public key coefficient out of range",
-                    ));
+                    return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
                 }
             }
         }
@@ -358,9 +356,7 @@ impl MlKemPrivateKey {
             let chunk = &bytes[i * 384..(i + 1) * 384];
             for c in decode_poly_12(chunk)?.iter() {
                 if *c >= Q {
-                    return Err(CryptoError::InvalidKey(
-                        "ml-kem: private key coefficient out of range",
-                    ));
+                    return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
                 }
             }
         }
@@ -369,7 +365,7 @@ impl MlKemPrivateKey {
         MlKemPublicKey::from_bytes(variant, ek)?;
         let h = sha3::sum256(ek);
         if !constant_time_eq(&h, &bytes[vec_bytes + ek.len()..vec_bytes + ek.len() + 32]) {
-            return Err(CryptoError::InvalidKey("ml-kem: public key hash mismatch"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::Mismatch));
         }
         Ok(Self {
             variant,
@@ -527,7 +523,7 @@ fn decode_poly_12(data: &[u8]) -> CryptoResult<Poly> {
     let f = decode_poly(data, 12);
     for c in f.iter() {
         if *c >= Q {
-            return Err(CryptoError::InvalidKey("ml-kem: coefficient out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
     }
     Ok(f)

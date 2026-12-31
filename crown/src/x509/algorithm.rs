@@ -581,13 +581,15 @@ impl SignatureAlgorithm {
                 key.verify(digest, msg, &sig)
             }
             (SignatureAlgorithm::Ed25519, PublicKey::Ed25519(public)) => {
-                let sig = Ed25519Signature::from_slice(sig)
-                    .map_err(|_| CryptoError::PkiError("x509: invalid Ed25519 signature"))?;
+                let sig = Ed25519Signature::from_slice(sig).map_err(|_| {
+                    CryptoError::PkiError(crate::error::PkiError::InvalidSignatureAlgorithm)
+                })?;
                 public.verify_strict(msg, &sig)
             }
             (SignatureAlgorithm::Ed448, PublicKey::Ed448(public)) => {
-                let sig = Ed448Signature::from_slice(sig)
-                    .map_err(|_| CryptoError::PkiError("x509: invalid Ed448 signature"))?;
+                let sig = Ed448Signature::from_slice(sig).map_err(|_| {
+                    CryptoError::PkiError(crate::error::PkiError::InvalidSignatureAlgorithm)
+                })?;
                 public.verify_strict(msg, b"", &sig)
             }
             (SignatureAlgorithm::Sm2, PublicKey::Sm2(public)) => {
@@ -661,10 +663,9 @@ impl SignatureAlgorithm {
                                 "x509: unsupported PSS mask generation function",
                             ));
                         }
-                        let params = alg
-                            .parameters
-                            .as_deref()
-                            .ok_or(CryptoError::PkiError("x509: missing MGF1 parameters"))?;
+                        let params = alg.parameters.as_deref().ok_or(CryptoError::PkiError(
+                            crate::error::PkiError::InvalidSignatureAlgorithm,
+                        ))?;
                         let mut inner = Reader::new(params);
                         let hash_alg = AlgorithmIdentifier::parse(&mut inner)?;
                         inner.expect_end()?;
@@ -682,7 +683,9 @@ impl SignatureAlgorithm {
                         salt_len = usize::try_from(value)
                             .ok()
                             .filter(|&len| len <= MAX_PSS_SALT_LEN)
-                            .ok_or(CryptoError::PkiError("x509: invalid PSS salt length"))?;
+                            .ok_or(CryptoError::PkiError(
+                                crate::error::PkiError::InvalidSignatureAlgorithm,
+                            ))?;
                     }
                     3 => {
                         let mut inner = seq.read_explicit(3)?;
@@ -695,7 +698,9 @@ impl SignatureAlgorithm {
                         }
                     }
                     _ => {
-                        return Err(CryptoError::PkiError("x509: invalid PSS parameters"));
+                        return Err(CryptoError::PkiError(
+                            crate::error::PkiError::InvalidSignatureAlgorithm,
+                        ));
                     }
                 }
             }

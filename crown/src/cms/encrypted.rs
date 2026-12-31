@@ -44,8 +44,11 @@ impl EncryptedData {
     /// Parse an `EncryptedData` from a reader.
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
-        let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::PkiError("cms: invalid encrypted data version"))?;
+        let version = u8::try_from(seq.read_integer_i64()?).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: invalid encrypted data version",
+            ))
+        })?;
         let encrypted_content_info = EncryptedContentInfo::parse(&mut seq)?;
         let mut unprotected_attrs = Vec::new();
         if !seq.is_empty() && seq.peek_tag()? == der::Tag::context_constructed(1) {
@@ -103,7 +106,9 @@ impl EncryptedData {
     pub fn from_pem(text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(text)?;
         if block.label != "CMS" {
-            return Err(CryptoError::PkiError("cms: unexpected PEM label"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: unexpected PEM label",
+            )));
         }
         Self::from_content_info(&ContentInfo::parse(&block.data)?)
     }
@@ -136,7 +141,9 @@ impl EncryptedData {
             .encrypted_content_info
             .encrypted_content
             .as_deref()
-            .ok_or(CryptoError::PkiError("cms: encrypted content missing"))?;
+            .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: encrypted content missing",
+            )))?;
         cipher.decrypt(key, encrypted)
     }
 
@@ -177,7 +184,9 @@ impl EncryptedData {
             .encrypted_content_info
             .encrypted_content
             .as_deref()
-            .ok_or(CryptoError::PkiError("cms: encrypted content missing"))?;
+            .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: encrypted content missing",
+            )))?;
         pbes2.decrypt(encrypted, password)
     }
 }

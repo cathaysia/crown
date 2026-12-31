@@ -150,7 +150,9 @@ fn openssl_key_agreement_fixture_decrypts() {
     let rsa_cert = certificate("leaf.pem");
     assert_eq!(
         data.decrypt_with_key(&key, &rsa_cert),
-        Err(CryptoError::PkiError("cms: no matching recipient"))
+        Err(CryptoError::PkiError(crown::error::PkiError::Other(
+            "cms: no matching recipient"
+        )))
     );
 }
 
@@ -181,7 +183,9 @@ fn openssl_kek_fixture_decrypts() {
     );
     assert_eq!(
         data.decrypt_with_kek(&kek_bytes, b"other"),
-        Err(CryptoError::PkiError("cms: no matching KEK recipient"))
+        Err(CryptoError::PkiError(crown::error::PkiError::Other(
+            "cms: no matching KEK recipient"
+        )))
     );
 }
 
@@ -196,7 +200,9 @@ fn openssl_encrypted_data_fixture_decrypts() {
     assert_eq!(data.decrypt_with_key(&key).unwrap(), OPENSSL_PAYLOAD);
     assert_eq!(
         data.decrypt_with_key(&[0u8; 16]),
-        Err(CryptoError::PkiError("cms: invalid padding"))
+        Err(CryptoError::PkiError(crown::error::PkiError::Other(
+            "cms: invalid padding"
+        )))
     );
 }
 
@@ -359,7 +365,9 @@ fn crown_kek_enveloped_round_trip() {
     );
     assert_eq!(
         built.decrypt_with_kek(&kek, b"other"),
-        Err(CryptoError::PkiError("cms: no matching KEK recipient"))
+        Err(CryptoError::PkiError(crown::error::PkiError::Other(
+            "cms: no matching KEK recipient"
+        )))
     );
     assert_eq!(built.decrypt_with_key(&key, &cert).unwrap(), PAYLOAD);
 }
@@ -477,7 +485,9 @@ fn crown_encrypted_data_round_trip() {
     assert_eq!(parsed.decrypt_with_key(&raw_key).unwrap(), PAYLOAD);
     assert_eq!(
         parsed.decrypt_with_key(&[0u8; 16]),
-        Err(CryptoError::PkiError("cms: invalid padding"))
+        Err(CryptoError::PkiError(crown::error::PkiError::Other(
+            "cms: invalid padding"
+        )))
     );
     assert!(parsed.to_pem().starts_with("-----BEGIN CMS-----"));
     let pem = parsed.to_pem();
@@ -502,7 +512,9 @@ fn crown_encrypted_data_round_trip() {
     );
     assert_eq!(
         parsed.decrypt_with_password(b"wrong"),
-        Err(CryptoError::PkiError("pkcs: invalid padding"))
+        Err(CryptoError::PkiError(crown::error::PkiError::Other(
+            "pkcs: invalid padding"
+        )))
     );
 }
 

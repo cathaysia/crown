@@ -102,7 +102,9 @@ impl<const N: usize, H: Hash<N> + Clone> Hkdf<N, H> {
         }
         let max_len = 255usize.saturating_mul(N);
         if okm.len() > max_len {
-            return Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"));
+            return Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::OutOfRange,
+            ));
         }
 
         // Clone the keyed PRK HMAC so expansion does not need `&mut self`.
@@ -185,7 +187,9 @@ impl<'a, const N: usize, H: Hash<N>> HkdfStream<'a, N, H> {
             .buf_remain()
             .saturating_add(blocks_left.saturating_mul(N));
         if remains < need {
-            return Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"));
+            return Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::OutOfRange,
+            ));
         }
 
         let mut n = copy(out, &self.buf[self.buf_pos..self.buf_len]);
@@ -319,7 +323,9 @@ mod zeroize_tests {
         let mut overshoot = [0xAAu8; 6];
         assert_eq!(
             stream.fill(&mut overshoot),
-            Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::OutOfRange
+            ))
         );
         assert_eq!(overshoot, [0xAAu8; 6]);
 
@@ -332,7 +338,9 @@ mod zeroize_tests {
         let mut extra = [0xBBu8; 1];
         assert_eq!(
             stream.fill(&mut extra),
-            Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::OutOfRange
+            ))
         );
         assert_eq!(extra, [0xBBu8; 1]);
     }

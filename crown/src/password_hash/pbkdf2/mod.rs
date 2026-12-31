@@ -39,7 +39,7 @@ where
 {
     if iter == 0 {
         return Err(CryptoError::InvalidParameter(
-            "pbkdf2: iteration count must be > 0",
+            crate::error::ParameterError::InvalidCost,
         ));
     }
     if key_len == 0 {
@@ -61,9 +61,11 @@ where
         .ok_or(CryptoError::InvalidLength)?;
 
     let mut dk_vec = Vec::new();
-    dk_vec
-        .try_reserve_exact(total_len)
-        .map_err(|_| CryptoError::InvalidParameter("pbkdf2: memory allocation failed"))?;
+    dk_vec.try_reserve_exact(total_len).map_err(|_| {
+        CryptoError::InvalidParameter(crate::error::ParameterError::Other(
+            "pbkdf2: memory allocation failed",
+        ))
+    })?;
     let mut dk = Zeroizing::new(dk_vec);
     let mut u = Zeroizing::new(vec![0u8; hash_len]);
 

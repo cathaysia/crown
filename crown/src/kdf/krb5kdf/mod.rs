@@ -31,7 +31,7 @@ pub fn derive<C: BlockCipher>(
     let block_size = cipher.block_size();
     if constant.is_empty() || constant.len() > block_size {
         return Err(CryptoError::InvalidParameter(
-            "krb5kdf: invalid constant length",
+            crate::error::ParameterError::InvalidLength,
         ));
     }
 
@@ -87,7 +87,7 @@ fn fixup_des3_key(key: &mut [u8]) -> CryptoResult<()> {
     }
     packed.zeroize();
     if constant_time_eq(&key[0..8], &key[8..16]) || constant_time_eq(&key[8..16], &key[16..24]) {
-        return Err(CryptoError::InvalidKey("krb5kdf: degenerate DES3 key"));
+        return Err(CryptoError::InvalidKey(crate::error::KeyError::WeakKey));
     }
     Ok(())
 }

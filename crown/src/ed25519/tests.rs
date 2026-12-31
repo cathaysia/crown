@@ -1382,7 +1382,7 @@ fn sign_ctx_rejects_oversized_context() {
     assert_eq!(
         secret.sign_ctx(b"msg", &oversized),
         Err(CryptoError::InvalidParameter(
-            "ed25519: context exceeds 255 bytes",
+            crate::error::ParameterError::InvalidContext
         ))
     );
 }
@@ -1395,7 +1395,7 @@ fn sign_ph_rejects_oversized_context() {
     assert_eq!(
         secret.sign_ph(&ph, &oversized),
         Err(CryptoError::InvalidParameter(
-            "ed25519: context exceeds 255 bytes",
+            crate::error::ParameterError::InvalidContext
         ))
     );
 }

@@ -89,9 +89,11 @@ struct Argon2Memory {
 impl Argon2Memory {
     fn try_new(num_blocks: usize) -> CryptoResult<Self> {
         let mut blocks = Vec::new();
-        blocks
-            .try_reserve_exact(num_blocks)
-            .map_err(|_| CryptoError::InvalidParameter("argon2: memory allocation failed"))?;
+        blocks.try_reserve_exact(num_blocks).map_err(|_| {
+            CryptoError::InvalidParameter(crate::error::ParameterError::Other(
+                "argon2: memory allocation failed",
+            ))
+        })?;
         blocks.resize(num_blocks, [0u64; BLOCK_LENGTH]);
         Ok(Self { blocks })
     }
@@ -293,15 +295,17 @@ fn derive_key(
     }
     if threads < 1 {
         return Err(CryptoError::InvalidParameter(
-            "argon2: parallelism degree too low",
+            crate::error::ParameterError::InvalidCost,
         ));
     }
     if memory == 0 {
-        return Err(CryptoError::InvalidParameter("argon2: memory must be > 0"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::InvalidCost,
+        ));
     }
     if memory > MAX_MEMORY_KIB {
         return Err(CryptoError::InvalidParameter(
-            "argon2: memory exceeds maximum limit",
+            crate::error::ParameterError::InvalidCost,
         ));
     }
     if key_len == 0 {
@@ -555,9 +559,11 @@ fn extract_key(blocks: &[Block], memory: u32, threads: u32, key_len: u32) -> Cry
     }
 
     let mut key_vec = Vec::new();
-    key_vec
-        .try_reserve_exact(key_len as usize)
-        .map_err(|_| CryptoError::InvalidParameter("argon2: memory allocation failed"))?;
+    key_vec.try_reserve_exact(key_len as usize).map_err(|_| {
+        CryptoError::InvalidParameter(crate::error::ParameterError::Other(
+            "argon2: memory allocation failed",
+        ))
+    })?;
     key_vec.resize(key_len as usize, 0u8);
     let mut key = Zeroizing::new(key_vec);
     blake2b_hash(&mut key, &*block_bytes)?;
@@ -660,12 +666,14 @@ mod zeroize_tests {
     fn argon2_validates_memory_and_verifies_constant_time() {
         assert_eq!(
             id_key(b"pw", b"saltsaltsalt", 1, 0, 1, 32),
-            Err(CryptoError::InvalidParameter("argon2: memory must be > 0"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidCost
+            ))
         );
         assert_eq!(
             id_key(b"pw", b"saltsaltsalt", 1, u32::MAX, 1, 32),
             Err(CryptoError::InvalidParameter(
-                "argon2: memory exceeds maximum limit"
+                crate::error::ParameterError::InvalidCost
             ))
         );
         assert_eq!(
@@ -675,7 +683,7 @@ mod zeroize_tests {
         assert!(matches!(
             Argon2Memory::try_new(usize::MAX),
             Err(CryptoError::InvalidParameter(
-                "argon2: memory allocation failed"
+                crate::error::ParameterError::Other("argon2: memory allocation failed")
             ))
         ));
 

@@ -47,7 +47,9 @@ impl AttributeTypeAndValue {
         let oid = seq.read_oid()?;
         let (tag, value) = seq.read_tlv()?;
         if !matches!(tag.class, der::Class::Universal) || tag.constructed {
-            return Err(CryptoError::PkiError("x509: invalid name attribute"));
+            return Err(CryptoError::PkiError(
+                crate::error::PkiError::MissingAttribute,
+            ));
         }
         seq.expect_end()?;
         Ok(AttributeTypeAndValue {

@@ -51,11 +51,13 @@ fn small_primes() -> Vec<u64> {
 /// `gcd(p - 1, e) == 1`).
 pub fn generate_prime(bits: usize, e: u64, rng: &mut impl CryptoRng) -> CryptoResult<Bn> {
     if bits < 128 {
-        return Err(CryptoError::InvalidParameter("rsa: prime too small"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::OutOfRange,
+        ));
     }
     if e < 3 || e.is_multiple_of(2) {
         return Err(CryptoError::InvalidParameter(
-            "rsa: exponent must be odd and >= 3",
+            crate::error::ParameterError::OutOfRange,
         ));
     }
     let e_bn = Bn::from_u64(e);

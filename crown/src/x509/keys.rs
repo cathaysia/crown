@@ -224,7 +224,9 @@ impl PublicKey {
             let params = algorithm
                 .parameters
                 .as_deref()
-                .ok_or(CryptoError::PkiError("x509: missing EC curve parameters"))?;
+                .ok_or(CryptoError::PkiError(
+                    crate::error::PkiError::MalformedCertificate,
+                ))?;
             let mut reader = Reader::new(params);
             let curve_oid = reader.read_oid()?;
             reader.expect_end()?;
@@ -245,22 +247,22 @@ impl PublicKey {
         }
         if algorithm.oid.matches(oid::OID_ED25519) {
             let key = Ed25519PublicKey::from_slice(key)
-                .map_err(|_| CryptoError::PkiError("x509: invalid Ed25519 key size"))?;
+                .map_err(|_| CryptoError::PkiError(crate::error::PkiError::MalformedCertificate))?;
             return Ok(PublicKey::Ed25519(key));
         }
         if algorithm.oid.matches(oid::OID_ED448) {
             let key = Ed448PublicKey::from_slice(key)
-                .map_err(|_| CryptoError::PkiError("x509: invalid Ed448 key size"))?;
+                .map_err(|_| CryptoError::PkiError(crate::error::PkiError::MalformedCertificate))?;
             return Ok(PublicKey::Ed448(key));
         }
         if algorithm.oid.matches(oid::OID_X25519) {
             let key = X25519PublicKey::from_slice(key)
-                .map_err(|_| CryptoError::PkiError("x509: invalid X25519 key size"))?;
+                .map_err(|_| CryptoError::PkiError(crate::error::PkiError::MalformedCertificate))?;
             return Ok(PublicKey::X25519(key));
         }
         if algorithm.oid.matches(oid::OID_X448) {
             let key = X448PublicKey::from_slice(key)
-                .map_err(|_| CryptoError::PkiError("x509: invalid X448 key size"))?;
+                .map_err(|_| CryptoError::PkiError(crate::error::PkiError::MalformedCertificate))?;
             return Ok(PublicKey::X448(key));
         }
         #[cfg(feature = "legacy")]
@@ -269,7 +271,7 @@ impl PublicKey {
                 .parameters
                 .as_deref()
                 .ok_or(CryptoError::PkiError(
-                    "x509: DSA parameters missing from SPKI",
+                    crate::error::PkiError::MalformedCertificate,
                 ))?;
             let params = parse_dsa_params(params_der)?;
             let mut reader = Reader::new(key);
@@ -552,15 +554,21 @@ impl PrivateKeyInfo {
                 }
                 (der::Class::ContextSpecific, 1) => {
                     let content = seq.read_implicit(1, false)?;
-                    let (unused, data) = content
-                        .split_first()
-                        .ok_or(CryptoError::PkiError("x509: empty public key"))?;
+                    let (unused, data) = content.split_first().ok_or(CryptoError::PkiError(
+                        crate::error::PkiError::MalformedCertificate,
+                    ))?;
                     if *unused != 0 {
-                        return Err(CryptoError::PkiError("x509: invalid public key padding"));
+                        return Err(CryptoError::PkiError(
+                            crate::error::PkiError::MalformedCertificate,
+                        ));
                     }
                     public_key = Some(data.to_vec());
                 }
-                _ => return Err(CryptoError::PkiError("x509: invalid PKCS#8 attribute")),
+                _ => {
+                    return Err(CryptoError::PkiError(
+                        crate::error::PkiError::MissingAttribute,
+                    ))
+                }
             }
         }
         reader.expect_end()?;
@@ -646,12 +654,16 @@ impl PrivateKeyInfo {
                 .algorithm
                 .parameters
                 .as_deref()
-                .ok_or(CryptoError::PkiError("x509: DSA parameters missing"))?;
+                .ok_or(CryptoError::PkiError(
+                    crate::error::PkiError::MalformedCertificate,
+                ))?;
             let params = parse_dsa_params(params_der)?;
             let mut reader = Reader::new(&self.private_key);
             let x_bytes = reader.read_integer()?;
             if !reader.is_empty() {
-                return Err(CryptoError::PkiError("x509: trailing DSA key data"));
+                return Err(CryptoError::PkiError(
+                    crate::error::PkiError::MalformedCertificate,
+                ));
             }
             return Ok(PrivateKey::Dsa(DsaPrivateKey::from_bytes(params, x_bytes)?));
         }
@@ -799,7 +811,9 @@ pub(crate) fn parse_ec_private_key(
     let mut seq = reader.read_sequence()?;
     let version = seq.read_integer_i64()?;
     if version != 1 {
-        return Err(CryptoError::PkiError("x509: invalid EC key version"));
+        return Err(CryptoError::PkiError(
+            crate::error::PkiError::MalformedCertificate,
+        ));
     }
     let mut scalar = Bn::from_be_bytes(seq.read_octet_string()?);
     let curve_result = (|| -> CryptoResult<ObjectIdentifier> {
@@ -819,7 +833,11 @@ pub(crate) fn parse_ec_private_key(
                     inner.read_bit_string()?;
                     inner.expect_end()?;
                 }
-                _ => return Err(CryptoError::PkiError("x509: invalid EC private key")),
+                _ => {
+                    return Err(CryptoError::PkiError(
+                        crate::error::PkiError::MalformedCertificate,
+                    ))
+                }
             }
         }
         match curve_oid {
@@ -829,7 +847,7 @@ pub(crate) fn parse_ec_private_key(
                     .parameters
                     .as_deref()
                     .ok_or(CryptoError::PkiError(
-                        "x509: EC curve missing from private key",
+                        crate::error::PkiError::MalformedCertificate,
                     ))?;
                 let mut reader = Reader::new(params);
                 let oid = reader.read_oid()?;
@@ -859,7 +877,7 @@ fn unwrap_curve_key(bytes: &[u8], expected_len: usize) -> CryptoResult<&[u8]> {
     };
     if inner.len() != expected_len {
         return Err(CryptoError::PkiError(
-            "x509: invalid curve private key size",
+            crate::error::PkiError::MalformedCertificate,
         ));
     }
     Ok(inner)

@@ -116,7 +116,9 @@ impl<'a> Parser<'a> {
     /// zero).
     pub fn next_tlv(&mut self) -> CryptoResult<(u8, &'a [u8])> {
         if self.data.len() < 2 {
-            return Err(CryptoError::Asn1Error("der: truncated"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedEof,
+            ));
         }
         let tag = self.data[0];
         let b1 = self.data[1] as usize;
@@ -125,11 +127,15 @@ impl<'a> Parser<'a> {
         } else {
             let n = b1 & 0x7f;
             if n == 0 || n > 4 || self.data.len() < 2 + n {
-                return Err(CryptoError::Asn1Error("der: bad length"));
+                return Err(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::InvalidLength,
+                ));
             }
             // DER forbids a leading 0x00 in the length (non-minimal long form).
             if self.data[2] == 0 {
-                return Err(CryptoError::Asn1Error("der: non-minimal length"));
+                return Err(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::NonCanonical,
+                ));
             }
             let mut v = 0usize;
             for i in 0..n {
@@ -137,16 +143,20 @@ impl<'a> Parser<'a> {
             }
             // Long form is illegal when the short form would have fit.
             if v < 0x80 {
-                return Err(CryptoError::Asn1Error("der: non-minimal length"));
+                return Err(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::NonCanonical,
+                ));
             }
             (1 + n, v)
         };
         let start = 1 + len_len;
-        let end = start
-            .checked_add(len)
-            .ok_or(CryptoError::Asn1Error("der: truncated"))?;
+        let end = start.checked_add(len).ok_or(CryptoError::Asn1Error(
+            crate::error::Asn1Error::UnexpectedEof,
+        ))?;
         if self.data.len() < end {
-            return Err(CryptoError::Asn1Error("der: truncated"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedEof,
+            ));
         }
         let content = &self.data[start..end];
         self.data = &self.data[end..];
@@ -157,7 +167,9 @@ impl<'a> Parser<'a> {
     pub fn read_sequence(&mut self) -> CryptoResult<Parser<'a>> {
         let (tag, content) = self.next_tlv()?;
         if tag != 0x30 {
-            return Err(CryptoError::Asn1Error("der: expected sequence"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedTag,
+            ));
         }
         Ok(Parser { data: content })
     }
@@ -175,17 +187,25 @@ impl<'a> Parser<'a> {
     pub fn read_integer_of_tag(&mut self, expect: u8) -> CryptoResult<Vec<u8>> {
         let (tag, content) = self.next_tlv()?;
         if tag != expect {
-            return Err(CryptoError::Asn1Error("der: unexpected tag"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::UnexpectedTag,
+            ));
         }
         if expect == 0x02 {
             if content.is_empty() {
-                return Err(CryptoError::Asn1Error("der: empty integer"));
+                return Err(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::InvalidInteger,
+                ));
             }
             if content[0] & 0x80 != 0 {
-                return Err(CryptoError::Asn1Error("der: negative integer"));
+                return Err(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::InvalidInteger,
+                ));
             }
             if content.len() > 1 && content[0] == 0x00 && content[1] & 0x80 == 0 {
-                return Err(CryptoError::Asn1Error("der: non-minimal integer"));
+                return Err(CryptoError::Asn1Error(
+                    crate::error::Asn1Error::NonCanonical,
+                ));
             }
         }
         Ok(content.to_vec())
@@ -227,12 +247,16 @@ pub fn parse_rsa_public_key(der: &[u8]) -> CryptoResult<(Vec<u8>, Vec<u8>)> {
     let mut top = Parser::new(der);
     let mut seq = top.read_sequence()?;
     if !top.is_empty() {
-        return Err(CryptoError::Asn1Error("der: trailing data"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::TrailingData,
+        ));
     }
     let n = seq.read_integer()?;
     let e = seq.read_integer()?;
     if !seq.is_empty() {
-        return Err(CryptoError::Asn1Error("der: trailing data"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::TrailingData,
+        ));
     }
     Ok((n, e))
 }
@@ -243,11 +267,15 @@ pub fn parse_rsa_private_key(der: &[u8]) -> CryptoResult<RsaPrivateComponents> {
     let mut top = Parser::new(der);
     let mut seq = top.read_sequence()?;
     if !top.is_empty() {
-        return Err(CryptoError::Asn1Error("der: trailing data"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::TrailingData,
+        ));
     }
     let version = Scrub::new(seq.read_integer()?);
     if version.0 != [0] {
-        return Err(CryptoError::Asn1Error("der: unsupported rsa key version"));
+        return Err(CryptoError::Asn1Error(crate::error::Asn1Error::Other(
+            "der: unsupported rsa key version",
+        )));
     }
     let n = Scrub::new(seq.read_integer()?);
     let e = Scrub::new(seq.read_integer()?);
@@ -258,7 +286,9 @@ pub fn parse_rsa_private_key(der: &[u8]) -> CryptoResult<RsaPrivateComponents> {
     let dq = Scrub::new(seq.read_integer()?);
     let qinv = Scrub::new(seq.read_integer()?);
     if !seq.is_empty() {
-        return Err(CryptoError::Asn1Error("der: trailing data"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::TrailingData,
+        ));
     }
     Ok((
         n.into_vec(),
@@ -287,34 +317,48 @@ pub fn parse_pkcs8_rsa_private_key(der: &[u8]) -> CryptoResult<RsaPrivateCompone
     let mut top = Parser::new(der);
     let mut seq = top.read_sequence()?;
     if !top.is_empty() {
-        return Err(CryptoError::Asn1Error("der: trailing data"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::TrailingData,
+        ));
     }
     let version = Scrub::new(seq.read_integer()?);
     if version.0 != [0] {
-        return Err(CryptoError::Asn1Error("der: unsupported pkcs8 version"));
+        return Err(CryptoError::Asn1Error(crate::error::Asn1Error::Other(
+            "der: unsupported pkcs8 version",
+        )));
     }
     let (tag, alg) = seq.next_tlv()?;
     if tag != 0x30 {
-        return Err(CryptoError::Asn1Error("der: expected algorithm identifier"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::UnexpectedTag,
+        ));
     }
     let mut alg_parser = Parser::new(alg);
     let oid = alg_parser.read_integer_of_tag(0x06)?;
     // rsaEncryption = 1.2.840.113549.1.1.1
     if oid != [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01] {
-        return Err(CryptoError::Asn1Error("der: not an rsa key"));
+        return Err(CryptoError::Asn1Error(crate::error::Asn1Error::Other(
+            "der: not an rsa key",
+        )));
     }
     if !alg_parser.is_empty() {
         let (ptag, params) = alg_parser.next_tlv()?;
         if ptag != 0x05 || !params.is_empty() || !alg_parser.is_empty() {
-            return Err(CryptoError::Asn1Error("der: bad algorithm parameters"));
+            return Err(CryptoError::Asn1Error(crate::error::Asn1Error::Other(
+                "der: bad algorithm parameters",
+            )));
         }
     }
     let (tag, key) = seq.next_tlv()?;
     if tag != 0x04 {
-        return Err(CryptoError::Asn1Error("der: expected octet string"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::UnexpectedTag,
+        ));
     }
     if !seq.is_empty() {
-        return Err(CryptoError::Asn1Error("der: trailing data"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::TrailingData,
+        ));
     }
     parse_rsa_private_key(key)
 }

@@ -107,7 +107,9 @@ fn detached_signed_data_verifies() {
     assert!(signed_data.encap_content_info.content.is_none());
     assert_eq!(
         signed_data.verify(None),
-        Err(CryptoError::PkiError("pkcs7: detached content missing"))
+        Err(CryptoError::PkiError(crate::error::PkiError::Other(
+            "pkcs7: detached content missing"
+        )))
     );
     signed_data.verify(Some(PAYLOAD)).unwrap();
     assert_eq!(
@@ -137,7 +139,7 @@ fn certs_only_pkcs7_parses() {
     assert_eq!(signed_data.certificates.len(), 2);
     assert_eq!(
         signed_data.verify(None),
-        Err(CryptoError::PkiError("pkcs7: no signers"))
+        Err(CryptoError::PkiError(crate::error::PkiError::NoSigners))
     );
 }
 
@@ -208,7 +210,9 @@ fn built_signed_data_roundtrips_and_verifies() {
     detached.verify(Some(PAYLOAD)).unwrap();
     assert_eq!(
         detached.verify(None),
-        Err(CryptoError::PkiError("pkcs7: detached content missing"))
+        Err(CryptoError::PkiError(crate::error::PkiError::Other(
+            "pkcs7: detached content missing"
+        )))
     );
     assert_eq!(
         detached.verify(Some(b"other")),

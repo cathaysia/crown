@@ -99,7 +99,7 @@ fn sign_inner(
 ) -> CryptoResult<Ed448Signature> {
     if context.len() > MAX_CONTEXT_SIZE {
         return Err(CryptoError::InvalidParameter(
-            "ed448: context exceeds 255 bytes",
+            crate::error::ParameterError::InvalidContext,
         ));
     }
 

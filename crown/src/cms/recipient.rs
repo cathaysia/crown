@@ -207,10 +207,9 @@ fn parse_oaep_parameters(params: Option<&[u8]>) -> CryptoResult<Hash> {
                             "cms: unsupported OAEP mask generation function",
                         ));
                     }
-                    let mgf_params = alg
-                        .parameters
-                        .as_deref()
-                        .ok_or(CryptoError::PkiError("cms: missing OAEP MGF1 parameters"))?;
+                    let mgf_params = alg.parameters.as_deref().ok_or(CryptoError::PkiError(
+                        crate::error::PkiError::InvalidSignatureAlgorithm,
+                    ))?;
                     let mut mgf_reader = Reader::new(mgf_params);
                     mgf_hash = oaep_hash(&AlgorithmIdentifier::parse(&mut mgf_reader)?)?;
                 }
@@ -225,7 +224,7 @@ fn parse_oaep_parameters(params: Option<&[u8]>) -> CryptoResult<Hash> {
                         ));
                     }
                     let params = alg.parameters.as_deref().ok_or(CryptoError::PkiError(
-                        "cms: missing OAEP pSpecified parameters",
+                        crate::error::PkiError::Other("cms: missing OAEP pSpecified parameters"),
                     ))?;
                     let mut label_reader = Reader::new(params);
                     if !label_reader.read_octet_string()?.is_empty() {
@@ -234,7 +233,11 @@ fn parse_oaep_parameters(params: Option<&[u8]>) -> CryptoResult<Hash> {
                         ));
                     }
                 }
-                _ => return Err(CryptoError::PkiError("cms: invalid OAEP parameters")),
+                _ => {
+                    return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                        "cms: invalid OAEP parameters",
+                    )))
+                }
             }
         }
         reader.expect_end()?;
@@ -416,7 +419,9 @@ impl PasswordRecipientInfo {
         rng: &mut impl CryptoRng,
     ) -> CryptoResult<Self> {
         if iterations == 0 {
-            return Err(CryptoError::PkiError("cms: zero PBKDF2 iterations"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: zero PBKDF2 iterations",
+            )));
         }
         let kek_cipher = KekCipher::for_content(cipher);
         let mut salt = vec![0u8; 16];
@@ -462,31 +467,36 @@ impl PasswordRecipientInfo {
         let kdf = self
             .key_derivation_algorithm
             .as_ref()
-            .ok_or(CryptoError::PkiError(
+            .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
                 "cms: PWRI key derivation algorithm missing",
-            ))?;
+            )))?;
         if !kdf.oid.matches(oid::OID_PBKDF2) {
             return Err(CryptoError::UnsupportedOperation(
                 "cms: unsupported PWRI key derivation function",
             ));
         }
-        let params = kdf
-            .parameters
-            .as_deref()
-            .ok_or(CryptoError::PkiError("cms: PBKDF2 parameters missing"))?;
+        let params = kdf.parameters.as_deref().ok_or(CryptoError::PkiError(
+            crate::error::PkiError::Other("cms: PBKDF2 parameters missing"),
+        ))?;
         let mut reader = Reader::new(params);
         let mut seq = reader.read_sequence()?;
         let salt = seq.read_octet_string()?.to_vec();
-        let iterations = u32::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::PkiError("cms: invalid PBKDF2 iterations"))?;
+        let iterations = u32::try_from(seq.read_integer_i64()?).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: invalid PBKDF2 iterations",
+            ))
+        })?;
         if iterations == 0 || iterations > crate::x509::pbe::MAX_PBE_ITERATIONS {
-            return Err(CryptoError::PkiError("cms: invalid PBKDF2 iterations"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: invalid PBKDF2 iterations",
+            )));
         }
         let key_length = if !seq.is_empty() && seq.peek_tag()? == der::INTEGER {
-            Some(
-                usize::try_from(seq.read_integer_i64()?)
-                    .map_err(|_| CryptoError::PkiError("cms: invalid PBKDF2 key length"))?,
-            )
+            Some(usize::try_from(seq.read_integer_i64()?).map_err(|_| {
+                CryptoError::PkiError(crate::error::PkiError::Other(
+                    "cms: invalid PBKDF2 key length",
+                ))
+            })?)
         } else {
             None
         };
@@ -504,16 +514,18 @@ impl PasswordRecipientInfo {
             self.key_encryption_algorithm
                 .parameters
                 .as_deref()
-                .ok_or(CryptoError::PkiError(
+                .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
                     "cms: PWRI key encryption parameters missing",
-                ))?;
+                )))?;
         let mut inner_reader = Reader::new(inner);
         let inner_alg = AlgorithmIdentifier::parse(&mut inner_reader)?;
         inner_reader.expect_end()?;
         let (kek_cipher, iv) = KekCipher::parse(&inner_alg)?;
         if let Some(key_length) = key_length {
             if key_length != kek_cipher.key_len() {
-                return Err(CryptoError::PkiError("cms: invalid PWRI KEK size"));
+                return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                    "cms: invalid PWRI KEK size",
+                )));
             }
         }
         let mut kek = Zeroizing::new(vec![0u8; kek_cipher.key_len()]);
@@ -723,7 +735,9 @@ impl OriginatorIdentifierOrKey {
                 OriginatorPublicKey::parse_body(&mut inner)?,
             ))
         } else {
-            Err(CryptoError::PkiError("cms: invalid originator identifier"))
+            Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: invalid originator identifier",
+            )))
         }
     }
 
@@ -1021,9 +1035,9 @@ impl KeyAgreeRecipientInfo {
         };
         let curve = ec_sk.curve();
         if curve != certificate_curve {
-            return Err(CryptoError::PkiError(
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
                 "cms: EC key does not match the certificate curve",
-            ));
+            )));
         }
         let (_, hash, wrap) = parse_scheme(&self.key_encryption_algorithm)?;
         let originator = match &self.originator {
@@ -1071,7 +1085,9 @@ fn parse_scheme(
     let params = algorithm
         .parameters
         .as_deref()
-        .ok_or(CryptoError::PkiError("cms: key wrap parameters missing"))?;
+        .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+            "cms: key wrap parameters missing",
+        )))?;
     let mut reader = Reader::new(params);
     let wrap = AlgorithmIdentifier::parse(&mut reader)?;
     reader.expect_end()?;
@@ -1141,9 +1157,9 @@ fn parse_originator_public_key(
         ));
     };
     if curve != default_curve {
-        return Err(CryptoError::PkiError(
+        return Err(CryptoError::PkiError(crate::error::PkiError::Other(
             "cms: ephemeral key curve differs from the recipient curve",
-        ));
+        )));
     }
     EcdhPublicKey::from_sec1_bytes(curve, &originator.public_key)
 }
@@ -1162,7 +1178,8 @@ fn parse_algorithm_identifier_body(reader: &mut Reader<'_>) -> CryptoResult<Algo
 
 /// Read a CMS version INTEGER.
 fn read_version(reader: &mut Reader<'_>, error: &'static str) -> CryptoResult<u8> {
-    u8::try_from(reader.read_integer_i64()?).map_err(|_| CryptoError::PkiError(error))
+    u8::try_from(reader.read_integer_i64()?)
+        .map_err(|_| CryptoError::PkiError(crate::error::PkiError::Other(error)))
 }
 
 /// The full `RecipientInfo` CHOICE.

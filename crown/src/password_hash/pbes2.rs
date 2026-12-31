@@ -113,7 +113,9 @@ fn derive_key_iv(
     let dk = Zeroizing::new(match kdf {
         Pbes2Kdf::Pbkdf2 { hash, iterations } => {
             if *iterations == 0 {
-                return Err(CryptoError::InvalidParameter("iterations must be > 0"));
+                return Err(CryptoError::InvalidParameter(
+                    crate::error::ParameterError::InvalidCost,
+                ));
             }
             pbkdf2_derive(pass, salt, *iterations, *hash, total)
         }

@@ -200,7 +200,9 @@ pub(crate) fn load_on_disk_roots(
         return Ok(roots);
     }
 
-    Err(CryptoError::PkiError("x509: failed to load system roots"))
+    Err(CryptoError::PkiError(
+        crate::error::PkiError::SystemRootsUnavailable,
+    ))
 }
 
 fn system_cert_directories() -> alloc::vec::Vec<PathBuf> {
@@ -615,7 +617,7 @@ mod darwin {
         let der = cert.encode();
         let Ok(der_len) = CFIndex::try_from(der.len()) else {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: certificate DER exceeds CFData length limit",
+                crate::error::PkiError::Other("x509: certificate DER exceeds CFData length limit"),
             )));
         };
         // SAFETY: `der.as_ptr()` is valid for `der_len` readable bytes for the duration of the call,
@@ -623,7 +625,7 @@ mod darwin {
         let data = unsafe { CFDataCreate(ptr::null(), der.as_ptr(), der_len) };
         if data.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: CFDataCreate failed",
+                crate::error::PkiError::Other("x509: CFDataCreate failed"),
             )));
         }
         let _data_guard = CfRefGuard(data);
@@ -639,7 +641,7 @@ mod darwin {
     fn export_certificate(cert_ref: SecCertificateRef) -> Result<Certificate, VerifyError> {
         if cert_ref.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: null SecCertificateRef in verified chain",
+                crate::error::PkiError::Other("x509: null SecCertificateRef in verified chain"),
             )));
         }
         // SAFETY: `cert_ref` is non-null and borrowed from the live `CFArrayRef` returned by
@@ -647,7 +649,7 @@ mod darwin {
         let data = unsafe { SecCertificateCopyData(cert_ref) };
         if data.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: SecCertificateCopyData failed",
+                crate::error::PkiError::Other("x509: SecCertificateCopyData failed"),
             )));
         }
         let _data_guard = CfRefGuard(data);
@@ -657,7 +659,7 @@ mod darwin {
         let ptr = unsafe { CFDataGetBytePtr(data) };
         if len <= 0 || ptr.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: empty DER from SecCertificateCopyData",
+                crate::error::PkiError::Other("x509: empty DER from SecCertificateCopyData"),
             )));
         }
         // SAFETY: `CFDataGetBytePtr` returned a non-null pointer to `len` initialized immutable
@@ -678,7 +680,7 @@ mod darwin {
         let certs = unsafe { CFArrayCreateMutable(ptr::null(), 0, ptr::null()) };
         if certs.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: CFArrayCreateMutable failed",
+                crate::error::PkiError::Other("x509: CFArrayCreateMutable failed"),
             )));
         }
         let _certs_guard = CfManualArrayGuard(certs);
@@ -701,7 +703,7 @@ mod darwin {
         let policies = unsafe { CFArrayCreateMutable(ptr::null(), 0, ptr::null()) };
         if policies.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: CFArrayCreateMutable failed",
+                crate::error::PkiError::Other("x509: CFArrayCreateMutable failed"),
             )));
         }
         let _policies_guard = CfManualArrayGuard(policies);
@@ -717,7 +719,7 @@ mod darwin {
         };
         if policy.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: SecPolicyCreate failed",
+                crate::error::PkiError::Other("x509: SecPolicyCreate failed"),
             )));
         }
         // SAFETY: `policies` is a valid mutable `CFArrayRef` and ownership of `policy` is
@@ -730,7 +732,7 @@ mod darwin {
         let status = unsafe { SecTrustCreateWithCertificates(certs, policies, &mut trust_obj) };
         if status != 0 || trust_obj.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: SecTrustCreateWithCertificates failed",
+                crate::error::PkiError::Other("x509: SecTrustCreateWithCertificates failed"),
             )));
         }
         let _trust_guard = CfRefGuard(trust_obj);
@@ -740,7 +742,7 @@ mod darwin {
         let fetch_status = unsafe { SecTrustSetNetworkFetchAllowed(trust_obj, 0) };
         if fetch_status != 0 {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: SecTrustSetNetworkFetchAllowed failed",
+                crate::error::PkiError::Other("x509: SecTrustSetNetworkFetchAllowed failed"),
             )));
         }
 
@@ -750,7 +752,7 @@ mod darwin {
             let date_ref = unsafe { CFDateCreate(ptr::null(), cf_secs) };
             if date_ref.is_null() {
                 return Err(VerifyError::Other(CryptoError::PkiError(
-                    "x509: CFDateCreate failed",
+                    crate::error::PkiError::Other("x509: CFDateCreate failed"),
                 )));
             }
             let _date_guard = CfRefGuard(date_ref);
@@ -758,7 +760,7 @@ mod darwin {
             let date_status = unsafe { SecTrustSetVerifyDate(trust_obj, date_ref) };
             if date_status != 0 {
                 return Err(VerifyError::Other(CryptoError::PkiError(
-                    "x509: SecTrustSetVerifyDate failed",
+                    crate::error::PkiError::Other("x509: SecTrustSetVerifyDate failed"),
                 )));
             }
         }
@@ -784,7 +786,7 @@ mod darwin {
         let chain_ref = unsafe { SecTrustCopyCertificateChain(trust_obj) };
         if chain_ref.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: SecTrustCopyCertificateChain returned null",
+                crate::error::PkiError::Other("x509: SecTrustCopyCertificateChain returned null"),
             )));
         }
         let _chain_guard = CfRefGuard(chain_ref);
@@ -793,7 +795,9 @@ mod darwin {
         let count = unsafe { CFArrayGetCount(chain_ref) };
         if count <= 0 {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: macos certificate verification returned empty chain",
+                crate::error::PkiError::Other(
+                    "x509: macos certificate verification returned empty chain",
+                ),
             )));
         }
 
@@ -1011,7 +1015,7 @@ mod windows {
         let leaf_der = leaf.encode();
         let Ok(leaf_len) = u32::try_from(leaf_der.len()) else {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: certificate DER exceeds u32 length limit",
+                crate::error::PkiError::Other("x509: certificate DER exceeds u32 length limit"),
             )));
         };
         // SAFETY: `leaf_der.as_ptr()` is valid for `leaf_len` readable bytes for this call.
@@ -1040,7 +1044,7 @@ mod windows {
         };
         if store_handle == 0 {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: CertOpenStore failed",
+                crate::error::PkiError::Other("x509: CertOpenStore failed"),
             )));
         }
         let _store_guard = StoreGuard(store_handle);
@@ -1058,7 +1062,7 @@ mod windows {
         };
         if added == 0 || store_ctx.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: CertAddCertificateContextToStore failed",
+                crate::error::PkiError::Other("x509: CertAddCertificateContextToStore failed"),
             )));
         }
         let store_ctx_guard = CertContextGuard(store_ctx);
@@ -1106,7 +1110,9 @@ mod windows {
     ) -> Result<Vec<Vec<Certificate>>, VerifyError> {
         if chain_ctx.chains.is_null() || chain_ctx.chain_count == 0 {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: windows verifier returned invalid simple chain",
+                crate::error::PkiError::Other(
+                    "x509: windows verifier returned invalid simple chain",
+                ),
             )));
         }
         // SAFETY: `chain_ctx.chains` is non-null and CryptoAPI guarantees `chain_count` valid
@@ -1118,7 +1124,9 @@ mod windows {
         for &sc_ptr in simple_chains {
             if sc_ptr.is_null() {
                 return Err(VerifyError::Other(CryptoError::PkiError(
-                    "x509: windows verifier returned null simple chain",
+                    crate::error::PkiError::Other(
+                        "x509: windows verifier returned null simple chain",
+                    ),
                 )));
             }
             // SAFETY: `sc_ptr` is non-null and points to an immutable `CERT_SIMPLE_CHAIN` owned
@@ -1126,7 +1134,7 @@ mod windows {
             let sc = unsafe { &*sc_ptr };
             if sc.elements.is_null() || sc.num_elements == 0 {
                 return Err(VerifyError::Other(CryptoError::PkiError(
-                    "x509: windows verifier returned empty chain",
+                    crate::error::PkiError::Other("x509: windows verifier returned empty chain"),
                 )));
             }
             // SAFETY: `sc.elements` is non-null with `sc.num_elements` initialized entries owned
@@ -1137,7 +1145,7 @@ mod windows {
             for &elem_ptr in elements {
                 if elem_ptr.is_null() {
                     return Err(VerifyError::Other(CryptoError::PkiError(
-                        "x509: null chain element",
+                        crate::error::PkiError::Other("x509: null chain element"),
                     )));
                 }
                 // SAFETY: `elem_ptr` is non-null and points to a valid `CERT_CHAIN_ELEMENT` owned
@@ -1145,7 +1153,7 @@ mod windows {
                 let elem = unsafe { &*elem_ptr };
                 if elem.cert_context.is_null() {
                     return Err(VerifyError::Other(CryptoError::PkiError(
-                        "x509: null cert context in chain element",
+                        crate::error::PkiError::Other("x509: null cert context in chain element"),
                     )));
                 }
                 // SAFETY: `elem.cert_context` is non-null and points to a valid `CERT_CONTEXT`
@@ -1153,7 +1161,7 @@ mod windows {
                 let cert_ctx = unsafe { &*elem.cert_context };
                 if cert_ctx.encoded_cert.is_null() || cert_ctx.length == 0 {
                     return Err(VerifyError::Other(CryptoError::PkiError(
-                        "x509: empty encoded cert in chain element",
+                        crate::error::PkiError::Other("x509: empty encoded cert in chain element"),
                     )));
                 }
                 // SAFETY: `cert_ctx.encoded_cert` is non-null and points to `cert_ctx.length`
@@ -1276,7 +1284,7 @@ mod windows {
         };
         if ok == 0 || top_ctx.is_null() {
             return Err(VerifyError::Other(CryptoError::PkiError(
-                "x509: CertGetCertificateChain failed",
+                crate::error::PkiError::Other("x509: CertGetCertificateChain failed"),
             )));
         }
         let _chain_guard = ChainContextGuard(top_ctx);

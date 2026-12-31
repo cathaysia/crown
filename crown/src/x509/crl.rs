@@ -75,7 +75,7 @@ impl TbsCertList {
             let value = seq.read_integer_i64()?;
             Some(
                 u8::try_from(value)
-                    .map_err(|_| CryptoError::PkiError("x509: invalid CRL version"))?,
+                    .map_err(|_| CryptoError::PkiError(crate::error::PkiError::MalformedCrl))?,
             )
         } else {
             None
@@ -95,9 +95,7 @@ impl TbsCertList {
         };
         if let Some(next_update) = next_update {
             if next_update < this_update {
-                return Err(CryptoError::PkiError(
-                    "x509: CRL nextUpdate precedes thisUpdate",
-                ));
+                return Err(CryptoError::PkiError(crate::error::PkiError::Validity));
             }
         }
         let mut revoked_certificates = Vec::new();
@@ -131,7 +129,7 @@ impl TbsCertList {
                     extensions.push(Extension::parse(&mut ext_reader)?);
                 }
             } else {
-                return Err(CryptoError::PkiError("x509: invalid CRL"));
+                return Err(CryptoError::PkiError(crate::error::PkiError::MalformedCrl));
             }
         }
         seq.expect_end()?;
@@ -219,7 +217,7 @@ impl CertificateList {
     pub fn from_pem(pem_text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(pem_text)?;
         if block.label != "X509 CRL" && block.label != "CRL" {
-            return Err(CryptoError::PkiError("x509: not a CRL PEM block"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::MalformedCrl));
         }
         Self::parse(&block.data)
     }

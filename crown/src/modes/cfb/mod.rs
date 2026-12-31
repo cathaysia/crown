@@ -232,7 +232,9 @@ impl<B: BlockCipher> CfbBitsCipher<B> {
     /// Creates a new 1- or 8-bit feedback CFB stream cipher. `bits` must be 1 or 8.
     pub fn new_bits(cipher: B, iv: &[u8], bits: u8, decrypt: bool) -> CryptoResult<Self> {
         if bits != 1 && bits != 8 {
-            return Err(CryptoError::InvalidParameter("cfb: bits must be 1 or 8"));
+            return Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::OutOfRange,
+            ));
         }
         let block_size = cipher.block_size();
         if block_size == 0 || block_size > MAX_BLOCK_SIZE {

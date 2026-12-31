@@ -139,23 +139,33 @@ impl RsaPublicKey {
         let n = Bn::from_be_bytes(n);
         let e = Bn::from_be_bytes(e);
         if n.is_zero() || e.is_zero() {
-            return Err(CryptoError::InvalidKey("rsa: zero modulus or exponent"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::ZeroKey));
         }
         if !n.is_odd() || n.is_one() {
-            return Err(CryptoError::InvalidKey("rsa: modulus must be odd and >= 3"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidModulus,
+            ));
         }
         if n.bit_len() > MAX_RSA_MODULUS_BITS {
-            return Err(CryptoError::InvalidKey("rsa: modulus exceeds 16384 bits"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidModulus,
+            ));
         }
         if !e.is_odd() {
-            return Err(CryptoError::InvalidKey("rsa: public exponent must be odd"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidExponent,
+            ));
         }
         if e.bit_len() > MAX_RSA_MODULUS_BITS {
-            return Err(CryptoError::InvalidKey("rsa: public exponent too large"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidExponent,
+            ));
         }
         // Reject e < 3 for all non-degenerate moduli (n >= 4).
         if e.lt(&Bn::from_u64(3)) && !n.lt(&Bn::from_u64(4)) {
-            return Err(CryptoError::InvalidKey("rsa: public exponent must be >= 3"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidExponent,
+            ));
         }
         Ok(RsaPublicKey { n, e })
     }
@@ -194,7 +204,9 @@ impl RsaPublicKey {
     pub fn encrypt_raw(&self, m: &[u8]) -> CryptoResult<Vec<u8>> {
         let m_bn = Bn::from_be_bytes(m);
         if !m_bn.lt(&self.n) {
-            return Err(CryptoError::InvalidParameter("rsa: value out of range"));
+            return Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::OutOfRange,
+            ));
         }
         let c = m_bn.mod_pow(&self.e, &self.n)?;
         c.to_be_bytes_padded(self.size())
@@ -328,20 +340,18 @@ impl RsaPrivateKey {
         let public = RsaPublicKey::from_components(n, e)?;
         let d = Bn::from_be_bytes(d);
         if d.is_zero() {
-            return Err(CryptoError::InvalidKey("rsa: zero private exponent"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::ZeroKey));
         }
         // `d` is a secret exponent modulo `n` (or `lambda(n)`). A value that
         // does not fit in `n` is not a valid PKCS#1 private exponent and would
         // also make fixed-width blinding serialization fail open.
         if d.bit_len() > public.n.bit_len() || !d.lt(&public.n) {
-            return Err(CryptoError::InvalidKey(
-                "rsa: private exponent out of range",
-            ));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         let crt_in = [p, q, dp, dq, qinv];
         let crt_count = crt_in.iter().filter(|part| part.is_some()).count();
         if crt_count != 0 && crt_count != 5 {
-            return Err(CryptoError::InvalidKey("rsa: partial CRT parameters"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::InvalidCrt));
         }
         let opt = |v: Option<&[u8]>| v.map(Bn::from_be_bytes);
         let p = opt(p);
@@ -357,23 +367,21 @@ impl RsaPrivateKey {
                 || dq.bit_len() > n_bits
                 || qinv.bit_len() > n_bits
             {
-                return Err(CryptoError::InvalidKey(
-                    "rsa: CRT parameter exceeds modulus",
-                ));
+                return Err(CryptoError::InvalidKey(crate::error::KeyError::InvalidCrt));
             }
             // Both primes are odd and strictly greater than 1. `p < q` is
             // allowed (CRT recombination reduces `m2 mod p` in constant time).
             if !p.is_odd() || p.is_zero() || p.is_one() || !q.is_odd() || q.is_zero() || q.is_one()
             {
-                return Err(CryptoError::InvalidKey(
-                    "rsa: CRT primes must be odd and greater than 1",
-                ));
+                return Err(CryptoError::InvalidKey(crate::error::KeyError::InvalidCrt));
             }
             if p.mul(q) != public.n {
-                return Err(CryptoError::InvalidKey("rsa: p*q != n"));
+                return Err(CryptoError::InvalidKey(
+                    crate::error::KeyError::InvalidModulus,
+                ));
             }
             if !dp.lt(p) || !dq.lt(q) || !qinv.lt(p) {
-                return Err(CryptoError::InvalidKey("rsa: CRT exponent out of range"));
+                return Err(CryptoError::InvalidKey(crate::error::KeyError::InvalidCrt));
             }
         }
         Ok(RsaPrivateKey {
@@ -406,12 +414,12 @@ impl RsaPrivateKey {
     pub fn generate(bits: usize, e: u64, rng: &mut impl CryptoRng) -> CryptoResult<Self> {
         if !(512..=MAX_RSA_MODULUS_BITS).contains(&bits) || !bits.is_multiple_of(2) {
             return Err(CryptoError::InvalidParameter(
-                "rsa: key size must be an even number in 512..=16384",
+                crate::error::ParameterError::InvalidLength,
             ));
         }
         if e < 3 || e.is_multiple_of(2) {
             return Err(CryptoError::InvalidParameter(
-                "rsa: exponent must be odd and >= 3",
+                crate::error::ParameterError::OutOfRange,
             ));
         }
 
@@ -524,7 +532,7 @@ impl RsaPrivateKey {
         }
 
         Err(CryptoError::InvalidParameter(
-            "rsa: failed to derive blinding factor",
+            crate::error::ParameterError::InvalidValue,
         ))
     }
 
@@ -561,13 +569,13 @@ impl RsaPrivateKey {
         let k = self.public.size();
         if c.len() != k {
             return Err(CryptoError::InvalidParameter(
-                "rsa: ciphertext length mismatch",
+                crate::error::ParameterError::InvalidLength,
             ));
         }
         let c_bn = Bn::from_be_bytes(c);
         if !c_bn.lt(&self.public.n) {
             return Err(CryptoError::InvalidParameter(
-                "rsa: ciphertext out of range",
+                crate::error::ParameterError::OutOfRange,
             ));
         }
 
@@ -707,11 +715,11 @@ impl RsaPrivateKey {
     ) -> CryptoResult<()> {
         let k = self.public.size();
         let max_len = k.checked_sub(11).ok_or(CryptoError::InvalidParameter(
-            "rsa: key too small for PKCS#1 v1.5",
+            crate::error::ParameterError::OutOfRange,
         ))?;
         if key.len() > max_len {
             return Err(CryptoError::InvalidParameter(
-                "rsa: session key too long for modulus",
+                crate::error::ParameterError::InvalidLength,
             ));
         }
 
@@ -861,10 +869,12 @@ fn mgf1(hash: HashFactory, seed: &[u8], mask_len: usize) -> CryptoResult<Vec<u8>
 /// nonzero padding bytes drawn from the RNG.
 fn eme_pkcs1_encode(rng: &mut impl CryptoRng, msg: &[u8], k: usize) -> CryptoResult<Vec<u8>> {
     let max_msg = k.checked_sub(11).ok_or(CryptoError::InvalidParameter(
-        "rsa: key too small for PKCS#1 v1.5",
+        crate::error::ParameterError::OutOfRange,
     ))?;
     if msg.len() > max_msg {
-        return Err(CryptoError::InvalidParameter("rsa: message too long"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::InvalidLength,
+        ));
     }
     let mut em = alloc::vec![0u8; k];
     em[0] = 0x00;
@@ -1012,11 +1022,13 @@ fn emsa_pkcs1_encode(hash: HashFactory, msg: &[u8], em_len: usize) -> CryptoResu
 
     let prefix = digestinfo_prefix(alg)?;
     let t_len = prefix.map_or(0, |p| p.len()) + digest.len();
-    let min_len = t_len
-        .checked_add(11)
-        .ok_or(CryptoError::InvalidParameter("rsa: message too long"))?;
+    let min_len = t_len.checked_add(11).ok_or(CryptoError::InvalidParameter(
+        crate::error::ParameterError::InvalidLength,
+    ))?;
     if em_len < min_len {
-        return Err(CryptoError::InvalidParameter("rsa: message too long"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::InvalidLength,
+        ));
     }
 
     let mut em = alloc::vec![0u8; em_len];
@@ -1050,11 +1062,11 @@ fn emsa_pss_encode(
         .checked_add(salt_len)
         .and_then(|v| v.checked_add(2))
         .ok_or(CryptoError::InvalidParameter(
-            "rsa: encoding error (salt too long)",
+            crate::error::ParameterError::InvalidSalt,
         ))?;
     if em_len < min_len {
         return Err(CryptoError::InvalidParameter(
-            "rsa: encoding error (salt too long)",
+            crate::error::ParameterError::InvalidSalt,
         ));
     }
 
@@ -1157,10 +1169,16 @@ fn eme_oaep_encode(
     // Capacity may be negative for small keys and large digests.
     let capacity = match k.checked_sub(2 * h_len + 2) {
         Some(c) => c,
-        None => return Err(CryptoError::InvalidParameter("rsa: message too long")),
+        None => {
+            return Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidLength,
+            ))
+        }
     };
     if msg.len() > capacity {
-        return Err(CryptoError::InvalidParameter("rsa: message too long"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::InvalidLength,
+        ));
     }
 
     let l_hash = digest(hash, &[label])?;
@@ -1280,7 +1298,7 @@ mod hardening_tests {
         assert_eq!(
             key.sign_pss(EvpHash::new_sha256, b"msg", usize::MAX, &mut rng),
             Err(CryptoError::InvalidParameter(
-                "rsa: encoding error (salt too long)"
+                crate::error::ParameterError::InvalidSalt
             ))
         );
     }

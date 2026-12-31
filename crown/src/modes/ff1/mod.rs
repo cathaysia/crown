@@ -44,7 +44,9 @@ fn parse_decimal(s: &str) -> CryptoResult<Vec<u32>> {
             if b.is_ascii_digit() {
                 Ok((b - b'0') as u32)
             } else {
-                Err(CryptoError::InvalidParameter("ff1: non-decimal character"))
+                Err(CryptoError::InvalidParameter(
+                    crate::error::ParameterError::InvalidValue,
+                ))
             }
         })
         .collect()
@@ -67,7 +69,7 @@ fn check_params(key: &[u8], tweak: &[u8], radix: u32, digits: &[u32]) -> CryptoR
     }
     if !(2..=65536).contains(&radix) {
         return Err(CryptoError::InvalidParameter(
-            "ff1: radix must be in 2..=65536",
+            crate::error::ParameterError::OutOfRange,
         ));
     }
     let n = digits.len();
@@ -79,7 +81,7 @@ fn check_params(key: &[u8], tweak: &[u8], radix: u32, digits: &[u32]) -> CryptoR
     }
     if digits.iter().any(|&d| d >= radix) {
         return Err(CryptoError::InvalidParameter(
-            "ff1: digit out of range for radix",
+            crate::error::ParameterError::OutOfRange,
         ));
     }
     // SP 800-38G requires radix^n >= 100.
@@ -91,7 +93,9 @@ fn check_params(key: &[u8], tweak: &[u8], radix: u32, digits: &[u32]) -> CryptoR
         }
     }
     if domain < 100 {
-        return Err(CryptoError::InvalidParameter("ff1: radix^n must be >= 100"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::OutOfRange,
+        ));
     }
     Ok(())
 }

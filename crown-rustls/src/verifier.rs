@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Debug, Formatter};
 
 use crown::ecdsa::{CurveId, DigestId};
-use crown::error::CryptoError;
+use crown::error::{CryptoError, PkiError};
 use crown::ml_dsa::MlDsaVariant;
 use crown::pki::asn1::oid;
 use crown::pki::ocsp::{
@@ -595,12 +595,10 @@ fn map_ocsp_verify_error(
         CryptoError::AuthenticationFailed => {
             Error::InvalidCertificate(CertificateError::BadSignature)
         }
-        CryptoError::PkiError(msg)
-            if msg.contains("OCSP signing") || msg.contains("extended key usage") =>
-        {
+        CryptoError::PkiError(PkiError::Purpose) => {
             Error::InvalidCertificate(CertificateError::InvalidPurpose)
         }
-        CryptoError::PkiError(msg) if msg.contains("expired or not yet valid") => {
+        CryptoError::PkiError(PkiError::Validity) => {
             let produced = basic.tbs_response_data.produced_at.to_unix();
             if produced < responder.validity().not_before.to_unix() {
                 Error::InvalidCertificate(CertificateError::NotValidYet)

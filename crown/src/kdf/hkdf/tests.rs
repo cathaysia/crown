@@ -341,7 +341,9 @@ fn test_hkdf_multi_slice_reuse_and_boundaries() {
     let mut too_large = vec![0xCCu8; 255 * 32 + 1];
     assert_eq!(
         reusable.expand(info1, &mut too_large),
-        Err(CryptoError::InvalidParameter("hkdf: entropy limit reached"))
+        Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::OutOfRange
+        ))
     );
     assert!(too_large.iter().all(|&b| b == 0xCC));
 

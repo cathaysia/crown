@@ -165,7 +165,7 @@ fn test_try_key_and_verify_edge_cases() {
     assert_eq!(
         try_key(b"pw", b"salt", 0, 32, sha256::new256),
         Err(CryptoError::InvalidParameter(
-            "pbkdf2: iteration count must be > 0"
+            crate::error::ParameterError::InvalidCost
         ))
     );
     assert_eq!(

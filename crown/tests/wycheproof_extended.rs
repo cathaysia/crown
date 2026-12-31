@@ -378,12 +378,12 @@ fn test_wycheproof_ecdh_spki() {
                     let spki = SubjectPublicKeyInfo::parse(&pub_der)?;
                     let PublicKey::Ec(ec_pk) = spki.public_key else {
                         return Err(crown::error::CryptoError::InvalidKey(
-                            "ecdh: SPKI is not an EC key",
+                            crown::error::KeyError::InvalidEncoding,
                         ));
                     };
                     if ec_pk.curve() != curve {
                         return Err(crown::error::CryptoError::InvalidKey(
-                            "ecdh: SPKI curve mismatch",
+                            crown::error::KeyError::Mismatch,
                         ));
                     }
                     let ecdh_pk = EcdhPublicKey::from_sec1_bytes(curve, &ec_pk.to_sec1_bytes())?;
@@ -1501,7 +1501,9 @@ fn test_wycheproof_dsa() {
                     if sig_bytes.len() == q_len * 2 && q_len > 0 {
                         DsaSignature::from_components(&sig_bytes[..q_len], &sig_bytes[q_len..])
                     } else {
-                        Err(CryptoError::InvalidSignature("dsa: p1363 length"))
+                        Err(CryptoError::InvalidSignature(
+                            crown::error::SignatureError::InvalidLength,
+                        ))
                     }
                 } else {
                     DsaSignature::from_der(&sig_bytes)
@@ -1743,7 +1745,8 @@ fn der_material(text_or_hex: &str) -> CryptoResult<Vec<u8>> {
     if text_or_hex.contains("BEGIN ") {
         Ok(pem::parse_first(text_or_hex)?.into_data())
     } else {
-        hex::decode(text_or_hex).map_err(|_| CryptoError::InvalidParameter("wycheproof: bad hex"))
+        hex::decode(text_or_hex)
+            .map_err(|_| CryptoError::InvalidParameter(crown::error::ParameterError::InvalidValue))
     }
 }
 
@@ -1806,10 +1809,14 @@ fn test_wycheproof_x25519_asn_and_pem() {
                     let spki = SubjectPublicKeyInfo::parse(&public_der)?;
                     let PrivateKey::X25519(sk) = PrivateKeyInfo::parse(&private_der)?.decode()?
                     else {
-                        return Err(CryptoError::InvalidKey("x25519: PKCS#8 is not X25519"));
+                        return Err(CryptoError::InvalidKey(
+                            crown::error::KeyError::InvalidEncoding,
+                        ));
                     };
                     let PublicKey::X25519(pk) = spki.public_key else {
-                        return Err(CryptoError::InvalidKey("x25519: SPKI is not X25519"));
+                        return Err(CryptoError::InvalidKey(
+                            crown::error::KeyError::InvalidEncoding,
+                        ));
                     };
                     Ok(sk.diffie_hellman(&pk)?.as_bytes().to_vec())
                 })();
@@ -1835,10 +1842,14 @@ fn test_wycheproof_x448_asn_and_pem() {
                     let spki = SubjectPublicKeyInfo::parse(&public_der)?;
                     let PrivateKey::X448(sk) = PrivateKeyInfo::parse(&private_der)?.decode()?
                     else {
-                        return Err(CryptoError::InvalidKey("x448: PKCS#8 is not X448"));
+                        return Err(CryptoError::InvalidKey(
+                            crown::error::KeyError::InvalidEncoding,
+                        ));
                     };
                     let PublicKey::X448(pk) = spki.public_key else {
-                        return Err(CryptoError::InvalidKey("x448: SPKI is not X448"));
+                        return Err(CryptoError::InvalidKey(
+                            crown::error::KeyError::InvalidEncoding,
+                        ));
                     };
                     Ok(sk.diffie_hellman(&pk)?.as_bytes().to_vec())
                 })();
@@ -1868,17 +1879,21 @@ fn test_wycheproof_ecdh_pem() {
                     let private_der = der_material(tc["private"].as_str().unwrap())?;
                     let spki = SubjectPublicKeyInfo::parse(&public_der)?;
                     let PublicKey::Ec(ec_pk) = spki.public_key else {
-                        return Err(CryptoError::InvalidKey("ecdh: SPKI is not an EC key"));
+                        return Err(CryptoError::InvalidKey(
+                            crown::error::KeyError::InvalidEncoding,
+                        ));
                     };
                     if ec_pk.curve() != curve {
-                        return Err(CryptoError::InvalidKey("ecdh: SPKI curve mismatch"));
+                        return Err(CryptoError::InvalidKey(crown::error::KeyError::Mismatch));
                     }
                     let pk = EcdhPublicKey::from_sec1_bytes(curve, &ec_pk.to_sec1_bytes())?;
                     let PrivateKey::Ec(sk) = PrivateKeyInfo::parse(&private_der)?.decode()? else {
-                        return Err(CryptoError::InvalidKey("ecdh: PKCS#8 is not an EC key"));
+                        return Err(CryptoError::InvalidKey(
+                            crown::error::KeyError::InvalidEncoding,
+                        ));
                     };
                     if sk.curve() != curve {
-                        return Err(CryptoError::InvalidKey("ecdh: PKCS#8 curve mismatch"));
+                        return Err(CryptoError::InvalidKey(crown::error::KeyError::Mismatch));
                     }
                     let scalar = sk.to_bytes();
                     let dh_sk = EcdhPrivateKey::from_bytes(curve, scalar.as_slice())?;

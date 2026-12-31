@@ -504,7 +504,7 @@ impl Ed25519PrivateKey {
     pub fn sign_ctx(&self, msg: &[u8], context: &[u8]) -> CryptoResult<Ed25519Signature> {
         if context.len() > MAX_CONTEXT_SIZE {
             return Err(CryptoError::InvalidParameter(
-                "ed25519: context exceeds 255 bytes",
+                crate::error::ParameterError::InvalidContext,
             ));
         }
         Ok(sign_with_dom2(&self.0, msg, Some((0, context))))
@@ -522,7 +522,7 @@ impl Ed25519PrivateKey {
     ) -> CryptoResult<Ed25519Signature> {
         if context.len() > MAX_CONTEXT_SIZE {
             return Err(CryptoError::InvalidParameter(
-                "ed25519: context exceeds 255 bytes",
+                crate::error::ParameterError::InvalidContext,
             ));
         }
         Ok(sign_with_dom2(&self.0, prehashed, Some((1, context))))

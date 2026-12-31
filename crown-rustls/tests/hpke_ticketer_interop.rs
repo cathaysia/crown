@@ -512,19 +512,19 @@ fn hpke_all_supported_suites_seal_open_and_stateful() {
         let (expected_pk_err, expected_sk_kind, bad_enc, expected_bad_enc_err) =
             if suite.suite().kem == HpkeKem::DHKEM_X25519_HKDF_SHA256 {
                 (
-                    CryptoError::InvalidKey("hpke: invalid X25519 public key length"),
+                    CryptoError::InvalidKey(crown::error::KeyError::InvalidLength),
                     "32",
                     EncapsulatedSecret(vec![0u8; 32]),
-                    CryptoError::InvalidKey("hpke: low-order X25519 public key"),
+                    CryptoError::InvalidKey(crown::error::KeyError::SmallOrderPoint),
                 )
             } else {
                 let mut off_curve = enc2.0.clone();
                 *off_curve.last_mut().unwrap() ^= 0x01;
                 (
-                    CryptoError::InvalidKey("hpke: invalid uncompressed EC public key encoding"),
-                    "curve scalar size",
+                    CryptoError::InvalidKey(crown::error::KeyError::InvalidEncoding),
+                    "the curve scalar length",
                     EncapsulatedSecret(off_curve),
-                    CryptoError::InvalidKey("hpke: EC public key is not on curve"),
+                    CryptoError::InvalidKey(crown::error::KeyError::PointNotOnCurve),
                 )
             };
         assert_hpke_error(

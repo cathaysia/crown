@@ -25,7 +25,7 @@ pub fn derive(
 ) -> CryptoResult<alloc::vec::Vec<u8>> {
     if iter == 0 {
         return Err(CryptoError::InvalidParameter(
-            "pbkdf1: iteration count must be at least 1",
+            crate::error::ParameterError::InvalidCost,
         ));
     }
     if key_len == 0 {
@@ -36,7 +36,7 @@ pub fn derive(
     let md_size = h.size();
     if key_len > md_size {
         return Err(CryptoError::InvalidParameter(
-            "pbkdf1: requested key length too large",
+            crate::error::ParameterError::InvalidCost,
         ));
     }
 

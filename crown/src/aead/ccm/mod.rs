@@ -54,7 +54,7 @@ fn validate_nonce_and_len(
 ) -> CryptoResult<()> {
     if nonce.len() != nonce_size {
         return Err(CryptoError::InvalidNonceSize {
-            expected: "NONCE_SIZE",
+            expected: "the configured nonce length",
             actual: nonce.len(),
         });
     }
@@ -377,7 +377,7 @@ impl<B: BlockCipher, const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SI
         self.validate_nonce_and_len(nonce, inout.len())?;
         if tag.len() != TAG_SIZE {
             return Err(CryptoError::InvalidTagSize {
-                expected: "TAG_SIZE",
+                expected: "the configured tag length",
                 actual: tag.len(),
             });
         }
@@ -604,7 +604,7 @@ impl<const TAG_SIZE: usize, const NONCE_SIZE: usize> Aead<TAG_SIZE>
             self.portable.validate_nonce_and_len(nonce, inout.len())?;
             if tag.len() != TAG_SIZE {
                 return Err(CryptoError::InvalidTagSize {
-                    expected: "TAG_SIZE",
+                    expected: "the configured tag length",
                     actual: tag.len(),
                 });
             }
@@ -718,7 +718,7 @@ mod tests {
             assert_eq!(
                 cipher.open_in_place_separate_tag(&mut untouched, &tag, &nonce[..11], aad),
                 Err(CryptoError::InvalidNonceSize {
-                    expected: "NONCE_SIZE",
+                    expected: "the configured nonce length",
                     actual: 11,
                 })
             );
@@ -726,7 +726,7 @@ mod tests {
             assert_eq!(
                 cipher.open_in_place_separate_tag(&mut untouched, &tag[..15], nonce, aad),
                 Err(CryptoError::InvalidTagSize {
-                    expected: "TAG_SIZE",
+                    expected: "the configured tag length",
                     actual: 15,
                 })
             );

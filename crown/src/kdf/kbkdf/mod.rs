@@ -66,16 +66,18 @@ fn validate(mode: Mode, fi: &FixedInput<'_>, h: usize, out_len: usize) -> Crypto
     }
     if !matches!(fi.r, 8 | 16 | 32) {
         return Err(CryptoError::InvalidParameter(
-            "kbkdf: r must be 8, 16 or 32",
+            crate::error::ParameterError::OutOfRange,
         ));
     }
     if !fi.iv.is_empty() && fi.iv.len() != h {
-        return Err(CryptoError::InvalidParameter("kbkdf: invalid seed length"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::InvalidLength,
+        ));
     }
     // Fail if the output is too long for the counter width.
     if mode == Mode::Counter && out_len / h >= (1usize << fi.r) {
         return Err(CryptoError::InvalidParameter(
-            "kbkdf: output too long for r",
+            crate::error::ParameterError::InvalidLength,
         ));
     }
     Ok(())

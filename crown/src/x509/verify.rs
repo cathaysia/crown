@@ -664,7 +664,7 @@ pub(super) fn post_check_system_chain(
 ) -> Result<(), VerifyError> {
     if chain.is_empty() {
         return Err(VerifyError::Other(CryptoError::PkiError(
-            "x509: platform verifier returned empty chain",
+            crate::error::PkiError::Other("x509: platform verifier returned empty chain"),
         )));
     }
     if chain.len().saturating_sub(1) > options.max_depth {
@@ -846,7 +846,7 @@ impl<'a> ChainSearch<'a> {
         if current.subject().canonical_eq(current.issuer()) {
             if !self.charge_signature() {
                 self.record_build_err(VerifyError::Other(CryptoError::PkiError(
-                    "x509: chain signature check limit exceeded",
+                    crate::error::PkiError::DepthExceeded,
                 )));
                 return None;
             }
@@ -1070,7 +1070,7 @@ fn check_chain(
 ) -> Result<(), VerifyError> {
     if chain.is_empty() {
         return Err(VerifyError::Other(CryptoError::PkiError(
-            "x509: empty certificate chain",
+            crate::error::PkiError::MalformedCertificate,
         )));
     }
     if chain.len().saturating_sub(1) > options.max_depth {
@@ -1100,7 +1100,7 @@ fn check_chain(
             // the chain was built) so candidate sorting does not repeat them.
             if *sig_checks >= MAX_CHAIN_BUILD_SIG_CHECKS {
                 return Err(VerifyError::Other(CryptoError::PkiError(
-                    "x509: chain signature check limit exceeded",
+                    crate::error::PkiError::DepthExceeded,
                 )));
             }
             *sig_checks += 1;
@@ -1350,7 +1350,7 @@ fn check_name_constraints(
                         comparisons += 1;
                         if comparisons > MAX_NAME_CONSTRAINT_CHECKS {
                             return Err(VerifyError::Other(CryptoError::PkiError(
-                                "x509: name constraint comparison limit exceeded",
+                                crate::error::PkiError::DepthExceeded,
                             )));
                         }
                         if !subtree.same_type(&name) {
@@ -1376,7 +1376,7 @@ fn check_name_constraints(
                         comparisons += 1;
                         if comparisons > MAX_NAME_CONSTRAINT_CHECKS {
                             return Err(VerifyError::Other(CryptoError::PkiError(
-                                "x509: name constraint comparison limit exceeded",
+                                crate::error::PkiError::DepthExceeded,
                             )));
                         }
                         if !subtree.same_type(&name) {

@@ -39,8 +39,11 @@ impl DigestedData {
     /// Parse a `DigestedData` from a reader.
     pub fn parse_reader(reader: &mut Reader<'_>) -> CryptoResult<Self> {
         let mut seq = reader.read_sequence()?;
-        let version = u8::try_from(seq.read_integer_i64()?)
-            .map_err(|_| CryptoError::PkiError("cms: invalid digested data version"))?;
+        let version = u8::try_from(seq.read_integer_i64()?).map_err(|_| {
+            CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: invalid digested data version",
+            ))
+        })?;
         let digest_algorithm = AlgorithmIdentifier::parse(&mut seq)?;
         let encap_content_info = EncapsulatedContentInfo::parse(&mut seq)?;
         let digest = seq.read_octet_string()?.to_vec();
@@ -89,7 +92,9 @@ impl DigestedData {
     pub fn from_pem(text: &str) -> CryptoResult<Self> {
         let block = pem::parse_first(text)?;
         if block.label != "CMS" {
-            return Err(CryptoError::PkiError("cms: unexpected PEM label"));
+            return Err(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: unexpected PEM label",
+            )));
         }
         Self::from_content_info(&ContentInfo::parse(&block.data)?)
     }
@@ -113,7 +118,9 @@ impl DigestedData {
         self.encap_content_info
             .content
             .as_deref()
-            .ok_or(CryptoError::PkiError("cms: content missing"))
+            .ok_or(CryptoError::PkiError(crate::error::PkiError::Other(
+                "cms: content missing",
+            )))
     }
 
     /// Verify the digest over the encapsulated content.

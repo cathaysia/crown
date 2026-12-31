@@ -162,13 +162,13 @@ impl Asn1Time {
 
     const fn validate(&self) -> CryptoResult<()> {
         if self.month < 1 || self.month > 12 {
-            return Err(CryptoError::Asn1Error("asn1: invalid time month"));
+            return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidTime));
         }
         if self.day < 1 || self.day > days_in_month(self.year, self.month) {
-            return Err(CryptoError::Asn1Error("asn1: invalid time day"));
+            return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidTime));
         }
         if self.hour > 23 || self.minute > 59 || self.second > 59 {
-            return Err(CryptoError::Asn1Error("asn1: invalid time"));
+            return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidTime));
         }
         Ok(())
     }
@@ -190,7 +190,7 @@ impl Ord for Asn1Time {
 /// trailing `Z`, as required by RFC 5280.
 fn parse_digits(content: &[u8], year_digits: usize) -> CryptoResult<alloc::vec::Vec<i64>> {
     if content.last() != Some(&b'Z') {
-        return Err(CryptoError::Asn1Error("asn1: invalid time"));
+        return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidTime));
     }
     let body = &content[..content.len() - 1];
     // Drop an optional fraction of a second; DER forbids it, but some
@@ -198,7 +198,7 @@ fn parse_digits(content: &[u8], year_digits: usize) -> CryptoResult<alloc::vec::
     let body = match body.iter().position(|&b| b == b'.') {
         Some(pos) => {
             if !body[pos + 1..].iter().all(u8::is_ascii_digit) || pos + 1 == body.len() {
-                return Err(CryptoError::Asn1Error("asn1: invalid time"));
+                return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidTime));
             }
             &body[..pos]
         }
@@ -207,12 +207,12 @@ fn parse_digits(content: &[u8], year_digits: usize) -> CryptoResult<alloc::vec::
     let min_len = year_digits + 8;
     if body.len() < min_len || body.len() > min_len + 2 || !(body.len() - min_len).is_multiple_of(2)
     {
-        return Err(CryptoError::Asn1Error("asn1: invalid time length"));
+        return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidTime));
     }
     let mut values = alloc::vec::Vec::new();
     for chunk in body.chunks(2) {
         if !chunk.iter().all(u8::is_ascii_digit) {
-            return Err(CryptoError::Asn1Error("asn1: invalid time digit"));
+            return Err(CryptoError::Asn1Error(crate::error::Asn1Error::InvalidTime));
         }
         values.push(((chunk[0] - b'0') as i64) * 10 + (chunk[1] - b'0') as i64);
     }

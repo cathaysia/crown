@@ -231,16 +231,18 @@ pub fn key(
 ) -> CryptoResult<Vec<u8>> {
     if n <= 1 || (n & (n - 1)) != 0 {
         return Err(CryptoError::InvalidParameter(
-            "scrypt: N must be > 1 and a power of 2",
+            crate::error::ParameterError::InvalidCost,
         ));
     }
     if r == 0 || p == 0 {
-        return Err(CryptoError::InvalidParameter("scrypt: r and p must be > 0"));
+        return Err(CryptoError::InvalidParameter(
+            crate::error::ParameterError::InvalidCost,
+        ));
     }
     let rp = (r as u64)
         .checked_mul(p as u64)
         .ok_or(CryptoError::InvalidParameter(
-            "scrypt: parameters are too large",
+            crate::error::ParameterError::InvalidCost,
         ))?;
     if rp >= 1 << 30
         || r > (MAX_INT as usize) / 128 / p
@@ -248,34 +250,40 @@ pub fn key(
         || n > (MAX_INT as usize) / 128 / r
     {
         return Err(CryptoError::InvalidParameter(
-            "scrypt: parameters are too large",
+            crate::error::ParameterError::InvalidCost,
         ));
     }
 
     let xy_len = 64usize.checked_mul(r).ok_or(CryptoError::InvalidParameter(
-        "scrypt: parameters are too large",
+        crate::error::ParameterError::InvalidCost,
     ))?;
     let v_len = 32usize
         .checked_mul(n)
         .and_then(|x| x.checked_mul(r))
         .ok_or(CryptoError::InvalidParameter(
-            "scrypt: parameters are too large",
+            crate::error::ParameterError::InvalidCost,
         ))?;
     let b_len =
         p.checked_mul(128)
             .and_then(|x| x.checked_mul(r))
             .ok_or(CryptoError::InvalidParameter(
-                "scrypt: parameters are too large",
+                crate::error::ParameterError::InvalidCost,
             ))?;
 
     let mut xy = Vec::new();
-    xy.try_reserve_exact(xy_len)
-        .map_err(|_| CryptoError::InvalidParameter("scrypt: memory allocation failed"))?;
+    xy.try_reserve_exact(xy_len).map_err(|_| {
+        CryptoError::InvalidParameter(crate::error::ParameterError::Other(
+            "scrypt: memory allocation failed",
+        ))
+    })?;
     xy.resize(xy_len, 0u32);
 
     let mut v = Vec::new();
-    v.try_reserve_exact(v_len)
-        .map_err(|_| CryptoError::InvalidParameter("scrypt: memory allocation failed"))?;
+    v.try_reserve_exact(v_len).map_err(|_| {
+        CryptoError::InvalidParameter(crate::error::ParameterError::Other(
+            "scrypt: memory allocation failed",
+        ))
+    })?;
     v.resize(v_len, 0u32);
 
     let mut scratch = ScryptScratch {
@@ -353,15 +361,21 @@ mod zeroize_tests {
     fn scrypt_rejects_zero_r_or_p_and_verifies_constant_time() {
         assert_eq!(
             key(b"pw", b"salt", 16, 0, 1, 32),
-            Err(CryptoError::InvalidParameter("scrypt: r and p must be > 0"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidCost
+            ))
         );
         assert_eq!(
             key(b"pw", b"salt", 16, 1, 0, 32),
-            Err(CryptoError::InvalidParameter("scrypt: r and p must be > 0"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidCost
+            ))
         );
         assert_eq!(
             key(b"pw", b"salt", 16, 0, 0, 32),
-            Err(CryptoError::InvalidParameter("scrypt: r and p must be > 0"))
+            Err(CryptoError::InvalidParameter(
+                crate::error::ParameterError::InvalidCost
+            ))
         );
         assert!(key(b"pw", b"salt", 16, usize::MAX, 2, 32).is_err());
 

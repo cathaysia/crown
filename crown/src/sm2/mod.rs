@@ -146,14 +146,14 @@ impl Sm2Signature {
     pub fn from_components(r: &[u8], s: &[u8]) -> CryptoResult<Self> {
         if r.is_empty() || s.is_empty() {
             return Err(CryptoError::InvalidSignature(
-                "sm2: empty signature component",
+                crate::error::SignatureError::InvalidEncoding,
             ));
         }
         let r_trim = trim_leading_zeros(r);
         let s_trim = trim_leading_zeros(s);
         if r_trim.is_empty() || s_trim.is_empty() {
             return Err(CryptoError::InvalidSignature(
-                "sm2: signature component is zero",
+                crate::error::SignatureError::OutOfRange,
             ));
         }
         // SM2-P-256 scalars are 32 bytes. `MAX_FIELD_BYTES` (66) is the
@@ -161,7 +161,7 @@ impl Sm2Signature {
         // valid SM2 signature integer.
         if r_trim.len() > 32 || s_trim.len() > 32 {
             return Err(CryptoError::InvalidSignature(
-                "sm2: signature component too large",
+                crate::error::SignatureError::OutOfRange,
             ));
         }
         Ok(Self {
@@ -173,14 +173,14 @@ impl Sm2Signature {
     pub(crate) fn from_limbs(r: Limbs, s: Limbs) -> CryptoResult<Self> {
         if bool::from(field::limbs_is_zero(&r, MAX_LIMBS) | field::limbs_is_zero(&s, MAX_LIMBS)) {
             return Err(CryptoError::InvalidSignature(
-                "sm2: signature component is zero",
+                crate::error::SignatureError::OutOfRange,
             ));
         }
         if field::limbs_byte_len(&r) > MAX_FIELD_BYTES
             || field::limbs_byte_len(&s) > MAX_FIELD_BYTES
         {
             return Err(CryptoError::InvalidSignature(
-                "sm2: signature component too large",
+                crate::error::SignatureError::OutOfRange,
             ));
         }
         Ok(Self { r, s })
@@ -234,7 +234,7 @@ impl Sm2Signature {
     pub fn to_fixed_bytes(&self) -> CryptoResult<[u8; 64]> {
         if field::limbs_byte_len(&self.r) > 32 || field::limbs_byte_len(&self.s) > 32 {
             return Err(CryptoError::InvalidSignature(
-                "sm2: signature component exceeds curve width",
+                crate::error::SignatureError::OutOfRange,
             ));
         }
         let mut out = [0u8; 64];
@@ -309,7 +309,9 @@ impl Sm2PublicKey {
     pub(crate) fn from_affine(point: AffinePoint) -> CryptoResult<Self> {
         let c = &field::SM2;
         if point.is_infinity() || !field::is_on_curve(c, &point) {
-            return Err(CryptoError::InvalidKey("sm2: invalid public key"));
+            return Err(CryptoError::InvalidKey(
+                crate::error::KeyError::InvalidPoint,
+            ));
         }
         Ok(Self { point })
     }
@@ -425,7 +427,9 @@ impl Sm2PrivateKey {
             }
             d.zeroize();
         }
-        Err(CryptoError::InvalidKey("sm2: failed to sample private key"))
+        Err(CryptoError::InvalidKey(
+            crate::error::KeyError::InvalidScalar,
+        ))
     }
 
     /// Parse a big-endian private scalar (1..=32 bytes, `1 <= d <= n - 2`).
@@ -447,7 +451,7 @@ impl Sm2PrivateKey {
             field::SM2.scalar.limbs,
         )) {
             d.zeroize();
-            return Err(CryptoError::InvalidKey("sm2: private key out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         Ok(Self { d })
     }
@@ -457,7 +461,7 @@ impl Sm2PrivateKey {
     pub(crate) fn from_bn(mut scalar: Bn) -> CryptoResult<Self> {
         if scalar.limbs.len() > field::SM2.scalar.limbs {
             scalar.zeroize();
-            return Err(CryptoError::InvalidKey("sm2: private key out of range"));
+            return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
         }
         let mut d = field::limbs_zero();
         for (dst, &src) in d.iter_mut().zip(scalar.limbs.iter()) {
@@ -788,7 +792,7 @@ mod tests {
         wide[1..].copy_from_slice(&uncompressed[1..]);
         assert_eq!(
             Sm2PublicKey::from_sec1_bytes(&wide).unwrap_err(),
-            CryptoError::InvalidKey("ec: bad point encoding")
+            CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
         );
     }
 
@@ -821,7 +825,7 @@ mod tests {
         let sk = Sm2PrivateKey::from_bytes(&d_bytes).unwrap();
         let pk = sk.public_key();
         let msg = b"broken rng must fail";
-        let expected_keygen_err = CryptoError::InvalidKey("sm2: failed to sample private key");
+        let expected_keygen_err = CryptoError::InvalidKey(crate::error::KeyError::InvalidScalar);
         let expected_err = CryptoError::SigningFailed("sm2: failed to sample nonce");
 
         for bad_byte in [0x00u8, 0xffu8] {
@@ -963,14 +967,14 @@ mod tests {
         for bad_d in [field::limbs_zero(), n_minus_1, c.scalar.m] {
             assert_eq!(
                 Sm2PrivateKey::from_limbs(bad_d).unwrap_err(),
-                CryptoError::InvalidKey("sm2: private key out of range")
+                CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
             );
         }
         let mut nm1_bytes = [0u8; 32];
         field::to_be_bytes_padded(&n_minus_1, &mut nm1_bytes);
         assert_eq!(
             Sm2PrivateKey::from_bytes(&nm1_bytes).unwrap_err(),
-            CryptoError::InvalidKey("sm2: private key out of range")
+            CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
         );
 
         #[cfg(feature = "alloc")]
@@ -986,7 +990,7 @@ mod tests {
             ] {
                 assert_eq!(
                     Sm2PrivateKey::from_bn(bad_d).unwrap_err(),
-                    CryptoError::InvalidKey("sm2: private key out of range")
+                    CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
                 );
             }
         }
@@ -1038,25 +1042,25 @@ mod tests {
 
         assert_eq!(
             Sm2PublicKey::from_sec1_bytes(&[]).unwrap_err(),
-            CryptoError::InvalidKey("ec: empty point encoding")
+            CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
         );
         assert_eq!(
             Sm2PublicKey::from_sec1_bytes(&[0x00]).unwrap_err(),
-            CryptoError::InvalidKey("ec: bad point encoding")
+            CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
         );
         let mut bad_sec1 = [0u8; 65];
         pk.to_sec1_into(&mut bad_sec1).unwrap();
         bad_sec1[0] = 0x02;
         assert_eq!(
             Sm2PublicKey::from_sec1_bytes(&bad_sec1).unwrap_err(),
-            CryptoError::InvalidKey("ec: bad point encoding")
+            CryptoError::InvalidKey(crate::error::KeyError::InvalidEncoding)
         );
         let mut off_curve = [0u8; 65];
         pk.to_sec1_into(&mut off_curve).unwrap();
         off_curve[64] ^= 0x01;
         assert_eq!(
             Sm2PublicKey::from_sec1_bytes(&off_curve).unwrap_err(),
-            CryptoError::InvalidKey("ec: point not on curve")
+            CryptoError::InvalidKey(crate::error::KeyError::PointNotOnCurve)
         );
 
         // True non-canonical SEC1 encoding: lift a small-x point to (x + p, y).
@@ -1099,34 +1103,34 @@ mod tests {
         field::to_be_bytes_padded(&y_valid, &mut non_canonical[33..65]);
         assert_eq!(
             Sm2PublicKey::from_sec1_bytes(&non_canonical).unwrap_err(),
-            CryptoError::InvalidKey("ec: non-canonical point coordinate")
+            CryptoError::InvalidKey(crate::error::KeyError::OutOfRange)
         );
         assert_eq!(
             Sm2PublicKey::from_affine(AffinePoint::infinity()).unwrap_err(),
-            CryptoError::InvalidKey("sm2: invalid public key")
+            CryptoError::InvalidKey(crate::error::KeyError::InvalidPoint)
         );
         assert_eq!(Sm2PublicKey::from_affine(*pk.affine_point()).unwrap(), pk);
 
         // Signature parsing validation.
         assert_eq!(
             Sm2Signature::from_components(&[], &[1]).unwrap_err(),
-            CryptoError::InvalidSignature("sm2: empty signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::InvalidEncoding)
         );
         assert_eq!(
             Sm2Signature::from_components(&[1], &[]).unwrap_err(),
-            CryptoError::InvalidSignature("sm2: empty signature component")
+            CryptoError::InvalidSignature(crate::error::SignatureError::InvalidEncoding)
         );
         assert_eq!(
             Sm2Signature::from_components(&[0; 32], &[1]).unwrap_err(),
-            CryptoError::InvalidSignature("sm2: signature component is zero")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         assert_eq!(
             Sm2Signature::from_components(&[1], &[0; 32]).unwrap_err(),
-            CryptoError::InvalidSignature("sm2: signature component is zero")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         assert_eq!(
             Sm2Signature::from_components(&[1u8; 33], &[1]).unwrap_err(),
-            CryptoError::InvalidSignature("sm2: signature component too large")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         assert_eq!(
             Sm2Signature::from_fixed_bytes(&[1u8; 63]).unwrap_err(),
@@ -1134,15 +1138,15 @@ mod tests {
         );
         assert_eq!(
             Sm2Signature::from_fixed_bytes(&[0u8; 64]).unwrap_err(),
-            CryptoError::InvalidSignature("sm2: signature component is zero")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
         assert_eq!(
             Sm2Signature::from_der(&[]).unwrap_err(),
-            CryptoError::Asn1Error("der: invalid tag")
+            CryptoError::Asn1Error(crate::error::Asn1Error::UnexpectedTag)
         );
         assert_eq!(
             Sm2Signature::from_der(&[0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01]).unwrap_err(),
-            CryptoError::InvalidSignature("sm2: signature component is zero")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
 
         // Signature with r >= n is rejected by verify with AuthenticationFailed.

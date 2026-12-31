@@ -85,7 +85,7 @@ impl<T: BlockCipher, const BLOCK_SIZE: usize> Cmac<T, BLOCK_SIZE> {
     pub fn new(cipher: T) -> CryptoResult<Self> {
         if BLOCK_SIZE != 8 && BLOCK_SIZE != 16 {
             return Err(crate::error::CryptoError::InvalidParameter(
-                "cmac: block size must be 8 or 16",
+                crate::error::ParameterError::InvalidLength,
             ));
         }
         if cipher.block_size() != BLOCK_SIZE {

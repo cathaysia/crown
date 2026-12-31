@@ -1722,14 +1722,14 @@ pub(crate) fn decode_strict_uncompressed(
     let s = c.field.limbs;
     let p = &c.field.m;
     if bytes.len() != 1 + 2 * n || bytes[0] != 0x04 {
-        return Err(CryptoError::InvalidKey("ec: bad point encoding"));
+        return Err(CryptoError::InvalidKey(
+            crate::error::KeyError::InvalidEncoding,
+        ));
     }
     let x = from_be_bytes(&bytes[1..1 + n], n);
     let y = from_be_bytes(&bytes[1 + n..], n);
     if !bool::from(limbs_lt_canonical(&x, p, s) & limbs_lt_canonical(&y, p, s)) {
-        return Err(CryptoError::InvalidKey(
-            "ec: non-canonical point coordinate",
-        ));
+        return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
     }
     let pt = AffinePoint {
         x,
@@ -1737,7 +1737,9 @@ pub(crate) fn decode_strict_uncompressed(
         infinity: false,
     };
     if !is_on_curve(c, &pt) {
-        return Err(CryptoError::InvalidKey("ec: point not on curve"));
+        return Err(CryptoError::InvalidKey(
+            crate::error::KeyError::PointNotOnCurve,
+        ));
     }
     Ok(pt)
 }
@@ -1746,25 +1748,29 @@ pub(crate) fn decode_strict_uncompressed(
 /// (`0x04 || x || y`) or compressed (`0x02`/`0x03 || x`) form.
 pub(crate) fn decode_strict_sec1(c: &StaticCurve, bytes: &[u8]) -> CryptoResult<AffinePoint> {
     let Some(&first) = bytes.first() else {
-        return Err(CryptoError::InvalidKey("ec: empty point encoding"));
+        return Err(CryptoError::InvalidKey(
+            crate::error::KeyError::InvalidEncoding,
+        ));
     };
     if first == 0x04 {
         return decode_strict_uncompressed(c, bytes);
     }
     if first != 0x02 && first != 0x03 {
-        return Err(CryptoError::InvalidKey("ec: bad point encoding"));
+        return Err(CryptoError::InvalidKey(
+            crate::error::KeyError::InvalidEncoding,
+        ));
     }
     let n = c.field.byte_len;
     let s = c.field.limbs;
     let p = &c.field.m;
     if bytes.len() != 1 + n {
-        return Err(CryptoError::InvalidKey("ec: bad point encoding"));
+        return Err(CryptoError::InvalidKey(
+            crate::error::KeyError::InvalidEncoding,
+        ));
     }
     let x = from_be_bytes(&bytes[1..], n);
     if !bool::from(limbs_lt_canonical(&x, p, s)) {
-        return Err(CryptoError::InvalidKey(
-            "ec: non-canonical point coordinate",
-        ));
+        return Err(CryptoError::InvalidKey(crate::error::KeyError::OutOfRange));
     }
 
     let x_d = fe_to_domain(&x, c);
@@ -1776,13 +1782,17 @@ pub(crate) fn decode_strict_sec1(c: &StaticCurve, bytes: &[u8]) -> CryptoResult<
     let y_root_d = fe_sqrt_ct(&rhs_d, c);
     let check_d = fe_sqr(&y_root_d, c);
     if !bool::from(limbs_eq(&check_d, &rhs_d, s)) {
-        return Err(CryptoError::InvalidKey("ec: point not on curve"));
+        return Err(CryptoError::InvalidKey(
+            crate::error::KeyError::PointNotOnCurve,
+        ));
     }
 
     let y_root = fe_from_domain(&y_root_d, c);
     let want_odd = Choice::from(u8::from(first == 0x03));
     if bool::from(limbs_is_zero(&y_root, s) & want_odd) {
-        return Err(CryptoError::InvalidKey("ec: point not on curve"));
+        return Err(CryptoError::InvalidKey(
+            crate::error::KeyError::PointNotOnCurve,
+        ));
     }
     let y_neg = mod_neg(&y_root, p, s);
     let parity_matches = !(limbs_is_odd(&y_root) ^ want_odd);
@@ -1794,7 +1804,9 @@ pub(crate) fn decode_strict_sec1(c: &StaticCurve, bytes: &[u8]) -> CryptoResult<
         infinity: false,
     };
     if !is_on_curve(c, &pt) {
-        return Err(CryptoError::InvalidKey("ec: point not on curve"));
+        return Err(CryptoError::InvalidKey(
+            crate::error::KeyError::PointNotOnCurve,
+        ));
     }
     Ok(pt)
 }
@@ -1807,7 +1819,9 @@ pub(crate) fn encode_uncompressed(
     out: &mut [u8],
 ) -> CryptoResult<usize> {
     if pt.infinity {
-        return Err(CryptoError::InvalidKey("ec: point at infinity"));
+        return Err(CryptoError::InvalidKey(
+            crate::error::KeyError::IdentityPoint,
+        ));
     }
     let width = c.field.byte_len;
     let total = 1 + 2 * width;
@@ -2301,7 +2315,9 @@ pub(crate) fn encode_der_sig_stack(
 
 fn read_der_tlv_stack(input: &[u8], expected_tag: u8) -> CryptoResult<(&[u8], &[u8])> {
     if input.len() < 2 || input[0] != expected_tag {
-        return Err(CryptoError::Asn1Error("der: invalid tag"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::UnexpectedTag,
+        ));
     }
     let b1 = input[1] as usize;
     let (hdr_len, len) = if b1 < 0x80 {
@@ -2309,19 +2325,25 @@ fn read_der_tlv_stack(input: &[u8], expected_tag: u8) -> CryptoResult<(&[u8], &[
     } else {
         let n = b1 & 0x7f;
         if n == 0 || n > 2 || input.len() < 2 + n {
-            return Err(CryptoError::Asn1Error("der: invalid length"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::InvalidLength,
+            ));
         }
         let mut len = 0usize;
         for &b in &input[2..2 + n] {
             len = (len << 8) | (b as usize);
         }
         if len < 0x80 || (n == 2 && len <= 0xff) {
-            return Err(CryptoError::Asn1Error("der: non-canonical length"));
+            return Err(CryptoError::Asn1Error(
+                crate::error::Asn1Error::NonCanonical,
+            ));
         }
         (2 + n, len)
     };
     if input.len() < hdr_len + len {
-        return Err(CryptoError::Asn1Error("der: truncated"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::UnexpectedEof,
+        ));
     }
     Ok((&input[hdr_len..hdr_len + len], &input[hdr_len + len..]))
 }
@@ -2329,10 +2351,14 @@ fn read_der_tlv_stack(input: &[u8], expected_tag: u8) -> CryptoResult<(&[u8], &[
 fn read_der_uint_stack(input: &[u8], max_width: usize) -> CryptoResult<(Limbs, &[u8])> {
     let (body, rest) = read_der_tlv_stack(input, 0x02)?;
     if body.is_empty() || (body[0] & 0x80) != 0 {
-        return Err(CryptoError::Asn1Error("der: invalid unsigned integer"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::InvalidInteger,
+        ));
     }
     if body.len() > 1 && body[0] == 0x00 && (body[1] & 0x80) == 0 {
-        return Err(CryptoError::Asn1Error("der: non-canonical integer"));
+        return Err(CryptoError::InvalidSignature(
+            crate::error::SignatureError::NonCanonical,
+        ));
     }
     let trimmed = if body.len() > 1 && body[0] == 0x00 {
         &body[1..]
@@ -2341,7 +2367,7 @@ fn read_der_uint_stack(input: &[u8], max_width: usize) -> CryptoResult<(Limbs, &
     };
     if trimmed.len() > max_width || trimmed.len() > MAX_LIMBS * 8 {
         return Err(CryptoError::InvalidSignature(
-            "der: signature integer exceeds max width",
+            crate::error::SignatureError::OutOfRange,
         ));
     }
     Ok((from_be_bytes(trimmed, max_width.min(MAX_LIMBS * 8)), rest))
@@ -2353,13 +2379,15 @@ fn read_der_uint_stack(input: &[u8], max_width: usize) -> CryptoResult<(Limbs, &
 pub(crate) fn decode_der_sig_stack(der: &[u8], max_width: usize) -> CryptoResult<(Limbs, Limbs)> {
     let (seq, trailing) = read_der_tlv_stack(der, 0x30)?;
     if !trailing.is_empty() {
-        return Err(CryptoError::Asn1Error("der: trailing bytes"));
+        return Err(CryptoError::Asn1Error(
+            crate::error::Asn1Error::TrailingData,
+        ));
     }
     let (r, rest) = read_der_uint_stack(seq, max_width)?;
     let (s, rest) = read_der_uint_stack(rest, max_width)?;
     if !rest.is_empty() {
         return Err(CryptoError::Asn1Error(
-            "der: trailing fields in signature sequence",
+            crate::error::Asn1Error::TrailingData,
         ));
     }
     Ok((r, s))
@@ -2701,7 +2729,7 @@ mod tests {
             // Infinity rejected by encoder.
             assert_eq!(
                 encode_uncompressed(c, &AffinePoint::infinity(), &mut uncomp).unwrap_err(),
-                CryptoError::InvalidKey("ec: point at infinity")
+                CryptoError::InvalidKey(crate::error::KeyError::IdentityPoint)
             );
         }
     }
@@ -2732,22 +2760,22 @@ mod tests {
         // Reject malformed DER with Asn1Error.
         assert_eq!(
             decode_der_sig_stack(&[], 32).unwrap_err(),
-            CryptoError::Asn1Error("der: invalid tag")
+            CryptoError::Asn1Error(crate::error::Asn1Error::UnexpectedTag)
         );
         assert_eq!(
             decode_der_sig_stack(&[0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01], 32)
                 .unwrap_err(),
-            CryptoError::Asn1Error("der: invalid unsigned integer")
+            CryptoError::Asn1Error(crate::error::Asn1Error::InvalidInteger)
         );
         assert_eq!(
             decode_der_sig_stack(&[0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01], 32)
                 .unwrap_err(),
-            CryptoError::Asn1Error("der: non-canonical integer")
+            CryptoError::InvalidSignature(crate::error::SignatureError::NonCanonical)
         );
         assert_eq!(
             decode_der_sig_stack(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x00], 32)
                 .unwrap_err(),
-            CryptoError::Asn1Error("der: trailing bytes")
+            CryptoError::Asn1Error(crate::error::Asn1Error::TrailingData)
         );
         // Indefinite length (0x80).
         assert_eq!(
@@ -2756,13 +2784,13 @@ mod tests {
                 32
             )
             .unwrap_err(),
-            CryptoError::Asn1Error("der: invalid length")
+            CryptoError::Asn1Error(crate::error::Asn1Error::InvalidLength)
         );
         // Non-canonical long-form length for short payload (`0x81 0x06`).
         assert_eq!(
             decode_der_sig_stack(&[0x30, 0x81, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01], 32)
                 .unwrap_err(),
-            CryptoError::Asn1Error("der: non-canonical length")
+            CryptoError::Asn1Error(crate::error::Asn1Error::NonCanonical)
         );
         // Non-canonical 2-byte length (`0x82 0x00 0x80` fits in 1 byte).
         let mut non_canon_len2 = [0u8; 4 + 0x80];
@@ -2772,17 +2800,17 @@ mod tests {
         non_canon_len2[3] = 0x80;
         assert_eq!(
             decode_der_sig_stack(&non_canon_len2, 66).unwrap_err(),
-            CryptoError::Asn1Error("der: non-canonical length")
+            CryptoError::Asn1Error(crate::error::Asn1Error::NonCanonical)
         );
         // Empty INTEGER (`0x02 0x00`).
         assert_eq!(
             decode_der_sig_stack(&[0x30, 0x05, 0x02, 0x00, 0x02, 0x01, 0x01], 32).unwrap_err(),
-            CryptoError::Asn1Error("der: invalid unsigned integer")
+            CryptoError::Asn1Error(crate::error::Asn1Error::InvalidInteger)
         );
         // Truncated SEQUENCE.
         assert_eq!(
             decode_der_sig_stack(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01], 32).unwrap_err(),
-            CryptoError::Asn1Error("der: truncated")
+            CryptoError::Asn1Error(crate::error::Asn1Error::UnexpectedEof)
         );
         // Extra 3rd INTEGER inside SEQUENCE.
         assert_eq!(
@@ -2791,11 +2819,11 @@ mod tests {
                 32
             )
             .unwrap_err(),
-            CryptoError::Asn1Error("der: trailing fields in signature sequence")
+            CryptoError::Asn1Error(crate::error::Asn1Error::TrailingData)
         );
         assert_eq!(
             decode_der_sig_stack(&out[..len], 0).unwrap_err(),
-            CryptoError::InvalidSignature("der: signature integer exceeds max width")
+            CryptoError::InvalidSignature(crate::error::SignatureError::OutOfRange)
         );
     }
 

@@ -276,11 +276,11 @@ impl SigningCertificateV2 {
     pub fn from_attribute(attribute: &Attribute) -> CryptoResult<Self> {
         if !attribute.oid.matches(OID_ID_AA_SIGNING_CERTIFICATE_V2) {
             return Err(CryptoError::PkiError(
-                "ts: not a signingCertificateV2 attribute",
+                crate::error::PkiError::MissingAttribute,
             ));
         }
         let value = attribute.values.first().ok_or(CryptoError::PkiError(
-            "ts: empty signingCertificateV2 attribute",
+            crate::error::PkiError::MissingAttribute,
         ))?;
         Self::parse(value)
     }
@@ -359,11 +359,11 @@ impl SigningCertificate {
     pub fn from_attribute(attribute: &Attribute) -> CryptoResult<Self> {
         if !attribute.oid.matches(OID_ID_AA_SIGNING_CERTIFICATE) {
             return Err(CryptoError::PkiError(
-                "ts: not a signingCertificate attribute",
+                crate::error::PkiError::MissingAttribute,
             ));
         }
         let value = attribute.values.first().ok_or(CryptoError::PkiError(
-            "ts: empty signingCertificate attribute",
+            crate::error::PkiError::MissingAttribute,
         ))?;
         Self::parse(value)
     }
