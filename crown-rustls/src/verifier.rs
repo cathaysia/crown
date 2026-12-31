@@ -12,7 +12,7 @@ use crown::pki::ocsp::{
     BasicOcspResponse, CertStatus, OcspResponse, OcspResponseStatus, OID_ID_PKIX_OCSP_BASIC,
 };
 use crown::x509::algorithm::{AlgorithmIdentifier, Hash, SignatureAlgorithm};
-use crown::x509::extensions::GeneralName;
+use crown::x509::extensions::{GeneralName, KeyUsage};
 use crown::x509::keys::PublicKey;
 use crown::x509::verify::{
     verify_certificate, Purpose, Store, VerifyError, VerifyFlags, VerifyOptions,
@@ -27,8 +27,8 @@ use rustls::{
 use rustls_pki_types::{CertificateDer, IpAddr, ServerName, UnixTime};
 
 use crate::verify_alg::{
-    validate_rsa_public_key, verify_ecdsa, verify_ed25519, verify_ml_dsa, verify_rsa_pkcs1,
-    verify_rsa_pss, RsaHash, SUPPORTED_SIG_ALGS,
+    rsa_public_key_within_dos_caps, validate_rsa_public_key, verify_ecdsa, verify_ed25519,
+    verify_ml_dsa, verify_rsa_pkcs1, verify_rsa_pss, RsaHash, SUPPORTED_SIG_ALGS,
 };
 
 /// A rustls [`ServerCertVerifier`] backed by [`crown::x509::verify`].
@@ -144,10 +144,11 @@ impl ServerCertVerifier for CrownServerCertVerifier {
         let untrusted = parse_intermediates(intermediates)?;
         let now_secs = unix_time_to_i64(now)?;
 
-        // Enforce key policy (including RSA modulus upper/lower bounds) BEFORE
-        // running chain verification so oversized RSA moduli cannot trigger
-        // expensive modular exponentiation.
+        // Reject a weak leaf and DoS-sized RSA keys before chain verification
+        // so oversized moduli cannot trigger expensive modular exponentiation.
+        // Weak unused intermediates are not rejected here.
         check_pre_verify_policy(&leaf, &untrusted)?;
+        reject_weak_crls(&self.store)?;
 
         let options = VerifyOptions {
             time: Some(now_secs),
@@ -300,10 +301,11 @@ impl ClientCertVerifier for CrownClientCertVerifier {
         let untrusted = parse_intermediates(intermediates)?;
         let now_secs = unix_time_to_i64(now)?;
 
-        // Enforce key policy (including RSA modulus upper/lower bounds) BEFORE
-        // running chain verification so oversized RSA moduli cannot trigger
-        // expensive modular exponentiation.
+        // Reject a weak leaf and DoS-sized RSA keys before chain verification
+        // so oversized moduli cannot trigger expensive modular exponentiation.
+        // Weak unused intermediates are not rejected here.
         check_pre_verify_policy(&leaf, &untrusted)?;
+        reject_weak_crls(&self.store)?;
 
         let options = VerifyOptions {
             time: Some(now_secs),
@@ -351,7 +353,13 @@ fn parse_cert(der: &CertificateDer<'_>) -> Result<Certificate, Error> {
         .map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))
 }
 
+/// Cap peer-supplied intermediates before chain building (DoS).
+const MAX_INTERMEDIATES: usize = 64;
+
 fn parse_intermediates(intermediates: &[CertificateDer<'_>]) -> Result<Vec<Certificate>, Error> {
+    if intermediates.len() > MAX_INTERMEDIATES {
+        return Err(Error::InvalidCertificate(CertificateError::BadEncoding));
+    }
     intermediates.iter().map(parse_cert).collect()
 }
 
@@ -400,12 +408,34 @@ fn check_cert_rsa_key_policy(cert: &Certificate) -> Result<(), Error> {
     Ok(())
 }
 
-/// Pre-verification key-policy check on peer-supplied certificates so oversized
-/// or weak RSA keys are rejected before any chain-verification modexp runs.
+/// Pre-verification key-policy check.
+///
+/// The leaf is held to the full RSA policy (including the 2048-bit minimum).
+/// Untrusted intermediates are only rejected for DoS caps (modulus above 8192
+/// bits or a huge exponent). A weak key on an *unused* intermediate must not
+/// fail the handshake; the verified chain is checked by
+/// [`check_chain_key_policy`].
 fn check_pre_verify_policy(leaf: &Certificate, untrusted: &[Certificate]) -> Result<(), Error> {
     check_cert_rsa_key_policy(leaf)?;
     for cert in untrusted {
-        check_cert_rsa_key_policy(cert)?;
+        if let PublicKey::Rsa(rsa) = cert.public_key() {
+            if !rsa_public_key_within_dos_caps(rsa) {
+                return Err(Error::InvalidCertificate(CertificateError::BadSignature));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reject_weak_crls(store: &Store) -> Result<(), Error> {
+    for crl in store.crls() {
+        if is_weak_signature_algorithm(crl.signature_algorithm())
+            || is_weak_signature_algorithm(&crl.tbs().signature)
+        {
+            return Err(Error::InvalidCertRevocationList(
+                CertRevocationListError::BadSignature,
+            ));
+        }
     }
     Ok(())
 }
@@ -488,6 +518,16 @@ fn verify_stapled_ocsp(
     }
     let basic = BasicOcspResponse::parse(&response_bytes.response)
         .map_err(|_| Error::InvalidCertificate(CertificateError::BadEncoding))?;
+    if is_weak_signature_algorithm(&basic.signature_algorithm) {
+        return Err(Error::InvalidCertificate(CertificateError::BadSignature));
+    }
+    // Reject a producedAt that is unreasonably far in the future (5 min skew).
+    const OCSP_MAX_FUTURE_SKEW_SECS: i64 = 300;
+    if basic.tbs_response_data.produced_at.to_unix()
+        > now_secs.saturating_add(OCSP_MAX_FUTURE_SKEW_SECS)
+    {
+        return Err(Error::InvalidCertificate(CertificateError::Expired));
+    }
 
     let responder = basic
         .find_responder(issuer)
@@ -767,6 +807,18 @@ fn is_supported_tls12_scheme(scheme: SignatureScheme) -> bool {
     )
 }
 
+/// TLS 1.3 requires `digitalSignature` when the leaf carries `keyUsage`.
+fn require_tls13_digital_signature(cert: &Certificate) -> Result<(), Error> {
+    let Some(extension) = cert.tbs().extension(oid::OID_KEY_USAGE) else {
+        return Ok(());
+    };
+    match KeyUsage::parse(&extension.value) {
+        Ok(usage) if usage.digital_signature => Ok(()),
+        Ok(_) => Err(Error::InvalidCertificate(CertificateError::BadSignature)),
+        Err(_) => Err(Error::InvalidCertificate(CertificateError::BadEncoding)),
+    }
+}
+
 fn verify_handshake_signature(
     message: &[u8],
     cert_der: &CertificateDer<'_>,
@@ -791,6 +843,9 @@ fn verify_handshake_signature_parts(
     }
 
     let cert = parse_cert(cert_der)?;
+    if is_tls13 {
+        require_tls13_digital_signature(&cert)?;
+    }
     let pub_key = cert.public_key();
 
     let result = match (scheme, pub_key) {

@@ -354,20 +354,37 @@ pub static ML_DSA_87: &dyn SignatureVerificationAlgorithm = &CrownVerifyAlgorith
     kind: VerifyKind::MlDsa(MlDsaVariant::MlDsa87),
 };
 
-/// Enforce rustls-webpki RSA key policy: odd modulus in `[2048, 8192]` bits
-/// and odd public exponent `>= 3`.
-pub(crate) fn validate_rsa_public_key(key: &RsaPublicKey) -> bool {
-    let bits = key.bit_len();
-    let n = key.n();
-    let e = key.e();
-    let n_odd = n.last().is_some_and(|b| b & 1 == 1);
+/// Bit length of a big-endian unsigned integer.
+fn magnitude_bit_len(bytes: &[u8]) -> usize {
+    let Some(start) = bytes.iter().position(|&byte| byte != 0) else {
+        return 0;
+    };
+    let rest = &bytes[start..];
+    (rest.len() - 1) * 8 + (8 - rest[0].leading_zeros() as usize)
+}
+
+fn rsa_exponent_acceptable(e: &[u8]) -> bool {
     let e_odd = e.last().is_some_and(|b| b & 1 == 1);
     let e_trimmed = match e.iter().position(|&b| b != 0) {
         Some(i) => &e[i..],
         None => &[],
     };
     let e_ge_3 = e_trimmed.len() > 1 || e_trimmed.first().is_some_and(|&b| b >= 3);
-    (MIN_RSA_BITS..=MAX_RSA_BITS).contains(&bits) && n_odd && e_odd && e_ge_3
+    e_odd && e_ge_3 && magnitude_bit_len(e) <= 33
+}
+
+/// Reject RSA keys that make verification expensive (modulus above 8192 bits
+/// or a huge public exponent) without applying the minimum modulus size.
+pub(crate) fn rsa_public_key_within_dos_caps(key: &RsaPublicKey) -> bool {
+    let n = key.n();
+    let n_odd = n.last().is_some_and(|b| b & 1 == 1);
+    key.bit_len() <= MAX_RSA_BITS && n_odd && rsa_exponent_acceptable(&key.e())
+}
+
+/// Enforce rustls-webpki / BoringSSL RSA key policy: odd modulus in
+/// `[2048, 8192]` bits, odd public exponent `>= 3`, and `e.bit_len() <= 33`.
+pub(crate) fn validate_rsa_public_key(key: &RsaPublicKey) -> bool {
+    key.bit_len() >= MIN_RSA_BITS && rsa_public_key_within_dos_caps(key)
 }
 
 fn parse_and_validate_rsa_public_key(der: &[u8]) -> Option<RsaPublicKey> {

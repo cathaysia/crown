@@ -5,6 +5,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::{self, Debug, Formatter};
 use core::sync::atomic::{AtomicUsize, Ordering};
+use crown::x509::constant_time_eq;
 
 use crown::aead::chacha20poly1305::ChaCha20Poly1305;
 use crown::aead::Aead;
@@ -127,7 +128,7 @@ impl ProducesTickets for AeadTicketer {
         let (alleged_key_name, rest) = ciphertext.split_at(KEY_NAME_LEN);
         let (nonce, payload_and_tag) = rest.split_at(NONCE_LEN);
 
-        if !ct_eq(&self.key_name, alleged_key_name) {
+        if !constant_time_eq(&self.key_name, alleged_key_name) {
             return None;
         }
 
@@ -152,17 +153,6 @@ impl Debug for AeadTicketer {
             .field("lifetime", &self.lifetime)
             .finish()
     }
-}
-
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    core::hint::black_box(diff) == 0
 }
 
 #[cfg(test)]

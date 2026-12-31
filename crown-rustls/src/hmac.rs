@@ -1,9 +1,7 @@
 use alloc::boxed::Box;
-use alloc::vec::Vec;
 
-use crown::core::Update;
 use crown::hash::{sha256, sha512, Hash as CrownHash};
-use crown::mac::hmac::{MaybeMarshalable, HMAC};
+use crown::mac::hmac::MaybeMarshalable;
 use rustls::crypto::hmac;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -14,13 +12,11 @@ pub(crate) struct Hmac<const N: usize, H>(fn() -> H);
 
 impl<const N: usize, H> hmac::Hmac for Hmac<N, H>
 where
-    H: CrownHash<N> + MaybeMarshalable + Send + Sync + 'static,
+    H: CrownHash<N> + MaybeMarshalable + Clone + Send + Sync + 'static,
 {
     fn with_key(&self, key: &[u8]) -> Box<dyn hmac::Key> {
-        Box::new(HmacKey {
-            key: Zeroizing::new(key.to_vec()),
-            hash_fn: self.0,
-        })
+        let (inner, outer) = precompute_hmac_states(self.0, key);
+        Box::new(HmacKey { inner, outer })
     }
 
     fn hash_output_len(&self) -> usize {
@@ -29,22 +25,57 @@ where
 }
 
 struct HmacKey<const N: usize, H> {
-    key: Zeroizing<Vec<u8>>,
-    hash_fn: fn() -> H,
+    inner: H,
+    outer: H,
+}
+
+fn precompute_hmac_states<const N: usize, H>(hash_fn: fn() -> H, key: &[u8]) -> (H, H)
+where
+    H: CrownHash<N>,
+{
+    let mut inner = hash_fn();
+    let block_size = inner.block_size();
+    let mut block = Zeroizing::new(alloc::vec![0u8; block_size]);
+    if key.len() > block_size {
+        let mut hasher = hash_fn();
+        hasher.update(key);
+        let mut digest = hasher.finalize();
+        let n = digest.len().min(block_size);
+        block[..n].copy_from_slice(&digest[..n]);
+        digest.zeroize();
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = block.clone();
+    let mut opad = block;
+    for byte in ipad.iter_mut() {
+        *byte ^= 0x36;
+    }
+    for byte in opad.iter_mut() {
+        *byte ^= 0x5c;
+    }
+    inner.update(&ipad);
+    let mut outer = hash_fn();
+    outer.update(&opad);
+    (inner, outer)
 }
 
 impl<const N: usize, H> hmac::Key for HmacKey<N, H>
 where
-    H: CrownHash<N> + MaybeMarshalable + Send + Sync + 'static,
+    H: CrownHash<N> + MaybeMarshalable + Clone + Send + Sync + 'static,
 {
     fn sign_concat(&self, first: &[u8], middle: &[&[u8]], last: &[u8]) -> hmac::Tag {
-        let mut mac = HMAC::new(self.hash_fn, &self.key);
-        mac.update(first);
+        let mut inner = self.inner.clone();
+        inner.update(first);
         for chunk in middle {
-            mac.update(chunk);
+            inner.update(chunk);
         }
-        mac.update(last);
-        let mut tag = mac.finalize();
+        inner.update(last);
+        let mut inner_sum = inner.sum();
+        let mut outer = self.outer.clone();
+        outer.update(&inner_sum);
+        inner_sum.zeroize();
+        let mut tag = outer.sum();
         let out = hmac::Tag::new(&tag);
         tag.zeroize();
         out
