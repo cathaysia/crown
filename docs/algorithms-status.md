@@ -9,6 +9,31 @@ Reference trees: `crown-ref/openssl` (Apache-2.0)
 and `crown-ref/boringssl` (the BoringSSL stitched AEADs; both vendors are
 dual-licensed under the CRYPTOGAMS license for the perlasm modules).
 
+Guides: [architecture](architecture.md), [threat model](threat-model.md),
+[assembly manifest](asm-manifest.md). Generator sources live under
+`jsasm/src/`; `deno task gen` writes `crown/asm/`.
+
+## Hardware acceleration matrix
+
+Dispatch as of 2026-12-31. The historical porting notes below keep their
+original dates. This table is the current platform matrix.
+
+| Architecture | Supported OS | Feature | What runs |
+|---|---|---|---|
+| `x86_64` | Linux, Android, ELF BSDs | `asm` | Tier-1 System V assembly. CPUID via `crown_asm_OPENSSL_ia32cap_P` |
+| `x86_64` | Linux, Android, ELF BSDs | `asm-experimental` | Adds Montgomery/RSAZ `bn`, P-256, Ed25519/X25519, ML-DSA NTT, SM3, SM4, VAES/AVX-512 XTS |
+| `x86_64` | Windows, macOS | `asm` | `core::arch`: 4-block AES; AES-GCM CTR-32 in 8- then 4-block chunks; 4-block PCLMULQDQ GHASH; SHA-256 NI; SSSE3/AVX2 SHA-512 message schedule (scalar compression; no SHA-512 NI); ChaCha20; Poly1305; ML-KEM AVX2 NTT |
+| `aarch64` | Linux, Android | `asm` | Tier-1 AAPCS64 assembly plus `getauxval` / `MIDR_EL1`. Objects carry a BTI `.note.gnu.property` and `bti c` landing pads |
+| `aarch64` | Linux, Android | `asm-experimental` | Adds `bn`, P-256, SM3, SM4. `vpaes`, vector SM4, and SM2-P256 assembly are generated but not dispatched |
+| `aarch64` | macOS (Apple Silicon), Windows | `asm` | `core::arch`: same 4x/8x AES-GCM CTR pipeline; 4-block PMULL GHASH; SHA-256 (`sha2`); ARMv8.2 SHA-512 and Keccak-f[1600] SHA-3 when the CPU advertises `sha3` (required by the Apple Silicon test); ChaCha20; Poly1305; ML-KEM NEON NTT |
+| `riscv64` | Linux, Android | `asm-experimental` | `riscv_hwprobe` / `OPENSSL_riscvcap`. No extension means bitsliced AES and the other portable paths |
+| other, including WASM | — | pure Rust | `default-features = false` also takes this path on the architectures above |
+
+Constant-time software, all targets: Camellia and Twofish S-boxes are full-table
+scans (`black_box`), not secret-indexed loads. `crown-rustls` exposes
+`kx_group::SECP521R1` on `ALL_KX_GROUPS`. It is not in `DEFAULT_KX_GROUPS`.
+
+
 ## 1. x86_64 perlasm → jsasm porting status
 
 `crown/build.rs` splits ELF assembly backends into two feature tiers:
@@ -17,7 +42,7 @@ dual-licensed under the CRYPTOGAMS license for the perlasm modules).
   (ELF / System V AMD64 OSes: Linux, Android, and ELF BSDs) and
   `crown_aarch64_asm` (Linux/Android) for vetted flat-buffer symmetric, hash,
   MAC, and AEAD kernels, while macOS and Windows `x86_64`/`aarch64` use
-  cross-OS `core::arch` SIMD intrinsics.
+  cross-OS `core::arch` SIMD intrinsics (see the matrix above for SHA-3, SHA-512, and the AES-GCM pipeline).
 - **Tier 2 (`feature = "asm-experimental"`, opt-in, implies `asm`)**:
   additionally emits `crown_x86_64_asm_exp`, `crown_aarch64_asm_exp`, and
   `crown_riscv64_asm` (Linux/Android) for variable-limb Montgomery/RSAZ `bn`,
@@ -29,24 +54,24 @@ dual-licensed under the CRYPTOGAMS license for the perlasm modules).
 | OpenSSL script | crown file |
 |---|---|
 | `crypto/aes/asm/aesni-x86_64.pl` | `jsasm/src/block/aes/aesni/x86_64.ts` (+ NOTES.md) |
-| `crypto/aes/asm/vpaes-x86_64.pl` | `crown/src/block/aes/vpaes/x86_64.ts` |
-| `crypto/bn/asm/x86_64-mont.pl` | `crown/src/bn/x86_64.ts` (`bn_mul_mont`; byte-identical reassembly verified) |
-| `crypto/bn/asm/x86_64-mont5.pl` | `crown/src/bn/mont5_x86_64.ts` (`bn_power5`/gather5 + the `bn_sqr8x_internal`/`bn_sqrx8x_internal` continuations mont.pl needs) |
-| `crypto/bn/asm/rsaz-x86_64.pl` | `crown/src/bn/rsaz_x86_64.ts` (512-bit RSAZ helpers; `$addx=1` pin) |
-| `crypto/bn/asm/rsaz-avx2.pl` | `crown/src/bn/rsaz_avx2_x86_64.ts` (1024-bit AVX2 RSAZ helpers; `$avx>1`/`$addx=1` pins; + NOTES.md) |
-| `crypto/chacha/asm/chacha-x86_64.pl` | `crown/src/stream/chacha20/x86_64.ts` |
-| `boringSSL crypto/cipher/asm/chacha20_poly1305_x86_64.pl` | `crown/src/aead/chacha20poly1305/x86_64.ts` (`_CET_ENDBR` expanded, SSE4.1+AVX2 dispatch in Rust) |
-| `crypto/ec/asm/x25519-x86_64.pl` | `crown/src/ed25519/x86_64.ts` (fe51 for ed25519, fe64 for x25519; `$addx=1` pin) |
-| `crypto/ec/asm/ecp_nistz256-x86_64.pl` | `crown/src/ec/nistz256/x86_64.ts` (+ NOTES.md; `driver.rs` dispatches P-256 scalar mult, w5 + precomputed w7) |
-| `crypto/modes/asm/aesni-gcm-x86_64.pl` | `crown/src/aead/gcm/x86_64.ts` (stitch; wired into AES-GCM seal/open for the bulk) |
-| `crypto/modes/asm/ghash-x86_64.pl` | `crown/src/block/aes/gcm/x86_64.ts` (dispatch live in `block::aes::gcm::ghash`; `gcm_init_avx` + `gcm_ghash_avx` ported and wired; `gcm_gmult_avx` is the upstream alias of the clmul body) |
-| `crypto/poly1305/asm/poly1305-x86_64.pl` | `crown/src/mac/poly1305/x86_64.ts` |
-| `crypto/sha/asm/sha512-x86_64.pl` | `crown/src/hash/sha256/block/x86_64.ts` + `sha512/block/x86_64.ts` |
-| `crypto/sha/asm/keccak1600-x86_64.pl` | `crown/src/hash/sha3/x86_64.ts` |
-| `crypto/sm3/asm/sm3-x86_64.pl` | `crown/src/hash/sm3/x86_64.ts` |
-| `crypto/sm4/asm/sm4-x86_64.pl` | `crown/src/block/sm4/x86_64.ts` |
-| `crypto/ml_dsa/asm/ml_dsa_ntt-x86_64.pl` (upstream master) | `crown/src/ml_dsa/ntt_x86_64.ts` (frozen perl output; AVX2 dispatches `ntt`/`ntt_inverse`/`ntt_mult`) |
-| `crypto/aes/asm/aesni-xts-avx512.pl` | `crown/src/block/aes/xts_avx512/x86_64.ts` (VAES+AVX512 XTS; `aesni_xts_avx512_eligible` gates the 128/256-bit bodies, wired into `modes::xts`) |
+| `crypto/aes/asm/vpaes-x86_64.pl` | `jsasm/src/block/aes/vpaes/x86_64.ts` |
+| `crypto/bn/asm/x86_64-mont.pl` | `jsasm/src/bn/x86_64.ts` (`bn_mul_mont`; byte-identical reassembly verified) |
+| `crypto/bn/asm/x86_64-mont5.pl` | `jsasm/src/bn/mont5_x86_64.ts` (`bn_power5`/gather5 + the `bn_sqr8x_internal`/`bn_sqrx8x_internal` continuations mont.pl needs) |
+| `crypto/bn/asm/rsaz-x86_64.pl` | `jsasm/src/bn/rsaz_x86_64.ts` (512-bit RSAZ helpers; `$addx=1` pin) |
+| `crypto/bn/asm/rsaz-avx2.pl` | `jsasm/src/bn/rsaz_avx2_x86_64.ts` (1024-bit AVX2 RSAZ helpers; `$avx>1`/`$addx=1` pins; + NOTES.md) |
+| `crypto/chacha/asm/chacha-x86_64.pl` | `jsasm/src/stream/chacha20/x86_64.ts` |
+| `boringSSL crypto/cipher/asm/chacha20_poly1305_x86_64.pl` | `jsasm/src/aead/chacha20poly1305/x86_64.ts` (`_CET_ENDBR` expanded, SSE4.1+AVX2 dispatch in Rust) |
+| `crypto/ec/asm/x25519-x86_64.pl` | `jsasm/src/ed25519/x86_64.ts` (fe51 for ed25519, fe64 for x25519; `$addx=1` pin) |
+| `crypto/ec/asm/ecp_nistz256-x86_64.pl` | `jsasm/src/ec/nistz256/x86_64.ts` (+ NOTES.md; `driver.rs` dispatches P-256 scalar mult, w5 + precomputed w7) |
+| `crypto/modes/asm/aesni-gcm-x86_64.pl` | `jsasm/src/aead/gcm/x86_64.ts` (stitch; wired into AES-GCM seal/open for the bulk) |
+| `crypto/modes/asm/ghash-x86_64.pl` | `jsasm/src/block/aes/gcm/x86_64.ts` (dispatch live in `block::aes::gcm::ghash`; `gcm_init_avx` + `gcm_ghash_avx` ported and wired; `gcm_gmult_avx` is the upstream alias of the clmul body) |
+| `crypto/poly1305/asm/poly1305-x86_64.pl` | `jsasm/src/mac/poly1305/x86_64.ts` |
+| `crypto/sha/asm/sha512-x86_64.pl` | `jsasm/src/hash/sha256/block/x86_64.ts` + `sha512/block/x86_64.ts` |
+| `crypto/sha/asm/keccak1600-x86_64.pl` | `jsasm/src/hash/sha3/x86_64.ts` |
+| `crypto/sm3/asm/sm3-x86_64.pl` | `jsasm/src/hash/sm3/x86_64.ts` |
+| `crypto/sm4/asm/sm4-x86_64.pl` | `jsasm/src/block/sm4/x86_64.ts` |
+| `crypto/ml_dsa/asm/ml_dsa_ntt-x86_64.pl` (upstream master) | `jsasm/src/ml_dsa/ntt_x86_64.ts` (frozen perl output; AVX2 dispatches `ntt`/`ntt_inverse`/`ntt_mult`) |
+| `crypto/aes/asm/aesni-xts-avx512.pl` | `jsasm/src/block/aes/xts_avx512/x86_64.ts` (VAES+AVX512 XTS; `aesni_xts_avx512_eligible` gates the 128/256-bit bodies, wired into `modes::xts`) |
 
 The ports whose perl probe used to be evaluated without `$ENV{CC}` (so
 `$avx`/`$addx`/`$shaext` never fired) have been regenerated from the stock
@@ -152,13 +177,14 @@ each OpenSSL perlasm script for the `linux64` flavour, pipes the result
 through the C preprocessor the way OpenSSL's build does (`-E -P -I crypto`,
 which resolves `#include "arm_arch.h"`, the `#if __ARM_MAX_ARCH__>=7` guards
 and the `AARCH64_*` support macros) and embeds the text verbatim in a
-`*/aarch64.ts`. `crown_derive::jsasm_file!` hands it to
-`global_asm!(..., options(raw))` (raw because the NEON/SVE operands contain
-`{v0.16b}`-style lane braces); `scripts/gen-aarch64-asm.py --check`
-re-verifies the committed files against the generators and `--lint` assembles
-each one with LLVM's integrated assembler (the one `global_asm!` uses).
-Unlike the x86_64 ports, which re-run the x86_64-xlate emulation at build
-time, the perl itself is not re-run here: the aarch64 perlasm body is already
+`jsasm/src/**/aarch64.ts`. `deno task gen` tags labels, hardens the text, and
+writes `crown/asm/**/*.s`, which `global_asm!(include_str!(...), options(raw))`
+includes (raw because the NEON/SVE operands contain `{v0.16b}`-style lane
+braces). `scripts/gen-aarch64-asm.py --check` re-verifies the committed files
+against the generators and `--lint` assembles each one with LLVM's integrated
+assembler (the one `global_asm!` uses). Unlike the x86_64 ports, which run
+`jsasm/lib/x86_64-xlate.ts` when `deno task gen` renders `jsasm/src/**/x86_64.ts`,
+the perl itself is not re-run here: the aarch64 perlasm body is already
 GNU-as syntax and only needs cpp.
 
 The `crown_aarch64_asm` (Tier 1 `asm`) and `crown_aarch64_asm_exp` (Tier 2
@@ -167,17 +193,17 @@ on Linux/Android gate every aarch64 assembly module and dispatch site.
 
 | OpenSSL script | crown file | entry points wired |
 |---|---|---|
-| `crypto/sha/asm/sha512-armv8.pl` | `crown/src/hash/sha256/block/aarch64.ts`, `.../sha512/block/aarch64.ts` | `sha256_block_data_order`, `sha512_block_data_order` |
-| `crypto/sm3/asm/sm3-armv8.pl` | `crown/src/hash/sm3/aarch64.ts` | `ossl_hwsm3_block_data_order` (behind `ARMV8_SM3`, like `HWSM3_CAPABLE`) |
-| `crypto/sha/asm/keccak1600-armv8.pl` | `crown/src/hash/sha3/aarch64.ts` | `SHA3_absorb`/`SHA3_squeeze` + the `_cext` absorb used when `ARMV8_HAVE_SHA3_AND_WORTH_USING` (exactly `sha3_prov.c`'s choice); the bare permute has no aarch64 entry point, so it stays portable |
-| `crypto/aes/asm/aesv8-armx.pl` | `crown/src/block/aes/aesv8/aarch64.ts` | `aes_v8_set_{encrypt,decrypt}_key`, `aes_v8_{encrypt,decrypt}`, `aes_v8_ecb_encrypt`, `aes_v8_cbc_encrypt`, `aes_v8_ctr32_encrypt_blocks`, `aes_v8_xts_{encrypt,decrypt}` (all behind `ARMV8_AES`) |
-| `crypto/modes/asm/ghashv8-armx.pl` | `crown/src/block/aes/gcm/aarch64.ts` | `gcm_init_v8`/`gcm_ghash_v8` behind `ARMV8_PMULL` |
-| `crypto/modes/asm/aes-gcm-armv8_64.pl`, `...-unroll8_64.pl` | `crown/src/aead/gcm/aarch64.ts`, `.../aarch64_unroll8.ts` | the six `aes_gcm_{enc,dec}_{128,192,256}_kernel` bodies plus the `unroll8_eor3_*` set (selected by `ARMV8_UNROLL8_EOR3`), driven like `cipher_aes_gcm_hw_armv8.inc` |
-| `crypto/chacha/asm/chacha-armv8.pl`, `...-sve.pl` | `crown/src/stream/chacha20/aarch64.ts`, `.../aarch64_sve.ts` | `ChaCha20_ctr32` (SVE → NEON → scalar, it calls the SVE body itself) |
-| `crypto/poly1305/asm/poly1305-armv8.pl` | `crown/src/mac/poly1305/aarch64.ts` | `poly1305_init`/`blocks`/`emit` with the same function-table protocol as x86_64 |
-| `crypto/bn/asm/armv8-mont.pl` | `crown/src/bn/aarch64.ts` | `bn_mul_mont` (the NEON 8x body is entered when `OPENSSL_armv8_rsa_neonized` is set) |
-| `crypto/ec/asm/ecp_nistz256-armv8.pl` | `crown/src/ec/nistz256/aarch64.ts` | the full nistz256 set plus the precomputed w7 generator table; `ec::nistz256::driver` is shared with x86_64 |
-| `crypto/sm4/asm/sm4-armv8.pl` | `crown/src/block/sm4/aarch64.ts` | `sm4_v8_encrypt`/`sm4_v8_decrypt` with the assembly's own (separate) schedules, behind `ARMV8_SM4` |
+| `crypto/sha/asm/sha512-armv8.pl` | `jsasm/src/hash/sha256/block/aarch64.ts`, `.../sha512/block/aarch64.ts` | `sha256_block_data_order`, `sha512_block_data_order` |
+| `crypto/sm3/asm/sm3-armv8.pl` | `jsasm/src/hash/sm3/aarch64.ts` | `ossl_hwsm3_block_data_order` (behind `ARMV8_SM3`, like `HWSM3_CAPABLE`) |
+| `crypto/sha/asm/keccak1600-armv8.pl` | `jsasm/src/hash/sha3/aarch64.ts` | `SHA3_absorb`/`SHA3_squeeze` + the `_cext` absorb used when `ARMV8_HAVE_SHA3_AND_WORTH_USING` (exactly `sha3_prov.c`'s choice); the bare permute has no aarch64 entry point, so it stays portable |
+| `crypto/aes/asm/aesv8-armx.pl` | `jsasm/src/block/aes/aesv8/aarch64.ts` | `aes_v8_set_{encrypt,decrypt}_key`, `aes_v8_{encrypt,decrypt}`, `aes_v8_ecb_encrypt`, `aes_v8_cbc_encrypt`, `aes_v8_ctr32_encrypt_blocks`, `aes_v8_xts_{encrypt,decrypt}` (all behind `ARMV8_AES`) |
+| `crypto/modes/asm/ghashv8-armx.pl` | `jsasm/src/block/aes/gcm/aarch64.ts` | `gcm_init_v8`/`gcm_ghash_v8` behind `ARMV8_PMULL` |
+| `crypto/modes/asm/aes-gcm-armv8_64.pl`, `...-unroll8_64.pl` | `jsasm/src/aead/gcm/aarch64.ts`, `.../aarch64_unroll8.ts` | the six `aes_gcm_{enc,dec}_{128,192,256}_kernel` bodies plus the `unroll8_eor3_*` set (selected by `ARMV8_UNROLL8_EOR3`), driven like `cipher_aes_gcm_hw_armv8.inc` |
+| `crypto/chacha/asm/chacha-armv8.pl`, `...-sve.pl` | `jsasm/src/stream/chacha20/aarch64.ts`, `.../aarch64_sve.ts` | `ChaCha20_ctr32` (SVE → NEON → scalar, it calls the SVE body itself) |
+| `crypto/poly1305/asm/poly1305-armv8.pl` | `jsasm/src/mac/poly1305/aarch64.ts` | `poly1305_init`/`blocks`/`emit` with the same function-table protocol as x86_64 |
+| `crypto/bn/asm/armv8-mont.pl` | `jsasm/src/bn/aarch64.ts` | `bn_mul_mont` (the NEON 8x body is entered when `OPENSSL_armv8_rsa_neonized` is set) |
+| `crypto/ec/asm/ecp_nistz256-armv8.pl` | `jsasm/src/ec/nistz256/aarch64.ts` | the full nistz256 set plus the precomputed w7 generator table; `ec::nistz256::driver` is shared with x86_64 |
+| `crypto/sm4/asm/sm4-armv8.pl` | `jsasm/src/block/sm4/aarch64.ts` | `sm4_v8_encrypt`/`sm4_v8_decrypt` with the assembly's own (separate) schedules, behind `ARMV8_SM4` |
 
 Capability detection mirrors `crypto/armcap.c`: `crown/src/utils/cpuid/armcap.rs`
 reads `AT_HWCAP`/`AT_HWCAP2` through `getauxval`, publishes
@@ -204,7 +230,7 @@ path already covers it (`--lint` still assembles them):
   drop the AES extension, so the dispatch could not be tested either.
 - `vpsm4-armv8.pl`, `vpsm4_ex-armv8.pl` — vector-permute SM4 bulk routines;
   the block-level `sm4_v8_*` path is what is wired.
-- `ecp_sm2p256-armv8.pl` — `crown/src/ec/sm2p256_aarch64.ts`; the driver of
+- `ecp_sm2p256-armv8.pl` — `jsasm/src/ec/sm2p256_aarch64.ts`; the driver of
   `ecp_sm2p256.c` is not ported, crown's SM2 stays on the shared `ec` field
   arithmetic.
 - `arm64cpuid.pl` — not ported at all: `getauxval` and `MIDR_EL1` replace its
@@ -223,9 +249,9 @@ No C preprocessor step is involved, because the riscv64 scripts emit plain
 GNU-as syntax with no `#include`/`#if` — OpenSSL's own build generates most of
 them as lowercase `.s` (explicitly *not* preprocessed) and assembles them with
 `as`. `--lint` assembles each module with GNU as, `--lint-llvm` with rustc's
-integrated assembler (the one `jsasm_file!`/`global_asm!` uses), and
-`--lint-llvm` runs each module on its own because `crown-derive` tags the
-labels when it merges them.
+integrated assembler (the one `global_asm!(include_str!(...))` uses), and
+`--lint-llvm` runs each module on its own. `jsasm/lib/tag_labels.ts` rewrites
+local labels when `deno task gen` emits the `.s` file.
 
 The `crown_riscv64_asm` cfg (emitted by `crown/build.rs` for
 `asm-experimental` + `target_arch="riscv64"` + Linux/Android) gates every
@@ -245,11 +271,11 @@ Three generator behaviours are worth recording:
   `ChaCha20_ctr32_v_zbb` and the `Zvkb` build `ChaCha20_ctr32_v_zbb_zvkb`.
 - the riscv.pm output uses labels that start with a bare `L` (`Lstep`,
   `Lpolymod`, `L_round_loop`, ...), which are file-local only by perlasm
-  convention. `crown-derive` already re-tags `.L*` and `_*_shortcut` labels
-  when several modules end up in one `global_asm!` unit; it now also re-tags
-  bare `L...` names that a generator *defines* at the start of a line (so
-  prose like "License" in a comment is untouched). Without that, the three
-  GHASH modules or SHA-256 and SHA-512 collide on `Lstep`/`L_round_loop`.
+  convention. `jsasm/lib/tag_labels.ts` (run by `deno task gen`) re-tags `.L*`,
+  `_*_shortcut`, and bare `L...` names that a generator *defines* at the start
+  of a line (so prose like "License" in a comment is untouched). Without that,
+  the three GHASH modules or SHA-256 and SHA-512 collide on `Lstep`/`L_round_loop`
+  if they were concatenated. Each committed `.s` is included on its own.
 
 Because a riscv64 module never self-dispatches (unlike aarch64's), the
 capability word is Rust-side: `crown/src/utils/cpuid/riscvcap.rs` mirrors
@@ -273,19 +299,19 @@ implementations already). Two additions to the upstream model:
 
 | OpenSSL script | crown file | entry points wired |
 |---|---|---|
-| `crypto/aes/asm/aes-riscv64-zkn.pl` | `crown/src/block/aes/riscv64/zkn.ts` | `rv64i_zkne_set_encrypt_key`, `rv64i_zknd_set_decrypt_key`, `rv64i_zk{ne,nd}_{encrypt,decrypt}` (behind `RISCV_HAS_ZKND_AND_ZKNE()`) |
-| `crypto/aes/asm/aes-riscv64-zvkned.pl` | `crown/src/block/aes/riscv64/zvkned.ts` | `rv64i_zvkned_set_{encrypt,decrypt}_key`, `rv64i_zvkned_{encrypt,decrypt}`, `rv64i_zvkned_cbc_{encrypt,decrypt}`, `rv64i_zvkned_ecb_{encrypt,decrypt}` (behind `RISCV_HAS_ZVKNED() && vlen >= 128`) |
-| `crypto/aes/asm/aes-riscv64-zvkb-zvkned.pl` | `crown/src/block/aes/riscv64/zvkb_zvkned_ctr32.ts` | `rv64i_zvkb_zvkned_ctr32_encrypt_blocks` (CTR, Zvkb too) |
-| `crypto/aes/asm/aes-riscv64-zvbb-zvkg-zvkned.pl` | `crown/src/block/aes/riscv64/zvbb_zvkg_zvkned_xts.ts` | `rv64i_zvbb_zvkg_zvkned_aes_xts_{encrypt,decrypt}` (whole data unit incl. ciphertext stealing) |
-| `crypto/modes/asm/ghash-riscv64.pl` | `crown/src/block/aes/gcm/riscv64_zbc.ts` | `gcm_init_rv64i_zbc[__zbb/__zbkb]`, `gcm_ghash_rv64i_zbc[__zbkb]` |
-| `crypto/modes/asm/ghash-riscv64-zvkb-zvbc.pl` | `crown/src/block/aes/gcm/riscv64_zvkb_zvbc.ts` | `gcm_{init,ghash}_rv64i_zvkb_zvbc` |
-| `crypto/modes/asm/ghash-riscv64-zvkg.pl` | `crown/src/block/aes/gcm/riscv64_zvkg.ts` | `gcm_init_rv64i_zvkg[_zvkb]`, `gcm_ghash_rv64i_zvkg` |
-| `crypto/modes/asm/aes-gcm-riscv64-zvkb-zvkg-zvkned.pl` | `crown/src/aead/gcm/riscv64.ts` | `rv64i_zvkb_zvkg_zvkned_aes_gcm_{encrypt,decrypt}` (the `AES_GCM_ASM` stitch) |
-| `crypto/sha/asm/sha256-riscv64-zvkb-zvknha_or_zvknhb.pl` | `crown/src/hash/sha256/block/riscv64.ts` | `sha256_block_data_order_zvkb_zvknha_or_zvknhb` (behind Zvkb + Zvknha/Zvknhb + vlen) |
-| `crypto/sha/asm/sha512-riscv64-zvkb-zvknhb.pl` | `crown/src/hash/sha512/block/riscv64.ts` | `sha512_block_data_order_zvkb_zvknhb` (behind Zvkb + Zvknhb + vlen) |
-| `crypto/sm3/asm/sm3-riscv64-zvksh.pl` | `crown/src/hash/sm3/riscv64.ts` | `ossl_hwsm3_block_data_order_zvksh` (behind Zvkb + Zvksh + vlen) |
-| `crypto/sm4/asm/sm4-riscv64-zvksed.pl` | `crown/src/block/sm4/riscv64.ts` | `rv64i_zvksed_sm4_set_{encrypt,decrypt}_key`, `rv64i_zvksed_sm4_{encrypt,decrypt}` (behind Zvkb + Zvksed + vlen) |
-| `crypto/chacha/asm/chacha-riscv64-v-zbb.pl` | `crown/src/stream/chacha20/riscv64.ts`, `.../riscv64_zvkb.ts` | `ChaCha20_ctr32_v_zbb{,_zvkb}` (Zbb + vlen, message longer than one block, 8-byte-aligned) |
+| `crypto/aes/asm/aes-riscv64-zkn.pl` | `jsasm/src/block/aes/riscv64/zkn.ts` | `rv64i_zkne_set_encrypt_key`, `rv64i_zknd_set_decrypt_key`, `rv64i_zk{ne,nd}_{encrypt,decrypt}` (behind `RISCV_HAS_ZKND_AND_ZKNE()`) |
+| `crypto/aes/asm/aes-riscv64-zvkned.pl` | `jsasm/src/block/aes/riscv64/zvkned.ts` | `rv64i_zvkned_set_{encrypt,decrypt}_key`, `rv64i_zvkned_{encrypt,decrypt}`, `rv64i_zvkned_cbc_{encrypt,decrypt}`, `rv64i_zvkned_ecb_{encrypt,decrypt}` (behind `RISCV_HAS_ZVKNED() && vlen >= 128`) |
+| `crypto/aes/asm/aes-riscv64-zvkb-zvkned.pl` | `jsasm/src/block/aes/riscv64/zvkb_zvkned_ctr32.ts` | `rv64i_zvkb_zvkned_ctr32_encrypt_blocks` (CTR, Zvkb too) |
+| `crypto/aes/asm/aes-riscv64-zvbb-zvkg-zvkned.pl` | `jsasm/src/block/aes/riscv64/zvbb_zvkg_zvkned_xts.ts` | `rv64i_zvbb_zvkg_zvkned_aes_xts_{encrypt,decrypt}` (whole data unit incl. ciphertext stealing) |
+| `crypto/modes/asm/ghash-riscv64.pl` | `jsasm/src/block/aes/gcm/riscv64_zbc.ts` | `gcm_init_rv64i_zbc[__zbb/__zbkb]`, `gcm_ghash_rv64i_zbc[__zbkb]` |
+| `crypto/modes/asm/ghash-riscv64-zvkb-zvbc.pl` | `jsasm/src/block/aes/gcm/riscv64_zvkb_zvbc.ts` | `gcm_{init,ghash}_rv64i_zvkb_zvbc` |
+| `crypto/modes/asm/ghash-riscv64-zvkg.pl` | `jsasm/src/block/aes/gcm/riscv64_zvkg.ts` | `gcm_init_rv64i_zvkg[_zvkb]`, `gcm_ghash_rv64i_zvkg` |
+| `crypto/modes/asm/aes-gcm-riscv64-zvkb-zvkg-zvkned.pl` | `jsasm/src/aead/gcm/riscv64.ts` | `rv64i_zvkb_zvkg_zvkned_aes_gcm_{encrypt,decrypt}` (the `AES_GCM_ASM` stitch) |
+| `crypto/sha/asm/sha256-riscv64-zvkb-zvknha_or_zvknhb.pl` | `jsasm/src/hash/sha256/block/riscv64.ts` | `sha256_block_data_order_zvkb_zvknha_or_zvknhb` (behind Zvkb + Zvknha/Zvknhb + vlen) |
+| `crypto/sha/asm/sha512-riscv64-zvkb-zvknhb.pl` | `jsasm/src/hash/sha512/block/riscv64.ts` | `sha512_block_data_order_zvkb_zvknhb` (behind Zvkb + Zvknhb + vlen) |
+| `crypto/sm3/asm/sm3-riscv64-zvksh.pl` | `jsasm/src/hash/sm3/riscv64.ts` | `ossl_hwsm3_block_data_order_zvksh` (behind Zvkb + Zvksh + vlen) |
+| `crypto/sm4/asm/sm4-riscv64-zvksed.pl` | `jsasm/src/block/sm4/riscv64.ts` | `rv64i_zvksed_sm4_set_{encrypt,decrypt}_key`, `rv64i_zvksed_sm4_{encrypt,decrypt}` (behind Zvkb + Zvksed + vlen) |
+| `crypto/chacha/asm/chacha-riscv64-v-zbb.pl` | `jsasm/src/stream/chacha20/riscv64.ts`, `.../riscv64_zvkb.ts` | `ChaCha20_ctr32_v_zbb{,_zvkb}` (Zbb + vlen, message longer than one block, 8-byte-aligned) |
 
 Two call sites had to be widened beyond the x86_64-only cfg they were written
 with, without which the bodies were compiled out and the modules were silently
@@ -322,9 +348,9 @@ either.
 Not wired, and why:
 
 - `aes-riscv32-zkn.pl` — the RV32 build of the Zkn module
-  (`crown/src/block/aes/riscv64/aes_rv32_zkn.ts`); crown has no RV32 target.
+  (`jsasm/src/block/aes/riscv64/aes_rv32_zkn.ts`); crown has no RV32 target.
   It still assembles under `--lint` (GNU as accepts it in rv64 mode).
-- `riscv64cpuid.pl` — `crown/src/utils/cpuid/riscv64.ts`; `riscv_vlen_asm` is
+- `riscv64cpuid.pl` — `jsasm/src/utils/cpuid/riscv64.ts`; `riscv_vlen_asm` is
   one `csrr vlenb` and crown reads it inline, while `CRYPTO_memcmp` and
   `OPENSSL_cleanse` already exist in Rust.
 
