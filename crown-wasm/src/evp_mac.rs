@@ -65,16 +65,31 @@ impl Mac {
             .map_err(|e| JsValue::from_str(&format!("{:?}", e)))
     }
 
-    #[wasm_bindgen]
-    pub fn write(&mut self, data: &[u8]) {
-        if let Some(mac) = self.0.as_mut() {
-            mac.update(data);
+    fn write_inner(&mut self, data: &[u8]) -> Result<(), &'static str> {
+        match self.0.as_mut() {
+            Some(mac) => {
+                mac.update(data);
+                Ok(())
+            }
+            None => Err("mac already finalized"),
         }
     }
 
+    fn sum_inner(&mut self) -> Result<Vec<u8>, &'static str> {
+        self.0
+            .take()
+            .map(EvpMac::finalize)
+            .ok_or("mac already finalized")
+    }
+
     #[wasm_bindgen]
-    pub fn sum(&mut self) -> Vec<u8> {
-        self.0.take().map(EvpMac::finalize).unwrap_or_default()
+    pub fn write(&mut self, data: &[u8]) -> Result<(), JsValue> {
+        self.write_inner(data).map_err(JsValue::from_str)
+    }
+
+    #[wasm_bindgen]
+    pub fn sum(&mut self) -> Result<Vec<u8>, JsValue> {
+        self.sum_inner().map_err(JsValue::from_str)
     }
 }
 
@@ -147,15 +162,23 @@ mod tests {
         let mut expected128 = EvpMac::new_kmac128(&key, b"ctx", 32).unwrap();
         expected128.update(b"hello");
         let mut mac128 = Mac::new_kmac128(&key, b"ctx", 32).unwrap();
-        mac128.write(b"hello");
-        assert_eq!(mac128.sum(), expected128.finalize());
-        assert_eq!(mac128.sum(), Vec::<u8>::new());
+        mac128.write_inner(b"hello").unwrap();
+        assert_eq!(mac128.sum_inner().unwrap(), expected128.finalize());
+        assert_eq!(mac128.sum_inner().unwrap_err(), "mac already finalized");
+        assert_eq!(
+            mac128.write_inner(b"more").unwrap_err(),
+            "mac already finalized"
+        );
 
         let mut expected256 = EvpMac::new_kmac256(&key, b"ctx", 48).unwrap();
         expected256.update(b"hello");
         let mut mac256 = Mac::new_kmac256(&key, b"ctx", 48).unwrap();
-        mac256.write(b"hello");
-        assert_eq!(mac256.sum(), expected256.finalize());
-        assert_eq!(mac256.sum(), Vec::<u8>::new());
+        mac256.write_inner(b"hello").unwrap();
+        assert_eq!(mac256.sum_inner().unwrap(), expected256.finalize());
+        assert_eq!(mac256.sum_inner().unwrap_err(), "mac already finalized");
+        assert_eq!(
+            mac256.write_inner(b"more").unwrap_err(),
+            "mac already finalized"
+        );
     }
 }

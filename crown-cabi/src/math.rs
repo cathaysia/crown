@@ -6,9 +6,19 @@
 use super::*;
 use crown::hazmat::dh;
 use crown::internal::bn::Bn;
+use zeroize::Zeroize;
+
+/// Reject multi-megabyte inputs that would pin the process in `Bn` arithmetic.
+const MAX_BN_INPUT_BYTES: usize = 4096;
 
 /// Opaque big number handle.
 pub struct BnHandle(Bn);
+
+impl Drop for BnHandle {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 /// OS random source backed by `crown::rng::fill_os_random`.
 pub(crate) struct OsRng;
@@ -62,6 +72,9 @@ pub unsafe extern "C" fn crown_bn_free(bn: *mut BnHandle) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_bn_from_bin(bin: *const u8, len: usize) -> *mut BnHandle {
     crate::ffi_catch(move || {
+        if len > MAX_BN_INPUT_BYTES {
+            return std::ptr::null_mut();
+        }
         let Some(bytes) = (unsafe { slice_from_raw_parts(bin, len) }) else {
             return std::ptr::null_mut();
         };
@@ -79,13 +92,14 @@ pub unsafe extern "C" fn crown_bn_set_from_bin(
     len: usize,
 ) -> i32 {
     crate::ffi_catch(move || {
-        if bn.is_null() {
+        // SAFETY: `bn` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(bn) = (unsafe { ref_from_ptr_mut(bn) }) else {
             return -1;
-        }
+        };
         let Some(bytes) = (unsafe { slice_from_raw_parts(bin, len) }) else {
             return -1;
         };
-        unsafe { (*bn).0 = Bn::from_be_bytes(bytes) };
+        bn.0 = Bn::from_be_bytes(bytes);
         0
     })
 }
@@ -102,10 +116,14 @@ pub unsafe extern "C" fn crown_bn_to_bin(
     out_len: usize,
 ) -> usize {
     crate::ffi_catch(move || {
-        if bn.is_null() || out.is_null() {
+        // SAFETY: `bn` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(bn) = (unsafe { ref_from_ptr(bn) }) else {
+            return 0;
+        };
+        if out.is_null() {
             return 0;
         }
-        let bytes = unsafe { (*bn).0.to_be_bytes() };
+        let bytes = bn.0.to_be_bytes();
         if bytes.len() > out_len {
             return 0;
         }
@@ -118,10 +136,11 @@ pub unsafe extern "C" fn crown_bn_to_bin(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_bn_bits(bn: *const BnHandle) -> usize {
     crate::ffi_catch(move || {
-        if bn.is_null() {
+        // SAFETY: `bn` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(bn) = (unsafe { ref_from_ptr(bn) }) else {
             return 0;
-        }
-        unsafe { (*bn).0.bit_len() }
+        };
+        bn.0.bit_len()
     })
 }
 
@@ -129,10 +148,11 @@ pub unsafe extern "C" fn crown_bn_bits(bn: *const BnHandle) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_bn_bytes(bn: *const BnHandle) -> usize {
     crate::ffi_catch(move || {
-        if bn.is_null() {
+        // SAFETY: `bn` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(bn) = (unsafe { ref_from_ptr(bn) }) else {
             return 0;
-        }
-        unsafe { (*bn).0.byte_len() }
+        };
+        bn.0.byte_len()
     })
 }
 
@@ -140,10 +160,11 @@ pub unsafe extern "C" fn crown_bn_bytes(bn: *const BnHandle) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_bn_set_word(bn: *mut BnHandle, word: u32) -> i32 {
     crate::ffi_catch(move || {
-        if bn.is_null() {
+        // SAFETY: `bn` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(bn) = (unsafe { ref_from_ptr_mut(bn) }) else {
             return -1;
-        }
-        unsafe { (*bn).0 = Bn::from_u32(word) };
+        };
+        bn.0 = Bn::from_u32(word);
         0
     })
 }
@@ -153,10 +174,11 @@ pub unsafe extern "C" fn crown_bn_set_word(bn: *mut BnHandle, word: u32) -> i32 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_bn_sub(a: *const BnHandle, b: *const BnHandle) -> *mut BnHandle {
     crate::ffi_catch(move || {
-        if a.is_null() || b.is_null() {
+        // SAFETY: both handles are caller-owned; null and misaligned pointers are rejected.
+        let (Some(a), Some(b)) = (unsafe { (ref_from_ptr(a), ref_from_ptr(b)) }) else {
             return std::ptr::null_mut();
-        }
-        match unsafe { (*a).0.sub(&(*b).0) } {
+        };
+        match a.0.sub(&b.0) {
             Ok(v) => Box::into_raw(Box::new(BnHandle(v))),
             Err(_) => std::ptr::null_mut(),
         }
@@ -168,11 +190,12 @@ pub unsafe extern "C" fn crown_bn_sub(a: *const BnHandle, b: *const BnHandle) ->
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_bn_copy(dst: *mut BnHandle, src: *const BnHandle) -> i32 {
     crate::ffi_catch(move || {
-        if dst.is_null() || src.is_null() {
+        // SAFETY: both handles are caller-owned; null and misaligned pointers are rejected.
+        let (Some(dst), Some(src)) = (unsafe { (ref_from_ptr_mut(dst), ref_from_ptr(src)) }) else {
             return -1;
-        }
-        let bytes = unsafe { (*src).0.to_be_bytes() };
-        unsafe { (*dst).0 = Bn::from_be_bytes(&bytes) };
+        };
+        let bytes = src.0.to_be_bytes();
+        dst.0 = Bn::from_be_bytes(&bytes);
         0
     })
 }
@@ -182,10 +205,11 @@ pub unsafe extern "C" fn crown_bn_copy(dst: *mut BnHandle, src: *const BnHandle)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_bn_cmp(a: *const BnHandle, b: *const BnHandle) -> i32 {
     crate::ffi_catch_or(-2, move || {
-        if a.is_null() || b.is_null() {
+        // SAFETY: both handles are caller-owned; null and misaligned pointers are rejected.
+        let (Some(a), Some(b)) = (unsafe { (ref_from_ptr(a), ref_from_ptr(b)) }) else {
             return -2;
-        }
-        let (a, b) = unsafe { (&(*a).0, &(*b).0) };
+        };
+        let (a, b) = (&a.0, &b.0);
         if a.lt(b) {
             -1
         } else if b.lt(a) {
@@ -209,11 +233,19 @@ pub unsafe extern "C" fn crown_dh_key_pair(
     out_public: *mut *mut BnHandle,
 ) -> i32 {
     crate::ffi_catch(move || {
-        if p.is_null() || g.is_null() || out_private.is_null() || out_public.is_null() {
+        // SAFETY: inputs and output slots are caller-owned; null and misaligned pointers are rejected.
+        let (Some(p), Some(g), Some(out_private), Some(out_public)) = (unsafe {
+            (
+                ref_from_ptr(p),
+                ref_from_ptr(g),
+                ref_from_ptr_mut(out_private),
+                ref_from_ptr_mut(out_public),
+            )
+        }) else {
             return -1;
-        }
-        let p_bytes = unsafe { (*p).0.to_be_bytes() };
-        let g_bytes = unsafe { (*g).0.to_be_bytes() };
+        };
+        let p_bytes = p.0.to_be_bytes();
+        let g_bytes = g.0.to_be_bytes();
         let Ok(params) = dh::DhParams::from_components(&p_bytes, &g_bytes) else {
             return -1;
         };
@@ -221,12 +253,11 @@ pub unsafe extern "C" fn crown_dh_key_pair(
             return -1;
         };
         let pk = sk.public_key();
-        let x = Bn::from_be_bytes(&sk.to_bytes());
+        let x_bytes = sk.to_bytes();
+        let x = Bn::from_be_bytes(&x_bytes);
         let y = Bn::from_be_bytes(&pk.to_bytes());
-        unsafe {
-            *out_private = Box::into_raw(Box::new(BnHandle(x)));
-            *out_public = Box::into_raw(Box::new(BnHandle(y)));
-        }
+        *out_private = Box::into_raw(Box::new(BnHandle(x)));
+        *out_public = Box::into_raw(Box::new(BnHandle(y)));
         0
     })
 }
@@ -241,26 +272,35 @@ pub unsafe extern "C" fn crown_dh_secret(
     out_secret: *mut *mut BnHandle,
 ) -> i32 {
     crate::ffi_catch(move || {
-        if private.is_null() || peer.is_null() || p.is_null() || out_secret.is_null() {
+        // SAFETY: inputs and the output slot are caller-owned; null and misaligned pointers are rejected.
+        let (Some(private), Some(peer), Some(p), Some(out_secret)) = (unsafe {
+            (
+                ref_from_ptr(private),
+                ref_from_ptr(peer),
+                ref_from_ptr(p),
+                ref_from_ptr_mut(out_secret),
+            )
+        }) else {
             return -1;
-        }
-        let p_bytes = unsafe { (*p).0.to_be_bytes() };
+        };
+        let p_bytes = p.0.to_be_bytes();
         let Ok(params) = dh::DhParams::from_components(&p_bytes, &[2]) else {
             return -1;
         };
-        let priv_bytes = unsafe { (*private).0.to_be_bytes() };
+        let priv_bytes = zeroize::Zeroizing::new(private.0.to_be_bytes());
         let Ok(sk) = dh::DhPrivateKey::from_bytes(params.clone(), &priv_bytes) else {
             return -1;
         };
-        let peer_bytes = unsafe { (*peer).0.to_be_bytes() };
+        let peer_bytes = peer.0.to_be_bytes();
         let Ok(peer_pk) = dh::DhPublicKey::from_bytes(params, &peer_bytes) else {
             return -1;
         };
         let Ok(shared) = sk.diffie_hellman(&peer_pk) else {
             return -1;
         };
-        let bn = Bn::from_be_bytes(shared.as_bytes());
-        unsafe { *out_secret = Box::into_raw(Box::new(BnHandle(bn))) };
+        let shared_bytes = zeroize::Zeroizing::new(shared.as_bytes().to_vec());
+        let bn = Bn::from_be_bytes(&shared_bytes);
+        *out_secret = Box::into_raw(Box::new(BnHandle(bn)));
         0
     })
 }
@@ -269,10 +309,11 @@ pub unsafe extern "C" fn crown_dh_secret(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_dh_validate(f: *const BnHandle, p: *const BnHandle) -> i32 {
     crate::ffi_catch_or(0, move || {
-        if f.is_null() || p.is_null() {
+        // SAFETY: both handles are caller-owned; null and misaligned pointers are rejected.
+        let (Some(f), Some(p)) = (unsafe { (ref_from_ptr(f), ref_from_ptr(p)) }) else {
             return 0;
-        }
-        let (f, p) = unsafe { (&(*f).0, &(*p).0) };
+        };
+        let (f, p) = (&f.0, &p.0);
         if f.is_zero() || f.is_one() {
             return 0;
         }
@@ -310,6 +351,8 @@ mod tests {
             assert_eq!(crown_bn_to_bin(bn, out.as_mut_ptr(), out.len()), 4);
             assert_eq!(out, input);
             crown_bn_free(bn);
+
+            assert!(crown_bn_from_bin(input.as_ptr(), MAX_BN_INPUT_BYTES + 1).is_null());
         }
     }
 }

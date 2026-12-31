@@ -12,7 +12,7 @@ pub unsafe extern "C" fn ed25519_keygen(seed: *mut u8, public: *mut u8) -> i32 {
         let Ok(sk) = Ed25519PrivateKey::generate(&mut OsRng) else {
             return -1;
         };
-        let sk_bytes = sk.to_bytes();
+        let sk_bytes = zeroize::Zeroizing::new(*sk.to_bytes());
         let pk = sk.public_key();
         unsafe {
             std::ptr::copy_nonoverlapping(sk_bytes.as_ptr(), seed, 32);
@@ -84,6 +84,41 @@ pub unsafe extern "C" fn ed25519_verify(
     })
 }
 
+/// Strict Ed25519 verification. Same ABI as `ed25519_verify`, but rejects
+/// non-canonical and small-order points via `verify_strict`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ed25519_verify_strict(
+    public: *const u8,
+    public_len: usize,
+    msg: *const u8,
+    msg_len: usize,
+    sig: *const u8,
+    sig_len: usize,
+) -> i32 {
+    crate::ffi_catch(move || unsafe {
+        let Some(public) = slice_from_raw_parts(public, public_len) else {
+            return -1;
+        };
+        let Ok(pk) = Ed25519PublicKey::from_slice(public) else {
+            return -1;
+        };
+        let Some(msg) = optional_slice(msg, msg_len) else {
+            return -1;
+        };
+        let Some(sig) = slice_from_raw_parts(sig, sig_len) else {
+            return -1;
+        };
+        let Ok(sg) = Ed25519Signature::from_slice(sig) else {
+            return -1;
+        };
+        if pk.verify_strict(msg, &sg).is_ok() {
+            1
+        } else {
+            0
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +143,17 @@ mod tests {
             );
             assert_eq!(
                 ed25519_verify(
+                    pk.as_ptr(),
+                    pk.len(),
+                    msg.as_ptr(),
+                    msg.len(),
+                    sig.as_ptr(),
+                    sig.len(),
+                ),
+                1
+            );
+            assert_eq!(
+                ed25519_verify_strict(
                     pk.as_ptr(),
                     pk.len(),
                     msg.as_ptr(),

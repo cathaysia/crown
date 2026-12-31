@@ -14,15 +14,17 @@ pub fn ed25519_keygen() -> Result<Vec<u8>, JsValue> {
     let sk =
         Ed25519PrivateKey::generate(&mut WasmRng).map_err(|e| JsValue::from_str(&e.to_string()))?;
     let pk = sk.public_key();
+    let secret = zeroize::Zeroizing::new(*sk.to_bytes());
     let mut out = Vec::with_capacity(64);
-    out.extend_from_slice(sk.to_bytes().as_slice());
+    out.extend_from_slice(secret.as_slice());
     out.extend_from_slice(pk.as_bytes());
     Ok(out)
 }
 
 #[wasm_bindgen]
 pub fn ed25519_sign(secret: &[u8], msg: &[u8]) -> Result<Vec<u8>, JsValue> {
-    let sk = Ed25519PrivateKey::from_slice(secret)
+    let secret = zeroize::Zeroizing::new(secret.to_vec());
+    let sk = Ed25519PrivateKey::from_slice(&secret)
         .map_err(|_| JsValue::from_str("secret must be 32 bytes"))?;
     Ok(sk.sign(msg).to_bytes().to_vec())
 }
@@ -33,7 +35,7 @@ pub fn ed25519_verify(public: &[u8], msg: &[u8], sig: &[u8]) -> Result<bool, JsV
         .map_err(|_| JsValue::from_str("bad key/signature length"))?;
     let sg = Ed25519Signature::from_slice(sig)
         .map_err(|_| JsValue::from_str("bad key/signature length"))?;
-    Ok(pk.verify(msg, &sg).is_ok())
+    Ok(pk.verify_strict(msg, &sg).is_ok())
 }
 
 #[cfg(test)]

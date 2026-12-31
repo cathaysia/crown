@@ -20,8 +20,9 @@ pub fn ml_dsa_keygen(variant: u32, seed: &[u8]) -> Result<Vec<u8>, JsValue> {
     let sk = crown::ml_dsa::MlDsaPrivateKey::from_seed(var, s)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
     let pk = sk.public_key();
+    let secret = zeroize::Zeroizing::new(sk.to_bytes());
     let mut out = pk.to_bytes();
-    out.extend_from_slice(&sk.to_bytes());
+    out.extend_from_slice(&secret);
     Ok(out)
 }
 
@@ -33,7 +34,8 @@ pub fn ml_dsa_sign(
     ctx: &[u8],
 ) -> Result<Vec<u8>, JsValue> {
     let var = variant_mldsa(variant)?;
-    let sk = crown::ml_dsa::MlDsaPrivateKey::from_bytes(var, private)
+    let private = zeroize::Zeroizing::new(private.to_vec());
+    let sk = crown::ml_dsa::MlDsaPrivateKey::from_bytes(var, &private)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
     sk.sign(msg, ctx, None)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))
@@ -65,8 +67,9 @@ pub fn slh_dsa_keygen(name: &str, seed: &[u8]) -> Result<Vec<u8>, JsValue> {
     let sk = crown::slh_dsa::SlhDsaPrivateKey::from_seed(var, seed)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
     let pk = sk.public_key();
+    let secret = zeroize::Zeroizing::new(sk.to_bytes().to_vec());
     let mut out = pk.to_bytes().to_vec();
-    out.extend_from_slice(sk.to_bytes());
+    out.extend_from_slice(&secret);
     Ok(out)
 }
 
@@ -79,7 +82,8 @@ pub fn slh_dsa_sign(
 ) -> Result<Vec<u8>, JsValue> {
     let var = crown::slh_dsa::SlhDsaVariant::from_name(name)
         .ok_or_else(|| JsValue::from_str("unknown SLH-DSA variant"))?;
-    let sk = crown::slh_dsa::SlhDsaPrivateKey::from_bytes(var, private)
+    let private = zeroize::Zeroizing::new(private.to_vec());
+    let sk = crown::slh_dsa::SlhDsaPrivateKey::from_bytes(var, &private)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
     sk.sign(msg, ctx, false)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))

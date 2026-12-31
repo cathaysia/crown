@@ -20,8 +20,9 @@ pub fn ml_kem_keygen(variant: u32, seed: &[u8]) -> Result<Vec<u8>, JsValue> {
     let sk =
         MlKemPrivateKey::from_seed(var, s).map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
     let pk = sk.public_key();
+    let secret = zeroize::Zeroizing::new(sk.to_bytes().to_vec());
     let mut out = pk.to_bytes().to_vec();
-    out.extend_from_slice(sk.to_bytes());
+    out.extend_from_slice(&secret);
     Ok(out)
 }
 
@@ -37,8 +38,9 @@ pub fn ml_kem_encapsulate(variant: u32, public: &[u8], message: &[u8]) -> Result
     let (ct, ss) = pk
         .encapsulate_deterministic(m)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
+    let shared = zeroize::Zeroizing::new(ss.as_bytes().to_vec());
     let mut out = ct;
-    out.extend_from_slice(ss.as_bytes());
+    out.extend_from_slice(&shared);
     Ok(out)
 }
 
@@ -51,7 +53,9 @@ pub fn ml_kem_decapsulate(
     let var = variant_of(variant)?;
     let sk = MlKemPrivateKey::from_bytes(var, private)
         .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
-    sk.decapsulate(ciphertext)
-        .map(|ss| ss.as_bytes().to_vec())
-        .map_err(|e| JsValue::from_str(&format!("{:?}", e)))
+    let shared = sk
+        .decapsulate(ciphertext)
+        .map_err(|e| JsValue::from_str(&format!("{:?}", e)))?;
+    let shared = zeroize::Zeroizing::new(shared.as_bytes().to_vec());
+    Ok(shared.to_vec())
 }

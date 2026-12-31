@@ -4,6 +4,9 @@ use wasm_bindgen::prelude::*;
 /// to prevent untrusted JS callers from triggering WASM OOM traps.
 const MAX_KDF_OUTPUT_LEN: usize = 1024 * 1024;
 
+/// Cap PBKDF2 work so an untrusted page cannot pin a browser tab.
+const MAX_PBKDF2_ITERATIONS: u32 = 2_000_000;
+
 /// RFC 5869 §2.3 maximum output length for HKDF-SHA256 (`255 * HashLen`).
 const HKDF_SHA256_MAX_LEN: usize = 255 * 32;
 
@@ -27,6 +30,11 @@ fn pbkdf2_inner(
 ) -> Result<Vec<u8>, String> {
     if iterations == 0 {
         return Err("pbkdf2: iterations must be > 0".to_string());
+    }
+    if iterations > MAX_PBKDF2_ITERATIONS {
+        return Err(format!(
+            "pbkdf2: iterations must be <= {MAX_PBKDF2_ITERATIONS}"
+        ));
     }
     if length > MAX_KDF_OUTPUT_LEN {
         return Err(format!(
@@ -315,6 +323,10 @@ mod tests {
         assert_eq!(
             pbkdf2_inner(b"password", b"salt", 0, 32).unwrap_err(),
             "pbkdf2: iterations must be > 0"
+        );
+        assert_eq!(
+            pbkdf2_inner(b"password", b"salt", MAX_PBKDF2_ITERATIONS + 1, 32).unwrap_err(),
+            format!("pbkdf2: iterations must be <= {MAX_PBKDF2_ITERATIONS}")
         );
         assert_eq!(
             pbkdf2_inner(b"password", b"salt", 1, MAX_KDF_OUTPUT_LEN + 1).unwrap_err(),

@@ -144,7 +144,7 @@ fn be_bit_len(bytes: &[u8]) -> usize {
 
 fn public_key_bits(key: &PublicKey) -> Option<usize> {
     Some(match key {
-        PublicKey::Rsa(key) => key.size() * 8,
+        PublicKey::Rsa(key) => key.bit_len(),
         PublicKey::Ec(key) => match key.curve() {
             CurveId::P256 => 256,
             CurveId::P384 => 384,
@@ -588,7 +588,6 @@ fn pkcs7_verify_inner(
             "not a CMS SignedData object",
         ));
     };
-    let detached = detached.filter(|content| !content.is_empty());
     let result = match sm2_id {
         Some(id) if !id.is_empty() => signed_data.verify_with_sm2_id(detached, id.as_bytes()),
         _ => signed_data.verify(detached),
@@ -643,9 +642,9 @@ fn load_pkcs12(
 /// report. Shrouded key bags are decrypted with the password.
 #[wasm_bindgen]
 pub fn pkcs12_parse(data: &[u8], password: &str) -> Result<String, JsValue> {
-    let password = password.as_bytes();
-    let (pfx, bags) = load_pkcs12(data, password)?;
-    let mac = pfx.mac.as_ref().map(|_| pfx.verify_mac(password).is_ok());
+    let password = zeroize::Zeroizing::new(password.as_bytes().to_vec());
+    let (pfx, bags) = load_pkcs12(data, &password)?;
+    let mac = pfx.mac.as_ref().map(|_| pfx.verify_mac(&password).is_ok());
     let bags: Vec<Value> = bags
         .iter()
         .map(|bag| {
@@ -700,8 +699,9 @@ pub fn pkcs8_decrypt(data: &[u8], password: &str) -> Result<String, JsValue> {
     } else {
         EncryptedPrivateKeyInfo::parse(data).map_err(js_error)?
     };
+    let password = zeroize::Zeroizing::new(password.as_bytes().to_vec());
     let info: PrivateKeyInfo =
-        crown::x509::pbe::decrypt_private_key(&encrypted, password.as_bytes()).map_err(js_error)?;
+        crown::x509::pbe::decrypt_private_key(&encrypted, password.as_slice()).map_err(js_error)?;
     let mut object = Map::new();
     object.insert("kind".into(), json!("pkcs8"));
     object.insert("algorithm".into(), json!(info.algorithm.oid.to_string()));
@@ -805,6 +805,7 @@ pub fn x509_verify(
     crl: Option<Vec<u8>>,
     purpose: Option<String>,
     time: Option<i64>,
+    dns_name: Option<String>,
 ) -> Result<String, JsValue> {
     use crown::x509::{verify_certificate, Purpose, Store, VerifyFlags, VerifyOptions};
     let leaf = parse_certificate_bytes(leaf)?;
@@ -841,6 +842,7 @@ pub fn x509_verify(
         purpose,
         flags,
         untrusted,
+        dns_name,
         ..Default::default()
     };
     let value = match verify_certificate(&store, &leaf, &options) {
@@ -868,6 +870,9 @@ fn parse_certificate_bytes(data: &[u8]) -> Result<Certificate, JsValue> {
 }
 
 fn parse_certificate_bundle(data: &[u8]) -> Result<Vec<Certificate>, JsValue> {
+    if data.is_empty() {
+        return Ok(Vec::new());
+    }
     if let Some(text) = is_pem(data) {
         let mut certificates = Vec::new();
         for block in pem::parse(text).map_err(js_error)? {
@@ -899,7 +904,8 @@ pub fn cms_encrypt(
         &mut crate::evp_pki::WasmRng,
     );
     if let Some(password) = password.as_deref().filter(|password| !password.is_empty()) {
-        builder = builder.add_password_recipient(password.as_bytes(), Cipher::Aes256Cbc, 2048);
+        let password = zeroize::Zeroizing::new(password.as_bytes().to_vec());
+        builder = builder.add_password_recipient(password.as_slice(), Cipher::Aes256Cbc, 600_000);
     }
     let enveloped = builder.build(&mut WasmRng).map_err(js_error)?;
     Ok(enveloped.to_content_info().encode())
@@ -917,10 +923,14 @@ pub fn cms_decrypt(
     let content_info = crown::pki::pkcs7::ContentInfo::parse(data).map_err(js_error)?;
     let enveloped =
         crown::pki::cms::EnvelopedData::from_content_info(&content_info).map_err(js_error)?;
-    if let Some(password) = password.as_deref().filter(|password| !password.is_empty()) {
-        return enveloped
-            .decrypt_with_password(password.as_bytes())
-            .map_err(js_error);
+    if let Some(password) = password.filter(|password| !password.is_empty()) {
+        let password = zeroize::Zeroizing::new(password.into_bytes());
+        let plaintext = zeroize::Zeroizing::new(
+            enveloped
+                .decrypt_with_password(password.as_slice())
+                .map_err(js_error)?,
+        );
+        return Ok(plaintext.to_vec());
     }
     let (Some(key), Some(certificate)) = (key, certificate) else {
         return Err(JsValue::from_str(
@@ -930,9 +940,12 @@ pub fn cms_decrypt(
     let info = parse_private_key_info(&key)?;
     let private_key = info.decode().map_err(js_error)?;
     let certificate = parse_certificate_bytes(&certificate)?;
-    enveloped
-        .decrypt_with_key(&private_key, &certificate)
-        .map_err(js_error)
+    let plaintext = zeroize::Zeroizing::new(
+        enveloped
+            .decrypt_with_key(&private_key, &certificate)
+            .map_err(js_error)?,
+    );
+    Ok(plaintext.to_vec())
 }
 
 fn parse_private_key_info(data: &[u8]) -> Result<PrivateKeyInfo, JsValue> {
@@ -1007,15 +1020,18 @@ mod extra_tests {
 
     #[test]
     fn verify_chain_reports() {
-        let report: Value =
-            serde_json::from_str(&x509_verify(V_LEAF, V_ROOT, V_INTER, None, None, None).unwrap())
-                .unwrap();
+        assert!(x509_verify(V_LEAF, V_ROOT, b"", None, None, None, None).is_ok());
+        let report: Value = serde_json::from_str(
+            &x509_verify(V_LEAF, V_ROOT, V_INTER, None, None, None, None).unwrap(),
+        )
+        .unwrap();
         assert_eq!(report["ok"], true);
         assert_eq!(report["chain"].as_array().unwrap().len(), 3);
 
-        let report: Value =
-            serde_json::from_str(&x509_verify(V_BAD, V_ROOT, V_INTER, None, None, None).unwrap())
-                .unwrap();
+        let report: Value = serde_json::from_str(
+            &x509_verify(V_BAD, V_ROOT, V_INTER, None, None, None, None).unwrap(),
+        )
+        .unwrap();
         assert_eq!(report["ok"], false);
         assert_eq!(report["code"], 47);
 
@@ -1027,6 +1043,7 @@ mod extra_tests {
                 Some(V_CRL.to_vec()),
                 None,
                 Some(REVOCATION_CHECK_TIME),
+                None,
             )
             .unwrap(),
         )
@@ -1357,10 +1374,18 @@ fn cmp_message_json(message: &crown::pki::cmp::PkiMessage) -> Value {
     })
 }
 
+fn parse_cmp_message(data: &[u8]) -> Result<crown::pki::cmp::PkiMessage, JsValue> {
+    if let Some(text) = is_pem(data) {
+        crown::pki::cmp::PkiMessage::from_pem(text).map_err(js_error)
+    } else {
+        crown::pki::cmp::PkiMessage::parse(data).map_err(js_error)
+    }
+}
+
 /// Parse a CMP message (DER or PEM) and return a JSON report.
 #[wasm_bindgen]
 pub fn cmp_parse(data: &[u8]) -> Result<String, JsValue> {
-    let message = crown::pki::cmp::PkiMessage::parse(data).map_err(js_error)?;
+    let message = parse_cmp_message(data)?;
     serde_json::to_string(&cmp_message_json(&message)).map_err(|error| js_error(error.to_string()))
 }
 
@@ -1368,7 +1393,7 @@ pub fn cmp_parse(data: &[u8]) -> Result<String, JsValue> {
 /// the signature against the signer in `extraCerts`.
 #[wasm_bindgen]
 pub fn cmp_verify(data: &[u8], password: Option<String>) -> Result<bool, JsValue> {
-    let message = crown::pki::cmp::PkiMessage::parse(data).map_err(js_error)?;
+    let message = parse_cmp_message(data)?;
     let result = match password.as_deref() {
         Some(password) if !password.is_empty() => message.verify_password(password.as_bytes()),
         _ => message.verify_signature(),

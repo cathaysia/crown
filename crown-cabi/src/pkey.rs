@@ -9,6 +9,8 @@ use crown::ecdh::{EcdhPrivateKey, EcdhPublicKey};
 use crown::ecdsa::{CurveId, EcdsaPrivateKey, EcdsaPublicKey, EcdsaSignature};
 use crown::rsa::{RsaPrivateKey, RsaPublicKey};
 use crown::x25519::{X25519PrivateKey, X25519PublicKey};
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 fn curve_of(id: u32) -> Option<CurveId> {
     match id {
@@ -107,7 +109,7 @@ pub unsafe extern "C" fn crown_x25519_keypair(private: *mut u8, public: *mut u8)
         let Ok(sk) = X25519PrivateKey::generate(&mut OsRng) else {
             return -1;
         };
-        let sk_bytes = sk.to_bytes();
+        let sk_bytes = Zeroizing::new(sk.to_bytes());
         let pk = sk.public_key();
         unsafe {
             std::ptr::copy_nonoverlapping(sk_bytes.as_ptr(), private, 32);
@@ -194,6 +196,11 @@ pub unsafe extern "C" fn crown_ec_key_new(
                 None => return std::ptr::null_mut(),
             }
         };
+        if let Some(sk) = &private {
+            if !point_bytes.is_empty() && sk.public_key() != public {
+                return std::ptr::null_mut();
+            }
+        }
         Box::into_raw(Box::new(EcKeyHandle {
             id,
             private,
@@ -207,10 +214,11 @@ pub unsafe extern "C" fn crown_ec_key_new(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_ec_key_curve(key: *const EcKeyHandle) -> u32 {
     crate::ffi_catch(move || {
-        if key.is_null() {
+        // SAFETY: `key` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(key) = (unsafe { ref_from_ptr(key) }) else {
             return u32::MAX;
-        }
-        match unsafe { (*key).id } {
+        };
+        match key.id {
             CurveId::P256 => 0,
             CurveId::P384 => 1,
             CurveId::P521 => 2,
@@ -240,10 +248,13 @@ pub unsafe extern "C" fn crown_ec_key_public(
     out_len: usize,
 ) -> usize {
     crate::ffi_catch(move || {
-        if key.is_null() || out.is_null() {
+        // SAFETY: `key` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(key) = (unsafe { ref_from_ptr(key) }) else {
+            return 0;
+        };
+        if out.is_null() {
             return 0;
         }
-        let key = unsafe { &*key };
         let bytes = key.public.to_sec1_bytes();
         if bytes.len() > out_len {
             return 0;
@@ -267,17 +278,20 @@ pub unsafe extern "C" fn crown_ecdh_compute(
     out_len: usize,
 ) -> usize {
     crate::ffi_catch(move || {
-        if key.is_null() || out.is_null() || peer_point.is_null() {
+        // SAFETY: `key` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(key) = (unsafe { ref_from_ptr(key) }) else {
+            return 0;
+        };
+        if out.is_null() || peer_point.is_null() {
             return 0;
         }
-        let key = unsafe { &*key };
         let Some(private) = key.private.as_ref() else {
             return 0;
         };
         let Some(peer_bytes) = (unsafe { slice_from_raw_parts(peer_point, peer_len) }) else {
             return 0;
         };
-        let sk_bytes = private.to_bytes();
+        let sk_bytes = Zeroizing::new(private.to_bytes());
         let Ok(ecdh_sk) = EcdhPrivateKey::from_bytes(key.id, &sk_bytes) else {
             return 0;
         };
@@ -287,7 +301,7 @@ pub unsafe extern "C" fn crown_ecdh_compute(
         let Ok(shared) = ecdh_sk.diffie_hellman(&peer) else {
             return 0;
         };
-        let shared_bytes = shared.as_bytes();
+        let shared_bytes = Zeroizing::new(shared.as_bytes().to_vec());
         if shared_bytes.len() > out_len {
             return 0;
         }
@@ -310,10 +324,13 @@ pub unsafe extern "C" fn crown_ecdsa_sign_digest(
     out_len: usize,
 ) -> usize {
     crate::ffi_catch(move || {
-        if key.is_null() || out.is_null() {
+        // SAFETY: `key` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(key) = (unsafe { ref_from_ptr(key) }) else {
+            return 0;
+        };
+        if out.is_null() {
             return 0;
         }
-        let key = unsafe { &*key };
         let Some(private) = key.private.as_ref() else {
             return 0;
         };
@@ -497,10 +514,14 @@ pub unsafe extern "C" fn crown_rsa_n(
     out_len: usize,
 ) -> usize {
     crate::ffi_catch(move || {
-        if key.is_null() || out.is_null() {
+        // SAFETY: `key` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(key) = (unsafe { ref_from_ptr(key) }) else {
+            return 0;
+        };
+        if out.is_null() {
             return 0;
         }
-        let bytes = unsafe { (*key).public.n() };
+        let bytes = key.public.n();
         if bytes.len() > out_len {
             return 0;
         }
@@ -519,10 +540,14 @@ pub unsafe extern "C" fn crown_rsa_e(
     out_len: usize,
 ) -> usize {
     crate::ffi_catch(move || {
-        if key.is_null() || out.is_null() {
+        // SAFETY: `key` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(key) = (unsafe { ref_from_ptr(key) }) else {
+            return 0;
+        };
+        if out.is_null() {
             return 0;
         }
-        let bytes = unsafe { (*key).public.e() };
+        let bytes = key.public.e();
         if bytes.len() > out_len {
             return 0;
         }
@@ -535,10 +560,11 @@ pub unsafe extern "C" fn crown_rsa_e(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crown_rsa_size(key: *const RsaKeyHandle) -> usize {
     crate::ffi_catch(move || {
-        if key.is_null() {
+        // SAFETY: `key` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(key) = (unsafe { ref_from_ptr(key) }) else {
             return 0;
-        }
-        unsafe { (*key).public.size() }
+        };
+        key.public.size()
     })
 }
 
@@ -572,7 +598,7 @@ fn digest_info_prefix(digest_len: usize) -> Option<&'static [u8]> {
 
 /// Build the EMSA-PKCS1-v1_5 encoded message for `digest`: the hash is
 /// identified by its length (see `digest_info_prefix`).
-fn emsa_pkcs1_v1_5(digest: &[u8], key_size: usize) -> Option<Vec<u8>> {
+fn emsa_pkcs1_v1_5(digest: &[u8], key_size: usize) -> Option<Zeroizing<Vec<u8>>> {
     let prefix = digest_info_prefix(digest.len())?;
     let t_len = prefix.len() + digest.len();
     if key_size < t_len + 11 {
@@ -588,18 +614,11 @@ fn emsa_pkcs1_v1_5(digest: &[u8], key_size: usize) -> Option<Vec<u8>> {
     em[2 + ps_len] = 0x00;
     em[3 + ps_len..3 + ps_len + prefix.len()].copy_from_slice(prefix);
     em[3 + ps_len + prefix.len()..].copy_from_slice(digest);
-    Some(em)
+    Some(Zeroizing::new(em))
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    bool::from(a.ct_eq(b))
 }
 
 /// PKCS#1 v1.5 signature over an already-computed digest.
@@ -615,10 +634,13 @@ pub unsafe extern "C" fn crown_rsa_sign_digest(
     out_len: usize,
 ) -> usize {
     crate::ffi_catch(move || {
-        if key.is_null() || out.is_null() {
+        // SAFETY: `key` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(key) = (unsafe { ref_from_ptr(key) }) else {
+            return 0;
+        };
+        if out.is_null() {
             return 0;
         }
-        let key = unsafe { &*key };
         let Some(private) = key.private.as_ref() else {
             return 0;
         };
@@ -628,9 +650,11 @@ pub unsafe extern "C" fn crown_rsa_sign_digest(
         let Some(em) = emsa_pkcs1_v1_5(digest, key.public.size()) else {
             return 0;
         };
-        let Ok(sig) = private.decrypt_raw(&em) else {
+        let mut rng = OsRng;
+        let Ok(sig) = private.decrypt_raw_blinded(&em, &mut rng) else {
             return 0;
         };
+        let sig = Zeroizing::new(sig);
         if sig.len() > out_len {
             return 0;
         }
@@ -651,10 +675,10 @@ pub unsafe extern "C" fn crown_rsa_verify_digest(
     sig_len: usize,
 ) -> i32 {
     crate::ffi_catch_or(0, move || {
-        if key.is_null() {
+        // SAFETY: `key` is a caller-owned handle; null and misaligned pointers are rejected.
+        let Some(key) = (unsafe { ref_from_ptr(key) }) else {
             return 0;
-        }
-        let key = unsafe { &*key };
+        };
         let (Some(digest), Some(sig)) = (
             unsafe { slice_from_raw_parts(digest, digest_len) },
             unsafe { slice_from_raw_parts(sig, sig_len) },
@@ -744,6 +768,26 @@ mod tests {
             );
 
             crown_ec_key_free(key);
+
+            let sk = EcdsaPrivateKey::generate(CurveId::P256, &mut OsRng).unwrap();
+            let other = EcdsaPrivateKey::generate(CurveId::P256, &mut OsRng)
+                .unwrap()
+                .public_key();
+            let scalar = sk.to_bytes();
+            let wrong = other.to_sec1_bytes();
+            assert!(crown_ec_key_new(
+                0,
+                scalar.as_ptr(),
+                scalar.len(),
+                wrong.as_ptr(),
+                wrong.len(),
+            )
+            .is_null());
+            let good = sk.public_key().to_sec1_bytes();
+            let matched =
+                crown_ec_key_new(0, scalar.as_ptr(), scalar.len(), good.as_ptr(), good.len());
+            assert!(!matched.is_null());
+            crown_ec_key_free(matched);
         }
     }
 }
