@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.36.1](https://github.com/cathaysia/crown/compare/v0.36.0...v0.36.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **aesni:** skip gcm schedule test when aes-ni is absent ([e0ce1c6](https://github.com/cathaysia/crown/commit/e0ce1c622e6c849e7b0942c50d5c4b9ec5c54073))
+* **bn:** reduce wide inputs before montgomery conversion ([dba4ab1](https://github.com/cathaysia/crown/commit/dba4ab18b5a9240bb0819c00bffb95e7d3a2312b))
+* **kbkdf:** reject counter widths that do not fit the output ([be1603b](https://github.com/cathaysia/crown/commit/be1603be740984d78ad7f5677fe08114a7cc6938))
+* **krb5kdf:** stop n-fold from underflowing on short constants ([069b221](https://github.com/cathaysia/crown/commit/069b221fb7eb782b50144d6179bb8cc8cde8d667))
+
 ## [0.36.0](https://github.com/cathaysia/crown/compare/v0.35.0...v0.36.0) (2026-12-31)
 
 

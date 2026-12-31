@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crown", "crown-bin", "crown-cabi", "crown-rustls", "crown-wasm"]
-package.version = "0.36.0"
+package.version = "0.36.1"
 package.edition = "2021"
 package.rust-version = "1.95"
 package.description = "A cryptographic library."
@@ -17,6 +17,6 @@ debug = true
 strip = false
 
 [workspace.dependencies]
-crown = { path = "./crown", version = "0.36.0" }
+crown = { path = "./crown", version = "0.36.1" }
 anyhow = "1.0.52"
 serde = "1"
