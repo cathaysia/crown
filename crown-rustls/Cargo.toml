@@ -25,7 +25,7 @@ asm = ["crown/asm"]
 asm-experimental = ["asm", "crown/asm-experimental"]
 
 [dependencies]
-crown = { path = "../crown", version = "0.36.0", default-features = false, features = [
+crown = { path = "../crown", version = "0.36.1", default-features = false, features = [
   "alloc",
   "asymmetric",
   "pqc",
