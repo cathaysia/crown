@@ -127,6 +127,30 @@ fn certs_only_pfx_parses() {
     assert!(key.is_none());
 }
 
+/// Certs-only PFX build/parse/MAC/decode with 2 PBKDF2 iterations.
+///
+/// The OpenSSL fixture in [`certs_only_pfx_parses`] uses 2048 iterations and
+/// stays as-is for normal `cargo test`. Miri runs this round-trip instead.
+#[test]
+fn certs_only_pfx_low_iter_roundtrip() {
+    let leaf = Certificate::from_pem(LEAF_PEM).unwrap();
+    let cert_bag = Pfx::certificate_bag(&leaf, None, &[]);
+    let mut rng = TestRng(2);
+    let pfx = Pfx::build(alloc::vec![cert_bag], PASSWORD, 2, &mut rng).unwrap();
+
+    let reparsed = Pfx::parse(&pfx.encode()).unwrap();
+    reparsed.verify_mac(PASSWORD).unwrap();
+    assert_eq!(
+        reparsed.verify_mac(b"wrong"),
+        Err(CryptoError::AuthenticationFailed)
+    );
+
+    let (certificates, key) = decode(&reparsed, PASSWORD);
+    assert_eq!(certificates.len(), 1);
+    assert!(key.is_none());
+    assert_eq!(certificates[0].encode(), leaf.encode());
+}
+
 #[test]
 fn tampered_pfx_mac_fails() {
     let mut der = PFX_MODERN.to_vec();

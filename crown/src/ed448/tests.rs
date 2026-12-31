@@ -30,9 +30,10 @@ fn hex_str(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-// RFC 8032 §7.4 Blank: 0-byte message.
-#[test]
-fn rfc8032_ed448_blank() {
+// RFC 8032 §7.4 Blank: 0-byte message. Signing and verification are split so
+// process-parallel Miri can run the scalar multiplications concurrently.
+// `cargo test` still checks public_key, sign, verify, and verify_strict.
+fn rfc8032_ed448_blank_fixture() -> (Ed448PrivateKey, Ed448PublicKey, Vec<u8>, &'static [u8]) {
     let secret = Ed448PrivateKey::from_bytes(to57(concat!(
         "6c82a562cb808d10d632be89c8513ebf6c929f34ddfa8c9f63c9960ef6e348a3",
         "528c8a3fcc2f044e39a3fc5b94492f8f032e7549a20098f95b"
@@ -41,19 +42,37 @@ fn rfc8032_ed448_blank() {
         "5fd7449b59b461fd2ce787ec616ad46a1da1342485a70e1f8a0ea75d80e96778",
         "edf124769b46c7061bd6783df1e50f6cd1fa1abeafe8256180"
     )));
-    let msg: Vec<u8> = Vec::new();
-    let context = b"";
-    let expected = concat!(
+    (secret, public, Vec::new(), b"")
+}
+
+fn rfc8032_ed448_blank_expected() -> &'static str {
+    concat!(
         "533a37f6bbe457251f023c0d88f976ae2dfb504a843e34d2074fd823d41a591f",
         "2b233f034f628281f2fd7a22ddd47d7828c59bd0a21bfd3980ff0d2028d4b18a",
         "9df63e006c5d1c2d345b925d8dc00b4104852db99ac5c7cdda8530a113a0f4db",
         "b61149f05a7363268c71d95808ff2e652600"
-    );
+    )
+}
 
+#[test]
+fn rfc8032_ed448_blank_sign() {
+    let (secret, public, msg, context) = rfc8032_ed448_blank_fixture();
     assert_eq!(secret.public_key(), public);
     let sig = secret.sign(&msg, context).unwrap();
-    assert_eq!(sig.as_bytes()[..], hex(expected)[..]);
+    assert_eq!(sig.as_bytes()[..], hex(rfc8032_ed448_blank_expected())[..]);
+}
+
+#[test]
+fn rfc8032_ed448_blank_verify() {
+    let (_secret, public, msg, context) = rfc8032_ed448_blank_fixture();
+    let sig = Ed448Signature::from_bytes(to114(rfc8032_ed448_blank_expected()));
     assert_eq!(public.verify(&msg, context, &sig), Ok(()));
+}
+
+#[test]
+fn rfc8032_ed448_blank_verify_strict() {
+    let (_secret, public, msg, context) = rfc8032_ed448_blank_fixture();
+    let sig = Ed448Signature::from_bytes(to114(rfc8032_ed448_blank_expected()));
     assert_eq!(public.verify_strict(&msg, context, &sig), Ok(()));
 }
 
