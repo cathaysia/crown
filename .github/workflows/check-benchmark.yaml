@@ -75,7 +75,7 @@ jobs:
       - name: Benchmark without asm
         run: cargo bench -p crown --no-default-features --features "std,password,marshal,asymmetric,pqc,pki,legacy" $BENCH_ARGS -- --save-baseline no-asm
       - name: Benchmark with asm
-        run: cargo bench -p crown --features "asm,asm-experimental,legacy" $BENCH_ARGS -- --save-baseline asm
+        run: cargo bench -p crown --features "full,asm-experimental,legacy" $BENCH_ARGS -- --save-baseline asm
       - name: Export results
         if: always()
         run: |
