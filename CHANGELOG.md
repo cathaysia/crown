@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.36.0](https://github.com/cathaysia/crown/compare/v0.35.0...v0.36.0) (2026-12-31)
+
+
+### Features
+
+* **cabi:** standardize the c abi and fill core gaps ([dc4ef56](https://github.com/cathaysia/crown/commit/dc4ef56393d4792284f6d4667b9df8987fbbcefe))
+* **crown:** slim default features and decouple pki from pqc ([5481113](https://github.com/cathaysia/crown/commit/548111354245c23adcfa818599cf52bcf01877ad))
+* **error:** add typed CryptoError kinds and sub-errors ([1db4d92](https://github.com/cathaysia/crown/commit/1db4d9296dd2a8bac6d59180392e554a518b1346))
+
+
+### Bug Fixes
+
+* **aead:** separate siv inputs and constant-time legacy ciphers ([704a9c8](https://github.com/cathaysia/crown/commit/704a9c8d7864b1c78fcf3c09b0f55c98e21c5990))
+* **api:** harden secret ergonomics and public interfaces ([f37b4b3](https://github.com/cathaysia/crown/commit/f37b4b30c20e484ab51135b47ef7b44c55c55d9a))
+* **asm:** emit aarch64 bti notes and init ia32cap before asm ([8a1ff88](https://github.com/cathaysia/crown/commit/8a1ff880e306ea0c58a1a3af5b89aecf5330de66))
+* **asm:** isolate assembly symbols in jsasm and harden FFI and CPUID ([2a1270a](https://github.com/cathaysia/crown/commit/2a1270abfac1718e5f780559d90bb4ca5d80ed80))
+* **asymmetric:** match strict edwards batch checks and scrub secrets ([e75ec3d](https://github.com/cathaysia/crown/commit/e75ec3d1bc926acc2eab998bba5a4243f0f41012))
+* **bin:** close mmap ub and stop leaking cli secrets ([d933106](https://github.com/cathaysia/crown/commit/d933106b3ee23219716f13f5dcb04c6068d98029))
+* **cabi:** keep staticlib crate type to avoid rlib name collision ([5f87f5b](https://github.com/cathaysia/crown/commit/5f87f5b1501635911a3a8875f492db941b7cd0d7))
+* **cabi:** scrub ffi secrets and tighten wasm bounds ([a40df10](https://github.com/cathaysia/crown/commit/a40df10c00d0b3f788d1b6526a3c5afd83f3ad85))
+* **ci:** fix x86_64 bn test move, cross-os fixtures, and toml format ([016b0c3](https://github.com/cathaysia/crown/commit/016b0c3c706c190dd8c4a006bff95c2e1d94dc91))
+* **ci:** use llvm engine and opt-level 1 for coverage ([c6e5e1e](https://github.com/cathaysia/crown/commit/c6e5e1e852ca8fb94689948865b2af9845dac336))
+* **hash:** harden digest state, kmac-xof, and bcrypt checks ([5df2280](https://github.com/cathaysia/crown/commit/5df228063f568fdf9e8cf83925dfaec22adf0366))
+* **pki:** close timestamp, cms, and x509 verification gaps ([ef49e31](https://github.com/cathaysia/crown/commit/ef49e31f99a1c227e5653307453c5eb1646bed6f))
+* **rsa:** close constant-time leaks in bignum, keys, and DSA ([e1297a7](https://github.com/cathaysia/crown/commit/e1297a77a56cf31031f3dc989d13f11aa7167814))
+* **rustls:** harden stapled revocation, key policy, and secp521r1 ([1d00b83](https://github.com/cathaysia/crown/commit/1d00b837006735fdf2008f0a31f5ab139d935b9a))
+* **security:** harden constant-time crypto, X.509/rustls, API hygiene, and C/WASM boundaries ([c563c37](https://github.com/cathaysia/crown/commit/c563c37e7d15c787aadf53a935274471bef4255a))
+* **simd:** pipeline aes-gcm ctr and add sha3 and sha512 intrinsics ([f8ccebe](https://github.com/cathaysia/crown/commit/f8ccebe7b9b08072e703dfad7cea08dd3481c2fd))
+
 ## [0.35.0](https://github.com/cathaysia/crown/compare/v0.34.0...v0.35.0) (2026-12-30)
 
 
